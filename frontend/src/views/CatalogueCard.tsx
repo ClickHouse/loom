@@ -18,7 +18,7 @@ import {
   MIRRORED_SPEND_NOTE,
   probeLines,
   summaryFor,
-  wordLines,
+  wordItems,
 } from "../lib/catalogCard";
 import { fmtDuration } from "../lib/duration";
 import { fmtInt } from "../lib/format";
@@ -105,7 +105,7 @@ export function CatalogueCard({
   const items = all ? card.items : card.items.slice(0, ITEMS_SHOWN);
   const probe = probeLines(card, admin);
   const hitAt1 = hitAt1Line(card.probe);
-  const words = wordLines(card.capabilities);
+  const words = wordItems(card.capabilities);
   // The contract's link pattern, printed as the Contract section and the Library row do.
   const linkPattern = card.contract?.link_pattern;
   const rate = card.rate ? rateWords(card.rate) : null;
@@ -166,8 +166,10 @@ export function CatalogueCard({
         )}
         {words.length > 0 && (
           <MetaRow label="Capabilities">
-            {words.map((line) => (
-              <div key={line}>{line}</div>
+            {words.map((item) => (
+              <div key={item.word}>
+                <Word worded={item} />
+              </div>
             ))}
           </MetaRow>
         )}

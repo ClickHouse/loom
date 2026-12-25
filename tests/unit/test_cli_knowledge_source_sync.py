@@ -715,3 +715,37 @@ def test_a_word_with_control_characters_is_printed_escaped(
     assert _run(QUALIFY) == 0
     out = capsys.readouterr().out
     assert "\x1b" not in out and "listing: failed: \\x1b[2Jcleared" in out
+
+
+@pytest.mark.parametrize(
+    ("flag", "line", "group"),
+    [
+        (True, "proven 2026-12-01 · enumeration complete", "2026-12-01, enumeration complete"),
+        (False, "proven 2026-12-01 · enumeration incomplete", "2026-12-01, enumeration incomplete"),
+        (None, "proven 2026-12-01", "2026-12-01"),
+    ],
+)
+def test_a_proven_person_listing_says_whether_enumeration_is_complete(
+    flag: bool | None, line: str, group: str
+) -> None:
+    """Fails when the word lines of `sync-now --qualify` and `list` leave out the flag of
+    a proven `person_listing`, or print one the answer did not carry."""
+    proven = _word(proven=True, at="2026-12-01T09:30:00Z")
+    words = {"person_listing": proven | {"enumeration_complete": flag}, "listing": proven}
+    assert sync._word_lines(words) == ["listing: proven 2026-12-01", f"person_listing: {line}"]
+    listed = {"sources": [_entry("wiki", contract=_contract(words=words))]}
+    assert sync.contract_lines(listed) == [
+        f"wiki: contract: proven listing (2026-12-01), person_listing ({group})"
+    ]
+
+
+def test_only_a_proven_person_listing_prints_the_flag() -> None:
+    flagged = {"enumeration_complete": True}
+    words = {
+        "listing": _word(proven=True, at="2026-12-01T09:30:00Z") | flagged,
+        "person_listing": _word(reason="failed:soundness:listed_denied") | flagged,
+    }
+    assert sync._word_lines(words) == [
+        "listing: proven 2026-12-01",
+        "person_listing: failed: soundness:listed_denied",
+    ]

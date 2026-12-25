@@ -1101,6 +1101,43 @@ channel's code unchanged. The package never imports the module.
 
 `source_worker/tests/test_reader_contract.py` holds the rules every reader keeps.
 
+### Recording per person
+
+`person_listing` ([in a qualification](source-contract.md#in-a-qualification)) is judged
+on each person's own walk, so the recorder records one person and epoch at a time under
+that person's connection, raw, into a directory outside the repository: a revocation is
+made by hand between the epochs, and one upstream id keeps one neutral value only when
+the whole tree is neutralized at once.
+
+```bash
+python source_worker/qualification/record_mapped.py \
+  --caller package.module:factory --mapping mapping.json --scope <id> \
+  --person a --epoch e0 --ground-truth ground_truth.json --raw-out /tmp/person-listing
+python source_worker/qualification/record_mapped.py \
+  --neutralize /tmp/person-listing --mapping mapping.json --scope <id> \
+  --out source_worker/tests/fixtures/<set>/fixtures --name "<a workspace or person name>"
+```
+
+`--person` checks the ground truth before its first call: it reads, breaks none of
+`judge`'s rules, names the person among `opens`, and only its revoked person records
+`e1`; `--raw-out` inside the repository, an epoch already recorded, or one of the
+single-credential flags (`--empty-scope`, `--document`, `--missing`, `--truncated`,
+`--denied`) exits 2. It then writes `persons/<name>/<epoch>/`: the mapped tools'
+definitions and one `{name, arguments, result}` file a call, in call order, of every page
+of a full listing, then in `e0` the ground truth's invariant item for an invariant person,
+and in `e1` the revoked item. An open the upstream refuses is recorded as the refusal it
+is; any other failure stops the run with nothing written, so a transient answer never
+drops an item or reads as a refusal. The ground truth is copied to
+`ground_truth.json` beside the tree.
+
+`--neutralize` replays each person epoch's listing through the mapping and gives one
+neutral value to the scope, each listed id, each cursor, each id of the ground truth and
+each `--name`, across every person and epoch. It writes the tree under
+`<out>/persons/` and the neutral ground truth into `<out>/manifest.json` as
+`expect.person_listing`, keeping the rest of that manifest, and writes nothing while a
+file still holds an upstream id or name, or a call names a document or cursor the map
+did not reach. Run `make format` on the written files before committing them.
+
 ## Related
 
 - [MCP source worker](mcp-source-worker.md)

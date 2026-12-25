@@ -31,7 +31,7 @@ from server.core import gcra
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
-from server.knowledge.domain.source_contract import WORDS, Word
+from server.knowledge.domain.source_contract import PERSON_LISTING, WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
 from server.knowledge.domain.source_worker_observations import (
@@ -399,6 +399,19 @@ class KnowledgeSourceWorkerWordResult(ClosedModel):
         pattern=r"^[A-Za-z0-9_./-]*$",
         description="The name of the fixtures directory the word was judged on; '' for none.",
     )
+    enumeration_complete: bool | None = Field(
+        None,
+        description="On a proven person_listing result only: whether each person's listing "
+        "holds every item that person can open.",
+    )
+
+    @model_validator(mode="after")
+    def _flag_on_a_proven_person_listing(self) -> KnowledgeSourceWorkerWordResult:
+        if self.enumeration_complete is not None and (
+            self.word != PERSON_LISTING or self.outcome != "proven"
+        ):
+            raise ValueError("enumeration_complete is sent on a proven person_listing alone")
+        return self
 
 
 class KnowledgeSourceWorkerCheck(ClosedModel):

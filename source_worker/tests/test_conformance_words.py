@@ -25,11 +25,14 @@ from loom_source_worker.conformance import criteria
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
 from loom_source_worker.conformance.fixtures import load_fixtures
 from loom_source_worker.conformance.harness import (
+    PERSON_LISTING,
     CapabilityResult,
     CheckResult,
+    Stage,
     Subject,
     WordResult,
     run,
+    served,
 )
 from loom_source_worker.conformance.spec import WORDS, Conformance
 from loom_source_worker.service_backend import Profile, ServiceBackend, Upstream, parse_profile
@@ -47,27 +50,41 @@ async def backends() -> AsyncIterator[list[ServiceBackend]]:
         await backend.aclose()
 
 
+def _sets(kind: str) -> list[tuple[str, str]]:
+    """Each word's recordings named `kind` or `kind_<case>`, as (word, name)."""
+    return [
+        (word, path.name)
+        for word in sorted(criteria.CRITERIA)
+        for path in sorted((PAIRS / word).iterdir())
+        if path.name == kind or path.name.startswith(f"{kind}_")
+    ]
+
+
 def test_every_word_with_a_criterion_has_its_pair() -> None:
     assert sorted(path.name for path in PAIRS.iterdir()) == sorted(criteria.CRITERIA)
     for word in criteria.CRITERIA:
-        assert sorted(path.name for path in (PAIRS / word).iterdir()) == ["breaks", "meets"]
+        names = {path.name for path in (PAIRS / word).iterdir()}
+        assert "meets" in names and any(name.startswith("breaks") for name in names), word
+    assert len(_sets("meets")) + len(_sets("breaks")) == sum(
+        len(list((PAIRS / word).iterdir())) for word in criteria.CRITERIA
+    )
 
 
-@pytest.mark.parametrize("word", sorted(criteria.CRITERIA))
+@pytest.mark.parametrize(("word", "name"), _sets("meets"))
 async def test_the_meets_recording_proves_the_word(
-    word: str, backends: list[ServiceBackend]
+    word: str, name: str, backends: list[ServiceBackend]
 ) -> None:
-    result = await qualified(subject(PAIRS / word / "meets", backends))
+    result = await qualified(subject(PAIRS / word / name, backends))
     assert outcome(result, word) == ("proven", "")
     assert {r.word for r in result.results if r.outcome == "not_claimed"} == set(WORDS) - {word}
     assert result.declared_proven()
 
 
-@pytest.mark.parametrize("word", sorted(criteria.CRITERIA))
+@pytest.mark.parametrize(("word", "name"), _sets("breaks"))
 async def test_the_breaks_recording_fails_the_word_with_its_rule(
-    word: str, backends: list[ServiceBackend]
+    word: str, name: str, backends: list[ServiceBackend]
 ) -> None:
-    pair = PAIRS / word / "breaks"
+    pair = PAIRS / word / name
     expected = json.loads((pair / "expected_result.json").read_text())
     result = await qualified(subject(pair, backends))
     assert expected["word"] == word
@@ -583,3 +600,92 @@ def test_the_wire_report_keeps_within_the_ops_bounds() -> None:
     assert wire["checks"][0]["reason"] == ("_erver_said:_" + "y" * 80)[:64]
     assert (word["fixture"], wire["api_version"]) == ("a_b", "v2__beta_")
     assert wire["ran_at"] == "2026-03-10T12:00:00+00:00"
+
+
+PERSONS = PAIRS / "person_listing"
+
+
+def _flag(result: CapabilityResult) -> bool | None:
+    (found,) = (r for r in result.results if r.word == "person_listing")
+    return found.enumeration_complete
+
+
+@pytest.mark.parametrize(
+    ("name", "complete"), [("meets", False), ("meets_complete", True), ("meets_composed", True)]
+)
+@pytest.mark.parametrize("stage", ["offline", "live"])
+async def test_a_proven_person_listing_says_whether_enumeration_is_complete(
+    name: str, complete: bool, stage: Stage
+) -> None:
+    """Fails when the flag is not the verdict's: `meets` lists b less than b may open, on a
+    page no failed walk can follow, while every listing of `meets_complete` equals its
+    ground truth over two pages. The word has no live check, so a live run keeps it."""
+    result = await qualified(subject(PERSONS / name), stage)
+    assert outcome(result, "person_listing") == ("proven", "")
+    assert _flag(result) is complete
+    (word,) = (r for r in result.wire()["results"] if r["word"] == "person_listing")
+    assert word["enumeration_complete"] is complete
+
+
+async def test_a_failed_person_listing_and_every_other_word_carry_no_flag() -> None:
+    result = await qualified(subject(PERSONS / "breaks_exposed"))
+    assert _flag(result) is None
+    assert all("enumeration_complete" not in r for r in result.wire()["results"])
+
+
+async def test_a_manifest_without_a_ground_truth_fails_no_person_fixtures(tmp_path: Path) -> None:
+    pair = PERSONS / "meets"
+    manifest = json.loads((pair / "fixtures" / "manifest.json").read_text())
+    del manifest["expect"]["person_listing"]
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "manifest.json").write_text(json.dumps(manifest))
+    result = await qualified(subject(pair, fixtures=tmp_path / "fixtures"))
+    assert outcome(result, "person_listing") == ("failed", "no_person_fixtures")
+
+
+async def test_a_revoked_person_without_a_second_epoch_fails_no_person_fixtures(
+    tmp_path: Path,
+) -> None:
+    copied = tmp_path / "fixtures"
+    shutil.copytree(PERSONS / "meets" / "fixtures", copied)
+    shutil.rmtree(copied / "persons" / "a" / "e1")
+    result = await qualified(subject(PERSONS / "meets", fixtures=copied))
+    assert outcome(result, "person_listing") == ("failed", "no_person_fixtures")
+
+
+async def test_a_transient_answer_to_the_revoked_open_is_never_a_refusal(tmp_path: Path) -> None:
+    """Fails when a 503 to the revoked person's open after the revocation is read as the
+    upstream refusing it, which would prove the revocation on an outage."""
+    copied = tmp_path / "fixtures"
+    shutil.copytree(PERSONS / "meets" / "fixtures", copied)
+    opened = copied / "persons" / "a" / "e1" / "fetch-doc-0004.json"
+    exchange = json.loads(opened.read_text())
+    exchange["result"] = {
+        "content": [{"type": "text", "text": "Error: 503 Service Unavailable"}],
+        "isError": True,
+    }
+    opened.write_text(json.dumps(exchange))
+    result = await qualified(subject(PERSONS / "meets", fixtures=copied))
+    assert outcome(result, "person_listing") == ("failed", "transient_open")
+
+
+def _person_report(complete: bool) -> CapabilityResult:
+    return CapabilityResult(
+        spec_digest="f" * 64,
+        stage="live",
+        api_version="",
+        results=(
+            WordResult("listing", "proven", "", "f"),
+            WordResult("person_listing", "proven", "", "f", enumeration_complete=complete),
+        ),
+        checks=(),
+        ran_at=RAN_AT,
+    )
+
+
+def test_a_server_that_does_not_list_the_word_is_sent_no_person_listing_result() -> None:
+    wire = _person_report(True).wire()
+    kept = served(wire, frozenset({"contract_v2"}))
+    assert [r["word"] for r in kept["results"]] == ["listing"]
+    assert kept["spec_digest"] == wire["spec_digest"] and len(wire["results"]) == 2
+    assert served(wire, frozenset({"contract_v2", PERSON_LISTING})) == wire

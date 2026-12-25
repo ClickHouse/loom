@@ -25,9 +25,30 @@ export function rungWords(rung: RungView): string {
   return rung.name;
 }
 
-/** A capability word's state: "proven <date>", "declared, not proven" or "—", then why it is
- *  unproven when the server says (to an admin alone). */
-export function wordLine(view: WordView): string {
+/** A proven person listing's flag in words, each with what it means for observed access. */
+export const ENUMERATION_WORDS: Readonly<Record<"complete" | "incomplete", { word: string; title: string }>> = {
+  complete: {
+    word: "enumeration complete",
+    title:
+      "Each person's listing holds every item they can open, so for observed access an item missing from it is no longer served to them.",
+  },
+  incomplete: {
+    word: "enumeration incomplete",
+    title:
+      "A person's listing may miss items they can open, so for observed access an item missing from it is withdrawn only after their own account is refused it.",
+  },
+};
+
+/** The flag's words for a proven `person_listing` the server flags; null for any other word. */
+function enumerationWords(word: string, view: WordView) {
+  if (word !== "person_listing" || !view.proven || typeof view.enumeration_complete !== "boolean") return null;
+  return ENUMERATION_WORDS[view.enumeration_complete ? "complete" : "incomplete"];
+}
+
+/** A capability word's state: "proven <date>", "declared, not proven" or "—", then whether
+ *  enumeration is complete for a proven person listing, then why it is unproven when the
+ *  server says (to an admin alone). */
+export function wordLine(word: string, view: WordView): string {
   const state = view.proven
     ? view.proven_at
       ? `proven ${listTimeTitle(view.proven_at)}`
@@ -35,7 +56,15 @@ export function wordLine(view: WordView): string {
     : view.declared
       ? "declared, not proven"
       : "—";
-  return view.reason ? `${state} (${view.reason})` : state;
+  const flag = enumerationWords(word, view);
+  const line = flag ? `${state} · ${flag.word}` : state;
+  return view.reason ? `${line} (${view.reason})` : line;
+}
+
+/** What a word line's flag means, its title: set for a flagged, proven person listing alone,
+ *  "" otherwise. */
+export function wordTitle(word: string, view: WordView): string {
+  return enumerationWords(word, view)?.title ?? "";
 }
 
 /** The mode a source is read at, in words: its one data set's rung, "<n> data sets" for

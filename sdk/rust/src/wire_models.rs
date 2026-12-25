@@ -44446,6 +44446,8 @@ pub struct WordView {
     pub proven_at: Option<String>,
     #[serde(default = "default_word_view_reason")]
     pub reason: String,
+    #[serde(default = "default_word_view_enumeration_complete")]
+    pub enumeration_complete: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59577,6 +59579,8 @@ pub enum KnowledgeSourceWorkerWordResultWord {
     Relations,
     #[serde(rename = "facets")]
     Facets,
+    #[serde(rename = "person_listing")]
+    PersonListing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59607,6 +59611,12 @@ pub struct KnowledgeSourceWorkerWordResult {
         deserialize_with = "present_value"
     )]
     pub fixture: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub enumeration_complete: Option<Option<bool>>,
 }
 impl KnowledgeSourceWorkerWordResult {
     pub fn new(
@@ -59618,6 +59628,7 @@ impl KnowledgeSourceWorkerWordResult {
             outcome,
             reason: None,
             fixture: None,
+            enumeration_complete: None,
         }
     }
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
@@ -59626,6 +59637,14 @@ impl KnowledgeSourceWorkerWordResult {
     }
     pub fn fixture(mut self, fixture: impl Into<String>) -> Self {
         self.fixture = Some(fixture.into());
+        self
+    }
+    pub fn enumeration_complete(mut self, enumeration_complete: bool) -> Self {
+        self.enumeration_complete = Some(Some(enumeration_complete));
+        self
+    }
+    pub fn enumeration_complete_null(mut self) -> Self {
+        self.enumeration_complete = Some(None);
         self
     }
 }
@@ -127456,6 +127475,9 @@ fn default_word_view_proven_at() -> Option<String> {
 }
 fn default_word_view_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_word_view_enumeration_complete() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_catalog_card_capabilities() -> std::collections::HashMap<String, WordView> {
     serde_json::from_str("{}").expect("schema default")

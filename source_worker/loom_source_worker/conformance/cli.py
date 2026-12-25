@@ -17,7 +17,8 @@ loads. It reads no settings file, calls no Loom op and prints no upstream text b
 a field profile lets leave: a reason is a code. A spec with a field profile shows, after
 its offline report, the first record of its recording as it would leave the worker:
 the put's title, link, tags and text, control characters escaped, and what the profile
-dropped and redacted. Exit 0 when every claimed word is proven, a mapping with no block
+dropped and redacted. A proven `person_listing` line ends its outcome with whether
+enumeration is complete. Exit 0 when every claimed word is proven, a mapping with no block
 included, since it claims none; 1 when one failed; 2 for a usage error, a spec that
 cannot be read or is refused, a profile with no `conformance` block, or a mapping with an
 HTTP request, which a host's channel does not send: its profile is qualified instead.
@@ -58,6 +59,8 @@ _DESCRIPTION = (
 )
 # What a read mapping that loads with no `conformance` block prints after its digest.
 _LOADS = "the mapping loads, and holds no conformance block to qualify"
+# A proven `person_listing`'s flag, after its outcome.
+_ENUMERATION = {True: "enumeration complete", False: "enumeration incomplete"}
 
 
 def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -110,6 +113,8 @@ def _printed(result: CapabilityResult, as_json: bool) -> None:
     for word in result.results:
         if word.outcome != "not_claimed":
             line = f"{word.word:<22} {word.outcome} {word.reason}".rstrip()
+            if word.enumeration_complete is not None:
+                line += f" · {_ENUMERATION[word.enumeration_complete]}"
             print(f"{line}  ({word.fixture})" if word.fixture else line)
 
 

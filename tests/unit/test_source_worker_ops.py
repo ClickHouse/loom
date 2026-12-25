@@ -37,6 +37,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerCommitInput,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerStoredInput,
+    KnowledgeSourceWorkerWordResult,
 )
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
@@ -3503,14 +3504,14 @@ def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World
     refusal echoes what was sent."""
     world.assign()
     claim = _claim().claim
-    fourteen = _qualification()
-    fourteen["results"] = [*fourteen["results"], {"word": "facets", "outcome": "not_claimed"}]
+    past_words = _qualification()
+    past_words["results"] = [*past_words["results"], {"word": "facets", "outcome": "not_claimed"}]
     twice = _qualification()
     twice["results"][1] = {"word": "listing", "outcome": "not_claimed"}
     shouting = _qualification()
     shouting["results"][0] = {"word": "listing", "outcome": "failed", "reason": "Failed-cnry"}
     for bad in (
-        fourteen,
+        past_words,
         twice,
         shouting,
         _qualification(extra="cnry-value"),
@@ -3521,6 +3522,49 @@ def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World
         for sent in ("cnry", "e" * 63, claim):
             assert sent not in str(invalid.value)
     assert conformance.REPORT_KEY not in world.detail()
+
+
+def test_the_claim_lists_person_listing_once_every_process_reads_it(world: _World) -> None:
+    """Fails when a claim lists `person_listing` while a process that refuses a report
+    naming the word may run, or not once none does; a worker sends the word only then."""
+    from server.core import ttl_cache
+
+    assert _claim().server_features == list(turns.WORKER_FEATURES)
+    world.fleet.add(conformance.PERSON_LISTING_MIGRATION)
+    ttl_cache.clear_all()  # the fleet answer a process keeps
+    assert _claim().server_features == [*turns.WORKER_FEATURES, "person_listing"]
+
+
+def test_a_proven_person_listing_is_stored_with_its_flag(world: _World) -> None:
+    world.assign()
+    claim = _claim().claim
+    report = _qualification()
+    at = source_contract.WORDS.index("person_listing")
+    report["results"][at] = {
+        "word": "person_listing",
+        "outcome": "proven",
+        "fixture": "persons",
+        "enumeration_complete": False,
+    }
+    assert _done(claim, 2, qualification=report).qualification == "stored"
+    held = world.detail()[conformance.REPORT_KEY]["results"][at]
+    assert (held["outcome"], held["enumeration_complete"]) == ("proven", False)
+    assert "enumeration_complete" not in world.detail()[conformance.REPORT_KEY]["results"][0]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"word": "listing", "outcome": "proven", "enumeration_complete": True},
+        {"word": "person_listing", "outcome": "failed", "enumeration_complete": False},
+        {"word": "person_listing", "outcome": "not_claimed", "enumeration_complete": True},
+    ],
+)
+def test_the_enumeration_flag_rides_a_proven_person_listing_alone(result: dict[str, Any]) -> None:
+    """Fails when the flag is admitted on another word or on an unproven result: the
+    stored report would then say something the proof did not."""
+    with pytest.raises(pydantic.ValidationError, match="proven person_listing alone"):
+        KnowledgeSourceWorkerWordResult.model_validate(result)
 
 
 def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:

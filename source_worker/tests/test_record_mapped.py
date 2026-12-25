@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import sys
+import types
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -13,10 +15,22 @@ from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 
 import pytest
+from loom_source_worker.conformance.fixtures import fixtures_digest, load_fixtures
 from loom_source_worker.mapping import load
 from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
-from record_mapped import CALLS, NEUTRAL, Neutral, Replay, record, upstream_ids
+from record_mapped import (
+    CALLS,
+    NEUTRAL,
+    Neutral,
+    Refused,
+    Replay,
+    main,
+    neutralize,
+    record,
+    record_person,
+    upstream_ids,
+)
 
 _EXAMPLE = Path(__file__).parent / "fixtures" / "mapped" / "example"
 _WORKSPACE, _PERSON = "Northwind Field Notes", "Robin Vale"
@@ -256,3 +270,219 @@ async def test_the_recorder_refuses_a_changed_listing_that_pages(tmp_path: Path)
             truncated=upstream.pages[2],
         )
     assert not (tmp_path / "out").exists()
+
+
+# `person_listing`: one person's own walk at a time, raw, then one neutral map over all.
+_P0, _P1, _P3, _P4 = (_id(f"page-{n}") for n in (0, 1, 3, 4))
+_SHARED = "Field note 2"  # an id that is no UUID, listed and opened by both persons
+_OPENS = {"a": [_P0, _SHARED, _P3], "b": [_P1, _SHARED, _P4]}
+_TRUTH = {
+    "opens": _OPENS,
+    "exposed": {"item": _P1, "by": "b", "denied": "a"},
+    "revoked": {"person": "a", "item": _P3},
+    "invariant": {"item": _SHARED, "persons": ["a", "b"]},
+}
+
+
+class _PersonView(_Workspace):
+    """One person's connection to the collection: the pages it may open, listed two to a
+    page by one cursor, and every other page refused."""
+
+    link = staticmethod(_Titled.link)
+
+    def __init__(self, opens: list[str]) -> None:
+        self.pages = opens
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], *, deadline: float
+    ) -> ToolResult:
+        self.calls.append((name, arguments))
+        return await super().call_tool(name, arguments, deadline=deadline)
+
+    def _fetch(self, key: str) -> ToolResult:
+        if key not in self.pages:
+            return ToolResult(None, [f"Forbidden: the connection cannot read {key}."], True)
+        text = (
+            f'<page id="{key}">\n<title>Notes</title>\n<content>\n'
+            f"Kept in {_WORKSPACE}.\n</content>\n</page>"
+        )
+        return ToolResult(None, [text], False)
+
+
+def _truth_file(tmp_path: Path, truth: dict[str, Any] = _TRUTH) -> Path:
+    path = tmp_path / "ground_truth.json"
+    path.write_text(json.dumps(truth))
+    return path
+
+
+async def _record_people(tmp_path: Path) -> tuple[Path, Any]:
+    """The raw tree of both persons' `e0` and the revoked person's `e1`, after the
+    revoked page left that person's view."""
+    mapping = load((_EXAMPLE / "mapping.json").read_bytes())
+    raw, truth = tmp_path / "raw", _truth_file(tmp_path)
+    views = {("a", "e0"): _OPENS["a"], ("b", "e0"): _OPENS["b"], ("a", "e1"): [_P0, _SHARED]}
+    for (person, epoch), opens in views.items():
+        await record_person(
+            _PersonView(opens),
+            mapping,
+            raw,
+            truth,
+            person=person,
+            epoch=epoch,
+            scope=_Workspace.scope,
+        )
+    return raw, mapping
+
+
+def _calls(folder: Path) -> list[tuple[str, Any]]:
+    """Each recorded call of an epoch as its tool and arguments, in call order."""
+    files = sorted(path for path in folder.glob("*.json") if path.name != "tools.json")
+    return [
+        (call["name"], call["arguments"]) for call in map(json.loads, map(Path.read_text, files))
+    ]
+
+
+async def test_a_persons_recording_holds_the_walk_and_only_the_opens_named_for_it(
+    tmp_path: Path,
+) -> None:
+    """Fails when a person's epoch misses a listing page, opens an item the ground truth
+    does not name for that person and epoch, or drops a refused open the revocation is
+    judged on."""
+    raw, _ = await _record_people(tmp_path)
+    first = {"data": {"collection_id": _Workspace.scope, "page_size": 2}}
+    second = {"data": {**first["data"], "start_cursor": _Workspace.cursor}}
+    for person in ("a", "b"):
+        assert _calls(raw / "persons" / person / "e0") == [
+            ("query-collection", first),
+            ("query-collection", second),
+            ("fetch-page", {"id": _SHARED}),
+        ]
+    revoked = raw / "persons" / "a" / "e1"
+    assert _calls(revoked) == [("query-collection", first), ("fetch-page", {"id": _P3})]
+    assert json.loads((revoked / "0002.json").read_text())["result"]["isError"] is True
+    assert Replay(revoked).tools == Replay(_EXAMPLE).tools
+    assert json.loads((raw / "ground_truth.json").read_text()) == _TRUTH
+    assert sorted(p.name for p in (raw / "persons").iterdir()) == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    ("person", "epoch", "truth", "says"),
+    [
+        ("c", "e0", _TRUTH, "not a person of the ground truth"),
+        ("b", "e1", _TRUTH, "only the revoked person"),
+        ("a", "e0", {**_TRUTH, "revoked": {"person": "a", "item": _P1}}, "rule revoked"),
+        ("a", "e0", {**_TRUTH, "opens": {"a": _OPENS["a"]}}, "rule persons"),
+        ("a", "e0", {**_TRUTH, "extra": 1}, "rule shape"),
+    ],
+)
+async def test_a_persons_recording_is_refused_before_its_first_call(
+    tmp_path: Path, person: str, epoch: str, truth: dict[str, Any], says: str
+) -> None:
+    mapping = load((_EXAMPLE / "mapping.json").read_bytes())
+    view = _PersonView(_OPENS["a"])
+    with pytest.raises(Refused, match=says):
+        await record_person(
+            view,
+            mapping,
+            tmp_path / "raw",
+            _truth_file(tmp_path, truth),
+            person=person,
+            epoch=epoch,
+            scope=_Workspace.scope,
+        )
+    assert view.calls == [] and not (tmp_path / "raw").exists()
+
+
+def _main_exit(monkeypatch: pytest.MonkeyPatch, *argv: str) -> tuple[object, list[Any]]:
+    """The exit status of the recorder's command line, with `person.view:factory` a
+    caller that records each call; the calls it was sent."""
+    view = _PersonView(_OPENS["a"])
+    module = types.ModuleType("person_view")
+    module.factory = lambda: view  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "person_view", module)
+    with pytest.raises(SystemExit) as exited:
+        main(list(argv))
+    return exited.value.code, view.calls
+
+
+@pytest.mark.parametrize(
+    "flag", ["--denied", "--document", "--missing", "--truncated", "--empty-scope"]
+)
+def test_a_single_credential_flag_with_a_person_exits_2(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    code, calls = _main_exit(
+        monkeypatch,
+        *("--caller", "person_view:factory", "--mapping", str(_EXAMPLE / "mapping.json")),
+        *("--scope", _Workspace.scope, "--person", "a", "--epoch", "e0"),
+        *("--ground-truth", str(_truth_file(tmp_path)), "--raw-out", str(tmp_path / "raw")),
+        *(flag, _P0),
+    )
+    assert (code, calls) == (2, [])
+    assert "does not go with this run" in capsys.readouterr().err
+
+
+def test_a_raw_recording_inside_the_repository_exits_2(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    inside = Path(__file__).resolve().parent / "raw"
+    code, calls = _main_exit(
+        monkeypatch,
+        *("--caller", "person_view:factory", "--mapping", str(_EXAMPLE / "mapping.json")),
+        *("--scope", _Workspace.scope, "--person", "a", "--epoch", "e0"),
+        *("--ground-truth", str(_truth_file(tmp_path)), "--raw-out", str(inside)),
+    )
+    assert (code, calls) == (2, [])
+    assert "inside the repository" in capsys.readouterr().err and not inside.exists()
+
+
+async def test_neutralizing_gives_one_value_to_an_id_and_a_cursor_across_persons(
+    tmp_path: Path,
+) -> None:
+    """Fails when one upstream id or cursor gets a different neutral value in another
+    person's recording or in the manifest's ground truth, or when an upstream id, cursor
+    or name is written."""
+    raw, mapping = await _record_people(tmp_path)
+    out = tmp_path / "set"
+    await neutralize(mapping, raw, out, scope=_Workspace.scope, names=[_PERSON, _WORKSPACE])
+    texts = {p: p.read_text() for p in out.rglob("*.json")}
+    for path, text in texts.items():
+        assert upstream_ids(text) == [], path
+        for value in (_SHARED, "Field_note_2", "Field%20note%202", _Workspace.cursor, _PERSON):
+            assert value not in text, path
+    manifest = json.loads((out / "manifest.json").read_text())
+    truth = manifest["expect"]["person_listing"]
+    shared = truth["invariant"]["item"]
+    assert NEUTRAL.fullmatch(shared) and all(shared in ids for ids in truth["opens"].values())
+    opened = {person: _calls(out / "persons" / person / "e0")[-1][1]["id"] for person in ("a", "b")}
+    assert opened == {"a": shared, "b": shared}
+    cursors = {
+        person: _calls(out / "persons" / person / "e0")[1][1]["data"]["start_cursor"]
+        for person in ("a", "b")
+    }
+    assert cursors["a"] == cursors["b"] and NEUTRAL.fullmatch(cursors["a"])
+    assert truth["revoked"]["item"] == _calls(out / "persons" / "a" / "e1")[-1][1]["id"]
+    # The written set loads, and each person's walk lists that person's ground truth.
+    loaded = load_fixtures(out, sha256=fixtures_digest(out))
+    deadline = asyncio.get_running_loop().time() + 30
+    for person in ("a", "b"):
+        caller = loaded.persons[person]["e0"].caller()
+        reader = mcp_reader(mapping, caller, items=[], scope=manifest["scope"])
+        pages = reader.list_since(None, full=True, deadline=deadline)
+        assert sorted([item.id async for page in pages for item in page.items]) == sorted(
+            truth["opens"][person]
+        )
+
+
+async def test_neutralizing_writes_nothing_while_an_id_the_map_does_not_reach_remains(
+    tmp_path: Path,
+) -> None:
+    raw, mapping = await _record_people(tmp_path)
+    opened = raw / "persons" / "b" / "e0" / "0003.json"
+    call = json.loads(opened.read_text())
+    call["arguments"]["id"] = "Field note 9"  # no listing and no ground truth names it
+    opened.write_text(json.dumps(call))
+    with pytest.raises(Refused, match="still holds an upstream id"):
+        await neutralize(mapping, raw, tmp_path / "set", scope=_Workspace.scope)
+    assert not (tmp_path / "set").exists()

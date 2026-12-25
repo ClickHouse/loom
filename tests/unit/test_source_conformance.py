@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.core.paths import MIGRATIONS_DIR
 from server.knowledge.api.models_source_worker import (
     REPORT_CHECKS_MAX,
     REPORT_FIXTURE_MAX,
@@ -24,7 +25,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
-from server.knowledge.domain.source_contract import NATIVE_WORDS, WORDS
+from server.knowledge.domain.source_contract import NATIVE_WORDS, PERSON_LISTING, WORDS
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 
 NOW = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
@@ -129,12 +130,16 @@ def test_a_report_on_a_commit_that_does_not_end_the_turn_changes_nothing() -> No
 
 
 def test_a_report_at_every_bound_fits_the_stored_bound() -> None:
+    """Fails when a report of every word, each at its wire bounds and the person listing
+    proven with its flag, stores past MAX_REPORT_BYTES."""
     reason = "a" * REPORT_REASON_MAX
     results = [
         {"word": word, "outcome": "not_claimed", "reason": reason}
         | {"fixture": "f" * REPORT_FIXTURE_MAX}
         for word in WORDS
     ]
+    results[-1] |= {"word": PERSON_LISTING, "outcome": "proven", "enumeration_complete": False}
+    assert len(results) == 14
     checks = [{"name": "mcp_conformance", "outcome": "not_run", "reason": reason}]
     report = KnowledgeSourceWorkerQualification.model_validate(
         {
@@ -147,7 +152,15 @@ def test_a_report_at_every_bound_fits_the_stored_bound() -> None:
         }
     )
     stored = _stored(report)[conformance.REPORT_KEY]
+    assert stored["results"][-1]["enumeration_complete"] is False
     assert len(json.dumps(stored, separators=(",", ":")).encode()) <= conformance.MAX_REPORT_BYTES
+
+
+def test_the_person_listing_gate_names_its_marker_migration() -> None:
+    """Fails when the constant and the marker file's number differ: a renumbered file
+    would list the word to workers before, or long after, every process reads it."""
+    files = sorted(p.name for p in MIGRATIONS_DIR.glob("*_person_listing_gate.sql"))
+    assert files == [f"{conformance.PERSON_LISTING_MIGRATION:03d}_person_listing_gate.sql"]
 
 
 def _words(src: KnowledgeSource, detail: dict[str, Any], *, admin: bool = True) -> dict[str, Any]:
@@ -202,6 +215,22 @@ def test_an_offline_report_waits_for_its_live_stage() -> None:
     words = _words(_assigned(), _stored(_report(stage="offline", **_LIVE)))
     assert words["listing"] == (True, False, None, "live_pending")
     assert words["search"] == (True, False, None, "live_pending")
+
+
+def test_every_reader_reads_whether_a_proven_person_listing_is_complete() -> None:
+    """Fails when the flag is dropped for a reader who is no admin, as a reason is: it is
+    a fact of the proof, which every reader of the proven word sees."""
+    outcomes = _LIVE | {PERSON_LISTING: ("proven", "")}
+    raw = _report(**outcomes).model_dump(mode="json")
+    raw["results"][-1]["enumeration_complete"] = True
+    detail = _stored(KnowledgeSourceWorkerQualification.model_validate(raw))
+    for admin in (True, False):
+        state = conformance.capabilities_for(_assigned(), detail, admin=admin).words
+        assert (state[PERSON_LISTING].proven, state[PERSON_LISTING].enumeration_complete) == (
+            True,
+            True,
+        )
+        assert state["listing"].enumeration_complete is None
 
 
 def test_a_reader_who_is_no_admin_reads_no_reason() -> None:

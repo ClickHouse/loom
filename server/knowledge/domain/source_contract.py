@@ -16,7 +16,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Literal, get_args
+from typing import Final, Literal, get_args
 
 Word = Literal[
     "listing",
@@ -32,17 +32,21 @@ Word = Literal[
     "live_ops",
     "relations",
     "facets",
+    "person_listing",
 ]
 WORDS: tuple[Word, ...] = get_args(Word)
 # The words a worker's capability read answers, in the order of `WorkerCapabilitiesOutput`'s
 # fields: reordering `Word` changes it, and a unit test pins it.
 WORKER_WORDS: tuple[Word, ...] = WORDS[:8]
+# The word proven per person against a stated ground truth; its proof says whether
+# enumeration is complete.
+PERSON_LISTING: Final[Word] = "person_listing"
 CredentialMode = Literal["service", "connected", "obo", "none"]
 Stage = Literal["offline", "live", "release"]  # release: a native kind proven in CI
 Outcome = Literal["proven", "failed", "not_claimed"]
 _STAGES: tuple[Stage, ...] = get_args(Stage)
 _OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
-REPORT_RESULTS_MAX = 64  # not a setting: thirteen words, a few fixtures each
+REPORT_RESULTS_MAX = 64  # not a setting: fourteen words, a few fixtures each
 REPORT_TEXT_MAX = 200  # not a setting: a reason, fixture or API version in a stored report
 REASON_MAX = 80  # not a setting: a word's reason in its state, a failed rule's name included
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -58,6 +62,10 @@ class WordState:
     # no_release_proof (a native kind's release does not prove it); partial when proven
     # with a limit
     reason: str = ""
+    # A proven `person_listing` alone: whether every person's listing enumerates all that
+    # person may open, which decides how an item's absence from a listing is read.
+    # Unflagged reads as incomplete, the reading under which absence removes nobody.
+    enumeration_complete: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +74,7 @@ class WordResult:
     outcome: Outcome
     reason: str  # the failed rule for `failed`
     fixture: str
+    enumeration_complete: bool | None = None  # as the stored result flags it; None for none
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,16 +109,20 @@ def _result(raw: object) -> WordResult | None:
     word = _choice(raw.get("word"), WORDS)
     outcome = _choice(raw.get("outcome"), _OUTCOMES)
     reason, fixture = _text(raw.get("reason")), _text(raw.get("fixture"))
+    flag = raw.get("enumeration_complete")
     if word is None or outcome is None or reason is None or fixture is None:
         return None
-    return WordResult(word, outcome, reason, fixture)
+    if flag is not None and type(flag) is not bool:
+        return None
+    return WordResult(word, outcome, reason, fixture, flag)
 
 
 def parse_report(raw: object) -> QualificationReport | None:
     """The stored report, or None for anything else: a missing or mistyped field, an
     unknown word, stage or outcome, more than REPORT_RESULTS_MAX results, a text longer
-    than REPORT_TEXT_MAX, a naive or unparseable `ran_at`, or a digest that is not 64
-    lowercase hex characters. A key it does not know is ignored."""
+    than REPORT_TEXT_MAX, a result's `enumeration_complete` that is neither absent nor a
+    bool, a naive or unparseable `ran_at`, or a digest that is not 64 lowercase hex
+    characters. A key it does not know is ignored."""
     if not isinstance(raw, Mapping):
         return None
     digest, results = raw.get("spec_digest"), raw.get("results")
@@ -148,7 +161,8 @@ def _unproven(reason: str) -> WordState:
 
 def _word_state(word: Word, report: QualificationReport, partial: frozenset[Word]) -> WordState:
     """A declared word's state under a report for the current digest: any failed result
-    fails it, and it is proven only when it has results and every one is `proven`."""
+    fails it, and it is proven only when it has results and every one is `proven`. A
+    proven `person_listing` is enumeration complete only when every result says so."""
     results = [r for r in report.results if r.word == word]
     failed = next((r for r in results if r.outcome == "failed"), None)
     if failed is not None:
@@ -156,7 +170,16 @@ def _word_state(word: Word, report: QualificationReport, partial: frozenset[Word
     if not results or any(r.outcome != "proven" for r in results):
         return _unproven("not_claimed")
     reason = "partial" if word in partial else ""
-    return WordState(declared=True, proven=True, proven_at=report.ran_at, reason=reason)
+    complete = (
+        all(r.enumeration_complete is True for r in results) if word == PERSON_LISTING else None
+    )
+    return WordState(
+        declared=True,
+        proven=True,
+        proven_at=report.ran_at,
+        reason=reason,
+        enumeration_complete=complete,
+    )
 
 
 def capabilities_from(

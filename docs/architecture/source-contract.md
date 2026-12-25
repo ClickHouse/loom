@@ -35,6 +35,7 @@ report proves it ([proof](#proof)).
 | `live_ops`             | answers a governed read at request time                                                     |
 | `relations`            | reports typed links between items                                                           |
 | `facets`               | reports typed field values on items                                                         |
+| `person_listing`       | lists, under each person's own credential, only what that person may open                   |
 
 The first eight are the words the worker's capability read answers, in the same order
 (`WORKER_WORDS`); the [worker boundary](mcp-source-worker-boundary.md#what-a-server-supports)
@@ -55,11 +56,15 @@ claim nobody checked. A stored report has:
 | `ran_at`      | when the report ran, with its time zone                                     |
 
 An outcome is `proven`, `failed` or `not_claimed`, and each text holds at most 200
-characters. A report with a missing or mistyped field, an unknown word, stage or
-outcome, a naive time or too many results does not parse, and the source reads as
-having an unreadable report. A key the parser does not know is ignored.
+characters. A proven `person_listing` result also holds `enumeration_complete`. A report
+with a missing or mistyped field, an unknown word, stage or outcome, an
+`enumeration_complete` that is not a boolean, a naive time or too many results does not
+parse, and the source reads as having an unreadable report. A key the parser does not
+know is ignored.
 
-Each word then has a state: declared, proven, when it was proven, and a reason.
+Each word then has a state: declared, proven, when it was proven, and a reason. A
+proven `person_listing` also says whether enumeration is complete: only when every one
+of its results says so, so a result without the flag reads as incomplete.
 
 | Reason             | When                                                                     |
 | ------------------ | ------------------------------------------------------------------------ |
@@ -75,7 +80,9 @@ Each word then has a state: declared, proven, when it was proven, and a reason.
 
 A word with several results is proven only when every one of them is `proven`, and any
 `failed` result fails it. A namespace admin sees each word's reason on the card; any
-other reader sees whether it is declared and proven, with no reason.
+other reader sees whether it is declared and proven, with no reason. Every reader sees
+whether a proven `person_listing` is enumeration complete: it is a fact of the proof,
+not a detail of the report.
 
 ## Qualification
 
@@ -99,6 +106,7 @@ the fixtures do not hold fails the word `fixture_miss`.
 | `identities`           | the identity reader lists the recorded users, groups and memberships                                                                                        | every membership names a listed user and group                   |
 | `service_auth`         | the credential is a service's and every granted scope reads as read-only                                                                                    | the live checks ran on that credential, with no person's session |
 | `live_ops`             | each recorded op's binding is read-only, its golden run ends within its deadline and its result validates against its schema                                | the golden runs, against the upstream                            |
+| `person_listing`       | each person's own recording, judged against the manifest's ground truth by the three probes ([in a qualification](#in-a-qualification))                     | none                                                             |
 
 A transient failure is never evidence of a removal: `removal_evidence` injects a server
 error, a rate limit, a timeout and a refusal on the fetch, on the lookup and on a
@@ -145,7 +153,11 @@ place of the one before. The card reads the stored report fail closed:
   worker alone never proves who may read a copy.
 
 A worker of the release before reads no `qualify` and sends no report, so the source's
-words stay unproven until the worker is upgraded.
+words stay unproven until the worker is upgraded. A worker sends a `person_listing`
+result only to a server that lists `person_listing` in its claim's `server_features`,
+which a server does once every live process runs the build that reads such a report
+([rolling upgrades](rolling-upgrades.md#the-rules)); to any other server the report
+leaves that result out.
 
 **A native kind.** A native kind runs no turn of its own, so its release proves its
 words: CI runs the same harness over each kind's recorded client fixtures
@@ -403,6 +415,51 @@ an invariant item not open to two different persons whose ground truths differ
 exactly one for each person, the revoked person's second epoch or both invariant persons'
 digests of the item (`observations`).
 
+### In a qualification
+
+A spec claims `person_listing` in its `conformance` block like any other word. Its
+fixtures hold the ground truth as the manifest's `expect.person_listing`, in the shape of
+the `ground_truth.json` below, and one recording a person and epoch, each made under that
+person's own credential:
+
+```text
+<fixtures>/
+  manifest.json          expect.person_listing: opens, exposed, revoked, invariant
+  persons/<person>/e0/   the person's walk and opens
+  persons/<person>/e1/   the revoked person's, after the access was removed
+```
+
+The tree counts in the fixtures' digest and bounds. A person directory the ground truth
+does not name, a person name `judge` refuses, or a ground truth that breaks one of its
+rules refuses the manifest, and every claimed word fails `fixtures_manifest`.
+
+For each person of `opens`, the criterion reads that person's `e0` through the spec's own
+reader, a fresh reader for each epoch: a full walk, a second walk whose second listing
+call fails, and for an invariant person the item, digested over the title, text and type
+Loom stores. For the revoked person it reads `e1`: a full walk and an open of the revoked
+item. An open the upstream refuses (`denied`, `access_revoked`, `not_found`) counts as
+refused and a returned item as opened; any other failure of that open fails the word
+`transient_open`, so an outage never proves a revocation. `judge` then decides:
+
+| Result | Reason                                                                                                                                                  |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| proven | empty, with `enumeration_complete`                                                                                                                      |
+| failed | `soundness:listed_exposed`, `soundness:listed_denied`, `revocation:revoked_listed`, `revocation:revoked_opened` or `content_invariance:content_differs` |
+| failed | `no_person_fixtures`: no `expect.person_listing`, a person without `e0`, or the revoked person without `e1`                                             |
+| failed | `transient_open`, or `fixture_miss` for a request no recording holds                                                                                    |
+
+The word has no live check. A turn holds one credential, so the offline result stands
+at the live stage, and the live part is the recording under each test person's
+credential ([recording per person](source-mapping.md#recording-per-person)). The sets
+under `source_worker/tests/fixtures/conformance/person_listing/` seed each result through
+the example mapping.
+
+`loom-source-sync qualify`, `loom knowledge source sync-now --qualify` and
+`loom knowledge source list` print a proven `person_listing` with
+`enumeration complete` or `enumeration incomplete`, as the Catalogue card and a source's
+Contract section do; on the dashboard the words' title says what each means for observed
+access. Every `--json` answer carries `enumeration_complete`.
+
 ### Record a kind
 
 `source_worker/qualification/record_person_listing.py` records the `notion` kind. A
@@ -548,11 +605,12 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
 - `server/knowledge/app/catalog_stats.py`: `bounds_for`, `clocks_of`, `refresh`; and
   `server/knowledge/app/catalog.py`: the card's mode and clocks.
 - `server/knowledge/app/conformance.py`: `qualify_due`, `recorded`, `spec_digest`,
-  `capabilities_for`; `server/knowledge/domain/native_proof.py`: `NATIVE_PROVEN`,
-  `native_digest`.
+  `capabilities_for`, `PERSON_LISTING_MIGRATION`;
+  `server/knowledge/domain/native_proof.py`: `NATIVE_PROVEN`, `native_digest`.
 - `source_worker/loom_source_worker/conformance/`: `spec.Conformance`,
-  `fixtures.load_fixtures`, `fixtures.fixtures_digest`, `fake_upstream.Recorded`,
-  `criteria.CRITERIA`, `harness.qualify`, and the `qualify` command (`cli.py`).
+  `fixtures.load_fixtures`, `fixtures.fixtures_digest`, `fixtures.PersonListingExpect`,
+  `fake_upstream.Recorded`, `criteria.CRITERIA`, `harness.qualify`, `harness.served`, and
+  the `qualify` command (`cli.py`).
 
 ## Invariants
 

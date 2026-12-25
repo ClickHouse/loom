@@ -57,8 +57,9 @@ listing (`conformance.harness.qualify`): its recorded fixtures, then live checks
 the upstream, within QUALIFY_BUDGET_S. Each call a live check makes of the reader is a
 step of the turn's share. What ends the turn at a step (an upstream rate limit, a stop,
 a lost claim) ends it once the report is made, and no live check after it calls the
-upstream. The turn's last commit carries the report as `qualification`. A harness that
-fails costs the turn nothing: the report says so.
+upstream. The turn's last commit carries the report as `qualification`, with its
+`person_listing` result only for a server that lists `person_listing` among its
+`server_features`. A harness that fails costs the turn nothing: the report says so.
 
 A reader with a field profile (`sync_types.Profiled`) reads each record through it. A
 document it built through another profile, or none, is not uploaded, and neither is one
@@ -538,6 +539,7 @@ class _Turn:
         features = frozenset(
             one for one in (answered if isinstance(answered, list) else []) if isinstance(one, str)
         )
+        self._features = features
         # Whether the server takes the error `upstream_disabled` and its action.
         self._disabled = UPSTREAM_DISABLED in features
         # Whether the server takes the error `api_version_changed` and the version seen.
@@ -786,7 +788,7 @@ class _Turn:
         if done and self._absence_checked:
             arguments["absence_checked"] = True
         if done and self._qualification is not None:
-            arguments["qualification"] = self._qualification
+            arguments["qualification"] = harness.served(self._qualification, self._features)
         if disabled_action:
             arguments["disabled_action"] = disabled_action
         if observed_api_version is not None:

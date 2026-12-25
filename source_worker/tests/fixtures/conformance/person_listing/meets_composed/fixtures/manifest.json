@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "transport": "mcp",
+  "scope": "scope-0001",
+  "epochs": [],
+  "expect": {
+    "person_listing": {
+      "opens": {
+        "a": [
+          "doc-0001",
+          "doc-0003",
+          "doc-0004",
+          "doc-0006"
+        ],
+        "b": [
+          "doc-0002",
+          "doc-0003",
+          "doc-0005"
+        ]
+      },
+      "exposed": {
+        "item": "doc-0002",
+        "by": "b",
+        "denied": "a"
+      },
+      "revoked": {
+        "person": "a",
+        "item": "doc-0004"
+      },
+      "invariant": {
+        "item": "doc-0003",
+        "persons": [
+          "a",
+          "b"
+        ]
+      }
+    }
+  }
+}

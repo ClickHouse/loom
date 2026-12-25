@@ -6,6 +6,7 @@ the old bytes proved.
       manifest.json      what the recording holds and what each criterion expects
       e0/, e1/           epochs: the upstream before and after the seeded changes
       <name>.json        inside an epoch: one exchange a file
+      persons/<p>/e0/    one person's epochs, recorded under that person's credential
 
 An HTTP exchange is `{"request": {"method", "path", "query", "body"}, "response":
 {"status", "headers", "body"}}`, bodies as text. A protocol exchange is `{"name",
@@ -18,13 +19,23 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
+from .. import person_listing
 from .._syntax import canonical
 from ..sync_types import ToolDefinition, ToolResult
 from .fake_upstream import HttpAnswer, HttpKey, Recorded, http_key
@@ -36,6 +47,8 @@ FIXTURE_BYTES_MAX: Final = 32_000_000
 IDS_MAX: Final = 10_000  # the ids a manifest names at most
 MANIFEST: Final = "manifest.json"
 TOOLS: Final = "tools.json"
+# The per-person recordings `person_listing` reads: `persons/<person>/<epoch>/`.
+PERSONS: Final = "persons"
 # What the recorder made of its recording, written beside it: no exchange.
 EXPECTED: Final = "expected.json"
 
@@ -55,13 +68,62 @@ class _Model(BaseModel):
 
 
 _Id = Annotated[str, StringConstraints(min_length=1, max_length=2048)]
-_Epoch = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,32}$")]
+_EPOCH: Final = re.compile(r"^[a-z0-9_-]{1,32}$")
+_Epoch = Annotated[str, StringConstraints(pattern=_EPOCH.pattern)]
+# Anchored, as `PERSON_RE` is: a pattern pydantic finds anywhere in the string would admit
+# a name that is no directory name of the tree.
+PersonName = Annotated[str, StringConstraints(pattern=person_listing.PERSON_RE.pattern)]
 
 
 class IdentitySet(_Model):
     users: tuple[_Id, ...] = Field((), max_length=10_000)
     groups: tuple[_Id, ...] = Field((), max_length=10_000)
     memberships: tuple[tuple[_Id, _Id], ...] = Field((), max_length=10_000)
+
+
+class Exposure(_Model):
+    item: _Id  # exposed to the integration by `by`
+    by: PersonName
+    denied: PersonName  # a person the ground truth does not let open `item`
+
+
+class Revocation(_Model):
+    person: PersonName
+    item: _Id  # open to `person` in `e0`, removed before `e1`
+
+
+class Invariant(_Model):
+    item: _Id
+    persons: tuple[PersonName, PersonName]  # both open `item`; their ground truths differ
+
+
+class PersonListingExpect(_Model):
+    """The ground truth `person_listing` is judged against, in the shape
+    `person_listing.GroundTruth.from_json` reads: who may open each item, stated from the
+    upstream's own record of its access, never from a listing. One that breaks a rule of
+    `GroundTruth.problems` refuses the manifest."""
+
+    opens: dict[
+        PersonName, Annotated[tuple[_Id, ...], Field(max_length=person_listing.IDS_MAX)]
+    ] = Field(..., min_length=2, max_length=person_listing.PERSONS_MAX)
+    exposed: Exposure
+    revoked: Revocation
+    invariant: Invariant
+
+    def truth(self) -> person_listing.GroundTruth:
+        exposed, revoked, invariant = self.exposed, self.revoked, self.invariant
+        return person_listing.GroundTruth(
+            opens={person: frozenset(ids) for person, ids in self.opens.items()},
+            exposed=person_listing.Exposure(exposed.item, exposed.by, exposed.denied),
+            revoked=person_listing.Revocation(revoked.person, revoked.item),
+            invariant=person_listing.Invariant(invariant.item, invariant.persons),
+        )
+
+    @model_validator(mode="after")
+    def _consistent(self) -> PersonListingExpect:
+        if problems := self.truth().problems():
+            raise ValueError(f"the ground truth breaks {problems[0]}")
+        return self
 
 
 class Expect(_Model):
@@ -77,13 +139,15 @@ class Expect(_Model):
     grants: dict[_Id, tuple[_Id, ...]] = Field(default_factory=dict, max_length=1000)
     identities: IdentitySet | None = None
     live_ops: tuple[_Id, ...] = Field((), max_length=32)  # ops whose golden runs it holds
+    person_listing: PersonListingExpect | None = None
 
 
 class Manifest(_Model):
     version: Literal[1]
     transport: Literal["http", "mcp"]
     scope: str = Field("", max_length=2048)  # the container item of a listed source
-    # Empty for a recording of no exchange, which only a word that reads none uses.
+    # Empty for a recording of no exchange at the top, which only a word that reads none
+    # there uses: `person_listing` reads the persons' epochs alone.
     epochs: tuple[_Epoch, ...] = Field(("e0", "e1"), max_length=8)
     expect: Expect
 
@@ -93,9 +157,12 @@ class FixtureSet:
     name: str  # the directory's name
     manifest: Manifest
     epochs: tuple[Recorded, ...]  # in the manifest's order
+    # person -> epoch -> what that person's credential was answered
+    persons: Mapping[str, Mapping[str, Recorded]] = field(default_factory=dict)
 
     def misses(self) -> int:
-        return sum(epoch.misses for epoch in self.epochs)
+        recorded = [*self.epochs, *(r for by in self.persons.values() for r in by.values())]
+        return sum(epoch.misses for epoch in recorded)
 
 
 def _unlisted(error: OSError) -> None:
@@ -214,6 +281,28 @@ def _epoch(manifest: Manifest, files: dict[str, bytes]) -> Recorded:
         raise FixtureRefused("manifest") from None
 
 
+def _persons(manifest: Manifest, files: dict[str, bytes]) -> dict[str, dict[str, Recorded]]:
+    """Each person's epochs, read from `persons/<person>/<epoch>/`. A person the ground
+    truth does not name, or a file outside an epoch, refuses the manifest."""
+    expect = manifest.expect.person_listing
+    named = expect.opens.keys() if expect is not None else frozenset[str]()
+    grouped: dict[str, dict[str, dict[str, bytes]]] = {}
+    for path, data in files.items():
+        top, _, rest = path.partition("/")
+        if top != PERSONS:
+            continue
+        person, _, rest = rest.partition("/")
+        epoch, _, name = rest.partition("/")
+        if person not in named or not _EPOCH.fullmatch(epoch) or not name:
+            raise FixtureRefused("manifest")
+        if name.endswith(".json"):
+            grouped.setdefault(person, {}).setdefault(epoch, {})[name] = data
+    return {
+        person: {epoch: _epoch(manifest, held) for epoch, held in epochs.items()}
+        for person, epochs in grouped.items()
+    }
+
+
 def load_fixtures(directory: Path, *, sha256: str) -> FixtureSet:
     """The fixtures of `directory`; FixtureRefused('digest') unless their digest is
     `sha256`: the evidence is the spec's, so a changed fixture byte proves nothing the
@@ -236,4 +325,4 @@ def load_fixtures(directory: Path, *, sha256: str) -> FixtureSet:
         )
         for epoch in manifest.epochs
     )
-    return FixtureSet(directory.name, manifest, epochs)
+    return FixtureSet(directory.name, manifest, epochs, _persons(manifest, files))

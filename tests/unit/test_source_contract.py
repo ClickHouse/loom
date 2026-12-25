@@ -61,9 +61,12 @@ def _class_fields(path: str, name: str) -> tuple[str, ...]:
 # Words
 
 
-def test_thirteen_distinct_words_with_the_worker_words_first() -> None:
-    assert len(sc.WORDS) == 13 and len(set(sc.WORDS)) == 13
+def test_fourteen_distinct_words_with_the_worker_words_first() -> None:
+    """Fails when a word is added anywhere but last: the worker words, and the capability
+    fields in their order, would move."""
+    assert len(sc.WORDS) == 14 and len(set(sc.WORDS)) == 14
     assert sc.WORKER_WORDS == sc.WORDS[:8]
+    assert sc.WORDS[-1] == sc.PERSON_LISTING == "person_listing"
 
 
 def test_the_worker_words_are_the_capability_fields_in_order() -> None:
@@ -152,6 +155,8 @@ def _result(**changes: Any) -> dict[str, Any]:
         _report_raw(results=[_result(fixture=7)]),
         _report_raw(results=[_result(reason="r" * (sc.REPORT_TEXT_MAX + 1))]),
         _report_raw(results=[{"word": "listing", "outcome": "proven", "reason": ""}]),
+        _report_raw(results=[_result(word="person_listing", enumeration_complete="yes")]),
+        _report_raw(results=[_result(word="person_listing", enumeration_complete=1)]),
         _report_raw(ran_at=RAN_AT.replace(tzinfo=None).isoformat()),
         _report_raw(ran_at=RAN_AT.replace(tzinfo=None)),
         _report_raw(ran_at="yesterday"),
@@ -160,6 +165,15 @@ def _result(**changes: Any) -> dict[str, Any]:
 )
 def test_anything_else_is_unreadable(raw: object) -> None:
     assert sc.parse_report(raw) is None
+
+
+def test_a_results_enumeration_flag_parses_and_its_absence_reads_none() -> None:
+    raw = _report_raw(
+        results=[_result(word="person_listing", enumeration_complete=False), _result()]
+    )
+    report = sc.parse_report(raw)
+    assert report is not None
+    assert [r.enumeration_complete for r in report.results] == [False, None]
 
 
 def test_results_at_the_bound_parse() -> None:
@@ -219,6 +233,51 @@ def test_each_result_gives_its_state() -> None:
     assert _state(caps, "removal_evidence") == _unproven("not_claimed")
     assert _state(caps, "revisions") == _proven("partial")
     assert [w for w in sc.WORDS if caps.proven(w)] == ["listing", "revisions"]
+
+
+def _listing_report(*flags: bool | None, outcome: sc.Outcome = "proven") -> sc.QualificationReport:
+    results = tuple(
+        sc.WordResult("person_listing", outcome, "", f"set{n}", flag)
+        for n, flag in enumerate(flags)
+    )
+    return sc.QualificationReport(DIGEST, "live", "v1", results, RAN_AT)
+
+
+@pytest.mark.parametrize(
+    ("flags", "complete"),
+    [
+        ((True,), True),
+        ((False,), False),
+        ((True, True), True),
+        ((True, None), False),
+        ((None,), False),
+    ],
+)
+def test_a_proven_person_listing_is_complete_only_when_every_result_says_so(
+    flags: tuple[bool | None, ...], complete: bool
+) -> None:
+    """Fails when a result without the flag reads as complete: absence from an
+    incomplete listing would then withdraw an item its person can still open."""
+    caps = sc.capabilities_from(["person_listing", "listing"], _listing_report(*flags), DIGEST)
+    assert _state(caps, "person_listing") == sc.WordState(
+        declared=True, proven=True, proven_at=RAN_AT, enumeration_complete=complete
+    )
+
+
+def test_only_a_proven_person_listing_carries_the_flag() -> None:
+    report = sc.QualificationReport(
+        DIGEST,
+        "live",
+        "v1",
+        (sc.WordResult("listing", "proven", "", "f", True),),
+        RAN_AT,
+    )
+    caps = sc.capabilities_from(["listing", "person_listing"], report, DIGEST)
+    assert _state(caps, "listing").enumeration_complete is None
+    failed = sc.capabilities_from(
+        ["person_listing"], _listing_report(True, outcome="failed"), DIGEST
+    )
+    assert _state(failed, "person_listing").enumeration_complete is None
 
 
 def test_an_undeclared_word_is_never_proven() -> None:

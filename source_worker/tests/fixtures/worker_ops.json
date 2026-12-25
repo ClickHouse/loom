@@ -433,7 +433,7 @@
               "items": {
                 "$ref": "#/$defs/KnowledgeSourceWorkerWordResult"
               },
-              "maxItems": 13,
+              "maxItems": 14,
               "minItems": 1,
               "type": "array"
             },
@@ -498,6 +498,17 @@
         "KnowledgeSourceWorkerWordResult": {
           "additionalProperties": false,
           "properties": {
+            "enumeration_complete": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "fixture": {
               "default": "",
               "maxLength": 128,
@@ -532,7 +543,8 @@
                 "service_auth",
                 "live_ops",
                 "relations",
-                "facets"
+                "facets",
+                "person_listing"
               ],
               "type": "string"
             }

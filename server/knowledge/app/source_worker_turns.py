@@ -59,7 +59,9 @@ put with one makes the mirror. A reader of the namespace reads such a copy only 
 its list admits the reader and is younger than the source's bound
 (docs/architecture/access-lists.md). Such a source is offered, and the claim answers
 `access_lists` among its `server_features`, only once every live process stores lists,
-and `discoverability`, a list's class, once every live process reads that too.
+and `discoverability`, a list's class, once every live process reads that too. The claim
+lists `person_listing` once every live process reads a report that names the word, so a
+worker sends that result only then.
 
 A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
@@ -171,6 +173,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.source_contract import PERSON_LISTING
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -398,6 +401,8 @@ async def handle_knowledge_source_worker_claim(
     features = [ACCESS_LISTS_FEATURE] if lists_stored else []
     if features and await instances.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
         features.append(DISCOVERABILITY_FEATURE)
+    if await instances.fleet_at_cached(conformance.PERSON_LISTING_MIGRATION):
+        features.append(PERSON_LISTING)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 

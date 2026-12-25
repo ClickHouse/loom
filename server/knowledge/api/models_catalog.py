@@ -222,6 +222,10 @@ class WordView(BaseModel):
     # no_release_proof, failed:<rule>), or partial when it holds with a limit; '' otherwise,
     # and always '' for a caller who is no admin of the namespace.
     reason: str = ""
+    # On a proven person_listing only, to every caller: whether each person's listing
+    # holds every item that person can open, so an item missing from it may be read as
+    # not open to them; null on every other word.
+    enumeration_complete: bool | None = None
 
 
 class RungView(BaseModel):

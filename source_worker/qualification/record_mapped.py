@@ -25,6 +25,27 @@ asked for by the first page's cursor and a document keeps its value in `e1` when
 earlier one was deleted. A UUID is found in either spelling; any other value is
 replaced as written and as a link spells it. A number is never replaced. Tool
 definitions are not rewritten: their digest is what a mapping pins.
+
+`person_listing` is judged on each person's own walk, recorded one person and epoch at a
+time under that person's connection, and raw: a revocation is made by hand between the
+epochs, so one neutral value for one upstream id needs every recording first.
+
+    python source_worker/qualification/record_mapped.py \
+        --caller package.module:factory --mapping mapping.json --scope <id> \
+        --person <name> --epoch e0|e1 --ground-truth ground_truth.json --raw-out DIR
+    python source_worker/qualification/record_mapped.py \
+        --neutralize DIR --mapping mapping.json --scope <id> --out <fixtures> \
+        [--name "<a workspace or person name>"]
+
+`--person` writes one file a call into `DIR/persons/<name>/<epoch>/`, beside the mapped
+tools: every page of a full listing, then in `e0` the ground truth's invariant item for
+an invariant person, and in `e1`, which only the revoked person records, the revoked
+item. A refused open is recorded as the refusal it is; any other failure stops the run
+with nothing written, so a transient answer never drops an item or reads as a refusal.
+The ground truth is checked before the first call and copied to `DIR/ground_truth.json`.
+DIR is outside the repository: a raw recording holds upstream ids. `--neutralize` then
+rewrites the whole tree, ground truth included, with one map, into `<fixtures>/persons/`
+and the manifest's `expect.person_listing`.
 """
 
 from __future__ import annotations
@@ -35,12 +56,17 @@ import hashlib
 import importlib
 import json
 import re
+import shutil
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 from urllib.parse import quote
 
+from loom_source_worker._syntax import canonical
+from loom_source_worker.conformance.fake_upstream import FixtureMiss, Recorded
+from loom_source_worker.conformance.fixtures import MANIFEST, PERSONS, TOOLS
 from loom_source_worker.mapping import PLACEHOLDER, Mapping, load
+from loom_source_worker.person_listing import GroundTruth, TruthRefused
 from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, ToolCaller, ToolDefinition, ToolResult
 
@@ -65,6 +91,15 @@ UUID_RE = re.compile(
 _SECONDS = 120
 # The name of an epoch directory, as `loom_source_worker.conformance.fixtures` reads it.
 EPOCH = re.compile(r"[a-z0-9_-]{1,32}")
+GROUND_TRUTH: Final = "ground_truth.json"
+# The codes of an open the upstream refuses a person, as the criterion reads them.
+REFUSALS: Final = frozenset({"denied", "access_revoked", "not_found"})
+_REPO = Path(__file__).resolve().parents[2]
+
+
+class Refused(Exception):
+    """A person's recording or a neutralization that cannot go on; the message says why,
+    and the command exits 2."""
 
 
 def upstream_ids(text: str) -> list[str]:
@@ -117,11 +152,17 @@ def write_json(path: Path, value: Any) -> None:
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+def tool_result(raw: dict[str, Any]) -> ToolResult:
+    """A recorded call's `result` as the caller answered it."""
+    texts = [block["text"] for block in raw["content"]]
+    return ToolResult(raw.get("structuredContent"), texts, raw["isError"])
+
+
 class Replay:
     """A `ToolCaller` that answers from a recording and refuses every other call."""
 
     def __init__(self, directory: Path) -> None:
-        self.tools = [definition(entry) for entry in _read(directory / "tools.json")]
+        self.tools = [definition(entry) for entry in _read(directory / TOOLS)]
         self.recorded: dict[str, Any] = {
             name: _read(directory / f"{name}.json")
             for name in CALLS
@@ -138,9 +179,7 @@ class Replay:
         self.calls.append((name, arguments))
         for call in self.recorded.values():
             if call["name"] == name and call["arguments"] == arguments:
-                result = call["result"]
-                texts = [block["text"] for block in result["content"]]
-                return ToolResult(result.get("structuredContent"), texts, result["isError"])
+                return tool_result(call["result"])
         raise LookupError("no recording answers this call")
 
 
@@ -306,11 +345,177 @@ async def record(
         # Nothing is written while a call still holds what was to be replaced.
         if upstream_ids(text) or any(spelling in text for spelling in held):
             raise SystemExit(f"{name} still holds an upstream id or name")
-    write_json(out / "tools.json", [_entry(tool) for tool in tools])
+    write_json(out / TOOLS, [_entry(tool) for tool in tools])
     for name, call in scrubbed.items():
         write_json(out / f"{name}.json", call)
     made = await expected(mapping, out, neutral.scrub(scope), neutral.scrub(document))
     write_json(out / "expected.json", made)
+
+
+def person_truth(path: Path, raw_out: Path, *, person: str, epoch: str) -> GroundTruth:
+    """The ground truth a person's recording follows, checked before its first call, so a
+    bad file never costs a walk: it reads, breaks no rule and names `person` among
+    `opens`, and `e1` is the revoked person's; `raw_out` is outside the repository and
+    holds no other ground truth."""
+    if raw_out.resolve().is_relative_to(_REPO):
+        raise Refused("--raw-out is inside the repository; a raw recording is never committed")
+    try:
+        raw = _read(path)
+        truth = GroundTruth.from_json(raw)
+    except OSError:
+        raise Refused(f"{path} cannot be read") from None
+    except TruthRefused as e:
+        raise Refused(f"the ground truth breaks the rule {e.rule}") from None
+    except ValueError:
+        raise Refused("the ground truth breaks the rule shape") from None
+    if problems := truth.problems():
+        raise Refused(f"the ground truth breaks the rule {problems[0]}")
+    if person not in truth.opens:
+        raise Refused(f"{person} is not a person of the ground truth's opens")
+    if epoch == "e1" and person != truth.revoked.person:
+        raise Refused(f"only the revoked person, {truth.revoked.person}, records e1")
+    copied = raw_out / GROUND_TRUTH
+    if copied.exists() and _read(copied) != raw:
+        raise Refused(f"{copied} holds another ground truth")
+    return truth
+
+
+async def record_person(
+    caller: ToolCaller,
+    mapping: Mapping,
+    raw_out: Path,
+    ground_truth: Path,
+    *,
+    person: str,
+    epoch: str,
+    scope: str,
+) -> None:
+    """Record, raw, what `person`'s own connection lists of `scope` and opens in `epoch`
+    into `raw_out/persons/<person>/<epoch>/`, and copy the ground truth beside the tree."""
+    listing = mapping.listing
+    if listing is None:
+        raise Refused("the recorder needs a mapping with a listing")
+    truth = person_truth(ground_truth, raw_out, person=person, epoch=epoch)
+    folder = raw_out / PERSONS / person / epoch
+    if folder.exists():
+        raise Refused(f"{folder} already holds a recording")
+    opens = []
+    if epoch == "e0" and person in truth.invariant.persons:
+        opens.append(truth.invariant.item)
+    if epoch == "e1":
+        opens.append(truth.revoked.item)
+    tape = _Tape(caller)
+    deadline = asyncio.get_running_loop().time() + _SECONDS
+    mapped = (mapping.fetch.tool, listing.tool)
+    tools = [tool for tool in await tape.list_tools() if tool.name in mapped]
+    reader = mcp_reader(mapping, tape, items=[], scope=scope)
+    try:
+        async for _page in reader.list_since(None, full=True, deadline=deadline):
+            pass
+        for item in opens:
+            before = len(tape.calls)
+            try:
+                await reader.fetch(item, deadline=deadline)
+            except ReaderError as e:
+                # A refusal is what the revocation is judged on: it is recorded.
+                if e.code not in REFUSALS or len(tape.calls) == before:
+                    raise
+    except ReaderError as e:
+        raise Refused(f"the upstream answered {e.code}; nothing was written") from None
+    write_json(folder / TOOLS, [_entry(tool) for tool in tools])
+    for number, call in enumerate(tape.calls, 1):
+        write_json(folder / f"{number:04d}.json", call)
+    write_json(raw_out / GROUND_TRUTH, _read(ground_truth))
+
+
+async def _listed(mapping: Mapping, folder: Path, calls: list[Any], scope: str) -> list[str]:
+    """The ids a recorded epoch lists, read by replaying its calls through the mapping."""
+    tools = tuple(definition(entry) for entry in _read(folder / TOOLS))
+    answers = {(c["name"], canonical(c["arguments"])): tool_result(c["result"]) for c in calls}
+    caller = Recorded(scope=scope, tools=tools, calls=answers).caller()
+    reader = mcp_reader(mapping, caller, items=[], scope=scope)
+    deadline = asyncio.get_running_loop().time() + _SECONDS
+    try:
+        pages = [page async for page in reader.list_since(None, full=True, deadline=deadline)]
+    except (FixtureMiss, ReaderError):
+        raise Refused(f"{folder} does not replay its listing") from None
+    return [item.id for page in pages for item in page.items]
+
+
+def _raw_tree(raw: Path) -> dict[Path, dict[str, Any]]:
+    """Each person epoch of a raw tree, in path order, with its calls by file name."""
+    folders = sorted(path for path in raw.glob(f"{PERSONS}/*/*") if path.is_dir())
+    return {
+        folder: {p.name: _read(p) for p in sorted(folder.glob("*.json")) if p.name != TOOLS}
+        for folder in folders
+    }
+
+
+async def neutralize(
+    mapping: Mapping, raw: Path, out: Path, *, scope: str, names: Sequence[str] = ()
+) -> None:
+    """Rewrite the raw per-person tree `raw` with one map into `out/persons/`, and its
+    ground truth into `out/manifest.json`'s `expect.person_listing`, keeping the rest of
+    the manifest: the scope, each id an epoch lists, each cursor, each id of the ground
+    truth and each of `names` get one neutral value across every person and epoch.
+    Nothing is written while a file still holds an upstream id or one of those values,
+    or a call names a document or cursor the map did not reach."""
+    listing = mapping.listing
+    if listing is None:
+        raise Refused("the recorder needs a mapping with a listing")
+    if not (raw / GROUND_TRUTH).is_file():
+        raise Refused(f"{raw} holds no {GROUND_TRUTH}")
+    raw_truth = _read(raw / GROUND_TRUTH)
+    truth = GroundTruth.from_json(raw_truth)
+    if (out / PERSONS).exists():
+        raise Refused(f"{out / PERSONS} already exists")
+    recorded = _raw_tree(raw)
+    if not recorded:
+        raise Refused(f"{raw} holds no person's recording")
+    neutral = Neutral()
+    neutral.add("scope", scope)
+    for name in names:
+        neutral.add("name", name)
+    upstream = [scope, *names]
+    for folder, calls in recorded.items():
+        listed = await _listed(mapping, folder, list(calls.values()), scope)
+        upstream += listed
+        for value in listed:
+            neutral.add("doc", value)
+        for call in calls.values():
+            neutral.add("cursor", placed(listing.arguments, call["arguments"]).get("cursor"))
+    named = sorted(frozenset[str]().union(*truth.opens.values()))
+    upstream += named
+    for value in named:
+        neutral.add("doc", value)
+
+    scrubbed = {folder: neutral.scrub(calls) for folder, calls in recorded.items()}
+    neutral_truth = neutral.scrub(raw_truth)
+    held = [spelling for value in upstream for spelling in spellings(value)]
+    templates = {listing.tool: listing.arguments, mapping.fetch.tool: mapping.fetch.arguments}
+    for folder, calls in scrubbed.items():
+        for name, call in calls.items():
+            text = json.dumps(call, ensure_ascii=False)
+            placed_values = placed(templates.get(call["name"]), call["arguments"]).values()
+            reached = all(NEUTRAL.fullmatch(v) for v in placed_values if isinstance(v, str))
+            if upstream_ids(text) or any(spelling in text for spelling in held) or not reached:
+                raise Refused(f"{folder.relative_to(raw)}/{name} still holds an upstream id")
+    if upstream_ids(json.dumps(neutral_truth)):
+        raise Refused(f"{GROUND_TRUTH} still holds an upstream id")
+    for folder, calls in scrubbed.items():
+        target = out / folder.relative_to(raw)
+        target.mkdir(parents=True)
+        shutil.copyfile(folder / TOOLS, target / TOOLS)
+        for name, call in calls.items():
+            write_json(target / name, call)
+    manifest_path = out / MANIFEST
+    manifest = (
+        _read(manifest_path)
+        if manifest_path.is_file()
+        else {"version": 1, "transport": "mcp", "scope": neutral.scrub(scope), "epochs": []}
+    )
+    manifest.setdefault("expect", {})["person_listing"] = neutral_truth
+    write_json(manifest_path, manifest)
 
 
 def _epoch(name: str) -> str:
@@ -320,13 +525,41 @@ def _epoch(name: str) -> str:
     return name
 
 
-def main() -> None:
+# The flags each kind of run reads, those it needs and those it may take; any other flag
+# given is refused, so a single-credential recording's flag never reaches a person's.
+_RUNS: Final = {
+    "record": (
+        {"caller", "mapping", "out", "scope", "empty_scope", "document", "missing", "truncated"},
+        {"denied", "name", "epoch"},
+    ),
+    "person": ({"caller", "mapping", "scope", "person", "epoch", "ground_truth", "raw_out"}, set()),
+    "neutralize": ({"neutralize", "mapping", "scope", "out"}, {"name"}),
+}
+
+
+def _run(args: argparse.Namespace) -> str:
+    """The kind of run the flags ask for; Refused naming a flag it needs that is missing
+    or one it does not take."""
+    run = "person" if args.person else "neutralize" if args.neutralize else "record"
+    needed, optional = _RUNS[run]
+    given = {key for key, value in vars(args).items() if value not in (None, [])}
+    flag = "--{}".format
+    if missing := sorted(needed - given):
+        raise Refused(f"{flag(missing[0]).replace('_', '-')} is needed here")
+    if extra := sorted(given - needed - optional):
+        raise Refused(f"{flag(extra[0]).replace('_', '-')} does not go with this run")
+    if run == "person" and args.epoch not in (["e0"], ["e1"]):
+        raise Refused("--person records one --epoch, e0 or e1")
+    return run
+
+
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Record a mapped server as test fixtures.")
-    parser.add_argument("--caller", required=True, help="package.module:factory")
-    parser.add_argument("--mapping", required=True, type=Path)
-    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--caller", help="package.module:factory")
+    parser.add_argument("--mapping", type=Path)
+    parser.add_argument("--out", type=Path)
     for flag in ("--scope", "--empty-scope", "--document", "--missing", "--truncated"):
-        parser.add_argument(flag, required=True)
+        parser.add_argument(flag)
     parser.add_argument("--denied")
     parser.add_argument("--name", action="append", default=[])
     parser.add_argument(
@@ -336,10 +569,36 @@ def main() -> None:
         default=[],
         help="write into <out>/<epoch>/; several are recorded in turn",
     )
-    args = parser.parse_args()
-    module, _, factory = args.caller.partition(":")
-    caller = getattr(importlib.import_module(module), factory)()
-    mapping = load(args.mapping.read_bytes())
+    parser.add_argument("--person", help="record one person's own walk, raw")
+    parser.add_argument("--ground-truth", type=Path, help="the person listing ground truth")
+    parser.add_argument("--raw-out", type=Path, help="a directory outside the repository")
+    parser.add_argument("--neutralize", type=Path, metavar="DIR", help="a raw per-person tree")
+    args = parser.parse_args(argv)
+    try:
+        run = _run(args)
+        mapping = load(args.mapping.read_bytes())
+        if run == "neutralize":
+            neutralized = neutralize(
+                mapping, args.neutralize, args.out, scope=args.scope, names=args.name
+            )
+            asyncio.run(neutralized)
+            return
+        module, _, factory = args.caller.partition(":")
+        caller = getattr(importlib.import_module(module), factory)()
+        if run == "person":
+            recording = record_person(
+                caller,
+                mapping,
+                args.raw_out,
+                args.ground_truth,
+                person=args.person,
+                epoch=args.epoch[0],
+                scope=args.scope,
+            )
+            asyncio.run(recording)
+            return
+    except Refused as e:
+        parser.exit(2, f"{parser.prog}: error: {e}\n")
 
     async def recorded() -> None:
         neutral = Neutral()

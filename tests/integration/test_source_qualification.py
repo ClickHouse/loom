@@ -202,3 +202,29 @@ def test_a_report_of_another_spec_or_a_claim_not_the_callers_proves_nothing(
     at = {"org": org, "namespace": HOME, "name": "notes"}
     assert _post(base, writer, "knowledge.source.sync_now", at).status_code == 200
     assert "qualify" not in _claimed(base, worker, org)["source"]
+
+
+def test_a_proven_person_listing_shows_every_reader_whether_enumeration_is_complete(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a claim from a server whose every process reads `person_listing` leaves
+    the word out of its features, when the stored report drops a proven result's flag, or
+    when the card does not show the flag to a reader who is no admin."""
+    base = control_plane_url
+    org, worker = _assigned(base, mint_test_token, ch_client, worker_source_org, "persons")
+    viewer = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
+    turn = _claimed(base, worker, org)
+    assert "person_listing" in turn["server_features"]
+    report = _report()
+    report["results"][WORDS.index("person_listing")] = {
+        "word": "person_listing",
+        "outcome": "proven",
+        "fixture": "persons",
+        "enumeration_complete": False,
+    }
+    ended = _ended(base, worker, org, turn["claim"], qualification=report)
+    assert ended["qualification"] == "stored"
+    words = _words(base, viewer, org)
+    listing = words["person_listing"]
+    assert (listing["proven"], listing["enumeration_complete"]) == (True, False)
+    assert words["listing"]["proven"] and words["listing"]["enumeration_complete"] is None

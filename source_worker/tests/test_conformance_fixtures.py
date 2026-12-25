@@ -150,3 +150,96 @@ async def test_a_recorders_epoch_replays_as_it_was_recorded(tmp_path: Path) -> N
     ]
     assert await reader.removed("doc-0005", deadline=deadline) == "gone"
     assert epoch.misses == 0
+
+
+_PERSONS = Path(__file__).parent / "fixtures" / "conformance" / "person_listing" / "meets"
+
+
+def _persons_copy(tmp_path: Path) -> Path:
+    copied = tmp_path / "fixtures"
+    shutil.copytree(_PERSONS / "fixtures", copied)
+    return copied
+
+
+def _loaded(directory: Path) -> object:
+    return load_fixtures(directory, sha256=fixtures_digest(directory))
+
+
+def _manifest_refused(directory: Path) -> str:
+    with pytest.raises(FixtureRefused) as refused:
+        _loaded(directory)
+    return refused.value.rule
+
+
+def test_each_persons_epochs_load_and_one_byte_of_them_moves_the_digest(tmp_path: Path) -> None:
+    directory = _persons_copy(tmp_path)
+    loaded = load_fixtures(directory, sha256=fixtures_digest(directory))
+    assert {p: sorted(epochs) for p, epochs in loaded.persons.items()} == {
+        "a": ["e0", "e1"],
+        "b": ["e0"],
+    }
+    assert loaded.epochs == () and loaded.manifest.expect.person_listing is not None
+    before = fixtures_digest(directory)
+    listed = directory / "persons" / "b" / "e0" / "list-1.json"
+    listed.write_bytes(listed.read_bytes() + b"\n")
+    assert fixtures_digest(directory) != before
+
+
+def test_a_person_directory_the_ground_truth_does_not_name_is_refused(tmp_path: Path) -> None:
+    directory = _persons_copy(tmp_path)
+    shutil.copytree(directory / "persons" / "b", directory / "persons" / "c")
+    assert _manifest_refused(directory) == "manifest"
+
+
+@pytest.mark.parametrize("person", ["../x", "a" * 17, "B", "1b"])
+def test_a_person_name_that_is_no_directory_name_is_refused(tmp_path: Path, person: str) -> None:
+    """Fails when the name pattern matches anywhere in the string rather than all of it,
+    which would admit a name that walks out of the persons tree or is too long."""
+    directory = _persons_copy(tmp_path)
+    manifest = json.loads((directory / "manifest.json").read_text())
+    renamed = json.dumps(manifest["expect"]["person_listing"]).replace('"b"', json.dumps(person))
+    manifest["expect"]["person_listing"] = json.loads(renamed)
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+    shutil.rmtree(directory / "persons" / "b")
+    assert _manifest_refused(directory) == "manifest"
+
+
+def test_a_person_directory_without_an_epoch_is_refused(tmp_path: Path) -> None:
+    directory = _persons_copy(tmp_path)
+    (directory / "persons" / "b" / "notes.json").write_bytes(b"{}")
+    assert _manifest_refused(directory) == "manifest"
+
+
+def test_a_persons_tree_without_a_ground_truth_is_refused(tmp_path: Path) -> None:
+    directory = _persons_copy(tmp_path)
+    manifest = json.loads((directory / "manifest.json").read_text())
+    del manifest["expect"]["person_listing"]
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+    assert _manifest_refused(directory) == "manifest"
+
+
+_BROKEN = {
+    "persons": lambda t: t["opens"].pop("b") and None,
+    "exposed_by": lambda t: t["exposed"].update(by="a"),
+    "exposed_by_item": lambda t: t["exposed"].update(item="doc-0009"),
+    "exposed_denied": lambda t: t["exposed"].update(item="doc-0003"),
+    "revoked": lambda t: t["revoked"].update(item="doc-0002"),
+    "invariant": lambda t: t["invariant"].update(persons=["a", "a"]),
+    "invariant_item": lambda t: t["invariant"].update(item="doc-0001"),
+    "invariant_equal": lambda t: t["opens"].update(b=list(t["opens"]["a"])),
+    "too_many_ids": lambda t: t["opens"]["a"].extend(f"id-{n}" for n in range(10_001)),
+    "shape": lambda t: t["revoked"].update(extra="x"),
+}
+
+
+@pytest.mark.parametrize("rule", sorted(_BROKEN))
+def test_a_ground_truth_that_breaks_a_rule_is_refused(tmp_path: Path, rule: str) -> None:
+    """Fails when a ground truth no verdict can be judged from loads: the criterion would
+    then judge every listing against a truth that contradicts itself."""
+    directory = _persons_copy(tmp_path)
+    if rule == "persons":
+        shutil.rmtree(directory / "persons" / "b")
+    manifest = json.loads((directory / "manifest.json").read_text())
+    _BROKEN[rule](manifest["expect"]["person_listing"])
+    (directory / "manifest.json").write_text(json.dumps(manifest))
+    assert _manifest_refused(directory) == "manifest"

@@ -335,15 +335,28 @@ def _declared(words: Mapping[str, Any]) -> list[str]:
     return [w for w in WORDS if w in named] + sorted(named.difference(WORDS))
 
 
+def _enumeration(word: str, view: Mapping[str, Any]) -> str:
+    """`enumeration complete` or `enumeration incomplete` for a proven `person_listing`
+    whose view carries the flag; '' for any other word."""
+    from server.knowledge.domain.source_contract import PERSON_LISTING
+
+    flag = view.get("enumeration_complete")
+    if word != PERSON_LISTING or type(flag) is not bool:
+        return ""
+    return "enumeration complete" if flag else "enumeration incomplete"
+
+
 def _word_lines(words: Mapping[str, Any]) -> list[str]:
     """`<word>: proven <day>`, `<word>: failed: <rule>`, `<word>: not proven: <reason>`
-    or `<word>: declared, not proven yet`, one line per declared word."""
+    or `<word>: declared, not proven yet`, one line per declared word. A proven
+    `person_listing` adds ` · enumeration complete` or ` · enumeration incomplete`."""
     lines = []
     for word in _declared(words):
         view, shown = words[word], _shown(word)
         reason = str(view.get("reason") or "")
         if view.get("proven") is True:
             said = " ".join(filter(None, ("proven", _day(view.get("proven_at")))))
+            said = " · ".join(filter(None, (said, _enumeration(word, view))))
             lines.append(f"{shown}: {said}" + (f" ({_shown(reason)})" if reason else ""))
         elif reason.startswith(_FAILED):
             lines.append(f"{shown}: failed: {_shown(reason.removeprefix(_FAILED))}")
@@ -414,13 +427,14 @@ def contract_lines(out: Mapping[str, Any]) -> list[str]:
 
 
 def _word_groups(words: Mapping[str, Any]) -> list[str]:
-    """The declared words as `proven ...`, `failed ...` and `declared ...` groups."""
+    """The declared words as `proven ...`, `failed ...` and `declared ...` groups; a
+    proven `person_listing` names whether enumeration is complete beside its day."""
     groups: dict[str, list[str]] = {"proven": [], "failed": [], "declared": []}
     for word in _declared(words):
         view, shown = words[word], _shown(word)
         reason = str(view.get("reason") or "")
         if view.get("proven") is True:
-            said = [_day(view.get("proven_at")), _shown(reason)]
+            said = [_day(view.get("proven_at")), _enumeration(word, view), _shown(reason)]
             group, note = "proven", ", ".join(filter(None, said))
         elif reason.startswith(_FAILED):
             group, note = "failed", _shown(reason.removeprefix(_FAILED))

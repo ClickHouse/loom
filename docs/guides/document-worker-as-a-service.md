@@ -419,6 +419,37 @@ second in a row not again until the profile's digest changes: the live checks of
 finish them. The catalogue shows each word declared and proven, and to a namespace admin
 the reason a word is not.
 
+### Prove person listing
+
+`person_listing` says that each person's own credential lists only what that person may
+open ([person listing](../architecture/source-contract.md#person-listing)). A turn holds
+one credential, so the word is proven on recordings made under test persons' own
+credentials, and the turn's report keeps that offline result.
+
+1. Make a test workspace of made-up pages with at least two test persons who have
+   different rights, and write `ground_truth.json` from the upstream's own record of who
+   may open each page, never from a listing.
+2. Record each person's `e0` with `record_mapped.py --person`, remove the revoked
+   person's access to the revoked page, record that person's `e1`, and neutralize the
+   tree into the profile's fixtures directory with `--neutralize`
+   ([recording per person](../architecture/source-mapping.md#recording-per-person)).
+3. Add `person_listing` to the block's `words`, pin the new `fixtures_sha256`, and qualify:
+
+   ```bash
+   loom-source-sync qualify --offline --profile /etc/loom-source-sync/profiles/wiki.json
+   ```
+
+   ```text
+   person_listing         proven · enumeration incomplete  (fixtures)
+   ```
+
+`enumeration complete` means every person's listing equals what that person can open,
+so an item missing from it is not open to them; `enumeration incomplete` means a listing
+may miss items, so its absence says nothing. A failure names the probe and its rule, such
+as `soundness:listed_denied`. The worker sends the result in a turn's report only once
+the claim lists `person_listing` among its `server_features`, which Loom does when every
+replica runs a build that reads it; until then the report leaves the word out.
+
 ## A public documentation site from its sitemap
 
 The `sitemap` reader keeps a searchable copy of a public documentation site. It needs

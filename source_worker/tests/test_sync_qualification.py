@@ -19,6 +19,7 @@ import jsonschema
 import pytest
 from conformance_fakes import PAIRS, TABLE_PAIRS, block, profile_document
 from loom_source_worker import sync, sync_main
+from loom_source_worker.conformance import harness
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
 from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.conformance.spec import Conformance
@@ -167,6 +168,39 @@ async def test_no_report_without_the_contract_or_the_request(
     loom.features, loom.qualify = features, qualify
     assert (await _turn(loom, backend, digest)).outcome == "done"
     assert not any("qualification" in commit for commit in loom.sent("commit"))
+
+
+@pytest.mark.parametrize("listed", [False, True])
+async def test_the_person_listing_result_goes_only_to_a_server_that_lists_the_word(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listed: bool
+) -> None:
+    """Fails when a turn sends a `person_listing` result to a server whose claim answer
+    does not list the word: that server's report parser and commit model refuse it."""
+
+    async def qualify(subject: Subject, **run: Any) -> harness.CapabilityResult:
+        await subject.aclose()
+        results = (
+            harness.WordResult("service_auth", "proven", "", "fixtures"),
+            harness.WordResult("person_listing", "proven", "", "fixtures", False),
+        )
+        return harness.CapabilityResult(
+            subject.spec_digest, run["stage"], "", results, (), run["now"]()
+        )
+
+    monkeypatch.setattr(harness, "qualify", qualify)
+    backend, digest = _backend(tmp_path)
+    loom = Loom(digest=digest)
+    loom.features = [*_FEATURES, "person_listing"] if listed else _FEATURES
+    loom.qualify = _FIRST
+    assert (await _turn(loom, backend, digest)).outcome == "done"
+    last = loom.sent("commit")[-1]
+    _COMMIT.validate({**last, "org": "acme"})
+    sent = {r["word"]: r for r in last["qualification"]["results"]}
+    assert sent["service_auth"]["outcome"] == "proven"
+    if listed:
+        assert sent["person_listing"]["enumeration_complete"] is False
+    else:
+        assert "person_listing" not in sent
 
 
 async def test_a_spec_that_claims_no_word_sends_no_report(tmp_path: Path) -> None:

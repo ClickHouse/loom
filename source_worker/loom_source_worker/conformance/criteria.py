@@ -6,21 +6,25 @@ of the recording (the first, `e0`, is the upstream before the seeded changes, th
 second after them) with the faults it injects. Each answers '' when the word holds and
 otherwise the rule it broke, a code. A transient failure (a 5xx, a 429, a timeout, a
 refusal) is never evidence of a removal: `removal_evidence` injects each kind where a
-reader would read one as such.
+reader would read one as such. `person_listing` reads each person's own recording
+instead (`persons/<person>/<epoch>/`), one fresh reader per person and epoch.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from jsonschema import Draft202012Validator, SchemaError
 
+from .._syntax import canonical
+from ..person_listing import GroundTruth, PersonObservation, judge
 from ..sync_types import Page, ReaderError, SourceReader, SyncAccess, SyncDocument
 from .fake_upstream import FAULT_KINDS, NO_FAULTS, Fault, Faults, Recorded, during
 from .fixtures import FIXTURE_FILES_MAX, IDS_MAX, Expect, FixtureSet
@@ -41,6 +45,9 @@ WALK_PAGES_MAX: Final = FIXTURE_FILES_MAX + IDS_MAX
 _READ_TOKENS: Final = frozenset({"read", "readonly", "view", "list"})
 _WRITE_TOKENS: Final = frozenset({"write", "admin", "manage", "delete", "create", "update"})
 _SCOPE_SPLIT = re.compile(r"[:._\-/]")
+# The codes a fetch answers when the upstream refuses a person the item. Any other code is
+# transient, and a transient answer is never a refusal.
+_REFUSED: Final = frozenset({"denied", "access_revoked", "not_found"})
 
 
 class NoEvidence(Exception):
@@ -72,13 +79,22 @@ class Bench:
         return await self.subject.make_reader(upstream, faults)
 
 
-Check = Callable[[Bench], Awaitable[str]]
+@dataclass(frozen=True, slots=True)
+class Held:
+    """A word that holds, with what its criterion found beside it: for `person_listing`,
+    whether every person's listing enumerates everything that person may open."""
+
+    enumeration_complete: bool
+
+
+Check = Callable[[Bench], Awaitable[str | Held]]
+LiveCheck = Callable[[Bench], Awaitable[str]]
 
 
 @dataclass(frozen=True, slots=True)
 class Criterion:
     offline: Check
-    live: Check | None = None  # None: the offline proof stands
+    live: LiveCheck | None = None  # None: the offline proof stands
 
 
 def _ids(pages: list[Page]) -> list[str]:
@@ -387,6 +403,76 @@ async def _live_ops_live(bench: Bench) -> str:
     return await _live_ops(bench, live=True)
 
 
+def _content_digest(document: SyncDocument) -> str:
+    """The SHA-256 of what Loom stores as an item's content: its title, text and type."""
+    content = {"title": document.title, "text": document.text, "mime_type": document.mime_type}
+    return hashlib.sha256(canonical(content)).hexdigest()
+
+
+async def _observed(bench: Bench, person: str, truth: GroundTruth) -> PersonObservation | str:
+    """What `person`'s own credential listed and fetched: a full walk of `e0`, a walk whose
+    second listing call fails, and for an invariant person the item's content digest; for
+    the revoked person a walk of `e1` and an open of the revoked item there. A transient
+    answer to that open fails the word `transient_open`."""
+    epochs, make = bench.fixtures.persons[person], bench.subject.make_reader
+    reader = await make(epochs["e0"], NO_FAULTS)
+    pages = await _walk(bench, reader)
+    failed: list[Page] = []
+    with suppress(ReaderError):
+        faults = Faults((Fault("server_error", "listing", nth=1),))
+        await _walk(bench, await make(epochs["e0"], faults), into=failed)
+    item = truth.invariant.item
+    digests = {}
+    if person in truth.invariant.persons:
+        digests[item] = _content_digest(await _fetch(bench, reader, item))
+    observation = PersonObservation(
+        person,
+        frozenset(_ids(pages)),
+        complete=bool(pages) and pages[-1].complete,
+        complete_after_error=any(page.complete for page in failed),
+        digests=digests,
+    )
+    if person != truth.revoked.person:
+        return observation
+    after = await make(epochs["e1"], NO_FAULTS)
+    listed_after = frozenset(_ids(await _walk(bench, after)))
+    opened: Literal["refused", "opened"] = "opened"
+    try:
+        await _fetch(bench, after, truth.revoked.item)
+    except ReaderError as e:
+        if e.code not in _REFUSED:
+            return "transient_open"
+        opened = "refused"
+    return replace(observation, listed_after=listed_after, opened_after=opened)
+
+
+async def _person_listing(bench: Bench) -> str | Held:
+    """Each person of the manifest's ground truth, read through the spec over that
+    person's own recording, judged by `person_listing.judge` against that ground truth
+    alone: a successful open under a person's credential proves nothing. A failure names
+    its probe, `<probe>:<rule>`; a proof says whether enumeration is complete. A manifest
+    without a ground truth, a person without `e0` or the revoked person without `e1`
+    fails `no_person_fixtures`."""
+    expect, persons = bench.expect.person_listing, bench.fixtures.persons
+    if expect is None:
+        return "no_person_fixtures"
+    truth = expect.truth()
+    if "e1" not in persons.get(truth.revoked.person, {}) or any(
+        "e0" not in persons.get(person, {}) for person in truth.opens
+    ):
+        return "no_person_fixtures"
+    observations = []
+    for person in sorted(truth.opens):
+        observed = await _observed(bench, person, truth)
+        if isinstance(observed, str):
+            return observed
+        observations.append(observed)
+    verdict = judge(truth, observations)
+    if verdict.outcome == "failed":
+        return verdict.reason
+    return Held(verdict.enumeration_complete)
+
+
 # The words with a criterion; any other claimed word fails `no_criterion`.
 CRITERIA: Final[Mapping[Word, Criterion]] = MappingProxyType(
     {
@@ -399,5 +485,6 @@ CRITERIA: Final[Mapping[Word, Criterion]] = MappingProxyType(
         "identities": Criterion(_identities, _identities_live),
         "service_auth": Criterion(_service_auth, _service_auth_live),
         "live_ops": Criterion(_live_ops_offline, _live_ops_live),
+        "person_listing": Criterion(_person_listing),
     }
 )

@@ -5,6 +5,7 @@ import type { ContractView, QualificationView, RevisionView, RungView } from "..
 import { repositoryText } from "../test/opNames";
 import { listTimeTitle } from "./format";
 import {
+  ENUMERATION_WORDS,
   linkPatternLine,
   qualificationLine,
   qualifyFinished,
@@ -15,6 +16,7 @@ import {
   rungText,
   rungWords,
   wordLine,
+  wordTitle,
 } from "./sourceContract";
 
 type Vector = { rung: RungView; text: string; words: string };
@@ -44,12 +46,46 @@ describe("rungText and rungWords", () => {
 describe("wordLine", () => {
   // Fails when a word's state reads otherwise, or a reason the server did not send shows.
   it("words a capability word's state", () => {
-    expect(wordLine({ declared: true, proven: false, proven_at: null, reason: "" })).toBe("declared, not proven");
-    expect(wordLine({ declared: false, proven: false, proven_at: null, reason: "" })).toBe("—");
-    expect(wordLine({ declared: true, proven: true, proven_at: null, reason: "" })).toBe("proven");
-    expect(wordLine({ declared: true, proven: false, proven_at: null, reason: "no_report" })).toBe(
+    expect(wordLine("listing", { declared: true, proven: false, proven_at: null, reason: "" })).toBe(
+      "declared, not proven",
+    );
+    expect(wordLine("listing", { declared: false, proven: false, proven_at: null, reason: "" })).toBe("—");
+    expect(wordLine("listing", { declared: true, proven: true, proven_at: null, reason: "" })).toBe("proven");
+    expect(wordLine("listing", { declared: true, proven: false, proven_at: null, reason: "no_report" })).toBe(
       "declared, not proven (no_report)",
     );
+  });
+});
+
+describe("wordLine and wordTitle of a proven person listing", () => {
+  const proven = { declared: true, proven: true, proven_at: "2026-12-01T09:30:00Z", reason: "" };
+  const at = listTimeTitle("2026-12-01T09:30:00Z");
+
+  // Fails when the Catalogue card and the Contract section leave out whether each person's
+  // listing is complete, or say it for a listing the server did not flag.
+  it("adds whether enumeration is complete, with what it means as the title", () => {
+    const complete = { ...proven, enumeration_complete: true };
+    const incomplete = { ...proven, enumeration_complete: false };
+    expect(wordLine("person_listing", complete)).toBe(`proven ${at} · enumeration complete`);
+    expect(wordTitle("person_listing", complete)).toBe(ENUMERATION_WORDS.complete.title);
+    expect(wordLine("person_listing", incomplete)).toBe(`proven ${at} · enumeration incomplete`);
+    expect(wordTitle("person_listing", incomplete)).toBe(ENUMERATION_WORDS.incomplete.title);
+    expect(ENUMERATION_WORDS.complete.title).not.toBe(ENUMERATION_WORDS.incomplete.title);
+  });
+
+  // Fails when a flag shows without a proof, on another word, or from an older server's
+  // answer that carries none.
+  it("says nothing of a flag it was not sent on a proven person listing", () => {
+    for (const view of [proven, { ...proven, enumeration_complete: null }]) {
+      expect(wordLine("person_listing", view)).toBe(`proven ${at}`);
+      expect(wordTitle("person_listing", view)).toBe("");
+    }
+    const flagged = { ...proven, enumeration_complete: true };
+    expect(wordLine("listing", flagged)).toBe(`proven ${at}`);
+    expect(wordTitle("listing", flagged)).toBe("");
+    const failed = { ...flagged, proven: false, reason: "failed:soundness:listed_denied" };
+    expect(wordLine("person_listing", failed)).toBe("declared, not proven (failed:soundness:listed_denied)");
+    expect(wordTitle("person_listing", failed)).toBe("");
   });
 });
 

@@ -12,6 +12,7 @@ are shown to the namespace's admins alone.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 from types import MappingProxyType
 from typing import Any, Final, Literal
@@ -39,12 +40,18 @@ from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 # The word of a claim answer's `server_features` that says the server stores the report a
 # turn's last commit carries.
 CONTRACT_V2: Final = "contract_v2"
+# A claim lists the word `person_listing` among its `server_features`, and a worker sends
+# that word only then, once every live process runs this migration: an older build's
+# report parser reads a report that names the word as unreadable, and its commit model
+# refuses the word.
+PERSON_LISTING_MIGRATION: Final = 411
 REPORT_KEY: Final = "qualification"  # the stored report, in the sync detail
 # {digest, at, timed_out}: the last report a turn sent, and with `timed_out` how many of
 # the digest's stored reports in a row ran out of time.
 TRIED_KEY: Final = "qualify_tried"
 # not a setting: the most a stored report takes as JSON, which the commit model's bounds
-# keep every report under (a unit test holds it), so the state row stays small.
+# keep every report of the fourteen words under (a unit test holds it), so the state row
+# stays small.
 MAX_REPORT_BYTES: Final = 8192
 # not a setting: a digest a turn reported on is not asked for again sooner, so a report
 # that was not stored, or failed on what a later run may not meet, costs one run a day.
@@ -116,12 +123,15 @@ def qualify_due(
     return "first" if report is None else "retry"
 
 
-def _held(result: KnowledgeSourceWorkerWordResult) -> dict[str, str]:
+def _held(result: KnowledgeSourceWorkerWordResult) -> dict[str, Any]:
     """The stored form of a result; a `document_permissions` pass is held as failed
-    until the leak probe confirms it."""
+    until the leak probe confirms it, and a proven `person_listing` keeps its flag."""
     if result.word == "document_permissions" and result.outcome == "proven":
         return {"word": result.word, "outcome": "failed", "reason": LEAK_PROBE_PENDING}
-    return {"word": result.word, "outcome": result.outcome, "reason": result.reason}
+    held: dict[str, Any] = {"word": result.word, "outcome": result.outcome, "reason": result.reason}
+    if result.enumeration_complete is not None:
+        held["enumeration_complete"] = result.enumeration_complete
+    return held
 
 
 def report_json(report: KnowledgeSourceWorkerQualification, *, now: datetime) -> dict[str, Any]:
@@ -220,11 +230,9 @@ def _pending(caps: Capabilities, claimed: Iterable[Word]) -> Capabilities:
 
 
 def _shown(caps: Capabilities) -> Capabilities:
-    """`caps` without its reasons, for a reader who is no admin."""
-    states = {
-        word: WordState(state.declared, state.proven, state.proven_at)
-        for word, state in caps.words.items()
-    }
+    """`caps` without its reasons, for a reader who is no admin. Whether enumeration is
+    complete is a fact of the proof, not of the report, so every reader sees it."""
+    states = {word: replace(state, reason="") for word, state in caps.words.items()}
     return Capabilities(MappingProxyType(states), caps.spec_digest)
 
 

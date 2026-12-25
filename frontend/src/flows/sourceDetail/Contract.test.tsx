@@ -180,7 +180,7 @@ describe("Contract: what the source claims", () => {
       .slice(1)
       .map((row) => row.textContent);
     expect(rows).toEqual([
-      `Listing${wordLine(contract().words.listing)}`,
+      `Listing${wordLine("listing", contract().words.listing)}`,
       "List changesdeclared, not proven (cursor_gap)",
       "Facetsdeclared, not proven",
     ]);

@@ -2,9 +2,10 @@
 // qualification wait with its controls.
 import { Button } from "@clickhouse/click-ui/Button";
 import type { WordView } from "../../api/catalog";
+import { Word } from "../../components/CardClocks";
 import { Summary } from "../../components/ui";
 import { WORD_LABELS } from "../../lib/catalogCard";
-import { wordLine } from "../../lib/sourceContract";
+import { wordLine, wordTitle } from "../../lib/sourceContract";
 
 export const SLOW = "Still running. The request stays recorded; this section shows the report when it lands.";
 
@@ -65,7 +66,9 @@ export function WordsTable({ caption, words }: { caption: string; words: Record<
                 <th scope="row" className="py-0.5 pr-3 font-normal">
                   {row.label}
                 </th>
-                <td className="py-0.5 break-words">{wordLine(row.view)}</td>
+                <td className="py-0.5 break-words">
+                  <Word worded={{ word: wordLine(row.word, row.view), title: wordTitle(row.word, row.view) }} />
+                </td>
               </tr>
             ))}
           </tbody>

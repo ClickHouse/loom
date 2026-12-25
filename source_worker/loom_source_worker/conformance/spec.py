@@ -24,6 +24,7 @@ Word = Literal[
     "live_ops",
     "relations",
     "facets",
+    "person_listing",
 ]
 WORDS: Final[tuple[Word, ...]] = get_args(Word)
 

@@ -64,79 +64,99 @@
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "search": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "revisions": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "removal_evidence": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "subscriptions": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "complete_enumeration": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "document_permissions": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "identities": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "service_auth": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "live_ops": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "relations": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "facets": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
+          },
+          "person_listing": {
+            "declared": false,
+            "proven": false,
+            "proven_at": null,
+            "reason": "",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -216,79 +236,99 @@
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "search": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "revisions": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "removal_evidence": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "subscriptions": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "complete_enumeration": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "document_permissions": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "identities": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "service_auth": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "live_ops": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "relations": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "facets": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
+          },
+          "person_listing": {
+            "declared": false,
+            "proven": false,
+            "proven_at": null,
+            "reason": "",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -395,79 +435,99 @@
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "search": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "revisions": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "removal_evidence": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "subscriptions": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "complete_enumeration": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "document_permissions": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "identities": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "service_auth": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "live_ops": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "relations": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "facets": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
+          },
+          "person_listing": {
+            "declared": false,
+            "proven": false,
+            "proven_at": null,
+            "reason": "",
+            "enumeration_complete": null
           }
         },
         "clocks": {

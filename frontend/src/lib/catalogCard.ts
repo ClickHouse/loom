@@ -17,7 +17,7 @@ import { fmtDuration } from "./duration";
 import { fmtInt } from "./format";
 import { kindLabel } from "./knowledgeSources";
 import { stateWords } from "./sourceHealthWords";
-import { rungText, rungWords, wordLine } from "./sourceContract";
+import { rungText, rungWords, wordLine, wordTitle } from "./sourceContract";
 import { usd } from "./usd";
 
 /** A code's label and what it means, the label's title. */
@@ -86,6 +86,7 @@ export const WORD_LABELS: Readonly<Record<string, string>> = {
   live_ops: "Live operations",
   relations: "Relations",
   facets: "Facets",
+  person_listing: "Lists only what each person may open",
 };
 
 /** The grades an admin gives a source, each to its label and what it tells a reader. */
@@ -223,12 +224,20 @@ export function clockLine(
   };
 }
 
-/** The capability words a card's source declares, each as "<label>: <state>", in the
- *  server's order; a word it does not declare has no line. */
-export function wordLines(capabilities: CatalogCard["capabilities"]): string[] {
+/** The capability words a card's source declares, each as "<label>: <state>" titled by
+ *  `wordTitle`, in the server's order; a word it does not declare has no line. */
+export function wordItems(capabilities: CatalogCard["capabilities"]): Worded[] {
   return Object.entries(capabilities)
     .filter(([, view]) => view.declared || view.proven)
-    .map(([word, view]) => `${Object.hasOwn(WORD_LABELS, word) ? WORD_LABELS[word] : word}: ${wordLine(view)}`);
+    .map(([word, view]) => ({
+      word: `${Object.hasOwn(WORD_LABELS, word) ? WORD_LABELS[word] : word}: ${wordLine(word, view)}`,
+      title: wordTitle(word, view),
+    }));
+}
+
+/** `wordItems`' lines alone. */
+export function wordLines(capabilities: CatalogCard["capabilities"]): string[] {
+  return wordItems(capabilities).map((item) => item.word);
 }
 
 /** The lines of the clocks the answer carries, in their fixed order; a clock left out has

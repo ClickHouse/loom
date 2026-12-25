@@ -169,6 +169,24 @@ def test_a_mapping_is_qualified_on_its_recording(
     ]
 
 
+@pytest.mark.parametrize(
+    ("name", "words"),
+    [("meets", "enumeration incomplete"), ("meets_complete", "enumeration complete")],
+)
+def test_a_proven_person_listing_line_says_whether_enumeration_is_complete(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    words: str,
+) -> None:
+    fixtures = PAIRS / "person_listing" / name / "fixtures"
+    path = _mapping_file(tmp_path, _claiming(fixtures.resolve(), ["person_listing"]))
+    assert _qualify(monkeypatch, "--offline", "--mapping", str(path)) == 0
+    _, *lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"{'person_listing':<22} proven · {words}  (fixtures)"
+
+
 def test_a_mapping_that_cannot_be_qualified_here_exits_2(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
