@@ -14,7 +14,7 @@ from contextlib import nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
 
-from server.core import label_scope, org_quota, pg, pg_lease
+from server.core import audit_label, label_scope, org_quota, pg, pg_lease
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import naive_utc_now
@@ -2271,8 +2271,9 @@ async def _audit_bulk_write(
 ) -> None:
     """One hash-chained audit row per bulk write: keys, ids and content hashes ('' for
     a `high` row; never text — set_from_messages carries raw conversation), the writer,
-    the verdict counts and the label fields of the stored entries a labelled write
-    computed a label for (`_entry_labels`). Best-effort; never fails the write."""
+    the verdict counts, the label fields of the stored entries a labelled write computed a
+    label for (`_entry_labels`) and the label of each stored row it names that is labelled
+    (`audit_label.subject_field`). Best-effort; never fails the write."""
     from server.observability import audit as _audit
 
     if not memory_rows and not plan.merged and not plan.rejected_pinned:
@@ -2299,6 +2300,8 @@ async def _audit_bulk_write(
                 "conflicted": len(plan.conflicted),
                 "unchecked": plan.unchecked,
                 **_entry_labels(input, named),
+                # The stored rows' labels, of the rows the subject names.
+                **audit_label.subject_field(*named),
             },
         )
     except Exception as e:  # noqa: BLE001 — the write stands; logged

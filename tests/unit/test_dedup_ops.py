@@ -527,6 +527,76 @@ async def test_knowledge_resolve_swap_supersedes_canonical(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("admitted", [True, False], ids=["admitted", "left_out"])
+async def test_knowledge_resolve_names_a_document_carrying_a_removal_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch, admitted: bool
+) -> None:
+    """The head the resolve retires is noted when the caller's label scope admits it: the
+    call's audit row, which names its URI, carries the label of a document that carries a
+    removal, and none for a plain one. The read leaves no document out, so one the scope
+    leaves out is noted for none: the caller's own audit row stays listed to it."""
+    import json
+    from types import SimpleNamespace
+
+    from server.core import label_scope, request_work
+    from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
+    from server.knowledge.app import document_rules, source_claims
+    from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
+    from server.observability.audit import audit_row, input_subject
+
+    removal = "finance#0:default_label"
+    removed = [True]
+    _fake_retirement(monkeypatch)
+
+    async def heads(org: str, ns: str, read: dict[str, None]) -> source_claims.Heads:
+        rows = {
+            uri: SimpleNamespace(
+                org=org,
+                namespace=ns,
+                source_uri=uri,
+                doc_id="d-1",
+                reach_removed=[removal] if removed[0] else [],
+            )
+            for uri in read
+        }
+        return source_claims.Heads(rows=rows, moved=frozenset())
+
+    async def admits(*_: Any, **__: Any) -> None:
+        return None
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={"finance": (removal,)})
+
+    monkeypatch.setattr(source_claims, "heads_under_claim", heads)
+    monkeypatch.setattr(document_rules, "judge", admits)
+    if not admitted:
+        monkeypatch.setattr(label_scope, "_loader", load)
+    body = KnowledgeDedupResolveInput(
+        org="clickhouse",
+        namespace="finance",
+        canonical_uri="s3://docs/A.pdf",
+        duplicate_uri="s3://docs/B.pdf",
+        decision="keep_canonical",
+        confirm_duplicate_uri="s3://docs/B.pdf",
+    )
+    label = {
+        "namespace": "finance",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    for labels in ([label], None):
+        removed[0] = labels is not None
+        with request_work.bind(request_work.RequestWork()):
+            await handle_knowledge_dedup_resolve(body)
+            row = audit_row(
+                "knowledge.dedup_resolve", "clickhouse", "finance", "x", input_subject(body)
+            )
+        stored = json.loads(row["subject"])
+        assert stored.get("row_labels") == (labels if admitted else None), stored
+
+
+@pytest.mark.asyncio
 async def test_knowledge_resolve_confirm_mismatch_raises_400() -> None:
     from server.knowledge.api.models_knowledge import KnowledgeDedupResolveInput
     from server.knowledge.app.dedup import handle_knowledge_dedup_resolve
