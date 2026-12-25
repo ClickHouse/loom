@@ -14127,23 +14127,24 @@ type KnowledgeSourceListOrgOutput = SourceListOrgOutput
 
 // KnowledgeSourceListOutput is the response from knowledge.source.list.
 type KnowledgeSourceListOutput struct {
-	IgnoredArgs              *[]string                      `json:"ignored_args,omitempty"`
-	DidYouMean               *map[string]string             `json:"did_you_mean,omitempty"`
-	Mirrored                 *bool                          `json:"mirrored,omitempty"`
-	Degraded                 *[]string                      `json:"degraded,omitempty"`
-	Audience                 Optional[string]               `json:"audience,omitempty"`
-	Sources                  *[]KnowledgeSourceEntry        `json:"sources,omitempty"`
-	Applied                  *[]Applied                     `json:"applied,omitempty"`
-	CopyCounts               *KnowledgeSourceCopyCounts     `json:"copy_counts,omitempty"`
-	Enabled                  *bool                          `json:"enabled,omitempty"`
-	AcceptsSources           *bool                          `json:"accepts_sources,omitempty"`
-	SelfService              *bool                          `json:"self_service,omitempty"`
-	SlackPrivateChannels     *bool                          `json:"slack_private_channels,omitempty"`
-	LinearPrivateTeamMembers *bool                          `json:"linear_private_team_members,omitempty"`
-	RevokedSources           *[]KnowledgeSourceRevoked      `json:"revoked_sources,omitempty"`
-	ExtractorDefaults        Optional[[]ExtractorDefault]   `json:"extractor_defaults,omitempty"`
-	FacetFields              Optional[[]FacetFieldDeclared] `json:"facet_fields,omitempty"`
-	FacetCountFieldsMax      Optional[int64]                `json:"facet_count_fields_max,omitempty"`
+	IgnoredArgs                *[]string                      `json:"ignored_args,omitempty"`
+	DidYouMean                 *map[string]string             `json:"did_you_mean,omitempty"`
+	Mirrored                   *bool                          `json:"mirrored,omitempty"`
+	Degraded                   *[]string                      `json:"degraded,omitempty"`
+	Audience                   Optional[string]               `json:"audience,omitempty"`
+	Sources                    *[]KnowledgeSourceEntry        `json:"sources,omitempty"`
+	Applied                    *[]Applied                     `json:"applied,omitempty"`
+	CopyCounts                 *KnowledgeSourceCopyCounts     `json:"copy_counts,omitempty"`
+	Enabled                    *bool                          `json:"enabled,omitempty"`
+	AcceptsSources             *bool                          `json:"accepts_sources,omitempty"`
+	SelfService                *bool                          `json:"self_service,omitempty"`
+	SlackPrivateChannels       *bool                          `json:"slack_private_channels,omitempty"`
+	SlackPrivateChannelMembers *bool                          `json:"slack_private_channel_members,omitempty"`
+	LinearPrivateTeamMembers   *bool                          `json:"linear_private_team_members,omitempty"`
+	RevokedSources             *[]KnowledgeSourceRevoked      `json:"revoked_sources,omitempty"`
+	ExtractorDefaults          Optional[[]ExtractorDefault]   `json:"extractor_defaults,omitempty"`
+	FacetFields                Optional[[]FacetFieldDeclared] `json:"facet_fields,omitempty"`
+	FacetCountFieldsMax        Optional[int64]                `json:"facet_count_fields_max,omitempty"`
 }
 
 // KnowledgeSourceLiveDocument is a model used by Loom operations.
@@ -22700,6 +22701,7 @@ type OpsCapabilitiesOutput struct {
 	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
 	Egress              *string            `json:"egress,omitempty"`
 	AccessLists         *string            `json:"access_lists,omitempty"`
+	MirroredSources     Optional[bool]     `json:"mirrored_sources,omitempty"`
 	BotFlags            *string            `json:"bot_flags,omitempty"`
 	Audience            *string            `json:"audience,omitempty"`
 	AssistantAudience   *string            `json:"assistant_audience,omitempty"`

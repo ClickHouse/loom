@@ -36,7 +36,14 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
     from server.embedding import get_embedder
     from server.knowledge.domain.access_list import AccessList, to_json
     from server.knowledge.domain.sources import KnowledgeSource
-    from server.knowledge.store import blobs, documents, mirrors, pg_documents, sources
+    from server.knowledge.store import (
+        blobs,
+        documents,
+        mirror_latch,
+        mirrors,
+        pg_documents,
+        sources,
+    )
     from server.llm.client import get_llm_client_for_model
     from server.settings import settings
 
@@ -116,7 +123,7 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
 
     async with httpx.AsyncClient(base_url=base, timeout=30) as client:
 
-        async def search(token):
+        async def search(token, status=200):
             response = await client.post(
                 "/v1/knowledge.search",
                 json={
@@ -130,7 +137,7 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
                 },
                 headers={"Authorization": "Bearer " + token},
             )
-            assert response.status_code == 200, response.text
+            assert response.status_code == status, response.text
             return response.json()
 
         async def get(token):
@@ -253,6 +260,8 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             for ordinary in (*inactive_baselines, inactive_inspect_baseline):
                 assert "mirrored" not in ordinary
             await sources.insert_source(registration)
+            # A mirror is registered only once the latch is set (`mirrors._register_mirror`).
+            await mirror_latch.ensure()
             await mirrors.add_mirror(org, namespace, mirror)
             await mirrors.record_listing(org, mirror, source, "checked", now)
 
@@ -448,7 +457,8 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
             assert len((await listing(owner_bot))["rows"]) == 2
             assert len((await inspect(owner_bot))["listed"]) == 2
             assert len((await source_inspect(owner_bot))["documents"]) == 1
-            # An anyone-readable ACL cannot widen an answer's pre-output admission.
+            # An anyone-readable ACL cannot widen an answer's pre-output admission, and the
+            # latch refuses the search of an answer whose caller declared nothing before it.
             for promise, admission in [(True, False), (False, True), (True, True)]:
                 answer = mint_token(
                     "source-owner",
@@ -463,10 +473,15 @@ async def test_signed_search_permissions_follow_current_heads(mode, mint_test_to
                     session_protection=promise,
                     answer_mirrors=admission,
                 )
+                document = await get(answer)
+                if not promise:
+                    refused = await search(answer, 409)
+                    assert refused["detail"]["code"] == "SESSION_PROTECTION_REQUIRED", refused
+                    assert not document["found"] and document.get("mirrored") is not True
+                    continue
                 found = await search(answer)
                 addresses = [r["source_uri"] for r in found["results"]]
                 assert "ordinary:visible" in addresses
-                document = await get(answer)
                 if promise and admission:
                     assert public_uri in addresses and document["content"] == private_content
                     assert found["mirrored"] is True and document["mirrored"] is True

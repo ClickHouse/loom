@@ -193,6 +193,7 @@ from server.knowledge.store import composites as composite_store
 from server.knowledge.store import facet_query as facet_query_store
 from server.knowledge.store import field_classes as field_class_store
 from server.knowledge.store import group_members as identity_groups
+from server.knowledge.store import mirrors as knowledge_mirrors
 from server.knowledge.store import org_identity as org_identity_store
 from server.knowledge.store import rolling as rolling_store
 from server.knowledge.store import sources as source_store
@@ -374,6 +375,20 @@ async def _rollback_check(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(pg, "enabled", lambda: False)
         doctor_rollback.rollback_checks(LABEL_READER_MIGRATION - 1, query=query)
+
+
+async def _mirror_documents_after_restore(client: _SettingsRecorder) -> None:
+    """The reconcile's read, after a Postgres restore, of a document under a mirror's name
+    once the registry names none: its answer sets the latch."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: True)
+        patch.setattr(knowledge_mirrors.pg_knowledge_mirrors, "any_live", _no_registered_mirror)
+        assert await knowledge_mirrors.any_live(ch=client) is True  # type: ignore[arg-type]
+    assert [sql[:40] for sql, _ in client.sent] == ["SELECT 1 AS live FROM loom.documents WHE"]
+
+
+async def _no_registered_mirror() -> bool:
+    return False
 
 
 async def _mirror_check(client: _SettingsRecorder) -> None:
@@ -2149,6 +2164,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme",
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a mirror is live, which sets the latch: the boot's registry read, and the
+    # reconcile's read of the documents after a Postgres restore.
+    "mirror registry at boot": lambda c: knowledge_mirrors.any_registered(ch=c),  # type: ignore[arg-type]
+    "mirror documents after a restore": _mirror_documents_after_restore,
     "mirror permission check": _mirror_check,
     "mirror recheck row read": _mirror_confirm,
     "mirror access set admission": _mirror_admission,
