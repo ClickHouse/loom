@@ -17,7 +17,7 @@ on an unreadable directory denies on it too.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Protocol
 
@@ -74,6 +74,13 @@ class NamespaceDirectory(Protocol):
 
     def code_entry(self, org: str, namespace: str) -> CodeEntry | None:
         """The configured code-plane entry for (org, namespace). No I/O."""
+        ...
+
+    def code_entries_once(self) -> AbstractContextManager[None]:
+        """A block inside which the reads of the configured code-plane entries
+        (`config_classification`, `code_entry` and the rest) derive them once. They read no
+        store, but outside it each call derives every entry again: a parse of the
+        configuration and a `realpath` and a `stat` of each clone directory."""
         ...
 
     async def is_repository(
@@ -205,11 +212,18 @@ def repositories_read() -> dict[str, frozenset[str]] | None:
     return _repositories.get()
 
 
+def code_entries_once() -> AbstractContextManager[None]:
+    """`NamespaceDirectory.code_entries_once` of the wired directory, for a caller about to
+    ask the gate about many namespaces; an empty block without one."""
+    return nullcontext() if _directory is None else _directory.code_entries_once()
+
+
 __all__ = [
     "ClassificationUnavailable",
     "CodeEntry",
     "DirectoryNotWired",
     "NamespaceDirectory",
+    "code_entries_once",
     "directory",
     "repositories_read",
     "repositories_read_once",
