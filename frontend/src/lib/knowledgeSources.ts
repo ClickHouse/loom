@@ -13,6 +13,7 @@ import { wieldedRoles } from "./role";
 import type { AppState } from "./state";
 import type { CascadeCounts } from "../api/assistant";
 import type { ContractView, SourceCardSummary } from "../api/catalog";
+import type { SourceAssignment } from "../api/knowledgeSources";
 import type { SourceProfile } from "./sourceProfile";
 import type { SourceDerivation } from "./sourceDerivation";
 import type { KnowledgeSourceArchiveImport } from "./archiveImport";
@@ -5772,6 +5773,45 @@ export type WorkerKind = "registered" | "assigned";
 export function workerKind(s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by">): WorkerKind | null {
   if (!isWorkerSource(s)) return null;
   return isAssignedSource(s) ? "assigned" : "registered";
+}
+
+/** The assignment the server answered the subject that assigned the source, which Edit
+ *  assignment and a revision's Approve send back; null when the answer lacks a field the
+ *  assignment needs, names a selection the edit dialog has no field for, or carries a
+ *  generation a browser would send back rounded. */
+export function heldAssignment(detail: KnowledgeSourceDetail): SourceAssignment | null {
+  const a = detail.assignment;
+  const items = Array.isArray(detail.items) ? detail.items.map((item) => item.id) : [];
+  if (
+    !a ||
+    !detail.worker_subject ||
+    !detail.reader ||
+    !a.ref ||
+    !a.profile_digest ||
+    !Number.isSafeInteger(a.generation) ||
+    (a.selection !== "selected" && a.selection !== "listed") ||
+    typeof a.changed_since !== "boolean" ||
+    typeof detail.paused !== "boolean" ||
+    typeof detail.max_documents !== "number" ||
+    !Number.isSafeInteger(detail.max_documents) ||
+    items.length === 0 ||
+    (a.selection === "listed" && items.length !== 1) ||
+    !items.every((id): id is string => typeof id === "string" && id !== "")
+  )
+    return null;
+  return {
+    name: detail.name,
+    worker_subject: detail.worker_subject,
+    reader: detail.reader,
+    ref: a.ref,
+    generation: a.generation,
+    profile_digest: a.profile_digest,
+    selection: a.selection,
+    changed_since: a.changed_since,
+    items: items.map((id) => ({ id })),
+    max_documents: detail.max_documents,
+    paused: detail.paused,
+  };
 }
 
 /** Who looks at a source: what a worker source's row offers them, and whether the

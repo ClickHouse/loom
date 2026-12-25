@@ -365,17 +365,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
         ),
-        "knowledge.source.worker_approve": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
-        ),
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"
         ),
         "knowledge.source.worker_link": (
             "Experimental source worker setup; the dashboard has no team source view yet"
-        ),
-        "knowledge.source.worker_profiles": (
-            "Experimental source worker setup; the dashboard has no worker approval view yet"
         ),
         "knowledge.source.worker_unlink": (
             "Experimental source worker setup; the dashboard has no team source view yet"

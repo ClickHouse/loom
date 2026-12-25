@@ -110,8 +110,8 @@ export function SourceDetailsDialog({
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the source: its exclusion list, its channels, its
-   *  retention, its recording links, its card, a data set's mode, its link profile or its
-   *  backfill. */
+   *  retention, its recording links, its card, a data set's mode, its deletion action, a
+   *  qualification report, an approved revision, its link profile or its backfill. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -361,12 +361,14 @@ export function SourceDetailsDialog({
                   org={org}
                   namespace={namespace}
                   name={name}
+                  detail={detail}
                   rolling={isRolling(detail)}
                   headingId={`${sectionsId}-contract`}
                   onChanged={() => {
                     setNonce((n) => n + 1);
                     onChanged();
                   }}
+                  onReread={() => setNonce((n) => n + 1)}
                 />
               )}
               {section === "access" && (

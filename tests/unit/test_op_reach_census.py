@@ -242,6 +242,17 @@ def test_the_skills_page_decides_so_skill_decide_gives_no_reason_to_be_off_it():
     assert "skill.decide" not in NOT_IN_DASHBOARD
 
 
+def test_worker_profiles_lists_and_approves_so_neither_gives_a_reason_to_be_off_the_dashboard():
+    """The Sources list's Worker profiles dialog lists the worker profiles and approves or
+    revokes one by its digest (frontend/src/api/knowledgeSources.ts). Fails when either op
+    still names a reason for having no dashboard control, or the dialog no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    for name in ("knowledge.source.worker_profiles", "knowledge.source.worker_approve"):
+        assert "dashboard" in op_reach(name), name
+        assert name not in NOT_IN_DASHBOARD, name
+
+
 def test_the_worklist_card_reads_the_worklist_so_it_gives_no_reason_to_be_off_the_dashboard():
     """The Ask AI panel's worklist card posts `namespace.worklist`
     (frontend/src/api/assistant.ts). Fails when the op still names a reason for having no

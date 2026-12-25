@@ -2,8 +2,8 @@
 words each tier, clock state, authority grade, capability word and lint rule the server
 sends, offers an item tag input only on the item types the server tags, and checks a tag,
 a description and the examples against the server's bounds before a save, so an Edit card
-dialog never offers what a save refuses. Read as text, a regex over the TypeScript
-file."""
+dialog never offers what a save refuses; frontend/src/lib/sourceContract.ts orders the
+mode ladder as the server does. Read as text, a regex over the TypeScript files."""
 
 from __future__ import annotations
 
@@ -12,12 +12,14 @@ from pathlib import Path
 from typing import get_args
 
 from server.core.evidence import Authority
-from server.knowledge.domain import catalog_card
+from server.knowledge.domain import catalog_card, modes
 from server.knowledge.domain.catalog_card import LintRule
 from server.knowledge.domain.modes import ClockState, QualityTier
 from server.knowledge.domain.source_contract import Word
 
-CARD_TS = (Path(__file__).resolve().parents[2] / "frontend/src/lib/catalogCard.ts").read_text()
+_LIB = Path(__file__).resolve().parents[2] / "frontend/src/lib"
+CARD_TS = (_LIB / "catalogCard.ts").read_text()
+CONTRACT_TS = (_LIB / "sourceContract.ts").read_text()
 
 
 def _keys(name: str) -> set[str]:
@@ -60,3 +62,11 @@ def test_the_dialogs_checks_are_the_servers() -> None:
     assert _const("TAG_RE") == f"/{catalog_card.TAG_RE.pattern}/"
     for name in ("DESCRIPTION_MAX", "ITEM_DESCRIPTION_MAX", "TAGS_MAX", "EXAMPLES_MAX"):
         assert _const(name) == str(getattr(catalog_card, name)), name
+
+
+# Fails when the Contract section's admin choice offers the rungs in another order than
+# the server's ladder, so it would offer a rung above the capability ceiling.
+def test_the_rung_ladder_is_the_servers() -> None:
+    m = re.search(r"^export const RUNG_ORDER = \[(.*?)\] as const;", CONTRACT_TS, re.M)
+    assert m, "RUNG_ORDER not found in frontend/src/lib/sourceContract.ts"
+    assert tuple(re.findall(r'"([^"]*)"', m.group(1))) == modes.ORDER

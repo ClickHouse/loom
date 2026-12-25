@@ -482,7 +482,8 @@ _INSTEAD: dict[str, str] = {
     ),
     "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
     "knowledge.source.worker_approve": person_decision(
-        "a namespace admin approves a source worker profile by its digest, over HTTP or an SDK",
+        "a namespace admin approves a source worker profile by its digest, in the dashboard's "
+        "Library → Sources → Worker profiles",
         "with `loom knowledge source worker-approve`",
     ),
     "tracker.source.add": _TRACKER_CREDENTIAL,

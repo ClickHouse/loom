@@ -1,7 +1,7 @@
 // A source's contract in words: its rung of the mode ladder and its capability words.
 // Pure: no request, no view. A rung prints one way on every surface, held to
 // sdk/testdata/rung_text_vectors.json beside the server's and the CLI's form.
-import type { ContractView, RungView, WordView } from "../api/catalog";
+import type { ContractView, LinkPatternView, QualificationView, RungView, WordView } from "../api/catalog";
 import { listTimeTitle } from "./format";
 
 /** A rung as the CLI and the server print it: "cache(900s)", "rolling(28)", or its name. */
@@ -46,3 +46,85 @@ export function contractMode(contract: ContractView | null | undefined): string 
   if (sets.length === 1) return rungWords(sets[0].mode.computed);
   return `${sets.length} data sets`;
 }
+
+/** The rungs of the mode ladder, lowest first, in the server's order. */
+export const RUNG_ORDER = ["none", "live", "cache", "rolling", "index"] as const;
+
+/** The rung names an admin may choose under `ceiling`, lowest first: its own and every
+ *  rung below it. A ceiling this dashboard does not know offers none. */
+export function rungsUpTo(ceiling: string): string[] {
+  return RUNG_ORDER.slice(0, (RUNG_ORDER as readonly string[]).indexOf(ceiling) + 1);
+}
+
+/** The amount a rolling or a cache choice carries, with the bounds the server checks. */
+export const RUNG_AMOUNT: Readonly<Record<string, { label: string; min: number; max: number; help: string }>> = {
+  rolling: { label: "Days", min: 1, max: 3650, help: "1 to 3650 days" },
+  cache: { label: "TTL (seconds)", min: 60, max: 86_400, help: "60 to 86400 seconds" },
+};
+
+/** An admin's choice as the server takes it: null for "Use computed"; rolling carries its
+ *  days and cache its time to live, and any other rung neither. */
+export function rungChoice(name: string, amount: number | null): RungView | null {
+  if (name === "") return null;
+  return {
+    name,
+    days: name === "rolling" ? amount : null,
+    ttl_s: name === "cache" ? amount : null,
+  };
+}
+
+/** A declared link pattern's fixture check: "Proven <time>", "Failed: <reason>" or
+ *  "Declared, not proven yet". */
+export function linkPatternLine(lp: LinkPatternView): string {
+  if (lp.proven) return lp.proven_at ? `Proven ${listTimeTitle(lp.proven_at)}` : "Proven";
+  return lp.reason ? `Failed: ${lp.reason}` : "Declared, not proven yet";
+}
+
+/** A qualification report in words, or "Not qualified yet" for none. */
+export function qualificationLine(q: QualificationView | null | undefined): string {
+  if (!q) return "Not qualified yet";
+  const version = q.api_version ? `, API version ${q.api_version}` : "";
+  return `Last qualified ${listTimeTitle(q.ran_at)} (${q.stage}${version})`;
+}
+
+/** Whether the source's own report landed between two reads: `after` holds a report that
+ *  `before` did not. */
+export function qualifyFinished(
+  before: ContractView | null | undefined,
+  after: ContractView | null | undefined,
+): boolean {
+  const ran = after?.qualification?.ran_at;
+  return !!ran && ran !== before?.qualification?.ran_at;
+}
+
+/** Whether a report of the revision `digest` landed between two reads. A report of
+ *  another digest, or no revision, never counts. */
+export function revisionQualified(
+  before: ContractView | null | undefined,
+  after: ContractView | null | undefined,
+  digest: string,
+): boolean {
+  const rev = after?.revision;
+  const ran = rev?.spec_digest === digest ? rev.qualification?.ran_at : undefined;
+  if (!ran) return false;
+  const earlier = before?.revision?.spec_digest === digest ? before.revision.qualification?.ran_at : undefined;
+  return ran !== earlier;
+}
+
+/** Why a revision cannot be approved yet, from the server's refusal code. */
+export function revisionRefusalLine(code: string | undefined): string {
+  switch (code) {
+    case "revision_unqualified":
+      return "Not approvable yet: Qualify has not passed under this digest.";
+    case "link_pattern_failed":
+      return "Not approvable: its link pattern failed the fixture check.";
+    case "rung_unproven":
+      return "Not approvable: it does not prove a word this source's modes rely on.";
+    default:
+      return `Not approvable: ${code || "no reason given"}.`;
+  }
+}
+
+/** How often a wait for a report reads the source, and how long it waits: the CLI's. */
+export const QUALIFY_POLL_MS = 10_000;
+export const QUALIFY_WAIT_MS = 600_000;

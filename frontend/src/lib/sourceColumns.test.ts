@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ContractView, RungView } from "../api/catalog";
+import { wordLines } from "./catalogCard";
 import { listTimeTitle } from "./format";
 import type { KnowledgeSource, KnowledgeSourceRate } from "./knowledgeSources";
 import { progressText, sourceColumns } from "./sourceColumns";
+import { linkPatternLine } from "./sourceContract";
 
 const SOURCE: KnowledgeSource = {
   name: "design-docs",
@@ -103,6 +105,45 @@ describe("a source's list columns", () => {
     expect(text({ ...SOURCE, contract: three }).mode).toBe("3 data sets");
     expect(text({ ...SOURCE, contract: { ...three, data_sets: [] } }).mode).toBe("—");
     expect(text({ ...SOURCE, contract: null }).mode).toBe("—");
+  });
+
+  // Fails when the row's words or link pattern read otherwise than the catalogue card and
+  // the Contract section print them, or a contract that claims nothing adds a column.
+  it("add the contract's words and link pattern after Mode, as the card words them", () => {
+    const at = "2026-12-01T09:30:00Z";
+    const words = {
+      listing: { declared: true, proven: true, proven_at: at, reason: "" },
+      list_changes: { declared: true, proven: false, proven_at: null, reason: "cursor_gap" },
+      search: { declared: false, proven: false, proven_at: null, reason: "" },
+    };
+    const link_pattern = {
+      pattern: "https://wiki.example.com/p/{id}",
+      proven: false,
+      proven_at: null,
+      reason: "link_pattern:no_match (fixture e0/page-2.json)",
+    };
+    const columns = sourceColumns({ ...SOURCE, contract: { ...contract("index"), words, link_pattern } });
+    expect(columns.map((c) => c.key)).toEqual([
+      "name",
+      "kind",
+      "state",
+      "mode",
+      "words",
+      "link_pattern",
+      "progress",
+      "who_reads",
+      "last_success",
+    ]);
+    expect(columns.find((c) => c.key === "words")).toMatchObject({
+      label: "Words",
+      text: "1 of 2 proven",
+      tip: wordLines(words).join("; "),
+    });
+    expect(columns.find((c) => c.key === "link_pattern")).toMatchObject({
+      label: "Link pattern",
+      text: linkPatternLine(link_pattern),
+    });
+    expect(sourceColumns({ ...SOURCE, contract: contract("index") }).map((c) => c.key)).not.toContain("words");
   });
 
   // Fails when a running backfill of a source's profile shows no progress while the server

@@ -10,11 +10,22 @@ import {
   workerModeWords,
   type KnowledgeSource,
 } from "./knowledgeSources";
+import { wordLines } from "./catalogCard";
 import { listTimeTitle } from "./format";
-import { contractMode } from "./sourceContract";
+import { contractMode, linkPatternLine } from "./sourceContract";
 import { derivationProgress } from "./sourceDerivation";
 
-export type SourceColumnKey = "name" | "kind" | "state" | "mode" | "progress" | "who_reads" | "last_success" | "rate";
+export type SourceColumnKey =
+  | "name"
+  | "kind"
+  | "state"
+  | "mode"
+  | "words"
+  | "link_pattern"
+  | "progress"
+  | "who_reads"
+  | "last_success"
+  | "rate";
 
 /** One column of the Library's source list: its label and its value in words, "—" where
  *  the server sends none. `time`: the server time a value names, drawn as a list time
@@ -36,9 +47,27 @@ export function progressText(s: Pick<KnowledgeSource, "progress" | "derivation">
   return s.progress?.summary || derivationProgress(s.derivation) || ABSENT;
 }
 
+/** The contract's columns: how many of the words it claims are proven, each word's line
+ *  as its catalogue card prints it in the tip, and its link pattern's check. None for a
+ *  source whose entry carries no contract, or a contract that claims no word. */
+export function contractColumns(contract: KnowledgeSource["contract"]): SourceColumn[] {
+  if (!contract) return [];
+  const lines = wordLines(contract.words);
+  const proven = Object.values(contract.words).filter((view) => view.proven).length;
+  return [
+    ...(lines.length
+      ? [{ key: "words" as const, label: "Words", text: `${proven} of ${lines.length} proven`, tip: lines.join("; ") }]
+      : []),
+    ...(contract.link_pattern
+      ? [{ key: "link_pattern" as const, label: "Link pattern", text: linkPatternLine(contract.link_pattern) }]
+      : []),
+  ];
+}
+
 /** A source's list columns, in order. Each reads only what the answer carries, so an older
  *  server's row shows "—" where it sends no field. `admin`: the caller administers the
- *  namespace, which adds the Rate column the server answers to them alone. */
+ *  namespace, which adds the Rate column the server answers to them alone. A contract
+ *  that claims words adds their columns after Mode. */
 export function sourceColumns(s: KnowledgeSource, admin = false): SourceColumn[] {
   // The sync state is shown only where the server answers it to this caller: an assigned
   // source's to every reader, any other source's details only to those it names.
@@ -58,6 +87,7 @@ export function sourceColumns(s: KnowledgeSource, admin = false): SourceColumn[]
     },
     // How a source worker's registration reads ("read live"), else its contract's mode.
     { key: "mode", label: "Mode", text: workerModeWords(s) || contractMode(s.contract) || ABSENT },
+    ...contractColumns(s.contract),
     { key: "progress", label: "Progress", text: progressText(s) },
     { key: "who_reads", label: "Who reads", text: readerPolicyShort(s.access_rule) },
     successText

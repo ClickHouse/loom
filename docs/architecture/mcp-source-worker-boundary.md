@@ -135,8 +135,9 @@ sets the approved modes and team access of one profile, or revokes the approval 
 empty mode list, and names the generation the administrator read. It applies only to
 that generation and answers the new one. When another change landed first it answers
 `stale`, and the caller reads the list again before retrying. Approving is a person's
-decision, so `worker_approve` is served over HTTP, the SDKs and the CLI only, never
-over MCP.
+act, in the dashboard (Library → Sources → Worker profiles) or the CLI
+(`loom knowledge source worker-approve`); HTTP and the SDKs serve it too, and MCP refuses
+it with a refusal that names the view and the command.
 
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so

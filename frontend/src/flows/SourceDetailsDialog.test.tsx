@@ -23,7 +23,7 @@ import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
-import { ADVICE_UNREAD } from "./sourceDetail/Contract";
+import { ADVICE_UNREAD, CONTRACT_ABSENT } from "./sourceDetail/Contract";
 import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
 import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
 import { POLL_MS } from "./sourceDetail/ArchiveImportJob";
@@ -2399,9 +2399,7 @@ describe("the details' sections by role", () => {
     await screen.findByRole("heading", { name: "Overview" });
     expect(sectionHeadings()).toEqual(["Overview", "Coverage", "Contract", "Access", "Content", "Jobs"]);
     expect(screen.getByRole("region", { name: "Coverage" })).toHaveTextContent("1,200 of 3,000 files read");
-    expect(screen.getByRole("region", { name: "Contract" })).toHaveTextContent(
-      "No contract details for this source yet.",
-    );
+    expect(screen.getByRole("region", { name: "Contract" })).toHaveTextContent(CONTRACT_ABSENT);
     expect(screen.getByRole("region", { name: "Content" })).toHaveTextContent(
       "No file of this source waits for a regression suite.",
     );

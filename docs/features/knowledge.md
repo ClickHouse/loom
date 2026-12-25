@@ -2252,6 +2252,93 @@ not be read and the cards answer without a description or tags, and `hits` when 
 catalogue rows passed the bound one read returns and the sources it may have cut answer no
 item and no count.
 
+### A source's contract and Qualify
+
+A namespace admin reads a source's contract in the dashboard, in the Contract section of
+its row details under Library → Sources. The section shows:
+
+- each capability word the source claims, as `proven <time>` or `declared, not proven`
+  with the reason the qualification harness gave, and the words it does not claim under
+  **Not claimed (n)**;
+- the link pattern the spec declares, with its fixture check (`Proven <time>`,
+  `Failed: <rule and fixture>` or `Declared, not proven yet`);
+- the terms Loom keeps copies under and the credential mode;
+- each data set's mode, its capability ceiling, its terms ceiling and the admin's choice;
+- the deletion action and the last qualification.
+
+A word reads the same in the section, on the source's Library row (**Words**, each word in
+its tip, and **Link pattern**) and on its Catalogue card.
+
+- **Admin choice**: Use computed, or a rung up to the data set's capability ceiling, in
+  the ladder's order. `rolling` takes its days (1 to 3650) and `cache` its time to live
+  (60 to 86400 seconds), and Save stays off until the amount is a whole number in that
+  range. Save sends `knowledge.source.update` with `modes`. A rung the words or the terms
+  do not allow is refused (`rung_unproven`, `mode_not_built`) with the server's words, and
+  the choice returns to the stored one. A source whose rolling window sets its mode offers
+  no choice.
+- **Deletion action**: Flag or Withhold, beside the field's help, sent as
+  `deletion_lag_action`. While a source withholds, each search of its namespace scans
+  instead of reading the vector index, which costs more CPU for each search. A mirrored
+  source or a worker copy always withholds, so Flag is refused for it
+  (`deletion_always_withheld`).
+- **Qualify** sends `knowledge.source.sync_now` with `qualify`, which asks the worker of a
+  source assigned to a worker subject to qualify the source's spec at its next claim. The
+  section then reads the source every 10 seconds until the report lands and says how many
+  claimed words it proved. After 10 minutes it stops and offers **Read the report again**;
+  the request stays recorded. Any other source is refused with `qualify_not_applicable`,
+  shown under the button. A native kind has no Qualify: its release's conformance run
+  proves its words.
+
+A server that sends no contract shows "This server does not report a source contract
+yet.", and one that answers without applying `qualify` or `modes` shows the not-applied
+line and waits for nothing.
+
+### Qualifying and approving a spec revision
+
+For a source assigned to a worker subject, the Contract section's **Revision** panel shows
+a namespace admin the revision of the source's spec that waits for approval: the first 12
+hex digits of its digest with a copy of the whole digest, its words (none proven before
+its report), its link pattern check, its last qualification and whether it can be
+approved. The source keeps syncing under the approved spec until the revision is approved.
+
+- **Worker profiles…** opens the [Worker profiles](#approving-a-worker-spec) dialog for the
+  source. Every mounted profile with another digest offers **Qualify as a revision** of
+  the source, which records the first request (`sync_now` with `qualify` and
+  `profile_digest`). The panel then waits for that digest's report as Qualify does.
+- **Qualify the revision** asks again and waits for a newer report of that digest.
+- **Approve…** asks first, with the whole digest, then sends
+  `knowledge.source.worker_assign` with the source's assignment unchanged but for
+  `profile_digest`. It is offered only while the revision is approvable and to the account
+  that assigned the source, the only caller `knowledge.source.inspect` answers the
+  assignment to; otherwise it says why: `revision_unqualified`, `link_pattern_failed` or
+  `rung_unproven` in words, or who can approve. A refusal the server answers anyway shows
+  the server's words, and the section reads the source again.
+
+From a terminal, `loom knowledge source sync-now --qualify --profile-digest <sha256>`
+qualifies the revision and `loom knowledge source assign` with the source's assignment and
+`--profile-digest <sha256>` approves it ([syncing a source](#syncing-a-source)).
+
+### Approving a worker spec
+
+The Worker profiles dialog lists the worker profiles the operator provisions for the
+organization: each one's worker id and digest, whole, what the operator allows and
+states, what the namespace approves, and what its spec is proven to do. That last part is
+the computed ceiling, each data set's ceiling and declared words, and the upstream API
+version and transport, from the newest qualification report of its digest on a source of
+the namespace (`spec`). A server that sends no `spec` says the spec details are not
+reported. An approval holds for that digest only: a spec with another digest needs its own
+approval.
+
+Where to use it:
+
+- In the dashboard, Library → Sources → **Worker profiles**, for a namespace admin. Save
+  approval and Revoke approval each ask first and send
+  `knowledge.source.worker_approve` with the generation the list answered.
+- From a terminal, `loom knowledge source worker-profiles` and
+  `loom knowledge source worker-approve`.
+- Over MCP the approval is refused with `OP_NOT_ON_MCP`, naming the dashboard view and the
+  command. `knowledge.source.worker_profiles` stays reachable through `loom_op`.
+
 ### Archived sources
 
 A namespace admin marks a source archived from a date when another source replaces it, and
