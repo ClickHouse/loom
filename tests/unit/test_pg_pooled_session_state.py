@@ -24,7 +24,7 @@ _SESSION_STATE = re.compile(
 # pool too (pg_migrate reads `pending()` through `pg.fetch`), so the count is pinned.
 _DEDICATED = {
     "server/cli/authority_mover.py": 1,  # the pre-copy pass lock (`pg.dedicated`)
-    # An absorb's hold of the journal's partition lock, on the copy's own connection
+    # An absorb's hold of the hourly tables' partition locks, on the copy's own connection
     "server/cli/consolidate_pg.py": 1,
     "server/cli/cell_attach_pg.py": 4,  # the attach session (`connect_dedicated`)
     "server/cli/cell_restore.py": 2,  # the restore session (`connect_dedicated`)

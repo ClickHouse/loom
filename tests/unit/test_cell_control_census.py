@@ -249,6 +249,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_copy_relaid", "DROP TABLE IF EXISTS", "{staging}"): 1,
         ("_copy_keys", "TRUNCATE TABLE", "{target}"): 1,
     },
+    # `loom deployment move --abandon`'s delete of the records of the moves it abandons,
+    # on the deployment's own ClickHouse.
+    "server/cli/deployment_move.py": {
+        ("forget_moves", "DELETE FROM", "{move_ch.quoted(database)}"): 1
+    },
     # Its Postgres copy: the partitions and triggers of the copied Postgres tables, on the
     # target's own Postgres.
     "server/cli/move_pg.py": {
@@ -271,6 +276,10 @@ GENERIC_SQL_EXCLUSIONS = {
         ("forget_claim", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
         ("forget_units", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
         ("forget_absorb", "DELETE FROM", "{move_ch.quoted(database)}"): 1,
+    },
+    # An abandoned absorb's delete of its record in `deployment_moves`.
+    "server/cli/instance_absorb.py": {
+        ("_forget_move", "DELETE FROM", "{move_ch.quoted(database)}"): 1
     },
     # Its Postgres copy: the absorbed orgs' rows of the state this deployment's workers
     # write, each written over this deployment's row of its key (`WORKER_STATE`), and the

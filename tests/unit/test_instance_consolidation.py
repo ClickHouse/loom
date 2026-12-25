@@ -2092,12 +2092,16 @@ def _shadow_export(
     async def left(*_: Any) -> Any:
         return {"code_repos": [], "knowledge_sources": [], "rows": []}
 
+    async def applied(*_: Any) -> Any:
+        return {"clickhouse": repo_migrations()}
+
     monkeypatch.setattr(exp, "stream_rows", stream_rows)
     for name, fake in (
         ("_identity_sections", no_identity),
         ("_deletion_refusals", no_refusals),
         ("revocations", nothing),
         ("_left_behind", left),
+        ("_migrations", applied),
     ):
         monkeypatch.setattr(exp, name, fake)
     return Local(), sent

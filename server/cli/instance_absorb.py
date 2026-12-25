@@ -1728,7 +1728,7 @@ class _PgSide:
             return
         a.progress(
             f"  ✓ postgres: {report.rows:,} rows and {report.revocations:,} token "
-            f"revocation(s) in one transaction, {report.partitions_added} journal "
+            f"revocation(s) in one transaction, {report.partitions_added} hourly "
             f"partition(s) added, {report.objects:,} object(s) copied into this deployment's "
             "bucket"
         )

@@ -22,9 +22,10 @@ the task counts are derived from the copied tasks.
 
 A source that still owes its ClickHouse a revision, a document, an audit row, a task
 event or a record write refuses the copy (`OWED`): the row it would send names the
-source's ClickHouse, whose copy this deployment already holds. The journal's hourly
-partitions the rows need are added first, under the journal's partition lock, which the
-copy's session holds so no drop takes one before the copy commits."""
+source's ClickHouse, whose copy this deployment already holds. The hourly partitions the
+rows of the journal and of the published document copies need are added first, under each
+table's partition lock, which the copy's session holds so no drop takes one before the
+copy commits (`HOURLY`)."""
 
 from __future__ import annotations
 
@@ -75,6 +76,7 @@ CARRIED: frozenset[str] = frozenset(
         "knowledge_heads",
         "knowledge_jobs",
         "knowledge_mirrors",
+        "knowledge_published",
         "knowledge_reports",
         "knowledge_schema_checks",
         "knowledge_source_exclusions",
@@ -225,8 +227,16 @@ RESTATED: Mapping[str, Mapping[str, str]] = {
         ),
     },
 }
-_PARTITION_LOCK = "SELECT pg_advisory_lock(hashtextextended('loom.memory_journal', 0))"
-_PARTITION_UNLOCK = "SELECT pg_advisory_unlock(hashtextextended('loom.memory_journal', 0))"
+# The carried tables partitioned by the hour, each with the column its rows' hour is
+# taken from: the memory journal and the published document copies.
+HOURLY: Mapping[str, str] = {
+    "memory_journal": "committed_at",
+    "knowledge_published": "published_at",
+}
+# A table's partition lock as a session lock, which keeps its drops off
+# (`hourly_partitions.drop_lock_sql`).
+_PARTITION_LOCK = "SELECT pg_advisory_lock(hashtextextended('loom.{}', 0))"
+_PARTITION_UNLOCK = "SELECT pg_advisory_unlock(hashtextextended('loom.{}', 0))"
 
 
 @dataclass
@@ -480,21 +490,22 @@ async def _check_triggers(conn: Any, names: list[str]) -> None:
 
 
 async def _add_partitions(src: Any, dst: Any, orgs: list[str]) -> int:
-    """The journal's partitions for the hours of the orgs' rows, on `dst`, whose session
-    holds the journal's partition lock."""
+    """The partitions of each table of `HOURLY` for the hours of the orgs' rows, on `dst`,
+    whose session holds the tables' partition locks. The hours are UTC ones, as the
+    partitions' are, whatever the session's time zone."""
     from server.core import hourly_partitions
-    from server.memory.store import pg_journal
 
-    hours = await src.fetch(
-        "SELECT DISTINCT date_trunc('hour', committed_at) AS h FROM loom.memory_journal "
-        "WHERE org = ANY($1)",
-        orgs,
-    )
     added = 0
-    for r in hours:
-        hour: datetime = r["h"]
-        async with dst.transaction():
-            added += int(await hourly_partitions.add_partition_in(dst, pg_journal.TABLE, hour))
+    for table, column in HOURLY.items():
+        hours = await src.fetch(
+            f"SELECT DISTINCT date_trunc('hour', {column}, 'UTC') AS h FROM loom.{table} "
+            "WHERE org = ANY($1)",
+            orgs,
+        )
+        for r in hours:
+            hour: datetime = r["h"]
+            async with dst.transaction():
+                added += int(await hourly_partitions.add_partition_in(dst, table, hour))
     return added
 
 
@@ -689,7 +700,8 @@ async def absorb_postgres(
         rounds = move_pg.levels(names, await move_pg.references(src))
         same_major = src.get_server_version().major == dst.get_server_version().major
         fmt = "binary" if same_major else "text"
-        await dst.execute(_PARTITION_LOCK)
+        for table in HOURLY:
+            await dst.execute(_PARTITION_LOCK.format(table))
         try:
             report.partitions_added = await _add_partitions(src, dst, orgs)
             async with dst.transaction():
@@ -727,7 +739,8 @@ async def absorb_postgres(
                 # Last, as it holds the revocation counter until the commit.
                 report.revocations = await absorb_revocations_pg.carry(src, dst, orgs, bots)
         finally:
-            await dst.execute(_PARTITION_UNLOCK)
+            for table in HOURLY:
+                await dst.execute(_PARTITION_UNLOCK.format(table))
     return report
 
 

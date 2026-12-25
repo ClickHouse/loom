@@ -96,7 +96,7 @@ Yes. Stop the local process and move its whole directory onto a ClickHouse serve
       "name": "Can I migrate from Loom Lite to the full ClickHouse Loom team server later?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. Stop the local process and move its whole directory onto a ClickHouse server with loom lite --move --to-clickhouse <URL> (clickhouse-loom-lite --move from a Lite install), every row with it, the code index included. --to-postgres DSN adds the Postgres memory authority. The move is a dry run until --apply, and at the end it prints the settings that start the full server on the target."
+        "text": "Yes. Stop the local process and move its whole directory onto a ClickHouse server with loom lite --move --to-clickhouse \u003cURL> (clickhouse-loom-lite --move from a Lite install), every row with it, the code index included. --to-postgres DSN adds the Postgres memory authority. The move is a dry run until --apply, and at the end it prints the settings that start the full server on the target."
       }
     }
   ]
