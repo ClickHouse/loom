@@ -434,6 +434,7 @@ async def test_a_recording_transcript_s_removal_is_refused_while_its_summary_s_a
     row: HeadFacts | None,
     version: int,
 ) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     _no_live_summary(monkeypatch)
     read = _head_read(monkeypatch, SUMMARY)
     world.heads = {TRANSCRIPT: _head(version=5)} | ({SUMMARY: row} if row else {})
@@ -468,6 +469,7 @@ async def test_a_recording_transcript_s_removal_is_refused_over_a_published_head
 async def test_a_recording_transcript_s_removal_takes_no_summary_s_address_without_a_live_summary(
     world: _World, monkeypatch: pytest.MonkeyPatch, row: HeadFacts | None, version: int
 ) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     _no_live_summary(monkeypatch)
     read = _head_read(monkeypatch, None)
     world.heads = {TRANSCRIPT: _head(version=5)} | ({SUMMARY: row} if row else {})
@@ -477,3 +479,46 @@ async def test_a_recording_transcript_s_removal_takes_no_summary_s_address_witho
     assert world.tombstoned == [([TRANSCRIPT], app.REVIEW_ROUTE, ACTOR)]
     assert [(event, len(subjects)) for event, _, subjects in world.audits] == [(REMOVED, 1)]
     assert read.reads == [{TRANSCRIPT: 5, SUMMARY: version}]
+
+
+def _facts_reads(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The addresses of each facts read the removal sends, over `world.heads`."""
+    reads: list[list[str]] = []
+
+    async def head_facts(org: str, ns: str, uris: Sequence[str]) -> dict[str, HeadFacts]:
+        assert (org, ns) == (ORG, NS)
+        reads.append(list(uris))
+        return {u: world.heads[u] for u in uris if u in world.heads}
+
+    monkeypatch.setattr(app.document_state, "head_facts", head_facts)
+    return reads
+
+
+# Fails when the facts read names the summary's address of a transcript under the
+# ClickHouse authority, where no head is asked about: the address is read for nothing.
+async def test_under_the_clickhouse_authority_a_recording_transcript_s_removal_reads_the_facts_of_the_transcript_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    _no_live_summary(monkeypatch)
+    facts = _facts_reads(world, monkeypatch)
+    world.heads = {TRANSCRIPT: _head(version=5)}
+    result = await _remove_transcript()
+    assert result.removed == [TRANSCRIPT] and world.records(SUMMARY) == []
+    assert facts == [[TRANSCRIPT]]
+
+
+# Fails when the facts read leaves out the summary's address of a transcript under the
+# Postgres authority: the head question is then asked on no row of that address.
+async def test_under_the_postgres_authority_a_recording_transcript_s_removal_reads_the_facts_of_its_summary_s_address_too(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _no_live_summary(monkeypatch)
+    facts = _facts_reads(world, monkeypatch)
+    read = _head_read(monkeypatch, None)
+    world.heads = {TRANSCRIPT: _head(version=5)}
+    result = await _remove_transcript()
+    assert result.removed == [TRANSCRIPT] and world.records(SUMMARY) == []
+    assert facts == [[TRANSCRIPT, SUMMARY]]
+    assert read.reads == [{TRANSCRIPT: 5, SUMMARY: 0}]

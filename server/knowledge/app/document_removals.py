@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params
+from server.core import ch_params, pg
 from server.core.ch import decision_reads
 from server.core.datetimes import utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
@@ -283,8 +283,8 @@ async def privacy_remove(
     the call is refused whole (`HeadMoved`, 409) before any record while an address of
     the call, the summary's address of a transcript it was given included, has a head
     above the row the facts read answered, or a head and no row there
-    (`refuse_unpublished`). A summary's address with no live copy is asked about and
-    never removed."""
+    (`refuse_unpublished`). A summary's address with no live copy is asked about under
+    the Postgres authority and never removed."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
@@ -295,7 +295,8 @@ async def privacy_remove(
     result = RemoveResult()
     if not wanted:
         return result
-    asked = [*wanted, *others]
+    # Under the ClickHouse authority no head is asked about, so `others` is not read.
+    asked = [*wanted, *others] if pg.enabled() else wanted
     heads = await document_state.head_facts(org, namespace, asked)
     await refuse_unpublished(org, namespace, asked, heads)
     if expected is not None:
@@ -390,9 +391,9 @@ async def _summaries_of(
 ) -> tuple[list[str], list[str]]:
     """The summary addresses (`recording_copies.summary_address`) of the recording
     transcripts at `uris` that `uris` does not name, in two lists: those that hold a
-    live summary copy, which the removal takes, and the others, which it asks about and
-    leaves. One read of the source's copies, a decision statement, since its answer is
-    removed."""
+    live summary copy, which the removal takes, and the others, which it asks about
+    under the Postgres authority and leaves. One read of the source's copies, a
+    decision statement, since its answer is removed."""
     named = set(uris)
     summaries = {a for u in uris if (a := summary_address(u)) is not None and a not in named}
     if not summaries:
