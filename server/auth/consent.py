@@ -73,11 +73,12 @@ which restricts. A grant, a renewal and a revoke hold the claim of the bot and t
 (`grant_claims.consent_change`) from their read to their write, so no renewal writes a
 live version over a tombstone, and a disable of the bot revokes every consent people
 gave it in its org (`revoke_bot`), whether or not its row delegates then. A save that
-turns delegation on is refused while a consent to the bot is not ended in that org, and an
-approval holds the bot's claim, so no consent applies to a delegation turned on after it
-was given. Whatever reads a consent to act on it reads the bot first (`consented_bot`): a
-consent left in force while the bot's row delegates no more answers nothing. Every read
-is a decision statement with sequential consistency.
+turns delegation on, or makes the bot a public client, is refused while a consent to the
+bot is not ended in that org, and an approval holds the bot's claim, so no consent applies
+to a way of reading as people the bot took up after it was given. Whatever reads a
+consent to act on it reads the bot first (`consented_bot`): a consent left in force while
+the bot's row delegates no more answers nothing. Every read is a decision statement with
+sequential consistency.
 """
 
 from __future__ import annotations
