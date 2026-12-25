@@ -74,7 +74,8 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "knowledge_transcribe": (
             "unlabelled",
             "stores a recording's transcript as the document knowledge.ingest names, which "
-            "computes no label yet",
+            "computes no label yet; a source worker's recording carries the label its put "
+            "computed",
         ),
         "namespace_gc": ("no_content", _SWEEP),
         "projection_repair": (

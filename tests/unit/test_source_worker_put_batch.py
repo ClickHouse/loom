@@ -52,6 +52,7 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.source_controls import Controls
+from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import MIRRORED_ACCESS, mirror_uri_suffix
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -650,7 +651,7 @@ def test_the_copies_at_a_batchs_addresses_are_one_keyed_statement() -> None:
 
     uris = ["source-doc:s:b", "source-doc:s:a", "source-doc:s:a"]
     assert asyncio.run(source_store.documents_at("acme", "docs", uris, ch=_Client())) == {}
-    assert seen["params"] == {"org": "acme", "ns": "docs", "n": 2}
+    assert seen["params"] == {"org": "acme", "ns": "docs", "n": 2, "bytes_key": BYTES_KEY}
     assert seen["sql"].endswith("LIMIT 1 BY source_uri LIMIT {n:UInt32}")
     assert "source-doc:" not in seen["sql"]
     assert "source_uri IN (SELECT source_uri FROM listed)" in seen["sql"]
@@ -1329,7 +1330,7 @@ def test_a_new_revision_of_a_held_text_is_written_whole_with_its_vectors_reused(
     world: ops._World, lane: ops._Library, vectors: _Vectors, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a copy that holds the entry's text under another revision costs an
-    embedding call or a row write of its own (put's `_keeps_chunks`), is not written whole
+    embedding call or a row write of its own (put's `keeps_chunks`), is not written whole
     in the batch's one chunks insert and one documents commit, or when its windows are
     not looked up at the batch's addresses; a new text beside them embeds its own windows
     alone."""
@@ -1348,7 +1349,7 @@ def test_a_new_revision_of_a_held_text_is_written_whole_with_its_vectors_reused(
         commits.append(len(batch))
         return await lane.insert_many(batch, **kw)
 
-    monkeypatch.setattr(turns, "_keeps_chunks", row_alone)
+    monkeypatch.setattr(turns, "keeps_chunks", row_alone)
     monkeypatch.setattr(documents_repo, "insert_many", insert_many)
     moved = [{**e, "revision": "r2"} for e in entries]
     assert _statuses(_batch(claim, *moved)) == ["stored"] * 3
@@ -1447,7 +1448,7 @@ def test_the_unchanged_rule_is_one_text_comparison_for_put_and_the_batch(
     async def row_alone(*_: Any, **__: Any) -> bool:
         raise AssertionError("no row is written alone for a text the rule does not hold")
 
-    monkeypatch.setattr(turns, "_keeps_chunks", row_alone)
+    monkeypatch.setattr(turns, "keeps_chunks", row_alone)
     monkeypatch.setattr(turns, "same_content", lambda held, seen: False)
     assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
     assert ops._put(claim, _entry("page-2")).status == "stored"

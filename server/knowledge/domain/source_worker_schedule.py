@@ -749,14 +749,12 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     names them, why its failed documents failed, the counts its reader last reported, the
     elements the HTML conversion of the turn's documents left out, whether a changed
     profile is still to be rewritten, what the turn's field profile did (None for
-    nothing), and with `upstream_disabled` what an admin of the upstream does."""
+    nothing), and with `upstream_disabled` what an admin of the upstream does. A worker
+    that puts originals also reports the originals its turn handed to transcription
+    (`pending_transcription`, None for none) and the objects it handled by media type."""
     state = turn_state(detail)
     counts = state.counts
-    refused = {
-        k: counts[k]
-        for k in ("too_large", "failed", "over_cap", "over_budget", "profile_refused")
-        if counts.get(k)
-    }
+    refused = {k: counts[k] for k in _REFUSED_COUNTS if counts.get(k)}
     waiting = needs_person(state, version)
     return {
         "requested_at": state.requested_at,
@@ -786,7 +784,29 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
+        "pending_transcription": counts.get("queued") or None,
+        **{key: counts.get(key, 0) for key in OBJECT_COUNTS},
     }
+
+
+# The turn counts of the documents a source did not import, each a reason of the sync
+# block's `unconverted_reasons`.
+_REFUSED_COUNTS = (
+    "too_large",
+    "failed",
+    "over_cap",
+    "over_budget",
+    "profile_refused",
+    "no_extractor",
+    "extraction_failed",
+    "object_missing",
+    "object_mismatch",
+    "object_refused",
+    "object_outside",
+)
+# The turn counts of the object rows a worker handled, by media type, which the sync block
+# shows as they are.
+OBJECT_COUNTS = ("objects_audio", "objects_video", "objects_document")
 
 
 def _fields(counts: dict[str, int]) -> dict[str, Any] | None:

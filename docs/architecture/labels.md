@@ -979,7 +979,12 @@ An upload is labelled only where its copy is about to be written, so one answere
 a copy depends on the copy the mirror holds, so its count is private work, which the
 mirror's scope keeps from every public metric to the end of the request. The token run's
 record is read for each copy written, never kept across uploads: a read recorded between
-two uploads labels the later one.
+two uploads labels the later one. A put of an original that asks for its bytes computes
+the label first, so a declaration the put would refuse is refused before the upload. An
+audio or video original's copy is written by its transcription job, with no request to
+label from: the put that queues the job computes the label and the job holds it
+(`LabelSet.to_json`), and its write stores that label, its entries first, and counts and
+audits it as a put's stored copy.
 
 A table or push source whose card says `derived` (`loom.knowledge_source_cards.derived`,
 set with `derived` on `knowledge.source.worker_assign` or `--derived true` in the CLI)

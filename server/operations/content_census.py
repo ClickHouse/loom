@@ -1110,6 +1110,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerCanary.member": "not_content:a random probe address at a reserved domain the server makes",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerClaimOutput.claim": "not_content:the turn's proof, a secret of the worker",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerClaimOutput.server_features": "enum",
+    "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerPutOutput.format": "enum",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerStoredItem.revision": "version",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerTurn.checkpoint": "cursor",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerTurn.excluded": "id",

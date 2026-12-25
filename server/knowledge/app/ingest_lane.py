@@ -411,7 +411,7 @@ def _holds_bytes(
         and bool(held["searchable"])
         and held["bytes_sha256"] == entry.text_sha256
         and held["title"] == upload.title
-        and turns.same_copy(lane.turn, held, entry.revision, permissions, lane.now)
+        and turns.same_copy(lane.turn.bound_s, held, entry.revision, permissions, lane.now)
     )
 
 
@@ -475,7 +475,7 @@ async def _decided(
     then the entry's label from one read of the request's run evidence, its removal
     entries stored first. The entries to write, up to the first that failed."""
     turn, src = lane.turn, lane.turn.src
-    room = turns.CopyRoom(turn, lane.home)
+    room = turns.CopyRoom.of(turn, lane.home)
     out: list[_ToWrite] = []
     with write_labels.one_call():
         for p, seen in zip(planned, screens, strict=False):
@@ -489,7 +489,7 @@ async def _decided(
                 if (
                     held is not None
                     and turns.same_content(held, seen)
-                    and turns.same_copy(turn, held, p.revision, p.permissions, lane.now)
+                    and turns.same_copy(turn.bound_s, held, p.revision, p.permissions, lane.now)
                     and held["bytes_sha256"] == p.metadata.get(BYTES_KEY, "")
                 ):
                     lane.results[p.i] = Result(status="unchanged", source_uri=p.uri)

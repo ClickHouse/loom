@@ -1312,24 +1312,33 @@ def _source_tag(src: KnowledgeSource, worker: str) -> str:
     return f"worker.{worker}:{src.source_id}" if src.source_id else f"worker.{worker}"
 
 
-@contextlib.asynccontextmanager
-async def source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncIterator[leases.Lease]:
-    """The source's lease (LeaseBusy when another copy holds it), its tenant for
-    the embedding calls, and the worker's actor for every write. The turn's queries
-    and spend are attributed to `worker`, and its queries are tagged by `_source_tag`
-    until the turn's ledger row (`_turn_row`) or a mining leg tags them with its turn
-    id, which that row joins to the source; private work (a mirrored turn) sends none."""
+@contextlib.contextmanager
+def as_source(src: KnowledgeSource, worker: str = WORKER) -> Iterator[None]:
+    """`worker`'s work for the source, under whatever lease its caller holds: the source's
+    tenant for the embedding calls, and the worker's actor for every write. The work's
+    queries and spend are attributed to `worker`, and its queries are tagged by
+    `_source_tag` until the turn's ledger row (`_turn_row`) or a mining leg tags them with
+    its turn id, which that row joins to the source; private work (a mirrored turn) sends
+    none."""
     pass_context.set_namespace(src.namespace)
     set_worker_identity(worker, org=src.org, namespace=src.namespace)
-    async with leases.cluster_lease(
-        turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
-    ) as lease:
-        with (
-            customer.for_org(src.org, namespace=src.namespace),
-            pipeline_actor(SYNC_WORKER_ACTOR),
-            query_tag(_source_tag(src, worker)),
-            _vendor.watching(),
-        ):
+    with (
+        customer.for_org(src.org, namespace=src.namespace),
+        pipeline_actor(SYNC_WORKER_ACTOR),
+        query_tag(_source_tag(src, worker)),
+        _vendor.watching(),
+    ):
+        yield
+
+
+@contextlib.asynccontextmanager
+async def source_turn(src: KnowledgeSource, worker: str = WORKER) -> AsyncIterator[leases.Lease]:
+    """The source's lease (LeaseBusy when another copy holds it), taken and held as
+    `worker`'s work for the source (`as_source`)."""
+    with as_source(src, worker):
+        async with leases.cluster_lease(
+            turn_lease_name(src.org, src.namespace, src.name), ttl_s=TURN_LEASE_TTL_S
+        ) as lease:
             yield lease
 
 
@@ -4092,9 +4101,7 @@ async def write_document(
         title=title,
         description=description
         if description is not None
-        else convert.description_of(
-            hidden_text.without_hidden(content, hidden.spans)[0] if hidden else content
-        ),
+        else convert.description_without_hidden(content, hidden),
         tags=tags,
         metadata=metadata,
         source_link=source_fields.stored_link(str(f.get("webViewLink") or "")),

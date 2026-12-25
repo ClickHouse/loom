@@ -182,6 +182,15 @@ most.
   ([sync worker](../../source_worker/README.md#running-the-sync-worker)).
 - A document whose upload is over the request cap of Loom (`LOOM_MAX_REQUEST_BYTES`) or
   of a proxy in front of it is counted `too_large`, and the turn goes on.
+- A worker that puts originals (no reader shipped with this worker sends one) uploads a
+  document's file in place of its text once Loom's claims list `originals`
+  ([a source worker's originals](../features/knowledge.md#a-source-workers-originals)).
+  While it uploads one, or a put reads a transcript original back, each Loom process holds
+  up to five times
+  [`LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`](../reference/configuration.md#server-side-ingestion-knowledgeupload-knowledgeingest)
+  in memory (1.25 GiB at the default), apart from plain uploads: lower the setting on a
+  small pod. A proxy in front of Loom must take bodies up to that cap on
+  `/v1/knowledge.upload` ([proxy and TLS](../operations/deployment.md#proxy-and-tls)).
 - An upload carries the document's text, its media type (`text/plain` or
   `text/markdown`) and the reader's tags for it. Loom stores the tags after the three
   that mark the copy as its source's (`source-kind:design_doc`, `source:<name>`,

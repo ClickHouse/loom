@@ -1270,6 +1270,8 @@ _MIRRORED_COUNTS = (
     "reader_stats",
     "dropped_elements",
     "fields",
+    "pending_transcription",
+    *schedule.OBJECT_COUNTS,
 )
 
 

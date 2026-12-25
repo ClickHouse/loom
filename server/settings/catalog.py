@@ -3673,6 +3673,14 @@ class KnowledgeSettings(BaseModel):
     # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with
     # 413 before any of it is stored. A replica holds about five times this in memory at once.
     knowledge_upload_max_bytes: Annotated[int, LIVE] = Field(default=64 * 1024 * 1024, ge=1)
+    # Largest original a source worker uploads under its turn's claim (POST
+    # /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with
+    # 413, and a put naming a larger file answers `too_large` before any upload. A replica
+    # holds about five times this in memory while a worker uploads one or a put reads a
+    # transcript original back, apart from the plain uploads: lower it on a small pod.
+    knowledge_source_worker_max_original_bytes: Annotated[int, LIVE] = Field(
+        default=256 * 1024 * 1024, ge=1024 * 1024, le=2 * 1024 * 1024 * 1024
+    )
     # Seconds an upload stays ingestible; the originals sweep keeps its bytes
     # until then, and knowledge.ingest refuses it after.
     knowledge_upload_ttl_seconds: int = Field(default=86_400, ge=60)
@@ -11160,6 +11168,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # whole turn first retires the groups the turn did not send, in pages of 1,000. Not
     # measured.
     "knowledge.source.worker.put_identities": {"last": 65000},
+    # "original": a put of a document original, extracted inside the call: the extractor's
+    # timeout (document_extractor_timeout_s, 180 s) and the write after it. "transcript": a
+    # put of a transcript, parsed, its turn map built and written as one document. Not
+    # measured.
+    "knowledge.source.worker.put": {"original": 200_000, "transcript": 30_000},
     # "anchored": as knowledge.add's.
     "knowledge.upsert": {"anchored": 195},
     # "publish": the draft text embedded and written through knowledge.upsert's path, with
