@@ -117,9 +117,9 @@ class Holder:
 
 
 async def holding(
-    org: str, namespaces: Sequence[str], addresses: Sequence[str]
+    org: str, namespace: str, addresses: Sequence[str]
 ) -> dict[str, tuple[Holder, ...]]:
-    """For each of `addresses` an active entry of `namespaces` holds, those entries,
+    """For each of `addresses` an active entry of `namespace` holds, those entries,
     oldest first. Each address is hashed as the entries hash it, the address as stored
     (`removal_audit.address_sha256`), and the hashes are bound a part that fits one
     parameter at a time. ValueError past `erasure_keep_out_max_entries` entries over the
@@ -129,7 +129,7 @@ async def holding(
     rows: list[dict[str, Any]] = []
     entries: set[str] = set()  # an entry holding hashes of two parts counts once
     for part in ch_params.chunks(sorted(by_hash)):
-        found_in_part = await store.entries_holding(org, namespaces, part, limit=cap + 1)
+        found_in_part = await store.entries_holding(org, namespace, part, limit=cap + 1)
         rows += found_in_part
         entries.update(str(r["entry_id"]) for r in found_in_part)
         if len(entries) > cap:

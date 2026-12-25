@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
+from server.core.hashing import valid_unicode
 from server.knowledge.domain.source_locate import (
     ENTRY_MAX_CHARS,
     LOCATE_MAX_ENTRIES,
@@ -15,8 +16,20 @@ from server.knowledge.domain.source_locate import (
     LocateState,
 )
 
+
+def _encodable(entry: str) -> str:
+    # No stored address or link holds a lone surrogate, and no statement can bind one.
+    if not valid_unicode(entry):
+        raise ValueError(
+            "an entry holds a lone surrogate (half of a UTF-16 pair), which UTF-8 cannot encode"
+        )
+    return entry
+
+
 _Entry = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=ENTRY_MAX_CHARS)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=ENTRY_MAX_CHARS),
+    AfterValidator(_encodable),
 ]
 
 

@@ -75,15 +75,23 @@ def kind_of_host(host: str) -> str:
 def _web_url(link: str) -> SplitResult | None:
     """`link` split, when it is an http(s) link; None for anything else."""
     try:
-        url = urlsplit(link.strip())
+        url = urlsplit(link)
     except ValueError:
         return None
-    return url if url.scheme.lower() in ("https", "http") else None
+    return url if url.scheme in ("https", "http") else None
 
 
-def is_web_link(link: str) -> bool:
-    """Whether `link` is an http(s) link."""
-    return _web_url(link) is not None
+def web_link(text: str) -> str:
+    """`text` as an http(s) link: itself, trimmed, when it is one, and with `https://`
+    before it when it has no scheme and starts with a host a native kind's links live on
+    (`KIND_HOSTS`), as a pasted link is read; '' for anything else, a stored address
+    included."""
+    typed = text.strip()
+    if _web_url(typed) is not None:
+        return typed
+    pasted = f"https://{typed}"
+    url = _web_url(pasted) if "://" not in typed else None
+    return pasted if url is not None and kind_of_host(url.hostname or "") else ""
 
 
 def link_kind(link: str) -> str:
@@ -91,7 +99,7 @@ def link_kind(link: str) -> str:
     a link read as an item takes; '' for another host and for anything but an http(s)
     link."""
     url = _web_url(link)
-    return kind_of_host((url.hostname or "").lower()) if url is not None else ""
+    return kind_of_host(url.hostname or "") if url is not None else ""
 
 
 def _parse(link: str) -> ParsedLink:
@@ -272,9 +280,9 @@ __all__ = [
     "ParsedLink",
     "document_addresses",
     "is_slack_message_link",
-    "is_web_link",
     "link_kind",
     "notion_id",
     "parse_links",
     "slack_link_addresses",
+    "web_link",
 ]

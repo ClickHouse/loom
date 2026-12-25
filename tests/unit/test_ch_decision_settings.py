@@ -150,6 +150,7 @@ from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.api.models_source_locate import KnowledgeSourceLocateInput
 from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
 from server.knowledge.app import (
     access_explain,
@@ -162,6 +163,7 @@ from server.knowledge.app import (
     restore_reconcile,
     revocation_purge,
     source_access,
+    source_locate,
     source_search,
     vector_ivf_maintenance,
 )
@@ -569,6 +571,21 @@ async def _label_reached_step(client: _SettingsRecorder) -> None:
         with label_reach.request_scope(row), recorded_scope(datetime(2026, 1, 1, tzinfo=UTC)):
             await label_reach.erase_label_reached("acme", "ops")
     assert any("loom.documents" in sql for sql, _ in client.sent)
+
+
+async def _link_check(client: _SettingsRecorder) -> None:
+    """An admin's check of where a link and an address stand: the namespace's sources, their
+    sync states and mirror, the documents that store the link, the heads at the address,
+    the keep-out entries that hold it and the exclusion lists. The namespace has no
+    mirror, so no copy stream runs."""
+    body = KnowledgeSourceLocateInput(
+        org="acme", namespace="docs", entries=["https://example.com/page", "notion:page"]
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.knowledge.store.source_documents.get_client", lambda: client)
+        await source_locate.handle_knowledge_source_locate(body)
+    assert any("AS whole_hits" in sql for sql, _ in client.sent)
+    assert any("DISTINCT source_uri, source_link" in sql for sql, _ in client.sent)
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
@@ -2297,6 +2314,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", {"desk": ("user:desk@example.com", "group:support")}
     ),
     "access explanation": _access_explanation,
+    "link check": _link_check,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "identity stream group retirement": lambda c: identity_groups.older_than(
         "acme",

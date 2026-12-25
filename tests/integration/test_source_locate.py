@@ -218,13 +218,8 @@ async def test_one_call_answers_every_entry_alike_over_http_mcp_and_the_cli(
         ]
 
     assert lines(runbook) == [("indexed", "wiki", seeded.runbook, "", "")]
-    [(state, _, address, reason, rule)] = lines(excluded)
-    assert (state, address, reason, rule) == (
-        "excluded",
-        seeded.excluded,
-        "excluded",
-        "exclude_list",
-    )
+    # Nothing but wiki's exclusion list places the address: that list names its source.
+    assert lines(excluded) == [("excluded", "wiki", seeded.excluded, "excluded", "exclude_list")]
     [(state, _, address, reason, _)] = lines(kept)
     assert (state, address, reason) == ("excluded", seeded.kept, "person")
     assert [(h["entry_id"], h["whole"]) for h in kept["matches"][0]["holders"]] == [

@@ -83,11 +83,13 @@ export function locateReasonWords(reason: string): string {
 }
 
 /** A match as one line of words, never more than the answer sent: the state and its reason,
- *  or for an item the caller is not admitted to, that and its source. */
+ *  or for an item the caller is not admitted to, that and its source. A reason whose words
+ *  repeat the state's, as `pending_notice` does `pending`'s, is left out. */
 export function matchLine(match: LocateMatch): string {
   if (!match.state) return match.source ? `${NOT_ADMITTED} (${match.source})` : NOT_ADMITTED;
+  const state = stateWords(match.state);
   const why = locateReasonWords(match.reason);
-  return why ? `${stateWords(match.state)}: ${why}` : stateWords(match.state);
+  return why && why.toLowerCase() !== state.toLowerCase() ? `${state}: ${why}` : state;
 }
 
 /** A holder as its id and date, and whether it keeps out only the person's turns. */

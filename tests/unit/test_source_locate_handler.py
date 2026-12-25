@@ -9,7 +9,8 @@ answer and reach no later read; keep-out entries are read from the home namespac
 mirror copy's included, as are exclusion lists, at the address a write tests; a copy in the
 namespace whose worker has not verified its source within the bound answers withheld, as
 does, to a platform admin, a live mirror copy whose source's listing, or own list, is past
-its bound; every list a read binds fits one parameter; a failed read or access plan
+its bound; every list a read binds fits one parameter; every read but the mirror's copy
+stream is a decision read, under the tag the transport bound; a failed read or access plan
 answers 503 with nothing partial, and no upstream is called."""
 
 from __future__ import annotations
@@ -27,8 +28,8 @@ import pytest
 from clickhouse_connect.driver.exceptions import OperationalError
 from pydantic import ValidationError
 
-from server.core import request_work
-from server.core.ch import current_query_tag, set_query_tag
+from server.core import request_ids, request_work
+from server.core.ch import current_query_tag, decision_reads_var, set_query_tag
 from server.core.ch_params import FIELD_BYTES, rendered_width
 from server.core.errors import BackendUnavailableError
 from server.erasure.app.speaker_entries import Holder
@@ -55,6 +56,8 @@ from server.knowledge.store.source_exclusions import StoredList
 from server.settings import settings
 
 ORG, NS, MIRROR = "acme", "docs", "docs-mirror"
+# The tag the transport binds for the call: the op and its request id.
+CALL_TAG = "knowledge.source.locate req-1"
 WIKI_ID = "11111111-1111-4111-8111-111111111111"
 DRIVE_ID = "22222222-2222-4222-8222-222222222222"
 NOTES_ID = "33333333-3333-4333-8333-333333333333"
@@ -170,6 +173,7 @@ class Stores:
     failure: type[Exception] = OperationalError
     reads: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)  # each read's query tag
+    undecided: set[str] = field(default_factory=set)  # reads sent outside decision reads
     asked: dict[str, set[str]] = field(default_factory=dict)  # read: addresses
     streamed: int = 0
     cut: bool = False  # the mirror stream ends on a row it cut or garbled
@@ -185,6 +189,8 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
     def read(name: str, addresses: Sequence[str] = ()) -> None:
         s.reads.append(name)
         s.tags.append(current_query_tag())
+        if not decision_reads_var.get():
+            s.undecided.add(name)
         s.asked.setdefault(name, set()).update(addresses)
         if s.fail == name:
             raise s.failure(name)
@@ -234,9 +240,9 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         read("heads", uris)
         return {u: h for (ns, u), h in s.heads.items() if ns == namespace and u in uris}
 
-    async def holding(org: str, namespaces: list[str], addresses: Any) -> dict[str, Any]:
+    async def holding(org: str, namespace: str, addresses: Any) -> dict[str, Any]:
         read("holders", addresses)  # `holding` binds the hashes a fitting part at a time
-        return {a: h for (ns, a), h in s.holders.items() if ns in namespaces and a in addresses}
+        return {a: h for (ns, a), h in s.holders.items() if ns == namespace and a in addresses}
 
     async def latest(org: str, namespace: str, hashes: Any) -> dict[str, Any]:
         by_hash = {address_sha256(a): SimpleNamespace(cause=c) for a, c in s.causes.items()}
@@ -316,6 +322,7 @@ def locate(*entries: str, source: str = "") -> list[dict[str, Any]]:
     body = KnowledgeSourceLocateInput(org=ORG, namespace=NS, entries=list(entries), source=source)
 
     async def run() -> Any:
+        request_ids.bind_request(*CALL_TAG.split())  # as the transport binds the call
         with request_work.bind(request_work.RequestWork()):
             return await app.handle_knowledge_source_locate(body)
 
@@ -334,12 +341,21 @@ def states(entry: dict[str, Any]) -> list[tuple[str, str, str, str]]:
     return [(m["state"], m["source"], m["address"], m["reason"]) for m in entry["matches"]]
 
 
-def test_more_than_twenty_entries_or_an_overlong_entry_is_refused() -> None:
+def test_more_than_twenty_entries_an_overlong_entry_or_a_lone_surrogate_is_refused() -> None:
+    """Each answers 422, an address with a lone surrogate as a link with one does: no
+    statement can bind it."""
+
     def body(entries: list[str]) -> KnowledgeSourceLocateInput:
         return KnowledgeSourceLocateInput(org=ORG, namespace=NS, entries=entries)
 
     assert len(body(["notion:a"] * LOCATE_MAX_ENTRIES).entries) == LOCATE_MAX_ENTRIES
-    for refused in (["notion:a"] * (LOCATE_MAX_ENTRIES + 1), ["x" * (ENTRY_MAX_CHARS + 1)], []):
+    for refused in (
+        ["notion:a"] * (LOCATE_MAX_ENTRIES + 1),
+        ["x" * (ENTRY_MAX_CHARS + 1)],
+        [],
+        ["notion:\ud800"],
+        ["https://example.com/\udc00"],
+    ):
         with pytest.raises(ValidationError):
             body(refused)
 
@@ -382,6 +398,18 @@ def test_each_address_answers_the_first_state_that_holds(stores: Stores) -> None
     ]
     assert out[3]["matches"][0]["rule_id"] == EXCLUDE_LIST_RULE
     assert out[4]["matches"][0]["seen_at"] == "2026-03-04T05:06:07+00:00"
+
+
+def test_an_address_only_an_exclusion_list_holds_names_that_lists_source(stores: Stores) -> None:
+    """No head, unread row or address form places the address, and two sources share its
+    kind: the one exclusion list that holds it names its source."""
+    other = KnowledgeSource(org=ORG, namespace=NS, name="other", kind="notion", source_id="o")
+    stores.sources = [WIKI, other]
+    excluded = encode([Exclusion("notion:listed", "listed", "")])
+    stores.exclusions = {"wiki": StoredList(WIKI_ID, excluded)}
+    [entry] = locate("notion:listed")
+    assert states(entry) == [("excluded", "wiki", "notion:listed", "excluded")]
+    assert entry["matches"][0]["kind"] == "notion"
 
 
 def test_a_turns_only_holder_leaves_a_live_document_indexed(stores: Stores) -> None:
@@ -612,6 +640,28 @@ def test_resolve_entry_answers_each_address_and_the_unrecognised_words(stores: S
     assert resolve_one(" notion:live ").addresses == (("wiki", "notion:live"),)
     nothing = resolve_one(CHAT)
     assert nothing.addresses == () and nothing.unrecognised.startswith("link not recognised")
+
+
+def test_resolve_entry_answers_both_addresses_of_a_link_two_sources_store(stores: Stores) -> None:
+    """One source's copy is indexed and another's retired copy is kept out whole by an
+    entry: each comes back with its source, so a caller can tell the link names two
+    documents."""
+    other = KnowledgeSource(org=ORG, namespace=NS, name="other", kind="notion", source_id="o")
+    stores.sources = [WIKI, other]
+    stores.by_link = [("notion:a", LINK), ("notion:b", LINK)]
+    stores.heads = {
+        (NS, "notion:a"): head(link=LINK, tags=("source:wiki",)),
+        (NS, "notion:b"): head(deleted=True, link=LINK, tags=("source:other",)),
+    }
+    stores.hold("notion:b", Holder("sx_6", AT, True))
+    resolved = resolve_one(LINK)
+    assert resolved.addresses == (("wiki", "notion:a"), ("other", "notion:b"))
+    assert (resolved.unrecognised, resolved.listing_only) == ("", ())
+    [entry] = locate(LINK)
+    assert states(entry) == [
+        ("indexed", "wiki", "notion:a", ""),
+        ("excluded", "other", "notion:b", "person"),
+    ]
 
 
 def test_resolve_entry_answers_only_the_source_of_an_item_not_admitted(stores: Stores) -> None:
@@ -947,9 +997,48 @@ def test_a_call_about_one_source_drops_another_sources_address_and_link_form(
     ]
 
 
-def test_reads_after_the_mirror_stream_and_its_checks_carry_the_call_tag(stores: Stores) -> None:
-    """The stream and each access check tag their own statements; every read after them
-    is still attributed to the op."""
+def test_a_call_about_one_source_names_nothing_of_a_link_of_another_kind(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The source does not read the link's kind, so the call places none of that kind's
+    forms and names no kind: the link answers the words about this source alone, while
+    the whole namespace answers the kind no source reads."""
+
+    async def one(org: str, namespace: str, name: str) -> KnowledgeSource:
+        return WIKI
+
+    monkeypatch.setattr(app.source_ops, "_source_or_404", one)
+    stores.sources = [WIKI]
+    file, chat = locate(FILE, CHAT, source="wiki")
+    for entry in (file, chat):
+        assert entry["matches"] == [] and entry["unrecognised"] == {
+            "state": "unrecognised",
+            "message": NOT_IN_SOURCE_WORDS,
+            "kinds_not_reading": [],
+        }
+    assert "heads" not in stores.reads  # no form was placed, so no head was asked for
+    whole_file, whole_chat = locate(FILE, CHAT)
+    assert states(whole_file)[0][:3] == ("not_seen", "", FILE)
+    assert whole_chat["unrecognised"]["kinds_not_reading"] == ["slack"]
+
+
+def test_every_read_but_the_copy_stream_is_a_decision_read(stores: Stores) -> None:
+    """The stream keeps the query condition cache, as mirror search's does: a copy it
+    yields shows only once the access check admits it. Every read that decides a match
+    or its state sends the cache off."""
+    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    _mirror_link(stores, [copy("doc")], [])
+    stores.heads[(NS, "notion:live")] = head(tags=("source:wiki",))
+    locate(LINK, "notion:live")
+    assert {"sources", "link_copies", "by_link", "heads", "holders", "exclusions"} <= set(
+        stores.reads
+    )
+    assert stores.undecided == {"link_copies"}
+
+
+def test_every_read_carries_the_tag_the_transport_bound(stores: Stores) -> None:
+    """The stream and each access check tag their own statements; every other read keeps
+    the call's tag, so it joins the call's ledger row."""
     stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
     _mirror_link(stores, [copy("doc")], [])
     stores.heads[(MIRROR, copy("placed"))] = head()  # an address `_admit` checks
@@ -958,7 +1047,7 @@ def test_reads_after_the_mirror_stream_and_its_checks_carry_the_call_tag(stores:
     assert states(by_link) == [("indexed", "drive", copy("doc"), "")]
     assert states(placed) == [("indexed", "drive", copy("placed"), "")]
     assert len(stores.plan.checked) == 2  # type: ignore[union-attr]
-    assert "holders" in stores.reads and set(stores.tags) == {app.QUERY_TAG}
+    assert "holders" in stores.reads and set(stores.tags) == {CALL_TAG}
 
 
 def test_a_mirror_stream_cut_or_garbled_answers_503(stores: Stores) -> None:

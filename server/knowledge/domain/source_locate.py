@@ -8,8 +8,10 @@ and day addresses in each workspace a chat source reads, with its channel's pref
 which a listing records a channel it did not read. Each source of the kind that keeps a
 copy per source (`SourceForms.suffixed`) gets the forms as it stores them (`mirror_uri`);
 the plain forms stay, owned by no one source, for a kind with any other source or none.
-Any other entry is a stored address, owned by the source whose address form it is. The
-documents whose stored `source_link` equals the link are found by the store, not here.
+A call about one source reads that source's forms alone, so a link of a kind it does not
+read names nothing of it. Any other entry is a stored address, owned by the source whose
+address form it is. The documents whose stored `source_link` equals the link are found by
+the store, not here.
 """
 
 from __future__ import annotations
@@ -74,8 +76,6 @@ NOT_IN_SOURCE_WORDS: Final = (
     "namespace"
 )
 
-Via = Literal["form", "address"]
-
 
 @dataclass(frozen=True, slots=True)
 class SourceForms:
@@ -98,13 +98,12 @@ class Placed:
 
     source_id: str
     addresses: tuple[str, ...]
-    via: Via
     kind: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class Resolution:
-    """An entry resolved: `link` is the entry as a document stores its link ('' for an
+    """An entry resolved: `link` is its web link as a document stores it ('' for an
     address or a link no document may store), `placed` the documents its forms name, and
     `kinds_not_reading` the native kind whose host the link is on when that kind's forms
     name nothing."""
@@ -114,41 +113,44 @@ class Resolution:
     kinds_not_reading: tuple[str, ...]
 
 
-def resolve(entry: str, sources: Sequence[SourceForms]) -> Resolution:
-    """`entry` resolved against the namespace's `sources`, with no I/O: anything but an
-    http(s) link is read as a stored address."""
-    if not source_links.is_web_link(entry):
+def resolve(entry: str, sources: Sequence[SourceForms], *, narrowed: bool = False) -> Resolution:
+    """`entry` resolved against `sources`, with no I/O: the namespace's, or for a call about
+    one source (`narrowed`) that source alone, which places no other kind's plain forms and
+    says nothing of that kind. Anything but a web link (`source_links.web_link`) is read as
+    a stored address."""
+    link = source_links.web_link(entry)
+    if not link:
         return Resolution("", (_address(entry, sources),), ())
-    kind = source_links.link_kind(entry)
-    placed = tuple(dict.fromkeys(_native(entry, kind, sources)))
+    kind = source_links.link_kind(link)
+    of_kind = [s for s in sources if s.kind == kind]
+    reads = bool(kind) and (bool(of_kind) or not narrowed)
+    placed = tuple(dict.fromkeys(_native(link, kind, of_kind))) if reads else ()
     return Resolution(
-        link=source_fields.stored_link(entry) or "",
+        link=source_fields.stored_link(link) or "",
         placed=placed,
-        kinds_not_reading=(kind,) if kind and not placed else (),
+        kinds_not_reading=(kind,) if reads and not placed else (),
     )
 
 
-def _native(entry: str, kind: str, sources: Sequence[SourceForms]) -> Iterator[Placed]:
-    of_kind = [s for s in sources if s.kind == kind]
+def _native(link: str, kind: str, sources: Sequence[SourceForms]) -> Iterator[Placed]:
     if kind == "slack":
-        yield from _chat(entry, of_kind)
-    elif kind:
-        forms = tuple(source_links.document_addresses(entry))
-        yield from _stored_as(forms, kind, of_kind)
+        yield from _chat(link, sources)
+    else:
+        yield from _stored_as(tuple(source_links.document_addresses(link)), kind, sources)
 
 
-def _chat(entry: str, sources: Sequence[SourceForms]) -> Iterator[Placed]:
+def _chat(link: str, sources: Sequence[SourceForms]) -> Iterator[Placed]:
     """A chat link's documents in each workspace a chat source reads: a message's thread
     and day, then its channel's prefix, which names no document and stays plain."""
-    link = slack.parse_link(entry.strip())
-    if isinstance(link, str):
+    parsed = slack.parse_link(link)
+    if isinstance(parsed, str):
         return
     for src in sources:
         for team in src.team_ids:
-            if link.team_id and link.team_id != team:
+            if parsed.team_id and parsed.team_id != team:
                 continue
-            documents = source_links.slack_link_addresses(entry, team)
-            channel = (slack.channel_prefix(team, link.channel_id),)
+            documents = source_links.slack_link_addresses(link, team)
+            channel = (slack.channel_prefix(team, parsed.channel_id),)
             yield from _stored_as(documents, "slack", [src], tail=channel)
 
 
@@ -161,11 +163,11 @@ def _stored_as(
     for src in sources:
         if src.suffixed:
             own = tuple(mirror_uri(f, src.source_id) for f in forms)
-            yield Placed(src.source_id, own + tail, "form", kind)
+            yield Placed(src.source_id, own + tail, kind)
         else:
             plain = True
     if plain and forms + tail:
-        yield Placed("", forms + tail, "form", kind)
+        yield Placed("", forms + tail, kind)
 
 
 def _address(entry: str, sources: Sequence[SourceForms]) -> Placed:
@@ -175,8 +177,8 @@ def _address(entry: str, sources: Sequence[SourceForms]) -> Placed:
     owners = list(_owners(entry, sources))
     owner = owners[0] if len(owners) == 1 else None
     if owner is not None:
-        return Placed(owner.source_id, (entry,), "address", owner.kind)
-    return Placed("", (entry,), "address", "slack" if slack.parse_address(entry) else "")
+        return Placed(owner.source_id, (entry,), owner.kind)
+    return Placed("", (entry,), "slack" if slack.parse_address(entry) else "")
 
 
 def _owners(entry: str, sources: Sequence[SourceForms]) -> Iterator[SourceForms]:

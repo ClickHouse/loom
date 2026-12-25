@@ -21,10 +21,13 @@ named only by its stored link adds nothing for that admin. A platform admin sees
 state and address; with sign-in off the caller is no platform admin. Keep-out entries
 and exclusion lists are read for every address, a mirror copy's included, at the address
 a write tests against them (`_tested_at`), the entries from the home namespace, where an
-erasure writes them. A failed read, or an access plan that failed or could not be
-prepared, answers 503 with nothing partial: an unread keep-out list or plan would turn
-`excluded` into `not_seen`, or drop an admitted admin's mirror matches. Any other
-exception is a fault of this build and answers 500.
+erasure writes them. Every read but the mirror's copy stream decides a match or its
+state, so each is a decision read, with the query condition cache off; the stream keeps
+the cache, as mirror search's does, since a copy it yields shows only once the access
+check, itself a decision read, admits it. A failed read, or an access plan that failed or
+could not be prepared, answers 503 with nothing partial: an unread keep-out list or plan
+would turn `excluded` into `not_seen`, or drop an admitted admin's mirror matches. Any
+other exception is a fault of this build and answers 500.
 """
 
 from __future__ import annotations
@@ -41,7 +44,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 from server.auth import authz
 from server.auth.context import current_auth
 from server.core import ch_params, pg, request_work
-from server.core.ch import current_query_tag, query_tag, sequential_reads, set_query_tag
+from server.core.ch import current_query_tag, decision_reads, query_tag, sequential_reads
 from server.core.datetimes import iso_seconds, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError
@@ -93,7 +96,6 @@ from server.knowledge.store import sources as source_store
 
 log = logging.getLogger(__name__)
 
-QUERY_TAG: Final = "knowledge.source.locate"
 _UNREAD = "a read that decides the answer failed; nothing partial is answered: resend the call"
 # A failed read of a store the answer rests on, answered 503: ClickHouse's refusal or
 # timeout, a connection that broke, an exclusion list this build cannot read, and copy
@@ -181,7 +183,7 @@ class _Found:
 async def handle_knowledge_source_locate(
     input: KnowledgeSourceLocateInput,
 ) -> KnowledgeSourceLocateOutput:
-    set_query_tag(QUERY_TAG)
+    # The reads keep the tag the transport bound, so each joins the call's ledger row.
     entries = await _located(input.org, input.namespace, input.source, input.entries)
     return KnowledgeSourceLocateOutput(entries=entries)
 
@@ -193,7 +195,9 @@ async def _located(
     nothing partial (`_READ_FAILED`)."""
     try:
         with sequential_reads():
-            return await _answer(await _view(org, namespace, source), entries)
+            with decision_reads():
+                view = await _view(org, namespace, source)
+            return await _answer(view, entries)
     except _READ_FAILED as e:
         log.warning("knowledge.source.locate: a read failed", exc_info=True)
         raise BackendUnavailableError(_UNREAD) from e
@@ -282,15 +286,31 @@ def _forms(src: KnowledgeSource, detail: Mapping[str, Any]) -> SourceForms:
 
 
 async def _answer(view: _View, entries: Sequence[str]) -> list[KnowledgeSourceLocateEntry]:
-    resolved = [domain.resolve(e, view.forms) for e in entries]
+    narrowed = view.narrowed is not None
+    resolved = [domain.resolve(e, view.forms, narrowed=narrowed) for e in entries]
     links = sorted({r.link for r in resolved if r.link})
+    # The copy stream keeps the query condition cache, as mirror search's does; every
+    # read after it decides a match or its state.
+    pools = await _mirror_links(view, resolved, links)
+    with decision_reads():
+        return await _decided(view, entries, resolved, links, pools)
+
+
+async def _decided(
+    view: _View,
+    entries: Sequence[str],
+    resolved: Sequence[Resolution],
+    links: Sequence[str],
+    pools: Mapping[str, Sequence[str]],
+) -> list[KnowledgeSourceLocateEntry]:
+    """The answer from the mirror's admitted copies (`pools`) and the reads that decide
+    every match and state."""
     # A call about one source reads only its documents, so no other source's rows take
     # the read's bound.
     tag = source_tag(view.narrowed.name) if view.narrowed else ""
     home = await documents_store.uris_by_link(
         view.org, view.namespace, links, per_link=MATCHES_MAX + 1, tag=tag
     )
-    pools = await _mirror_links(view, resolved, links)
     found = _Found()
     candidates = [
         _candidates(view, r, [u for u, link in home if link == r.link], pools.get(r.link, []))
@@ -531,7 +551,7 @@ async def _holders(view: _View, matches: Sequence[_Match]) -> dict[Pair, tuple[H
         for address in m.forms:
             wanted.setdefault(_tested_at(address), set()).add((m.namespace, address))
     try:
-        held = await speaker_entries.holding(view.org, [view.namespace], sorted(wanted))
+        held = await speaker_entries.holding(view.org, view.namespace, sorted(wanted))
     except ValueError as e:  # a partial list could answer a held document as free
         raise BackendUnavailableError(_UNREAD) from e
     return {pair: h for a, h in held.items() for pair in wanted[a]}
@@ -721,10 +741,12 @@ def _match(view: _View, m: _Match, found: _Found) -> KnowledgeSourceLocateMatch:
     address = next((a for a in m.forms if _placed_at(m, a, found)), m.forms[0])
     head = found.heads.get((m.namespace, address))
     row = found.unread.get(address)
+    listed = found.excluded.get(_tested_at(address), set())
     source = (
         view.name(m.source_id)
         or (_tagged(view, head, address) if head else "")
         or (view.name(str(row["source_id"])) if row else "")
+        or (next(iter(listed)) if len(listed) == 1 else "")
         or view.only(m.kind)
     )
     kind = m.kind or next((s.kind for s in view.by_id.values() if s.name == source), "")

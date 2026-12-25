@@ -416,8 +416,9 @@ in this order:
    message link its thread, its day and its channel's prefix in each workspace a chat
    source of the namespace reads. A source that keeps a copy per source gets the forms
    with its suffix (`mirror_uri`); the plain forms stay for any other source of the kind,
-   or for none. An entry that is not an http(s) link is a stored address, owned by the
-   one source whose address form it is.
+   or for none. A link pasted with no scheme on a host a native kind's links live on reads
+   as an https link (`source_links.web_link`). Any other entry that is not an http(s) link
+   is a stored address, owned by the one source whose address form it is.
 2. The documents whose stored `source_link` is the link: the namespace's, then the
    mirror's copies, each in address order. Such a match stands while its newest row,
    deleted or not, still stores the link.
@@ -475,13 +476,17 @@ the build and answers 500.
 The stored-link lookup reads `loom.documents` by `source_link`, which the
 `source_link_bloom` skip index (migration 438) narrows; a part written before the
 migration is read whole until a merge rewrites it, and each read stops after 10 seconds.
+When many of a link's mirror copies are hidden from a caller below platform admin, the
+stream checks each of them before the caller's own copies fill the pool, so it can reach
+its 10 second bound; the call then answers 503 rather than a partial answer.
 Under the Postgres authority the lookup reads the ClickHouse projection, so a document
 committed and not yet published is found by its link forms or its address, and by its
 stored link once its delivery lands.
 
 A call about one source (`source`, the command's `--source`) resolves only that source's
-forms, reads by stored link only that source's documents, and drops a match whose head
-names another source. An entry whose every match is dropped that way answers
+forms, so a link of a kind the source does not read names no document and no kind. It
+reads by stored link only that source's documents, and drops a match whose head names
+another source. An entry whose every match is dropped that way answers
 `unrecognised` with words that say so. An entry that names nothing of the source answers
 words that speak of that source alone, since no other source's documents were read.
 `loom knowledge source locate ENTRY... [--source NAME] [--json]` prints a line per
