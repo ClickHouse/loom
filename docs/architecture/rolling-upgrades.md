@@ -21479,6 +21479,26 @@ in ClickHouse as before.
      N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for the
      run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
 
+883. **A namespace's default answer set** (`443_namespace_answer_defaults.sql`, and the
+     namespace registry's `173_namespace_answer_defaults.sql` under the Postgres
+     authority; `answer_defaults.ANSWER_DEFAULTS_MIGRATION`): a namespace gains
+     `assistant_default_namespaces`, the namespaces an answer on it reads when its request
+     names none. N-1's `namespace.register` writes the row without the column, which
+     resets the set, so N changes the set, through `namespace.register` or
+     `collection.settings_set`, only once `machines.fleet_at` says every live replica runs
+     the migration: until then the call answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing. A call that
+     sends the stored set, or none, waits for nothing. N reads a row N-1 wrote, which holds
+     the column's default, as an empty set, and N's `registry_row` carries the stored set
+     on every other write. N-1 ignores the field and names it in `ignored_args`;
+     `APPLIED_FIELDS` names it on both ops, told by `ignored_args` alone, so the SDKs raise
+     their not-applied error and `loom namespace set` exits 1 on N-1's answer. N-1 answers
+     an assistant request that names no namespaces from the home namespace alone, and N
+     from the home namespace and its default set. A rollback leaves the column, which N-1
+     does not serve; after it, an N-1 `namespace.register` resets a set stored while N
+     served. `tests/unit/test_answer_defaults.py` checks the gate and the mixed-version
+     gate checks N-1's `ignored_args`, N's 503 while N-1 serves and that N stores nothing.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

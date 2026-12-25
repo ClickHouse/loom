@@ -2185,10 +2185,10 @@ class OverloadedError(LoomServerError):
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
     `preferred_namespaces`, `archived_down_rank_factor`), turns `memory_protection` on,
-    changes the attribution opt-out list (its dry run too) or changes
-    `facet_person_grouping`, a `namespace.register_ontology` that sends a relation field,
-    a derived rule or an entity kind's spec, a `memory_schema.register` or `.propose`
-    that declares a `link`,
+    changes the attribution opt-out list (its dry run too), changes
+    `facet_person_grouping` or changes the default answer set, a
+    `namespace.register_ontology` that sends a relation field, a derived rule or an entity
+    kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,

@@ -141,7 +141,7 @@ class AskOptions(BaseModel):
         default=None,
         description=(
             "Namespaces to read besides the home namespace (`@me`: your personal "
-            "collection); omitted or [] reads the home namespace only."
+            "collection); omitted reads its default answer set, [] the home namespace only."
         ),
     )
 

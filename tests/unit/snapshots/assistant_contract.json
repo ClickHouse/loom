@@ -219,7 +219,7 @@
             }
           ],
           "default": null,
-          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted or [] reads the home namespace only.",
+          "description": "Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only.",
           "title": "Namespaces"
         },
         "org": {
@@ -2126,6 +2126,19 @@
         [
           "VALIDATION_FAILED",
           "namespaces_over_limit"
+        ]
+      ]
+    },
+    {
+      "category": "configuration",
+      "next_step": "This namespace's default answer set is longer than the limit of {limit}; an admin must shorten it.",
+      "outcome": "misconfigured",
+      "retryable": false,
+      "row": "default_namespaces",
+      "when": [
+        [
+          "VALIDATION_FAILED",
+          "default_namespaces_over_limit"
         ]
       ]
     },

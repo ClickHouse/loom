@@ -296,8 +296,9 @@ export interface AskInput {
    *  deployment's effort, and a request may ask more or less. */
   effort?: "low" | "medium" | "high";
   /** More namespaces to read beside `namespace`; one the caller cannot read is left out
-   *  and counted. A server that did not read them throws `NotAppliedError` once the
-   *  answer ends, in place of the answer. */
+   *  and counted. Absent reads the namespace's default answer set, and [] the namespace
+   *  alone. A server that did not read them throws `NotAppliedError` once the answer
+   *  ends, in place of the answer. */
   namespaces?: string[];
   /** The reader the answer is written for (`group:<id>`, `everyone`, `public` or
    *  `user:<person>`): it reads only what that reader may read too. Sent in the

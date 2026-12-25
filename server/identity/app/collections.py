@@ -39,6 +39,7 @@ from server.identity.api.models_collections import (
 )
 from server.identity.api.models_labels import LabelSettingsOut
 from server.identity.app import (
+    answer_defaults,
     attribution_settings,
     facet_grouping,
     label_settings,
@@ -466,9 +467,10 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             _page_opt_outs(input.org, administered),
             _page_label_person_writes(input.org, authorized),
             _page_label_settings(input.org, authorized),
+            _page_answer_defaults(input.org, authorized, administered),
         ),
     )
-    opt_outs, person_writes, label_rules = nested
+    opt_outs, person_writes, label_rules, defaults = nested
     entries = [
         _CollectionEntry(
             namespace=ns,
@@ -483,6 +485,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             attribution_opt_out=opt_outs.get(ns),
             label_person_writes=person_writes.get(ns),
             label_settings=label_rules.get(ns),
+            assistant_default_namespaces=defaults.get(ns, []),
             **page_settings.get(ns, {}),
         )
         for ns in page
@@ -564,6 +567,19 @@ async def _page_label_person_writes(org: str, namespaces: list[str]) -> dict[str
         return {ns: await namespace_labels.label_person_writes(org, ns) for ns in namespaces}
     except namespace_labels.LabelStateUnavailable as e:
         degradations.partial("collection.list", "label_settings_unread", e)
+        return {}
+
+
+async def _page_answer_defaults(
+    org: str, namespaces: list[str], administered: list[str]
+) -> dict[str, list[str]]:
+    """The default answer set of each of the page's collections, as the caller is served
+    it; none when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # a set saved on another replica a moment ago
+            return await answer_defaults.served_rows(org, namespaces, administered)
+    except Exception as e:  # noqa: BLE001 — the list answers without the default answer sets
+        degradations.partial("collection.list", "answer_defaults_unread", e)
         return {}
 
 

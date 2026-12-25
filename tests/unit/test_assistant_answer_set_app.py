@@ -1,5 +1,6 @@
 """The reads that decide an answer's set: the candidates its gate admits under the bound
-reach, the audience's fleet gate, the chat route that binds the reach and records it on
+reach (the request's names, or the home namespace's default answer set when it names
+none), the audience's fleet gate, the chat route that binds the reach and records it on
 its row, and the run's reads an answer records. A name the caller cannot read reads as
 one that does not exist: counted, never named."""
 
@@ -16,11 +17,18 @@ from typing import Any
 import pytest
 
 from server.assistant.app import answer_set, ledger_facts, routes, runtime
+from server.assistant.domain import outcomes
 from server.assistant.domain.answer_set import AnswerSet, assemble
 from server.auth import authz, machines, reach
 from server.auth.context import set_current_auth
 from server.core import request_work
-from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    OverloadedError,
+    ValidationError,
+)
+from server.identity.app import answer_defaults
 from server.knowledge.app.readable import readable_subset
 from server.memory.app import run_reads
 from server.settings import settings
@@ -62,7 +70,7 @@ def _resolved(declared: list[str] | None, auth: Any = None) -> tuple[tuple[str, 
 
     async def run() -> tuple[tuple[str, ...], list[str]]:
         set_current_auth(asker)
-        names = answer_set.candidates(asker, ORG, NS, declared)
+        names = await answer_set.candidates(asker, ORG, NS, declared)
         return names, await readable_subset(ORG, NS, list(names[1:]), auth=asker)
 
     return asyncio.run(run())
@@ -162,6 +170,96 @@ def test_the_wires_bound_is_the_ceiling_of_the_namespace_limit() -> None:
     ]
     [wire, _none] = AskOptions.model_json_schema()["properties"]["namespaces"]["anyOf"]
     assert wire["maxItems"] == ceiling == 100
+
+
+@pytest.fixture
+def defaults(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str] | None]:
+    """The stored default answer sets, by namespace; `defaults[NS] = None` makes the
+    read fail. Each read is counted under the key `"reads"`."""
+    held: dict[str, Any] = {"reads": 0}
+
+    async def stored(org: str, namespace: str) -> list[str]:
+        assert org == ORG
+        held["reads"] += 1
+        if held.get(namespace, []) is None:
+            raise ConnectionError("the registry could not be read")
+        return list(held.get(namespace, []))
+
+    monkeypatch.setattr(answer_defaults, "stored", stored)
+    return held
+
+
+def test_a_request_that_names_no_namespaces_reads_the_default_set_within_reach(
+    gate: list[str], defaults: dict[str, Any]
+) -> None:
+    defaults[NS] = ["docs-public", "docs-restricted", "@me"]
+    names, readable = _resolved(None)
+    # The default is the admin's names as stored; `@me` names no one's collection there.
+    assert names == (NS, "docs-public", "docs-restricted", "@me")
+    sets = assemble(names, readable, audience="")
+    assert (sets.namespaces, sets.unread_count) == ((NS, "docs-public"), 2)
+    assert defaults["reads"] == 1
+
+
+def test_a_request_that_names_a_set_never_reads_the_default(
+    gate: list[str], defaults: dict[str, Any]
+) -> None:
+    defaults[NS] = ["docs-public"]
+    assert _resolved([]) == ((NS,), [NS])
+    assert _resolved(["docs-guides"]) == ((NS, "docs-guides"), [NS, "docs-guides"])
+    assert defaults["reads"] == 0
+
+
+def test_an_unread_default_refuses_and_never_reads_the_home_alone(
+    gate: list[str], defaults: dict[str, Any]
+) -> None:
+    defaults[NS] = None
+    with pytest.raises(BackendUnavailableError):
+        _resolved(None)
+    assert gate == []
+
+
+def test_a_default_over_a_lowered_limit_refuses_with_its_own_reason(
+    gate: list[str], defaults: dict[str, Any]
+) -> None:
+    assert settings.assistant_max_namespaces == 16
+    sixteen_more = [f"ns-{i}" for i in range(16)]
+    defaults[NS] = sixteen_more
+    with pytest.raises(ValidationError) as over:
+        _resolved(None)
+    extra = over.value.extra
+    assert extra == {"reason": "default_namespaces_over_limit", "count": 17, "limit": 16}
+    detail = outcomes.annotated({"code": "VALIDATION_FAILED", **extra}, 422)
+    assert (detail["outcome"], detail["category"], detail["retryable"]) == (
+        "misconfigured",
+        "configuration",
+        False,
+    )
+    assert detail["next_step"] == (
+        "This namespace's default answer set is longer than the limit of 16; an admin must "
+        "shorten it."
+    )
+    # The same names declared are the request's to shorten.
+    with pytest.raises(ValidationError) as named:
+        _resolved(sixteen_more)
+    assert named.value.extra["reason"] == "namespaces_over_limit"
+    assert gate == []
+
+
+def test_the_chat_route_reads_the_default_set_when_it_names_no_namespaces(
+    client: Any, world: Any, native_model: list[str], gate: list[str]
+) -> None:
+    world.defaults[NS] = ["docs-public", "docs-restricted"]
+    http, _rows = client
+    r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["namespaces_read"], body["namespaces_unread_count"]) == ([NS, "docs-public"], 1)
+    assert set(world.delegated["requested"]) == {NS, "docs-public"}
+    # An empty list sent reads the home namespace alone.
+    r = http.post(ROUTE, headers=HEADERS, json={"messages": QUESTION, "loom": {"namespaces": []}})
+    assert r.status_code == 200, r.text
+    assert (r.json()["namespaces_read"], r.json()["namespaces_unread_count"]) == ([NS], 0)
 
 
 @pytest.fixture
