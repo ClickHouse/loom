@@ -646,8 +646,10 @@ def _init_memory_instruments(meter: Any) -> None:
 def _init_label_instruments(meter: Any) -> None:
     """The instrument of the label removal summary's recount."""
     global _label_summary_repaired
-    # Label removal entries a verifying count found rows for after the summary had
-    # cleared or missed them: the summary's estimate was wrong, never the read predicate.
+    # Label removal entries a verifying count found rows for after the summary had cleared
+    # or missed them. A re-opened entry was wrong only in its estimate, as the read
+    # predicate applies a cleared entry too; an added one was missing, so until each
+    # process reads it the predicate serves its rows to readers the entry hides them from.
     _label_summary_repaired = meter.create_counter(
         name="loom.labels.summary_repaired",
         description="Label removal entries a recount re-opened or added to the summary",
