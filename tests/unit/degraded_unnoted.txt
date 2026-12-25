@@ -463,7 +463,6 @@ server/memory/app/ask/handler.py::_schedule_deferred_consistency._bg::1         
 server/memory/app/ask/handler.py::_schedule_deferred_consistency._bg::2                telemetry
 server/memory/app/ask/handler.py::_synth_accounting::1                                 telemetry
 server/memory/app/ask/identifiers.py::_chase_identifiers::2                            full_answer_fallback
-server/memory/app/ask/identifiers.py::_inject_identifier_memories::4                   telemetry
 server/memory/app/ask/identifiers.py::note_injected_rows::1                            telemetry  # the request's injected-row counter; a failed count never fails an answer
 server/memory/app/ask/pipeline.py::_generate_answer::1                                 fail_closed  # the ask's rolling-copy check: an unread mark counts as rolling, so the answer stores no precedent and its calls skip the response cache; the answer is whole
 server/memory/app/ask/rendering.py::_assemble_prompt::1                                telemetry
