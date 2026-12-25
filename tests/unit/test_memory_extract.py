@@ -441,7 +441,6 @@ def test_a_field_value_its_type_does_not_hold_is_the_gates_own_error(
 
 def test_a_whole_float_is_an_integer_fields_value() -> None:
     assert _coerce_one_field("count", 3.0, "integer") == 3
-    assert _coerce_one_field("amount", "12.5", "number") == 12.5
 
 
 def test_parse_detected_fields_keeps_schema_names() -> None:

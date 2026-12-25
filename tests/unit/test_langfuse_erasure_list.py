@@ -173,7 +173,7 @@ def _health(version: str) -> _Resp:
 
 
 def _obs_page(trace_ids: list[str], cursor: Any) -> _Resp:
-    meta = {"cursor": cursor} if cursor else {}
+    meta = {} if cursor is None else {"cursor": cursor}
     return _Resp(
         200,
         {"data": [{"id": f"o{i}", "traceId": t} for i, t in enumerate(trace_ids)], "meta": meta},
@@ -320,15 +320,42 @@ async def test_a_page_that_is_no_page_of_rows_fails_closed(backend, version, pag
     the backend's, which the erasure step reports and `prompts.evaluate` answers 502
     for, or is read as a page with no rows, which would end the lookup as complete."""
     c = _Client([_health(version), page])
-    with pytest.raises(eb.ErasureBackendError, match="no page of rows"):
+    with pytest.raises(eb.ErasureBackendError, match="HTTP 200 with a body that is no page of"):
+        await backend.find_trace_ids(c, tags=["org:o"])
+
+
+def test_a_page_that_is_no_page_of_rows_is_refused_naming_its_status() -> None:
+    """Fails when the refusal names a fixed 200: `prompts.evaluate` reads a score page of
+    any success status."""
+    with pytest.raises(eb.ErasureBackendError, match="score lookup → HTTP 204 with a body"):
+        eb.LangfuseBackend.read_page(_Resp(204), "score lookup")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cursor",
+    [["c1"], 0, False, [], {}],
+    ids=["a list", "zero", "false", "an empty list", "an empty object"],
+)
+async def test_langfuse_4_lookup_fails_closed_on_a_cursor_that_is_no_text(backend, cursor) -> None:
+    """Fails when a cursor that is no text and falsy (`0`, `false`, `[]`, `{}`) is read as
+    no cursor, which ends the lookup as complete with the pages after it unread."""
+    c = _Client([_health("4.76.0"), _obs_page(["t1"], cursor)])
+    with pytest.raises(eb.ErasureBackendError, match="cursor that is no text"):
         await backend.find_trace_ids(c, tags=["org:o"])
 
 
 @pytest.mark.asyncio
-async def test_langfuse_4_lookup_fails_closed_on_a_cursor_that_is_no_text(backend) -> None:
-    c = _Client([_health("4.76.0"), _obs_page(["t1"], ["c1"])])
-    with pytest.raises(eb.ErasureBackendError, match="cursor that is no text"):
-        await backend.find_trace_ids(c, tags=["org:o"])
+@pytest.mark.parametrize(
+    "meta", [{}, {"cursor": None}, {"cursor": ""}], ids=["absent", "null", "empty text"]
+)
+async def test_langfuse_4_lookup_ends_on_a_cursor_that_is_absent_null_or_empty(
+    backend, meta
+) -> None:
+    page = _Resp(200, {"data": [{"id": "o0", "traceId": "t1"}], "meta": meta})
+    c = _Client([_health("4.76.0"), page])
+    assert await backend.find_trace_ids(c, tags=["org:o"]) == ["t1"]
+    assert len(c.calls) == 2
 
 
 @pytest.mark.asyncio

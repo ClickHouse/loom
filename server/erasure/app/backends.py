@@ -64,30 +64,6 @@ class ErasureBackendError(Exception):
     """
 
 
-def read_page(r: httpx.Response, lookup: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """(the rows, the meta) of a lookup's 200 answer. A body that is no JSON object, a
-    `data` that is absent or no list of objects, or a `meta` that is sent and no object
-    raises ErasureBackendError: a page that cannot be read may hold traces, so it is
-    never read as an empty one. The error does not quote the body, which holds the rows
-    asked for."""
-    try:
-        body = r.json()
-    except (ValueError, RecursionError):  # no JSON, or nested past the parser's depth
-        body = None
-    rows = body.get("data") if isinstance(body, dict) else None
-    meta = body.get("meta", {}) if isinstance(body, dict) else None
-    if (
-        not isinstance(rows, list)
-        or not all(isinstance(row, dict) for row in rows)
-        or not isinstance(meta, dict)
-    ):
-        raise ErasureBackendError(
-            f"langfuse {lookup} → HTTP 200 with a body that is no page of rows; "
-            "refusing to read it as an empty one"
-        )
-    return rows, meta
-
-
 class ExternalEraseBackend(Protocol):
     """Per-system erasure callable.
 
@@ -284,7 +260,7 @@ class LangfuseBackend:
                     f"langfuse observation lookup {tags} → HTTP {r.status_code}: "
                     f"{r.text[:LOG_ERROR_TEXT_LIMIT]}"
                 )
-            rows, meta = read_page(r, f"observation lookup {tags}")
+            rows, meta = self.read_page(r, f"observation lookup {tags}")
             for row in rows:
                 if row.get("traceId"):
                     ids[str(row["traceId"])] = None
@@ -294,7 +270,9 @@ class LangfuseBackend:
                     f"{self._MAX_TRACES} traces; refusing to return a truncated set"
                 )
             cursor = meta.get("cursor")
-            if not cursor or (first and len(ids) >= first):
+            # Only an absent, null or empty cursor ends the pages: `0`, `false`, `[]` and
+            # `{}` are falsy too, and one read as the end would return a partial set.
+            if cursor in (None, "") or (first and len(ids) >= first):
                 return list(ids)
             if not isinstance(cursor, str):
                 raise ErasureBackendError(
@@ -357,7 +335,7 @@ class LangfuseBackend:
                     f"langfuse trace lookup {params} → HTTP {r.status_code}: "
                     f"{r.text[:LOG_ERROR_TEXT_LIMIT]}"
                 )
-            rows, meta = read_page(r, f"trace lookup {params}")
+            rows, meta = self.read_page(r, f"trace lookup {params}")
             ids.extend(str(t["id"]) for t in rows if t.get("id"))
             if not rows or (first and len(ids) >= first):
                 break
@@ -406,6 +384,30 @@ class LangfuseBackend:
                 await asyncio.sleep(self._PAGE_BACKOFF_S * (2**attempt))
         assert last is not None
         raise last
+
+    @staticmethod
+    def read_page(r: httpx.Response, lookup: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """(the rows, the meta) of a lookup's successful answer. A body that is no JSON
+        object, a `data` that is absent or no list of objects, or a `meta` that is sent
+        and no object raises ErasureBackendError: a page that cannot be read may hold
+        traces, so it is never read as an empty one. The error does not quote the body,
+        which holds the rows asked for."""
+        try:
+            body = r.json()
+        except (ValueError, RecursionError):  # no JSON, or nested past the parser's depth
+            body = None
+        rows = body.get("data") if isinstance(body, dict) else None
+        meta = body.get("meta", {}) if isinstance(body, dict) else None
+        if (
+            not isinstance(rows, list)
+            or not all(isinstance(row, dict) for row in rows)
+            or not isinstance(meta, dict)
+        ):
+            raise ErasureBackendError(
+                f"langfuse {lookup} → HTTP {r.status_code} with a body that is no page of "
+                "rows; refusing to read it as an empty one"
+            )
+        return rows, meta
 
     async def _delete_traces(self, c: httpx.AsyncClient, ids: list[str]) -> int:
         """Delete traces in batches. Returns the number requested for deletion."""

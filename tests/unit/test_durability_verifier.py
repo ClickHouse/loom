@@ -93,6 +93,17 @@ def test_an_answer_the_parser_refuses_is_not_ok_and_one_of_another_shape_is_read
     assert v.ok and not v.folds
 
 
+def test_an_index_that_is_no_whole_number_names_no_fact() -> None:
+    """Fails when `int` alone reads an index: it cuts `1.9` to 1 and reads `true` as 1,
+    which drops a fact the answer did not name. A float that is whole names its fact."""
+    text = (
+        '{"verdicts": [{"i": 1.9, "keep": false}, {"i": true, "keep": false},'
+        ' {"i": 2.0, "keep": false}]}'
+    )
+    v = dv.parse_verdicts(text, 3)
+    assert v.ok and set(v.drop) == {2}
+
+
 def test_parsing_ignores_out_of_range_and_self_folds() -> None:
     text = json.dumps(
         {

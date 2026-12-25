@@ -19,6 +19,7 @@ was. Pure except `rerank`, which takes the client it is given.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -141,13 +142,15 @@ def parse_top(text: str, numbers: list[int]) -> list[tuple[int, str, float]] | N
             continue
         try:
             n = int(x.get("n") or x.get("number") or 0)
-            conf = max(0.0, min(1.0, float(x.get("c") or x.get("confidence") or 0.0)))
+            conf = float(x.get("c") or x.get("confidence") or 0.0)
         except (TypeError, ValueError, OverflowError):  # JSON reads 1e999 as infinity
+            continue
+        if not math.isfinite(conf):  # `min(1.0, nan)` is 1.0, which would sort the pick first
             continue
         lab = _SHORT.get(str(x.get("l") or x.get("label") or "").strip().lower(), "")
         if n in wanted and n not in seen and lab in _LABELS:
             seen.add(n)
-            picks.append((n, lab, round(conf, 3)))
+            picks.append((n, lab, round(max(0.0, min(1.0, conf)), 3)))
     picks.sort(key=lambda p: (_LABELS.index(p[1]), -p[2]))
     return picks[:MAX_PICKS]
 

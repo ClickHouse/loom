@@ -137,7 +137,8 @@ def read_or_reason[T](path: Path, label: str, read: Callable[[], T]) -> tuple[T 
         return read(), ""
     except StoreTooLarge as e:
         return None, close_line(label, path, e.size)
-    except (OSError, sqlite3.Error, ValueError) as e:
+    # RecursionError: a JSON file nested past the parser's depth.
+    except (OSError, sqlite3.Error, ValueError, RecursionError) as e:
         return None, f"cannot read: {type(e).__name__}"
 
 

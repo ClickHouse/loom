@@ -37,7 +37,7 @@ from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
 from server.core.paths import MIGRATIONS_DIR
-from server.erasure.app.backends import ErasureBackendError, LangfuseBackend, read_page
+from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
 from server.insights.app.admin_models import (
     AuditSummaryInput,
     AuditSummaryOutput,
@@ -1301,7 +1301,7 @@ async def _rubric_scores(
             c, path, {"traceId": tid, "name": rubric, "limit": _EVAL_SCORES_PER_TRACE}
         )
         r.raise_for_status()
-        rows, _meta = read_page(r, "score lookup")
+        rows, _meta = backend.read_page(r, "score lookup")
         for row in rows:
             try:
                 score = float(row["value"])
