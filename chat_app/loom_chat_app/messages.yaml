@@ -94,6 +94,11 @@
   visibility: private
   template:
     - text: "Your message is over 20,000 characters; send the relevant part."
+- id: question_empty
+  trigger: The question has no text once the app's mention is removed
+  visibility: private
+  template:
+    - text: "Write your question in the same message as the mention."
 - id: busy
   trigger: The question waited for an answer slot longer than limits.queue_wait_s
   visibility: private

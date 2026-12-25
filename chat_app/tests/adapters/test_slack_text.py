@@ -3,12 +3,13 @@ reads a follow-up makes: a whole thread, the messages since a question, and a li
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 from loom_chat_app import inventory, threads
-from loom_chat_app.adapters.base import MessageRef, ThreadRef
+from loom_chat_app.adapters.base import THREAD_MAX, MessageRef, ThreadRef
 from loom_chat_app.adapters.slack import events, text
 from loom_chat_app.adapters.slack.calls import PlatformError
 
@@ -25,6 +26,10 @@ async def _conversation(conversation: str) -> str:
 
 NAMES = text.Names("U-app", OWN_BOT, _person, _conversation)
 INSTALL = {"bot_id": OWN_BOT, "user_id": "U-app", "url": "https://acme.example.com/"}
+ASKED = "1714813200.000100"  # the question's key: its time, to the microsecond
+ASKED_AT = datetime.fromtimestamp(float(ASKED), UTC)
+LATER = datetime(2030, 1, 1, tzinfo=UTC)  # after every message of a thread
+GONE = httpx.Response(200, json={"ok": False, "error": "thread_not_found"})
 
 
 @pytest.mark.parametrize(
@@ -163,9 +168,9 @@ async def test_the_messages_since_a_question_at_the_top_are_one_read_of_the_conv
             "conversations.history": [ok(messages=newer, has_more=has_more)],
         }
     )
-    assert await adapter(api).count_since(MessageRef("C1", "171.2"), "", limit=100) == counted
+    assert await adapter(api).count_since("C1", "", ASKED_AT, limit=100) == counted
     [sent] = api.sent("conversations.history")
-    assert (sent["oldest"], sent["inclusive"], sent["limit"]) == ("171.2", "false", "100")
+    assert (sent["oldest"], sent["inclusive"], sent["limit"]) == (ASKED, "false", "100")
 
 
 @pytest.mark.parametrize(("limit", "counted"), [(5, (3, False)), (2, (2, True))])
@@ -173,18 +178,34 @@ async def test_the_messages_since_a_question_in_a_thread_are_read_page_by_page(
     limit: int, counted: tuple[int, bool]
 ) -> None:
     root = {"ts": "171.1", "user": "U1"}
-    first = [root, {"ts": "171.2", "user": "U1"}, {"ts": "171.3", "bot_id": OWN_BOT}]
+    first = [root, {"ts": "171.3", "bot_id": OWN_BOT}]
     first += [{"ts": "171.4", "user": "U2"}, {"ts": "171.5", "user": "U2"}]
     pages = [
         ok(messages=first, response_metadata={"next_cursor": "c1"}),
         ok(messages=[root, {"ts": "171.6", "user": "U3"}]),
     ]
     api = Api(**{"auth.test": [ok(**INSTALL)], "conversations.replies": pages})
-    found = await adapter(api).count_since(MessageRef("C1", "171.2"), "171.1", limit=limit)
+    found = await adapter(api).count_since("C1", "171.1", ASKED_AT, limit=limit)
     assert found == counted
     sent = api.sent("conversations.replies")
     assert [s.get("cursor", "") for s in sent] == ["", "c1"]
-    assert {(s["ts"], s["oldest"], s["inclusive"]) for s in sent} == {("171.1", "171.2", "false")}
+    assert {(s["ts"], s["oldest"], s["inclusive"]) for s in sent} == {("171.1", ASKED, "false")}
+
+
+async def test_counting_a_thread_stops_where_a_thread_read_does() -> None:
+    # Every page holds only the app's own posts, so the count never passes its limit.
+    mine = [{"ts": "171.1", "user": "U1"}, {"ts": "171.2", "bot_id": OWN_BOT}]
+    api = Api(
+        **{
+            "auth.test": [ok(**INSTALL)],
+            "conversations.replies": lambda r: ok(
+                messages=mine, response_metadata={"next_cursor": "c"}
+            ),
+        }
+    )
+    found = await adapter(api).count_since("C1", "171.1", ASKED_AT, limit=100)
+    assert found == (0, True)
+    assert len(api.sent("conversations.replies")) == THREAD_MAX // 100
 
 
 async def test_a_thread_is_read_page_by_page_once_each_message() -> None:
@@ -203,7 +224,7 @@ async def test_a_thread_is_read_page_by_page_once_each_message() -> None:
             "conversations.replies": pages,
         }
     )
-    found = await adapter(api).thread(ThreadRef("C1", "171.1"))
+    found = await adapter(api).thread(ThreadRef("C1", "171.1"), before=LATER, keep=50)
     assert [(m.ref.key, m.text) for m in found] == [
         ("171.1", "who owns deploys?"),
         ("171.2", "a"),
@@ -214,10 +235,75 @@ async def test_a_thread_is_read_page_by_page_once_each_message() -> None:
     assert {s["include_all_metadata"] for s in sent} == {"true"}
 
 
+async def test_a_thread_read_looks_names_up_only_where_the_history_may_keep_a_message() -> None:
+    def said(ts: str, user: str, words: str) -> dict[str, Any]:
+        return {"ts": ts, "user": user, "text": f"{words} <@{user}>"}
+
+    payload = {"run_id": "run-1", "turn_id": "turn-1", "part": "answer"}
+    mine = {
+        "ts": "171.4",
+        "bot_id": OWN_BOT,
+        "text": "The platform team.",
+        "metadata": {"event_type": "loom_answer", "event_payload": payload},
+    }
+    messages = [said("171.1", "U1", "first"), said("171.2", "U2", "second")]
+    messages += [{"ts": "171.3", "user": "U3", "text": "<@U-app>"}, mine]
+    messages += [said("171.5", "U5", "fifth"), said("171.7", "U7", "after")]
+    api = Api(
+        **{
+            "auth.test": [ok(**INSTALL)],
+            "users.info": lambda r: ok(user={"id": "U", "profile": {"display_name": "Grace"}}),
+            "conversations.replies": [ok(messages=messages)],
+        }
+    )
+    before = datetime.fromtimestamp(171.6, UTC)
+    found = await adapter(api).thread(ThreadRef("C1", "171.1"), before=before, keep=2)
+    # The newest two others' messages with text before the question, the empty one not
+    # counted, and the app's own answer read whole; the rest bare.
+    assert [(m.ref.key, m.text, m.author_name) for m in found] == [
+        ("171.1", "", ""),
+        ("171.2", "second Grace", "Grace"),
+        ("171.3", "", "Grace"),
+        ("171.4", "The platform team.", ""),
+        ("171.5", "fifth Grace", "Grace"),
+        ("171.7", "", ""),
+    ]
+    assert [s["user"] for s in api.sent("users.info")] == ["U5", "U3", "U2"]
+
+
+async def test_each_name_is_asked_for_once_a_refused_one_too() -> None:
+    refused = httpx.Response(200, json={"ok": False, "error": "user_not_found"})
+    hidden = httpx.Response(200, json={"ok": False, "error": "channel_not_found"})
+    messages = [
+        {"ts": "171.1", "user": "U1", "text": "ask <@U9|ada> in <#C9> or <#C2>"},
+        {"ts": "171.2", "user": "U1", "text": "<@U9> is in <#C9>, see <#C2>"},
+    ]
+    api = Api(
+        **{
+            "auth.test": [ok(**INSTALL)],
+            "users.info": lambda r: (
+                refused
+                if "U9" in str(r.url)
+                else ok(user={"id": "U1", "profile": {"display_name": "Grace"}})
+            ),
+            "conversations.info": lambda r: (
+                hidden if "C9" in str(r.url) else ok(channel={"id": "C2", "name": "random"})
+            ),
+            "conversations.replies": [ok(messages=messages)],
+        }
+    )
+    found = await adapter(api).thread(ThreadRef("C1", "171.1"), before=LATER, keep=50)
+    assert [m.text for m in found] == [
+        "ask ada in #(id C9) or #random (id C2)",
+        "someone is in #(id C9), see #random (id C2)",
+    ]
+    assert sorted(s["user"] for s in api.sent("users.info")) == ["U1", "U9"]
+    assert sorted(s["channel"] for s in api.sent("conversations.info")) == ["C2", "C9"]
+
+
 async def test_a_thread_that_is_gone_reads_as_what_was_read_of_it() -> None:
-    gone = httpx.Response(200, json={"ok": False, "error": "thread_not_found"})
-    api = Api(**{"auth.test": [ok(**INSTALL)], "conversations.replies": [gone]})
-    assert await adapter(api).thread(ThreadRef("C1", "171.1")) == []
+    api = Api(**{"auth.test": [ok(**INSTALL)], "conversations.replies": [GONE]})
+    assert await adapter(api).thread(ThreadRef("C1", "171.1"), before=LATER, keep=50) == []
 
 
 def test_an_edit_that_adds_the_app_s_mention_says_so() -> None:

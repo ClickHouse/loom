@@ -214,16 +214,19 @@ class Adapter(Protocol):
     async def message(self, ref: MessageRef) -> ThreadMessage | None:
         """The message as it reads now; None once it was deleted."""
 
-    async def thread(self, ref: ThreadRef) -> list[ThreadMessage]:
+    async def thread(self, ref: ThreadRef, *, before: datetime, keep: int) -> list[ThreadMessage]:
         """The thread's messages, the app's own included, oldest first from its root, at
-        most `THREAD_MAX`; [] once the thread is gone."""
+        most `THREAD_MAX`; [] once the thread is gone. Of the others' messages, only the
+        newest `keep` with text sent before `before` need their text and author's name:
+        an adapter may leave both "" on the rest rather than look up the names they
+        show."""
 
     async def count_since(
-        self, ref: MessageRef, thread_key: str, *, limit: int
+        self, conversation: str, thread_key: str, after: datetime, *, limit: int
     ) -> tuple[int, bool]:
-        """How many messages anyone but the app posted after `ref`: in the thread
+        """How many messages anyone but the app posted after `after`: in the thread
         `thread_key`, or at the top of the conversation when it is "". At most `limit`,
-        and whether there were more."""
+        and whether there were more, or more than the adapter reads."""
 
     async def permalink(self, ref: MessageRef, thread_key: str = "") -> str:
         """A link that opens the message, a reply in the thread `thread_key` when one is

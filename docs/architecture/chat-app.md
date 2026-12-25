@@ -181,8 +181,10 @@ asked for. A check that refuses posts the entry named below and settles the turn
    outside a direct conversation the asker alone sees its note in the question's thread;
    the answering pass posts it where the admission pass said.
 4. **Question.** The question is read from the platform again; a deleted one settles
-   `skipped` with the reason `question_gone` and no post. One over 20,000 characters
-   refuses with `question_too_long` (outcome `too_long`).
+   `skipped` with the reason `question_gone` and no post. One with no text once the
+   app's own mention is removed, such as a mention alone, refuses with `question_empty`
+   (outcome `refused`). One over 20,000 characters refuses with `question_too_long`
+   (outcome `too_long`).
 5. **Questions per person**, in every admission pass (see [Limits](#limits)).
 6. **Audience** (`Runner._resolve`, see
    [Audiences and delivery](#audiences-and-delivery)).
@@ -385,7 +387,10 @@ earlier one ends, and never gets `busy` for that wait.
 
 The store holds no message text, so the answering pass reads the question again and,
 for a reply in a thread, the whole thread (`Adapter.thread`, oldest first, at most 2,000
-messages), and keeps them in memory for the one request. Each adapter writes a message
+messages), and keeps them in memory for the one request. Of the thread's messages, only
+those the history may send carry their text: the app's own and the newest
+`threads.history_messages` others' before the question, so no name is looked up for the
+rest. Each adapter writes a message
 in one plain rendering (`threads`): a conversation reference as `#name (id C1)`, a
 mention as the person's display name, a link as `label (url)`, an attachment as
 `[attachment: name]` on its own line, and the app's own mention removed. A name is
@@ -399,7 +404,10 @@ labelled with its `speaker`: `asker`, another `person`, a `bot`, or the app's
 `assistant` answer, and the author's `name`. The app's progress messages, notes,
 pointers and `Stopped.` are left out. Loom fits the history to its budget and dates it,
 and its answer's `history_used` (read, left out, cut) is logged as counts. A server
-that does not read the labels answers with the roles alone.
+that does not read the labels answers with the roles alone. A thread read that stopped
+at 2,000 messages before the question holds the thread's start rather than what was
+said just before it, so none of it is sent, and the `history` log line says
+`truncated`.
 
 In a thread of a direct conversation, a question past `threads.dm_message_cap` human
 messages gets `dm_cap` in place of an answer, with no Loom call, and settles `posted`
@@ -409,7 +417,9 @@ A new session's title is the question's first 60 characters on one line, set wit
 session status and no model call; the platform keeps the first question's. An answer
 posted more than `ui.late_reply_after_s` after its question starts with a line saying
 how many messages anyone but the app posted since where it was asked
-(`late_reply`, `late_reply_one`, or `late_reply_many` past 100).
+(`late_reply`, `late_reply_one`, or `late_reply_many` past 100). An edit asks when it
+arrives, so the line measures from the time intake stored the edit's turn and counts the
+messages posted after it.
 
 ## Leases, the reaper and the fence
 
@@ -812,12 +822,15 @@ The first chat platform's adapter, `slack`:
   or `active` for idle), naming its title, at most 200 characters, and the asker only
   when the call starts the session.
 - **Reading messages.** `message` and `thread` read `conversations.replies` with the
-  messages' metadata, a thread page by page, and render each message through
-  `text.render`, with display names (`users.info`) and conversation names
-  (`conversations.info`) kept per process for 600 seconds. `count_since` reads the
-  messages after a question: one `conversations.history` page at the top of a
-  conversation, or the thread's pages up to the count asked for. `permalink` builds a
-  message's link from the workspace URL `auth.test` names.
+  messages' metadata, a thread page by page, and render a message through `text.render`;
+  `thread` renders, newest first, only the messages the history may send, and leaves the
+  rest bare (`text.bare`). Display names (`users.info`) and conversation names
+  (`conversations.info`) are kept per process for 600 seconds, and so is a lookup the
+  platform refused, which then shows the mention's label or a neutral word without a
+  new call. `count_since` reads the messages after a time: one `conversations.history`
+  page at the top of a conversation, or the thread's pages up to the count asked for and
+  at most 2,000 messages. `permalink` builds a message's link from the workspace URL
+  `auth.test` names.
 - **Posts** (`chat.postMessage`) carry the app's metadata as the message's metadata
   (event type `loom_answer`) and turn off link and media previews. `find_post` reads the
   thread with its metadata and keeps the app's own posts (its bot id, from `auth.test`)
@@ -888,6 +901,7 @@ or nothing.
 | `no_grant`                        | `private`  | Loom says the asker holds no grant of their own on a namespace the app answers from                                                                |
 | `per_person_notice`               | `private`  | the asker's first question past `limits.per_person` in the window                                                                                  |
 | `question_too_long`               | `private`  | the question is over 20,000 characters                                                                                                             |
+| `question_empty`                  | `private`  | the question has no text once the app's own mention is removed                                                                                     |
 | `busy`                            | `private`  | the question waited for an answer slot longer than `limits.queue_wait_s`                                                                           |
 | `delivered_pointer`               | `private`  | the answer, or the note in its place, went to the asker's direct conversation                                                                      |
 | `withheld_for_audience`           | `private`  | the audience left out sources the asker may read                                                                                                   |
@@ -1093,8 +1107,9 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.
-A follow-up logs `history` with the turn id, request id and the counts of history items
-sent and cut, and `history_used` with what Loom read, left out and cut of them.
+A follow-up logs `history` with the turn id, request id, the counts of history items
+sent and cut, and whether the thread read stopped before the question (`truncated`), and
+`history_used` with what Loom read, left out and cut of them.
 
 ## Invariants
 

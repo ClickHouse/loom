@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final
 
@@ -110,9 +110,10 @@ def _bot_name(item: Mapping[str, Any]) -> str:
     return str(named or item.get("username") or "")
 
 
-async def render(conversation: str, item: Mapping[str, Any], names: Names) -> ThreadMessage | None:
-    """A message as `conversations.replies` returns it, as the core reads it; None for a
-    deleted one or one with no time."""
+def bare(conversation: str, item: Mapping[str, Any], own_bot: str) -> ThreadMessage | None:
+    """A message as `conversations.replies` returns it, with its text and author's name
+    left "", which is all of it that reads with no lookup; None for a deleted one or one
+    with no time."""
     key = str(item.get("ts") or "")
     try:
         sent_at = datetime.fromtimestamp(float(key), UTC)
@@ -121,22 +122,34 @@ async def render(conversation: str, item: Mapping[str, Any], names: Names) -> Th
     if item.get("subtype") == "tombstone":
         return None
     user, bot_id = str(item.get("user") or ""), str(item.get("bot_id") or "")
-    is_self = bool(bot_id) and bot_id == names.own_bot
-    part = _part(item) if is_self else ""
+    is_self = bool(bot_id) and bot_id == own_bot
     files = tuple(
         str(f["name"]) for f in item.get("files") or () if isinstance(f, Mapping) and f.get("name")
     )
-    if is_self and part == "answer":
+    from_bot = bool(bot_id) or item.get("subtype") == "bot_message"
+    part = _part(item) if is_self else ""
+    ref = MessageRef(conversation, key)
+    return ThreadMessage(ref, user or bot_id, "", from_bot, "", is_self, files, part, sent_at)
+
+
+async def whole(message: ThreadMessage, item: Mapping[str, Any], names: Names) -> ThreadMessage:
+    """`message`, `item`'s bare reading, with its text and its author's name."""
+    if message.is_self and message.meta_part == "answer":
         text = _answer_text(item)
     else:
         text = await plain(str(item.get("text") or ""), names)
-    text = "\n".join([*([text] if text else []), *map(attachment_text, files)])
-    if is_self:
+    text = "\n".join([*([text] if text else []), *map(attachment_text, message.files)])
+    if message.is_self:
         name = ""
-    elif bot_id:
+    elif item.get("bot_id"):
         name = _bot_name(item)
     else:
-        name = await names.person(user) if user else ""
-    from_bot = bool(bot_id) or item.get("subtype") == "bot_message"
-    ref = MessageRef(conversation, key)
-    return ThreadMessage(ref, user or bot_id, text, from_bot, name, is_self, files, part, sent_at)
+        name = await names.person(message.author) if message.author else ""
+    return replace(message, text=text, author_name=name)
+
+
+async def render(conversation: str, item: Mapping[str, Any], names: Names) -> ThreadMessage | None:
+    """A message as `conversations.replies` returns it, as the core reads it; None for a
+    deleted one or one with no time."""
+    message = bare(conversation, item, names.own_bot)
+    return None if message is None else await whole(message, item, names)
