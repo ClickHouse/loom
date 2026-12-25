@@ -168,10 +168,10 @@ EXEMPT_WRITERS = {
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
         ("create_personal", "INSERT INTO", "loom_router.org_directory"): 1,
         ("create_personal", "INSERT INTO", "loom_router.identity_orgs"): 1,
-        ("update", "UPDATE", "loom_router.org_directory"): 4,
+        ("update", "UPDATE", "loom_router.org_directory"): 5,
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
         ("set_owner", "UPDATE", "loom_router.org_directory"): 1,
-        ("delete", "UPDATE", "loom_router.org_directory"): 1,
+        ("delete", "UPDATE", "loom_router.org_directory"): 4,
         ("deleted", "UPDATE", "loom_router.org_directory"): 1,
         ("deleted", "UPDATE", "loom_router.cells"): 1,
         ("deleted", "DELETE FROM", "loom_router.identity_orgs"): 1,
@@ -735,6 +735,10 @@ MIGRATION_WRITERS = {
     # An org's owner address.
     "schemas/router_migrations/012_org_owner_email.sql": {
         ("ALTER TABLE", "loom_router.org_directory"): 1,
+    },
+    # An org's scheduled deletion and its receipt.
+    "schemas/router_migrations/013_org_delete_schedule.sql": {
+        ("ALTER TABLE", "loom_router.org_directory"): 4,
     },
 }
 

@@ -7933,7 +7933,7 @@
           "default": 30,
           "minimum": 0,
           "type": "integer",
-          "description": "Days after an org's suspension before org.delete may delete it; `immediate` with a reason deletes it sooner. 0 = no grace."
+          "description": "Days from an org.delete call until the org's deletion starts, in which a platform admin cancels it; a platform admin's `immediate` with a reason starts it at once. 0 = no grace."
         },
         "org_delete_interval_seconds": {
           "default": 3600,

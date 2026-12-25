@@ -118,7 +118,15 @@ class OrgDirectory(Protocol):
     async def set_owner(self, name: str, owner_email: str, actor: str) -> dict[str, Any]: ...
 
     async def delete(
-        self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+        self,
+        name: str,
+        actor: str,
+        *,
+        grace_s: int,
+        immediate: bool = False,
+        reason: str = "",
+        receipt_sha256: str = "",
+        due: bool = False,
     ) -> dict[str, Any]: ...
 
     async def list_rows(
@@ -130,6 +138,7 @@ class OrgDirectory(Protocol):
         on_cell: str | None = None,
         origin: str | None = None,
         unclaimed_before: datetime | None = None,
+        due: bool = False,
     ) -> list[dict[str, Any]]: ...
 
     async def claimable(self, org: str) -> org_admins.Claimable | None: ...
@@ -202,7 +211,15 @@ class _Router:
         return await ask_directory(name, "org owner change", "POST", "/owner", json=body)
 
     async def delete(
-        self, name: str, actor: str, *, grace_s: int, immediate: bool, reason: str
+        self,
+        name: str,
+        actor: str,
+        *,
+        grace_s: int,
+        immediate: bool = False,
+        reason: str = "",
+        receipt_sha256: str = "",
+        due: bool = False,
     ) -> dict[str, Any]:
         body = {
             "name": name,
@@ -210,6 +227,8 @@ class _Router:
             "grace_s": grace_s,
             "immediate": immediate,
             "reason": reason,
+            "delete_receipt_sha256": receipt_sha256,
+            "due": due,
         }
         return await ask_directory(name, "org delete", "POST", "/delete", json=body)
 
@@ -222,6 +241,7 @@ class _Router:
         on_cell: str | None = None,
         origin: str | None = None,
         unclaimed_before: datetime | None = None,
+        due: bool = False,
     ) -> list[dict[str, Any]]:
         params = {"after": after, "limit": str(limit)}
         for key, value in (("state", state), ("cell", on_cell), ("origin", origin)):
@@ -229,6 +249,8 @@ class _Router:
                 params[key] = value
         if unclaimed_before is not None:
             params["unclaimed_before"] = unclaimed_before.isoformat()
+        if due:
+            params["due"] = "true"
         answer = await ask_directory("*", "org list", "GET", "", params=params)
         return list(answer.get("orgs", []))
 

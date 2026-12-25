@@ -244,6 +244,16 @@ async def active_counts(orgs: Sequence[str]) -> dict[str, int]:
     return {str(r["org"]): int(r["n"]) for r in rows}
 
 
+async def held_by(org: str) -> bool:
+    """Whether `org` holds a row, active or removed: a removal keeps it."""
+    await _copied()
+    if pg.unstorable(org):
+        return False
+    return bool(
+        await pg.fetchval("SELECT EXISTS (SELECT 1 FROM loom.code_repos WHERE org = $1)", org)
+    )
+
+
 async def row(org: str, namespace: str) -> dict[str, Any] | None:
     """The namespace's head row, every column; None for none."""
     await _copied()

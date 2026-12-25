@@ -310,7 +310,10 @@ def test_the_kind_says_which_ops_answer_a_repeated_key_from_a_stored_answer(
         row = next(r for r in index.splitlines() if r.startswith(f"| [`{op.name}`]("))
         kinds[op.name] = row.split(" | ")[-3]
         # The kind ends at the next separator: the line goes on with the audit and listing.
-        on_line = re.search(r" · role `[a-z_]+` · (.+?)(?: · |$)", lines[op.name])
+        on_line = re.search(
+            r" · role `[a-z_]+`(?:, or `org_admin` of its own org)? · (.+?)(?: · |$)",
+            lines[op.name],
+        )
         assert on_line and on_line.group(1) == kinds[op.name], lines[op.name]
 
     said_to_replay = {name for name, kind in kinds.items() if kind in ("idempotent", "write")}

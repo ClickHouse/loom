@@ -644,6 +644,10 @@ class _Table:
             "deleted_at": None,
             "owner_email": "",
             "owner_claim_opens_at": None,
+            "delete_after": None,
+            "delete_requested_by": "",
+            "delete_reason": "",
+            "delete_receipt_sha256": "",
         }
         self.audited: list[dict[str, Any]] = []
 

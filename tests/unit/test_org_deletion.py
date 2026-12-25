@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 import re
@@ -19,13 +20,11 @@ from typing import Any
 
 import pytest
 
-from server.auth import local_orgs, tenancy
+from server.auth import local_orgs, org_claims, tenancy
 from server.core import authority_copy, instances, org_registry, pg
 from server.core.errors import (
     BackendUnavailableError,
-    OrgDeleteGraceError,
     OrgNameRetiredError,
-    OrgNotSuspendedError,
     OrgRegistryRequiredError,
     PreconditionFailedError,
     ValidationError,
@@ -38,6 +37,7 @@ from server.erasure.store.org_deletions import Deletion
 from server.identity.api.models_org import OrgDeleteInput
 from server.identity.app import orgs as handlers
 from server.identity.store import org_replica
+from server.knowledge.app import legal_holds
 from server.knowledge.app.mcp_worker_credentials import CleanupIncomplete, CleanupProgressed
 from server.operations.base import Role
 from server.router.org_routes import OrgRoutes
@@ -274,12 +274,37 @@ def test_the_deletion_migration_is_the_file_that_adds_its_columns() -> None:
 # -- org.delete on the first cell --------------------------------------------------------------
 
 
+async def _no_holds(org: str) -> list[tuple[str, str]]:
+    return []
+
+
 class _Deleting(_Suspending):
-    """The router's routes, with org.delete as the router answers it."""
+    """The router's routes, with org.delete as the router answers it (`router.orgs.delete`):
+    one call suspends the org and schedules its deletion, `immediate` or a call past its
+    `delete_after` moves it to `deleting`, and a reactivation cancels the schedule."""
 
     def __init__(self) -> None:
         super().__init__()
         self.sent: list[dict[str, Any]] = []
+
+    def _answer(self, row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "delete_after": None,
+            "delete_requested_by": "",
+            "delete_reason": "",
+            "delete_receipt_sha256": None,
+            **super()._answer(row),
+        }
+
+    def _update(self, body: dict[str, Any]) -> dict[str, Any]:
+        if body.get("state") == "active":
+            self.rows[body["name"]].update(
+                delete_after=None,
+                delete_requested_by="",
+                delete_reason="",
+                delete_receipt_sha256=None,
+            )
+        return super()._update(body)
 
     async def ask(self, org: str, what: str, method: str, path: str, **kw: Any) -> dict[str, Any]:
         if path.endswith("/orgs/delete"):
@@ -288,9 +313,24 @@ class _Deleting(_Suspending):
             row = self.rows[body["name"]]
             if row["state"] in ("deleting", "deleted"):
                 return self._answer(row)
-            if row["state"] != "suspended":
-                raise OrgNotSuspendedError("not suspended", body["name"])
-            row["state"] = "deleting"
+            after = row.get("delete_after")
+            past = row["state"] == "suspended" and after is not None
+            past = past and datetime.fromisoformat(after) <= datetime.now(UTC)
+            if not past and (body["due"] or (after is not None and not body["immediate"])):
+                return self._answer(row)
+            if after is None:
+                row.update(
+                    delete_requested_by=body["actor"],
+                    delete_reason=body["reason"],
+                    delete_receipt_sha256=body["delete_receipt_sha256"] or None,
+                )
+            if past or body["immediate"]:
+                row.update(state="deleting", deleting_at=self.now.isoformat())
+            else:
+                at = datetime.now(UTC) + timedelta(seconds=body["grace_s"])
+                row.update(state="suspended", delete_after=at.isoformat())
+                row["suspended_at"] = row.get("suspended_at") or self.now.isoformat()
+            row["version"] += 1
             return self._answer(row)
         return await super().ask(org, what, method, path, **kw)
 
@@ -307,6 +347,7 @@ def first_cell(
         return org_replica.RegistryState(datetime.now(UTC), None)
 
     monkeypatch.setattr(org_replica, "registry_state", _required)
+    monkeypatch.setattr(legal_holds, "active_in_org", _no_holds)
     yield fake
 
 
@@ -335,13 +376,17 @@ async def test_org_delete_asks_the_router_with_the_grace_and_the_reason(
             OrgDeleteInput(name="acme", immediate=True, reason="  legal request ")
         )
         assert row.state == "deleting"
-        assert first_cell.sent[-1] == {
+        sent = first_cell.sent[-1]
+        assert sent == {
             "name": "acme",
-            "actor": first_cell.sent[-1]["actor"],
+            "actor": sent["actor"],
             "grace_s": 30 * 86400,
             "immediate": True,
             "reason": "legal request",
+            "delete_receipt_sha256": sent["delete_receipt_sha256"],
+            "due": False,
         }
+        assert sent["delete_receipt_sha256"] == hashlib.sha256(row.receipt.encode()).hexdigest()
         # A resend answers the deletion under way.
         again = await handlers.handle_delete(OrgDeleteInput(name="acme"))
         assert again.state == "deleting"
@@ -351,6 +396,7 @@ async def test_org_delete_asks_the_router_with_the_grace_and_the_reason(
 
 async def test_an_immediate_delete_states_its_reason(first_cell: _Deleting) -> None:
     with acting_as(ADMIN):
+        await _suspended(first_cell)
         with pytest.raises(ValidationError, match="reason"):
             await handlers.handle_delete(OrgDeleteInput(name="acme", immediate=True, reason=" "))
     assert not first_cell.sent
@@ -362,6 +408,8 @@ async def test_org_delete_waits_for_the_cells_registry_to_be_required(
     async def _not_required() -> org_replica.RegistryState:
         return org_replica.RegistryState(None, None)
 
+    with acting_as(ADMIN):
+        await _suspended(first_cell)
     monkeypatch.setattr(org_replica, "registry_state", _not_required)
     with acting_as(ADMIN), pytest.raises(OrgRegistryRequiredError):
         await handlers.handle_delete(OrgDeleteInput(name="acme"))
@@ -369,13 +417,8 @@ async def test_org_delete_waits_for_the_cells_registry_to_be_required(
 
 
 async def test_the_routers_refusals_reach_the_caller_by_code() -> None:
-    for code, error in (
-        ("ORG_NOT_SUSPENDED", OrgNotSuspendedError),
-        ("ORG_DELETE_GRACE", OrgDeleteGraceError),
-        ("ORG_NAME_RETIRED", OrgNameRetiredError),
-    ):
-        with pytest.raises(error):
-            tenancy._raise_router_refusal("acme", 409, {"code": code, "error": "x"}, None)
+    with pytest.raises(OrgNameRetiredError):
+        tenancy._raise_router_refusal("acme", 409, {"code": "ORG_NAME_RETIRED", "error": "x"}, None)
     for sent, reason in ({"reason": "state"}, "state"), ({}, "version"):
         answer = {"code": "PRECONDITION_FAILED", "error": "x", **sent}
         with pytest.raises(PreconditionFailedError) as refused:
@@ -399,12 +442,24 @@ def test_the_router_routes_of_a_deletion_check_their_bodies() -> None:
             ]
         )
     )
-    body = {"name": "acme", "actor": "a", "grace_s": 0, "immediate": False, "reason": ""}
+    body = {
+        "name": "acme",
+        "actor": "a",
+        "grace_s": 0,
+        "immediate": False,
+        "reason": "",
+        "delete_receipt_sha256": "",
+        "due": False,
+    }
     url = "/cells/v1/cells/eu-1/orgs"
     r = client.post(f"{url}/delete", json={k: v for k, v in body.items() if k != "reason"})
     assert r.status_code == 400 and "reason" in r.json()["error"]
     r = client.post(f"{url}/delete", json={**body, "grace_s": 1.5})
     assert r.status_code == 400 and "grace_s" in r.json()["error"]
+    r = client.post(f"{url}/delete", json={**body, "due": "yes"})
+    assert r.status_code == 400 and "due" in r.json()["error"]
+    r = client.post(f"{url}/delete", json={**body, "delete_receipt_sha256": "ab"})
+    assert r.status_code == 400 and "SHA-256" in r.json()["error"]
     r = client.post(f"{url}/delete", json={**body, "immediate": True, "reason": " "})
     assert (r.status_code, r.json()["code"]) == (400, "VALIDATION_FAILED")
     for bad in ({}, {"org": "acme", "extra": 1}, {"org": "-"}, {"org": 7}):
@@ -433,30 +488,60 @@ def deleting(table: _Table, monkeypatch: pytest.MonkeyPatch) -> _Table:
             table.row = dict(rows[-1])
 
     monkeypatch.setattr(local_orgs, "get_client", lambda: _Client())
+    monkeypatch.setattr(legal_holds, "active_in_org", _no_holds)
     return table
 
 
-async def test_with_no_router_a_suspended_org_moves_to_deleting(deleting: _Table) -> None:
-    _suspend(deleting)
-    row = await local_orgs.delete("acme", "admin", grace_s=30 * 86400, immediate=False, reason="")
-    assert row["state"] == "deleting" and row["deleting_at"]
-    assert deleting.audited[-1] == {"immediate": False, "reason": ""}
-    # A resend answers the row as it is.
-    again = await local_orgs.delete("acme", "admin", grace_s=0, immediate=False, reason="")
-    assert again["version"] == row["version"]
-
-
-async def test_with_no_router_org_delete_refuses_an_active_org_and_one_in_its_grace(
+async def test_with_no_router_one_call_suspends_the_org_and_schedules_its_deletion(
     deleting: _Table,
 ) -> None:
-    with pytest.raises(OrgNotSuspendedError):
-        await local_orgs.delete("acme", "admin", grace_s=0, immediate=False, reason="")
-    _suspend(deleting, days_ago=1)
-    with pytest.raises(OrgDeleteGraceError) as refused:
-        await local_orgs.delete("acme", "admin", grace_s=30 * 86400, immediate=False, reason="")
-    assert refused.value.extra["deletable_at"]
-    row = await local_orgs.delete("acme", "admin", grace_s=30 * 86400, immediate=True, reason="x")
+    row = await local_orgs.delete(
+        "acme", "admin", grace_s=30 * 86400, reason="moving off", receipt_sha256="ab" * 32
+    )
+    assert row["state"] == "suspended" and row["suspended_at"]
+    kept = deleting.row
+    assert kept["delete_after"] - kept["updated_at"] == timedelta(days=30)
+    assert (row["delete_requested_by"], row["delete_reason"]) == ("admin", "moving off")
+    assert row["delete_receipt_sha256"] == "ab" * 32 and not row["deleting_at"]
+    assert deleting.audited[-1] == {
+        "immediate": False,
+        "reason": "moving off",
+        "delete_after": row["delete_after"],
+    }
+    # A resend and the job's call before `delete_after` change nothing: the first call's
+    # facts stay.
+    for kw in ({}, {"due": True}):
+        again = await local_orgs.delete("acme", "other", grace_s=0, receipt_sha256="cd" * 32, **kw)
+        assert again["version"] == row["version"]
+        assert again["delete_receipt_sha256"] == "ab" * 32
+    # Once `delete_after` has passed, the job's call moves it to deleting.
+    deleting.row["delete_after"] = local_orgs._now() - timedelta(seconds=1)
+    moved = await local_orgs.delete("acme", "worker:org_delete", grace_s=0, due=True)
+    assert moved["state"] == "deleting" and moved["deleting_at"]
+    assert moved["delete_requested_by"] == "admin"
+
+
+async def test_with_no_router_an_immediate_delete_moves_an_active_org_to_deleting(
+    deleting: _Table,
+) -> None:
+    row = await local_orgs.delete("acme", "admin", grace_s=86400, immediate=True, reason="x")
+    assert row["state"] == "deleting" and row["delete_after"] is None
+    assert deleting.audited[-1] == {"immediate": True, "reason": "x"}
+    # A platform admin's immediate call starts a scheduled deletion too.
+    deleting.row.update(state="suspended", delete_after=local_orgs._now() + timedelta(days=9))
+    row = await local_orgs.delete("acme", "admin", grace_s=86400, immediate=True, reason="y")
     assert row["state"] == "deleting"
+
+
+async def test_with_no_router_a_reactivation_cancels_the_schedule(deleting: _Table) -> None:
+    row = await local_orgs.delete("acme", "admin", grace_s=86400, receipt_sha256="ab" * 32)
+    back = await local_orgs.update("acme", row["version"], "admin", state="active")
+    assert back["state"] == "active" and back["delete_after"] is None
+    assert (back["delete_requested_by"], back["delete_reason"]) == ("", "")
+    assert back["delete_receipt_sha256"] is None
+    # The job's call no longer moves it.
+    moved = await local_orgs.delete("acme", "worker:org_delete", grace_s=0, due=True)
+    assert moved["state"] == "active"
 
 
 async def test_with_no_router_a_deletion_waits_for_every_replica_to_know_it(
@@ -475,7 +560,7 @@ async def test_with_no_router_a_deleting_org_is_never_changed_again_and_its_name
     deleting: _Table,
 ) -> None:
     _suspend(deleting)
-    await local_orgs.delete("acme", "admin", grace_s=0, immediate=False, reason="")
+    await local_orgs.delete("acme", "admin", grace_s=0, immediate=True, reason="x")
     version = deleting.row["version"]
     with pytest.raises(PreconditionFailedError) as refused:
         await local_orgs.update("acme", version, "admin", state="active")
@@ -491,11 +576,15 @@ async def test_with_no_router_a_deleting_org_is_never_changed_again_and_its_name
 
 
 async def test_with_no_router_org_delete_runs_through_the_handler(
-    deleting: _Table, local: _Reads
+    deleting: _Table, local: _Reads, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    async def _get(org: str) -> dict[str, Any]:
+        return local_orgs.answer(deleting.row)
+
+    monkeypatch.setattr(local_orgs, "get", _get)
     _suspend(deleting)
     with acting_as(ADMIN):
-        row = await handlers.handle_delete(OrgDeleteInput(name="acme"))
+        row = await handlers.handle_delete(OrgDeleteInput(name="acme", immediate=True, reason="x"))
     assert (row.state, row.cell) == ("deleting", "")
     local.states = {"acme": "deleting"}
     org_registry.note_local_change()
@@ -520,6 +609,7 @@ class _Store:
         self.saved: list[tuple[str, str]] = []
         self.closed: list[str] = []
         self.d_s = 3600.0  # D, as stop_bound_s answers it
+        self.due: list[str] = []  # suspended orgs past their `delete_after`
 
     async def open_deletions(self) -> tuple[list[str], list[Deletion], list[Deletion]]:
         retired = {o for o, s in self.states.items() if s in ("deleting", "deleted")}
@@ -626,10 +716,23 @@ def job(local: _Reads, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Store
 
     monkeypatch.setattr(local_orgs, "mark_deleted", _mark)
 
-    async def _d() -> float:
+    async def _d(org: str) -> float:
         return store.d_s
 
     monkeypatch.setattr(org_delete, "stop_bound_s", _d)
+
+    async def _due(after: str, limit: int, **kw: Any) -> list[dict[str, Any]]:
+        assert kw == {"on_cell": settings.cell or None, "due": True}
+        return [{"org": o} for o in store.due if o > after][:limit]
+
+    async def _start(org: str, actor: str, **kw: Any) -> dict[str, Any]:
+        assert kw == {"grace_s": 0, "due": True} and actor == "worker:org_delete"
+        store.due.remove(org)
+        store.states[org] = "deleting"
+        return {}
+
+    directory = SimpleNamespace(list_rows=_due, delete=_start)
+    monkeypatch.setattr(org_claims, "org_directory", lambda: directory)
     yield store, chs
 
 
@@ -734,11 +837,29 @@ async def test_the_count_closes_a_clean_org_once_the_insert_bound_passed(
     assert record.step == "count" and record.quiet_at == NOW + timedelta(seconds=4260)
     assert record.final_sums == {"2026-01-01": {"requests.write": 3}}
     await _passes(store, 4259)
-    assert store.records["acme"].step == "count"
+    assert store.records["acme"].step == "count" and store.records["acme"].counts is None
     await _passes(store, 4260)
     record = store.records["acme"]
     assert record.step == "done" and record.completed_at == store.now
     assert store.closed == ["acme"]
+    # The count stored the receipt: each store it counted, all zero, and when.
+    assert record.counts == {"clickhouse": 0, "objects": 0}
+    assert record.verified_at == store.now
+
+
+async def test_the_job_starts_the_deletion_of_an_org_past_its_delete_after(
+    job: tuple[_Store, _Tables],
+) -> None:
+    store, chs = job
+    store.states = {"acme": "suspended", "beta": "suspended"}
+    store.due = ["acme"]  # beta's grace has not passed
+    chs.rows["loom.memory"] = {"acme": 1, "beta": 1}
+    await _passes(store, 0)
+    assert store.states == {"acme": "deleting", "beta": "suspended"}
+    # The same pass starts its stop wait.
+    assert store.records["acme"].step == "wait" and "beta" not in store.records
+    await _passes(store, 4200)
+    assert chs.deletes == [("loom.memory", ["acme"])]
 
 
 async def test_rows_found_by_the_count_send_the_org_back_until_it_is_stuck(
@@ -1622,6 +1743,7 @@ async def test_the_stop_bound_is_the_largest_deadline_of_the_enabled_workers(
     from server.workers import registry, status_store
 
     monkeypatch.setattr(registry, "enabled_worker_names", lambda: ["a", "b"])
+    monkeypatch.setattr(registry, "ORG_PICKS", {"a": "", "b": "", "c": ""})
     monkeypatch.setattr(registry, "pass_deadline_seconds", {"a": 900.0, "b": 60.0}.__getitem__)
 
     async def _rows(**_k: Any) -> list[dict[str, Any]]:
@@ -1629,7 +1751,66 @@ async def test_the_stop_bound_is_the_largest_deadline_of_the_enabled_workers(
         return [{"worker": "b", "deadline_s": 1800.0}, {"worker": "c", "deadline_s": 99999.0}]
 
     monkeypatch.setattr(status_store, "latest_rows", _rows)
-    assert await org_delete.stop_bound_s() == 1800.0
+    _org_holds(monkeypatch, repository=False, transfer=False)
+    assert await org_delete.stop_bound_s("acme") == 1800.0
+
+
+def _org_holds(monkeypatch: pytest.MonkeyPatch, *, repository: bool, transfer: bool) -> None:
+    """The org's repository registry row and transfer, as the record's reads answer them."""
+    from server.code.domain.index import repos
+
+    async def _repository(org: str) -> bool:
+        return repository
+
+    async def _transfer(org: str) -> bool:
+        return transfer
+
+    monkeypatch.setattr(org_deletions, "held_repository", _repository)
+    monkeypatch.setattr(org_deletions, "transfer_names", _transfer)
+    monkeypatch.setattr(repos, "operator_orgs", frozenset)
+
+
+@pytest.mark.parametrize(
+    ("repository", "transfer", "operator", "expected"),
+    [
+        (False, False, False, 60.0),  # a picked worker alone
+        (True, False, False, 7200.0),  # a repository registry row, active or removed
+        (False, False, True, 7200.0),  # an operator entry names the org
+        (False, True, False, 900.0),  # a transfer names the org
+    ],
+)
+async def test_the_stop_bound_counts_the_workers_that_can_write_the_orgs_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: bool,
+    transfer: bool,
+    operator: bool,
+    expected: float,
+) -> None:
+    from server.code.domain.index import repos
+    from server.workers import registry, status_store
+
+    deadlines = {
+        "memory_consolidation": 60.0,
+        "code_scip_full": 7200.0,
+        "instance_transfers": 900.0,
+        "erasure": 99999.0,  # writes no org's rows
+    }
+    monkeypatch.setattr(registry, "enabled_worker_names", lambda: list(deadlines))
+    monkeypatch.setattr(
+        registry,
+        "ORG_PICKS",
+        dict.fromkeys(["memory_consolidation", "code_scip_full", "instance_transfers"]),
+    )
+    monkeypatch.setattr(registry, "pass_deadline_seconds", deadlines.__getitem__)
+
+    async def _rows(**_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(status_store, "latest_rows", _rows)
+    _org_holds(monkeypatch, repository=repository, transfer=transfer)
+    if operator:
+        monkeypatch.setattr(repos, "operator_orgs", lambda: frozenset({"acme"}))
+    assert await org_delete.stop_bound_s("acme") == expected
 
 
 def test_the_job_runs_hourly_and_never_more_often_than_every_ten_minutes() -> None:

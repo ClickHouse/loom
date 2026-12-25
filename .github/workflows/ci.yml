@@ -2126,6 +2126,7 @@ jobs:
           tests/integration/test_cell_org_triggers_pg.py
           tests/integration/test_org_registry_pg.py
           tests/integration/test_org_directory_pg.py
+          tests/integration/test_org_delete_schedule_ch.py::test_on_postgres_with_no_router_org_delete_answers_503
           tests/integration/test_identity_index_pg.py
           tests/integration/test_org_usage_counts_pg.py
           tests/integration/test_org_scan_slots_pg.py

@@ -6609,7 +6609,9 @@ CREATE TABLE IF NOT EXISTS loom.org_deletions
     `rounds` UInt8,
     `final_sums` String,
     `completed_at` Nullable(DateTime64(3)),
-    `version` UInt64
+    `version` UInt64,
+    `counts` String DEFAULT '',
+    `verified_at` Nullable(DateTime64(3))
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
@@ -6634,7 +6636,11 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
     `deleting_at` Nullable(DateTime64(3)),
     `deleted_at` Nullable(DateTime64(3)),
     `owner_email` String DEFAULT '',
-    `owner_claim_opens_at` Nullable(DateTime64(3))
+    `owner_claim_opens_at` Nullable(DateTime64(3)),
+    `delete_after` Nullable(DateTime64(3)),
+    `delete_requested_by` String DEFAULT '',
+    `delete_reason` String DEFAULT '',
+    `delete_receipt_sha256` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org

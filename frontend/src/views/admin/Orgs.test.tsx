@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Org, OrgClaimed, QuotaList, QuotaStanding } from "../../api/orgs";
+import type { Org, OrgClaimed, OrgDeleted, QuotaList, QuotaStanding } from "../../api/orgs";
 import { useStore } from "../../lib/state";
 
 const api = vi.hoisted(() => ({
@@ -65,6 +65,15 @@ const claimed = (row: Org): OrgClaimed => ({
   owner_claim: CLAIM,
   claim_url: "https://loom.example.com/org/claim",
   emailed: false,
+});
+
+const RECEIPT = "receipt-secret-0123456789";
+const deleted = (row: Org): OrgDeleted => ({
+  ...row,
+  receipt: RECEIPT,
+  receipt_url: "https://loom.example.com/org/deletion",
+  emailed: false,
+  legal_holds: [{ namespace: "acme/ops", hold_id: "H-1" }],
 });
 
 // Click UI's Select items carry no option role; they are addressed by value.
@@ -257,7 +266,13 @@ describe("Orgs", () => {
       owner_claim: "",
     }));
     render(<Orgs />);
-    expect(await menuOf("acme")).toEqual(["Open in dashboard", "Edit display name", "Issue owner claim", "Suspend"]);
+    expect(await menuOf("acme")).toEqual([
+      "Open in dashboard",
+      "Edit display name",
+      "Issue owner claim",
+      "Suspend",
+      "Delete",
+    ]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Suspend" }));
     await waitFor(() => expect(api.updateOrg).toHaveBeenCalledWith(ROWS[0], { state: "suspended" }));
     expect(vi.mocked(confirmAction).mock.calls[0]?.[0].message).toMatch(/Nothing is deleted/);
@@ -291,12 +306,15 @@ describe("Orgs", () => {
     expect(sessionStorage.getItem("loom_opened_org_v1")).toBeNull();
   });
 
-  it("does not offer the suspension of the org the token acts in", async () => {
+  it("does not offer the suspension or the deletion of the org the token acts in", async () => {
     useStore.setState({ whoami: { authenticated: true, org: "acme", roles: ["platform_admin"] } as never });
     render(<Orgs />);
     await menuOf("acme");
     await userEvent.click(screen.getByRole("menuitem", { name: "Suspend" }));
-    expect(screen.getByText(/Your token acts in this org/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+    expect(screen.getByText(/suspend it with a token of another org/)).toBeInTheDocument();
+    expect(screen.getByText(/delete it with a token of another org/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Delete acme" })).toBeNull();
     expect(api.updateOrg).not.toHaveBeenCalled();
   });
 
@@ -317,25 +335,37 @@ describe("Orgs", () => {
     expect(toastErrorLine).toHaveBeenCalledWith(expect.stringContaining("acme changed since it was read"), stale);
   });
 
-  it("deletes only a suspended org, once its name is typed", async () => {
-    api.deleteOrg.mockResolvedValue(org({ name: "beta", state: "deleting" }));
+  it("schedules the deletion of an active org once its name is typed, and shows its receipt once", async () => {
+    const after = "2026-02-01T00:00:00+00:00";
+    api.deleteOrg.mockResolvedValue(
+      deleted(org({ state: "suspended", version: 4, delete_after: after, suspended_at: "2026-01-02T03:04:05Z" })),
+    );
     render(<Orgs />);
-    expect(await menuOf("acme")).not.toContain("Delete");
-    await userEvent.keyboard("{Escape}");
     for (const name of ["gamma", "delta"]) {
       expect(screen.queryByRole("button", { name: `Actions for ${name}` })).toBeNull();
     }
-    await menuOf("beta");
+    await menuOf("acme");
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
-    const dialog = await screen.findByRole("dialog", { name: "Delete beta" });
+    const dialog = await screen.findByRole("dialog", { name: "Delete acme" });
     expect(within(dialog).getByText(/cannot be undone/)).toBeInTheDocument();
     const remove = within(dialog).getByRole("button", { name: "Delete org" });
-    fireEvent.change(within(dialog).getByLabelText("Type beta to confirm"), { target: { value: "bet" } });
+    fireEvent.change(within(dialog).getByLabelText("Type acme to confirm"), { target: { value: "acm" } });
     expect(remove).toBeDisabled();
-    fireEvent.change(within(dialog).getByLabelText("Type beta to confirm"), { target: { value: "beta" } });
+    fireEvent.change(within(dialog).getByLabelText("Type acme to confirm"), { target: { value: "acme" } });
     fireEvent.click(remove);
-    await waitFor(() => expect(api.deleteOrg).toHaveBeenCalledWith("beta", false, ""));
-    await waitFor(() => expect(screen.getAllByText("deleting")).toHaveLength(2));
+    await waitFor(() => expect(api.deleteOrg).toHaveBeenCalledWith("acme", false, ""));
+    const shown = await screen.findByRole("dialog", { name: "Deletion receipt for acme" });
+    expect(within(shown).getByText(RECEIPT)).toBeInTheDocument();
+    expect(within(shown).getByText(/H-1 on acme\/ops/)).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith("Suspended acme: its deletion is scheduled", "ok");
+    await userEvent.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(screen.queryByText(RECEIPT)).toBeNull();
+    // The row shows the schedule, and its reactivation says it cancels it.
+    expect(screen.getAllByText("suspended")).toHaveLength(2);
+    expect(screen.getByText(/Deletes/)).toBeInTheDocument();
+    await menuOf("acme");
+    await userEvent.click(screen.getByRole("menuitem", { name: "Reactivate" }));
+    expect(vi.mocked(confirmAction).mock.calls[0]?.[0].message).toMatch(/scheduled deletion is cancelled/);
   });
 
   it("reads an org it deleted again until it is deleted", async () => {
@@ -362,26 +392,20 @@ describe("Orgs", () => {
     }
   });
 
-  it("explains the grace, and deletes now with a reason", async () => {
-    const grace = new ApiError({
-      status: 409,
-      code: "ORG_DELETE_GRACE",
-      message: "org 'beta' was suspended less than its grace ago",
-      detail: { deletable_at: "2026-02-01T00:00:00+00:00" },
-    });
-    api.deleteOrg.mockRejectedValueOnce(grace).mockResolvedValueOnce(org({ name: "beta", state: "deleting" }));
+  it("deletes now with a reason", async () => {
+    api.deleteOrg.mockResolvedValue(deleted(org({ name: "beta", state: "deleting" })));
     render(<Orgs />);
     await menuOf("beta");
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
     const dialog = await screen.findByRole("dialog", { name: "Delete beta" });
     fireEvent.change(within(dialog).getByLabelText("Type beta to confirm"), { target: { value: "beta" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete org" }));
-    expect(await within(dialog).findByText(/Delete it after Feb 1, 2026/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("checkbox", { name: /Delete now/ }));
     expect(within(dialog).getByRole("button", { name: "Delete org" })).toBeDisabled();
     fireEvent.change(within(dialog).getByLabelText(/Reason/), { target: { value: "requested by the owner" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete org" }));
     await waitFor(() => expect(api.deleteOrg).toHaveBeenLastCalledWith("beta", true, "requested by the owner"));
+    expect(await screen.findByRole("dialog", { name: "Deletion receipt for beta" })).toBeInTheDocument();
+    expect(toast).toHaveBeenCalledWith("Deleting beta: its rows are being erased", "ok");
   });
 
   it("checks the name rule before it creates, then shows the owner claim once and stores it nowhere", async () => {
@@ -604,6 +628,7 @@ describe("Orgs limits", () => {
       "Issue owner claim",
       "Set limit…",
       "Suspend",
+      "Delete",
     ]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Set limit…" }));
     const dialog = await screen.findByRole("dialog", { name: "Limit of acme" });

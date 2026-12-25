@@ -184,6 +184,10 @@ class Operation:
     # collection, a restricted one, a repository and a shared collection included
     # (`authz._administers_access`). Reading the namespace still needs a grant.
     administers_access: bool = False
+    # A platform admin's op that an org admin of its own org may call too, on a token its
+    # principal uses itself (`authz.org_reach`): the gate admits it in its own org, and the
+    # handler refuses any org but that one (`org.delete`).
+    own_org_admin: bool = False
     # The op changes stored state although a VIEWER may call it and a retry
     # is safe (a feedback row, a watch registration, a seen-marker). Only
     # such ops set it: a WRITER+ role or `audit=True` already says "writes".

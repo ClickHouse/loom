@@ -6823,7 +6823,7 @@ OPS: dict[str, OpSpec] = {
         "org.delete",
         "OrgDeleteInput",
         "OrgDeleteBody",
-        "Org",
+        "OrgDeleteOutput",
         True,
         "platform_admin",
         "experimental",
@@ -6884,7 +6884,7 @@ OPS: dict[str, OpSpec] = {
         "org.get",
         "OrgGetInput",
         "OrgGetBody",
-        "Org",
+        "OrgGetOutput",
         True,
         "platform_admin",
         "experimental",
@@ -40173,9 +40173,28 @@ class OrgClaimed(TypedDict, total=False):
     suspended_at: NotRequired[Optional[str]]
     deleting_at: NotRequired[Optional[str]]
     deleted_at: NotRequired[Optional[str]]
+    delete_after: NotRequired[Optional[str]]
+    delete_requested_by: NotRequired[str]
+    delete_reason: NotRequired[str]
+    deletion: NotRequired[Optional["OrgDeletion"]]
     owner_claim: Required[str]
     claim_url: Required[str]
     emailed: NotRequired[bool]
+
+
+class OrgDeletion(TypedDict, total=False):
+    "Where an org's deletion is: what its receipt link answers, and org.get to a platform"
+
+    org: Required[str]
+    state: Required[str]
+    delete_after: Required[Optional[str]]
+    deleting_at: Required[Optional[str]]
+    deleted_at: Required[Optional[str]]
+    step: Required[str]
+    wait_ends_at: Required[Optional[str]]
+    counts: Required[Optional[dict[str, int]]]
+    final_sums: Required[Optional[dict[str, dict[str, int]]]]
+    verified_at: Required[Optional[str]]
 
 
 class OrgDeleteInput(TypedDict, total=False):
@@ -40190,7 +40209,7 @@ class OrgDeleteBody(TypedDict, total=False):
     reason: NotRequired[str]
 
 
-class Org(TypedDict, total=False):
+class OrgDeleteOutput(TypedDict, total=False):
     name: Required[str]
     state: Required[str]
     display_name: Required[str]
@@ -40206,6 +40225,19 @@ class Org(TypedDict, total=False):
     suspended_at: NotRequired[Optional[str]]
     deleting_at: NotRequired[Optional[str]]
     deleted_at: NotRequired[Optional[str]]
+    delete_after: NotRequired[Optional[str]]
+    delete_requested_by: NotRequired[str]
+    delete_reason: NotRequired[str]
+    deletion: NotRequired[Optional["OrgDeletion"]]
+    receipt: Required[str]
+    receipt_url: Required[str]
+    emailed: NotRequired[bool]
+    legal_holds: Required[Optional[list["OrgLegalHold"]]]
+
+
+class OrgLegalHold(TypedDict, total=False):
+    namespace: Required[str]
+    hold_id: Required[str]
 
 
 class OrgDomainAddInput(TypedDict, total=False):
@@ -40299,6 +40331,28 @@ class OrgGetBody(TypedDict, total=False):
     name: Required[str]
 
 
+class OrgGetOutput(TypedDict, total=False):
+    name: Required[str]
+    state: Required[str]
+    display_name: Required[str]
+    legacy_name: Required[bool]
+    origin: Required[str]
+    cell: Required[str]
+    version: Required[int]
+    created_at: Required[str]
+    updated_at: Required[str]
+    owner_claim_version: Required[int]
+    owner_claim_expires_at: Required[Optional[str]]
+    claimed_at: Required[Optional[str]]
+    suspended_at: NotRequired[Optional[str]]
+    deleting_at: NotRequired[Optional[str]]
+    deleted_at: NotRequired[Optional[str]]
+    delete_after: NotRequired[Optional[str]]
+    delete_requested_by: NotRequired[str]
+    delete_reason: NotRequired[str]
+    deletion: NotRequired[Optional["OrgDeletion"]]
+
+
 class OrgIssuersDeleteInput(TypedDict, total=False):
     "Remove one of the org's own end-user token issuers."
 
@@ -40386,7 +40440,7 @@ class OrgListBody(TypedDict, total=False):
 
 
 class OrgListOutput(TypedDict, total=False):
-    orgs: Required[list["Org"]]
+    orgs: Required[list["OrgGetOutput"]]
     next_cursor: Required[str]
     unregistered: NotRequired[list[str]]
 

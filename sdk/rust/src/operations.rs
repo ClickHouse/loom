@@ -6419,7 +6419,7 @@ impl crate::Client {
     pub async fn org_delete(
         &self,
         request: crate::OrgDeleteInput,
-    ) -> Result<crate::Org, crate::Error> {
+    ) -> Result<crate::OrgDeleted, crate::Error> {
         self.org_delete_with_options(request, crate::CallOptions::default())
             .await
             .map(|result| result.data)
@@ -6430,7 +6430,7 @@ impl crate::Client {
         &self,
         request: crate::OrgDeleteInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgDeleted>, crate::CallFailure> {
         self.call("org.delete", &request, options).await
     }
     /// Call `org.admin.add`.

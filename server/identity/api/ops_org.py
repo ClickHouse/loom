@@ -1,6 +1,7 @@
 """The `org.*` operations: a platform admin creates, reads, lists, renames, suspends and
 deletes the orgs in the org directory: the router's, or with no router under the ClickHouse
-authority the deployment's own. Wire models are in models_org.py."""
+authority the deployment's own. An org admin deletes its own org. Wire models are in
+models_org.py."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from server.identity.api.models_org import (
     Org,
     OrgClaimed,
     OrgCreateInput,
+    OrgDeleted,
     OrgDeleteInput,
     OrgGetInput,
     OrgListInput,
@@ -64,14 +66,17 @@ OPERATIONS: list[Operation] = [
         audit_subject=h.audit_subject,
         retains_no_payload=True,
     ),
-    # A resend of a delete answers the deletion under way, never a second one.
+    # A resend of a delete answers the deletion under way, never a second one, and the
+    # first answer alone carries the receipt, a secret. An org admin deletes its own org.
     _op(
         "org.delete",
         OrgDeleteInput,
-        Org,
+        OrgDeleted,
         h.handle_delete,
         idempotent=True,
         replays=False,
         audit=True,
+        retains_no_payload=True,
+        own_org_admin=True,
     ),
 ]

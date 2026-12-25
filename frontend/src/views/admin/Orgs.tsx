@@ -1,14 +1,11 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Table } from "@clickhouse/click-ui/Table";
-import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   createOrg,
-  deleteOrg,
   getOrg,
   listOrgs,
   orgNameRefusal,
@@ -17,6 +14,7 @@ import {
   type Org,
   type OrgChange,
   type OrgClaimed,
+  type OrgDeleted,
   type OrgFilters,
   type OrgPage,
   type OrgOrigin,
@@ -30,7 +28,6 @@ import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { humanizeError } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { parseChTime } from "../../lib/chTime";
-import { listTimeTitle } from "../../lib/format";
 import { CopyButton } from "../../components/CopyButton";
 import { EmptyState } from "../../components/EmptyState";
 import { ListState } from "../../components/ui/ListState";
@@ -46,6 +43,7 @@ import { toast, toastError, toastErrorLine } from "../../components/Toast";
 import { Alert, PageHeader } from "../../components/ui";
 import { PageContainer } from "../../layout/PageContainer";
 import { LimitDialog, LimitsCell, NO_COUNTED_LIMITS, useOrgLimits } from "./OrgLimits";
+import { DeleteOrgDialog, ReceiptDialog } from "./DeleteOrg";
 
 const STATE_BADGE: Record<string, BadgeState> = {
   active: "success",
@@ -110,7 +108,8 @@ function noDirectory(e: unknown): boolean {
 /**
  * A platform admin's org directory: every org of the deployment, with a router or without
  * one. An org is created here; changed at its row's version (its display name edited, a new
- * owner claim, a suspension or a reactivation); and deleted once suspended. The org ops
+ * owner claim, a suspension or a reactivation, which cancels a scheduled deletion); and
+ * deleted, after the deployment's grace or at once. The org ops
  * need auth on, so only a platform admin on such a server sees the page and its entry.
  */
 export function Orgs() {
@@ -130,6 +129,8 @@ export function Orgs() {
   const [preset, setPreset] = useState("");
   // The one-time owner claim the server just answered: shown in its dialog, kept nowhere else.
   const [claim, setClaim] = useState<{ org: OrgClaimed; reissued: boolean } | null>(null);
+  // The one-time deletion receipt the server just answered, kept like the claim.
+  const [receipt, setReceipt] = useState<OrgDeleted | null>(null);
   // The orgs this page deleted, read again until they are deleted.
   const [watching, setWatching] = useState<string[]>([]);
   // Each listed org's limits and usage, read a page of orgs at a time.
@@ -285,7 +286,9 @@ export function Orgs() {
   const reactivate = async (org: Org) => {
     const ok = await confirmAction({
       title: `Reactivate ${org.name}?`,
-      message: "The org serves again: its calls, workers and sign-ins resume.",
+      message: org.delete_after
+        ? "The org's scheduled deletion is cancelled, and it serves again: its calls, workers and sign-ins resume."
+        : "The org serves again: its calls, workers and sign-ins resume.",
       confirmLabel: "Reactivate",
     });
     if (ok && (await change(org, { state: "active" }, "Reactivate failed"))) toast(`Reactivated ${org.name}`, "ok");
@@ -376,18 +379,35 @@ export function Orgs() {
                 onSelect: () => void suspend(o),
               });
             }
-            if (o.state === "suspended") {
-              actions.push(
-                { label: "Reactivate", icon: "play", onSelect: () => void reactivate(o) },
-                { label: "Delete", icon: "trash", danger: true, onSelect: () => setDialog({ remove: o }) },
-              );
+            if (o.state === "suspended")
+              actions.push({ label: "Reactivate", icon: "play", onSelect: () => void reactivate(o) });
+            if (o.state === "active" || o.state === "suspended") {
+              actions.push({
+                label: "Delete",
+                icon: "trash",
+                danger: true,
+                // The server refuses it: the suspension would refuse the token's cancel.
+                reason: o.name === own ? "Your token acts in this org; delete it with a token of another org." : null,
+                onSelect: () => setDialog({ remove: o }),
+              });
             }
             return {
               id: o.name,
               items: [
                 { label: <span className="font-mono text-xs">{o.name}</span> },
                 { label: o.display_name || "—" },
-                { label: <Badge text={o.state} state={STATE_BADGE[o.state] ?? "neutral"} size="sm" /> },
+                {
+                  label: (
+                    <span className="flex flex-col items-start gap-0.5">
+                      <Badge text={o.state} state={STATE_BADGE[o.state] ?? "neutral"} size="sm" />
+                      {o.state === "suspended" && o.delete_after && (
+                        <span className="text-xs text-text-muted">
+                          Deletes <ListTime time={o.delete_after} quiet />
+                        </span>
+                      )}
+                    </span>
+                  ),
+                },
                 { label: ORIGINS[o.origin as OrgOrigin] ?? o.origin },
                 ...(someCell ? [{ label: o.cell ? <span className="font-mono text-xs">{o.cell}</span> : "—" }] : []),
                 ...(shownLimits
@@ -535,18 +555,26 @@ export function Orgs() {
         />
       )}
       {dialog !== null && dialog !== "create" && "remove" in dialog && (
-        <DeleteDialog
-          org={dialog.remove}
+        <DeleteOrgDialog
+          name={dialog.remove.name}
+          canStartNow
           onClose={() => setDialog(null)}
           onDeleted={(org) => {
             setDialog(null);
-            put(org);
-            if (org.state === "deleting") setWatching((w) => [...w.filter((n) => n !== org.name), org.name]);
-            toast(`Deleting ${org.name}: its rows are being erased`, "ok");
+            const { receipt: _r, receipt_url: _u, emailed: _e, legal_holds: _h, ...row } = org;
+            put(row);
+            if (org.receipt) setReceipt(org);
+            if (org.state === "deleting") {
+              setWatching((w) => [...w.filter((n) => n !== org.name), org.name]);
+              toast(`Deleting ${org.name}: its rows are being erased`, "ok");
+            } else {
+              toast(`Suspended ${org.name}: its deletion is scheduled`, "ok");
+            }
           }}
         />
       )}
       {claim && <ClaimDialog claim={claim.org} reissued={claim.reissued} onClose={() => setClaim(null)} />}
+      {receipt && <ReceiptDialog org={receipt} onClose={() => setReceipt(null)} />}
     </PageContainer>
   );
 }
@@ -714,76 +742,6 @@ function DisplayNameDialog({
             loading={busy}
           >
             Save
-          </Button>
-        </ModalFooter>
-      </form>
-    </Modal>
-  );
-}
-
-function DeleteDialog({ org, onClose, onDeleted }: { org: Org; onClose: () => void; onDeleted: (org: Org) => void }) {
-  const [typed, setTyped] = useState("");
-  const [now, setNow] = useState(false);
-  const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const ready = typed === org.name && (!now || reason.trim() !== "") && !busy;
-  const submit = async () => {
-    if (!ready) return;
-    setBusy(true);
-    setError(null);
-    try {
-      onDeleted(await deleteOrg(org.name, now, reason.trim()));
-    } catch (e) {
-      const from = e instanceof ApiError && e.code === "ORG_DELETE_GRACE" ? String(e.detail.deletable_at ?? "") : "";
-      setError(
-        from
-          ? `${org.name} was suspended less than the deployment's grace ago. Delete it after ${listTimeTitle(from)}, or now with "Delete now" and a reason.`
-          : humanizeError(e),
-      );
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      open
-      onOpenChange={(v) => !v && !busy && onClose()}
-      title={`Delete ${org.name}`}
-      className="w-full max-w-[560px]"
-    >
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <div className="space-y-4">
-          <p className="text-sm text-text-muted leading-relaxed">
-            Every row of the org is erased: its memories, documents, code indexes, accounts and grants. The deletion
-            cannot be undone, and the org's name is never given to another org. The audit trail is kept.
-          </p>
-          <TextField id="org-delete-confirm" label={`Type ${org.name} to confirm`} value={typed} onChange={setTyped} />
-          <Checkbox
-            label="Delete now, before the grace after its suspension ends"
-            checked={now}
-            onCheckedChange={(x) => setNow(x === true)}
-          />
-          <TextAreaField
-            id="org-delete-reason"
-            label={now ? "Reason (kept in the audit log)" : "Reason (optional, kept in the audit log)"}
-            value={reason}
-            onChange={setReason}
-            rows={2}
-            maxLength={500}
-          />
-          {error && <Alert role="alert" state="danger" text={error} />}
-        </div>
-        <ModalFooter>
-          <Button type="secondary" htmlType="button" disabled={busy} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button type="danger" htmlType="submit" disabled={!ready} loading={busy}>
-            Delete org
           </Button>
         </ModalFooter>
       </form>

@@ -2418,6 +2418,10 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
                 "deleted_at": None,
                 "owner_email": kw.get("owner_email", ""),
                 "owner_claim_opens_at": None,
+                "delete_after": None,
+                "delete_requested_by": "",
+                "delete_reason": "",
+                "delete_receipt_sha256": "",
             }
         )
         return rows[name]

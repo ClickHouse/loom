@@ -2,9 +2,11 @@
 credential:
 
 - `POST /cells/v1/cells/<cell>/orgs/create`, `.../orgs/update`, `.../orgs/delete`,
-  `GET .../orgs/get?name=` and `GET .../orgs?after=&limit=&state=&cell=&origin=`: the
-  platform's org administration, for the first cell only, but for a get of an org placed
-  on the calling cell;
+  `GET .../orgs/get?name=` and `GET .../orgs?after=&limit=&state=&cell=&origin=&due=`: the
+  platform's org administration, for the first cell only, but for a get or a delete of an
+  org placed on the calling cell (a delete there takes its grace), and a list of the orgs
+  placed on it (`cell=` the calling cell), with which its org_delete job finds the orgs
+  whose scheduled deletion is due (`due=true`);
 - `GET .../orgs/changes?after=`: the feed of the calling cell's own orgs;
 - `POST .../orgs/claimed`: a cell spends the owner claim of an org placed on it;
 - `POST .../orgs/owner`: a cell sets the owner address of an org placed on it;
@@ -48,6 +50,11 @@ _CLAIM_KEYS = {"nonce", "owner_claim_sha256", "owner_claim_ttl_s"}
 # creates stay on the first cell.
 _ANY_CELL = "any_cell"
 _BAD_CLAIM = "an owner claim is a SHA-256 in hex and a lifetime in seconds"
+# `due` is the org_delete job's move of an org past its `delete_after`; the receipt's hash
+# is '' for that move.
+_DELETE_KEYS = frozenset(
+    {"name", "actor", "grace_s", "immediate", "reason", "delete_receipt_sha256", "due"}
+)
 _STATES = get_args(org_names.OrgState)
 
 
@@ -271,17 +278,20 @@ class OrgRoutes:
 
     async def delete(self, request: Request) -> JSONResponse:
         body = await self.body(request)
-        keys = {"name", "actor", "grace_s", "immediate", "reason"}
-        if body is None or set(body) != keys:
-            return _refused(400, f"a delete names {', '.join(sorted(keys))}")
+        if body is None or set(body) != _DELETE_KEYS:
+            return _refused(400, f"a delete names {', '.join(sorted(_DELETE_KEYS))}")
         name = cell_state.named_org(body["name"])
         actor = _text(body, "actor", _ACTOR_MAX)
         reason = _text(body, "reason", _ACTOR_MAX)
-        grace_s, immediate = body["grace_s"], body["immediate"]
+        grace_s, immediate, due = body["grace_s"], body["immediate"], body["due"]
+        receipt = body["delete_receipt_sha256"]
+        digest = _sha256(receipt) if receipt else None
         if name is None or actor is None or reason is None:
             return _refused(400, "a delete's name, actor and reason are text")
         if type(grace_s) is not int or grace_s < 0 or type(immediate) is not bool:
             return _refused(400, "a delete's grace_s is a whole number and immediate a boolean")
+        if type(due) is not bool or (receipt and digest is None):
+            return _refused(400, "a delete's due is a boolean and its receipt a SHA-256 in hex")
         if immediate and not reason.strip():
             return _refused(400, "an immediate delete states its reason", code="VALIDATION_FAILED")
 
@@ -294,6 +304,8 @@ class OrgRoutes:
                 grace_s=grace_s,
                 immediate=immediate,
                 reason=reason,
+                receipt_sha256=digest,
+                due=due,
             )
 
         return await self.call(request, work)
@@ -318,6 +330,9 @@ class OrgRoutes:
         if limit is None or limit < 1 or "\x00" in after:
             return _refused(400, "a list's limit is a positive integer")
         filters = {k: q.get(k) or None for k in ("state", "cell", "origin")}
+        due = q.get("due", "false")
+        if due not in ("true", "false"):
+            return _refused(400, "?due= is true or false")
         try:
             before = q.get("unclaimed_before")
             unclaimed_before = datetime.fromisoformat(before) if before else None
@@ -336,6 +351,7 @@ class OrgRoutes:
                 cell=filters["cell"],
                 origin=filters["origin"],
                 unclaimed_before=unclaimed_before,
+                due=due == "true",
             )
             return {"orgs": rows}
 

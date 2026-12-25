@@ -73,21 +73,25 @@ Create an active org with a one-time owner claim, under a router on the open cel
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
+| `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
+| `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
+| `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
+| `deletion` | `OrgDeletion \| None` | org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 | `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |
 
 ## `org.delete`
 
-Start the deletion of a suspended org: it moves to `deleting`, and the org_delete job of its cell (with no router, of the deployment) erases its rows and moves it to `deleted`…
+Delete an org: a platform admin's call, or an org admin's for its own org, suspends it and schedules its deletion `LOOM_ORG_DELETE_GRACE_DAYS` from now, which a platform admin cancels with org.update…
 
-`POST /v1/org.delete` · not served over MCP · role `platform_admin` · idempotent, no replay · audited · experimental
+`POST /v1/org.delete` · not served over MCP · role `platform_admin`, or `org_admin` of its own org · idempotent, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `name` | `str` | required | The org's name. |
-| `immediate` | `bool` | `False` | Delete now, before the grace after the suspension (`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default) ends; needs a `reason`. |
-| `reason` | `str` | `''` | Why the org is deleted, kept in the audit rows; needed with `immediate`. |
+| `name` | `str` | required | The org's name: an org admin's own org. |
+| `immediate` | `bool` | `False` | A platform admin's alone (422 for an org admin): start the deletion now, with no grace (`LOOM_ORG_DELETE_GRACE_DAYS`, 30 days by default); needs a `reason`. |
+| `reason` | `str` | `''` | Why the org is deleted, kept in the directory row and the audit rows; needed with `immediate`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -106,6 +110,14 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
+| `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
+| `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
+| `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
+| `deletion` | `OrgDeletion \| None` | org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. |
+| `receipt` | `str` | The deletion receipt: a secret that opens its progress at `receipt_url` with the org's name and no token, from the schedule to the count that found nothing left. |
+| `receipt_url` | `str` | Where the receipt is posted, with `org` and `receipt`. |
+| `emailed` | `bool` | Whether the receipt was mailed to the caller's sign-in address too. |
+| `legal_holds` | `list[OrgLegalHold] \| None` | The org's active legal holds, which go with it; null where the org's rows are on another cell than the one answering. |
 
 ## `org.domain.add`
 
@@ -176,6 +188,8 @@ Record that the org holds a mail domain once DNS serves the TXT record org.domai
 
 ## `org.get`
 
+The org's row with its deletion's receipt.
+
 `POST /v1/org.get` · not served over MCP · role `platform_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
@@ -199,6 +213,10 @@ Record that the org holds a mail domain once DNS serves the TXT record org.domai
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
+| `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
+| `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
+| `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
+| `deletion` | `OrgDeletion \| None` | org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. |
 
 ## `org.issuers.delete`
 
@@ -527,6 +545,10 @@ At its version: rename an org's display name, reissue its owner claim, make an a
 | `suspended_at` | `str \| None` | When the org was suspended (ISO 8601); null while it is active. |
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
+| `delete_after` | `str \| None` | When the deletion org.delete scheduled starts (ISO 8601); null while none is scheduled, and for one started at once. |
+| `delete_requested_by` | `str` | Who asked for the org's deletion; empty while none is scheduled, and once the org is deleted. |
+| `delete_reason` | `str` | The reason the deletion was asked with; empty while none is scheduled, and once the org is deleted. |
+| `deletion` | `OrgDeletion \| None` | org.get alone: the deletion's receipt, as its link answers it; null while no deletion was asked. |
 | `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
 | `claim_url` | `str` | Where the owner posts the claim. |
 | `emailed` | `bool` | Whether the claim was mailed to `owner_email`: false when none was named, a resent create had no live claim, or a reissue's mail failed (reissue at `version`). |

@@ -5955,7 +5955,10 @@ impl crate::blocking::Client {
         self.call("org.update", &request, options)
     }
     /// Call `org.delete`.
-    pub fn org_delete(&self, request: crate::OrgDeleteInput) -> Result<crate::Org, crate::Error> {
+    pub fn org_delete(
+        &self,
+        request: crate::OrgDeleteInput,
+    ) -> Result<crate::OrgDeleted, crate::Error> {
         self.org_delete_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
             .map_err(|failure| failure.error)
@@ -5965,7 +5968,7 @@ impl crate::blocking::Client {
         &self,
         request: crate::OrgDeleteInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgDeleted>, crate::CallFailure> {
         self.call("org.delete", &request, options)
     }
     /// Call `org.admin.add`.

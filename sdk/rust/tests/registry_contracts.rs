@@ -13817,6 +13817,26 @@ fn org_create() {
         "org.create:deleted_at"
     );
     assert_eq!(
+        encoded["delete_after"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.create:delete_after"
+    );
+    assert_eq!(
+        encoded["delete_requested_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.create:delete_requested_by"
+    );
+    assert_eq!(
+        encoded["delete_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.create:delete_reason"
+    );
+    assert_eq!(
+        encoded["deletion"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.create:deletion"
+    );
+    assert_eq!(
         encoded["emailed"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "org.create:emailed"
@@ -13845,6 +13865,26 @@ fn org_get() {
         encoded["deleted_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.get:deleted_at"
+    );
+    assert_eq!(
+        encoded["delete_after"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.get:delete_after"
+    );
+    assert_eq!(
+        encoded["delete_requested_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.get:delete_requested_by"
+    );
+    assert_eq!(
+        encoded["delete_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.get:delete_reason"
+    );
+    assert_eq!(
+        encoded["deletion"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.get:deletion"
     );
 }
 #[test]
@@ -13887,6 +13927,26 @@ fn org_update() {
         "org.update:deleted_at"
     );
     assert_eq!(
+        encoded["delete_after"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.update:delete_after"
+    );
+    assert_eq!(
+        encoded["delete_requested_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.update:delete_requested_by"
+    );
+    assert_eq!(
+        encoded["delete_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.update:delete_reason"
+    );
+    assert_eq!(
+        encoded["deletion"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.update:deletion"
+    );
+    assert_eq!(
         encoded["emailed"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "org.update:emailed"
@@ -13898,7 +13958,7 @@ fn org_delete() {
         serde_json::from_str("{\"name\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::OrgDeleted = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"receipt\":\"sample\",\"receipt_url\":\"sample\",\"legal_holds\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
@@ -13915,6 +13975,31 @@ fn org_delete() {
         encoded["deleted_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "org.delete:deleted_at"
+    );
+    assert_eq!(
+        encoded["delete_after"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.delete:delete_after"
+    );
+    assert_eq!(
+        encoded["delete_requested_by"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.delete:delete_requested_by"
+    );
+    assert_eq!(
+        encoded["delete_reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "org.delete:delete_reason"
+    );
+    assert_eq!(
+        encoded["deletion"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "org.delete:deletion"
+    );
+    assert_eq!(
+        encoded["emailed"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "org.delete:emailed"
     );
 }
 #[test]

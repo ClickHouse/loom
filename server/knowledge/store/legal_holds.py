@@ -132,6 +132,18 @@ async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None)
     return int(row["n"]) if row else 0
 
 
+async def active_in_org(
+    org: str, limit: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The namespace and number of each active hold of `org`, by namespace and number, at
+    most `limit`."""
+    return await _ch(ch).query_all(
+        f"SELECT namespace, hold_no FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND state = 'active' ORDER BY namespace, hold_no LIMIT {lim:UInt32}",
+        params={"org": org, "lim": limit},
+    )
+
+
 async def active_namespaces(
     org: str, namespaces: Sequence[str] | None, *, ch: _CHClient | None = None
 ) -> set[str]:
