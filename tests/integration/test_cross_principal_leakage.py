@@ -17443,11 +17443,13 @@ def test_a_read_narrowed_to_an_audience_answers_no_administrator_view(
     uri = _in_process.run(lambda: lineage.add_meeting(org, collection, people))
 
     def emails(body: dict[str, Any], **how: Any) -> dict[str, str | None]:
-        """Each participant's address by name, as `knowledge.get` answers the meeting."""
+        """Each participant's address by name, as `knowledge.get` answers the meeting,
+        whose answer holds the address nowhere but in a participant's entry."""
         doc = call("knowledge.get", {"source_uri": uri, **body}, **how)
         assert doc.status_code == 200, f"{body} {how}: {doc.text[:300]}"
-        assert (attendee in doc.text) is (how.get("header") is None and not body), doc.text[:900]
-        return {p["name"]: p["email"] for p in doc.json()["discussion"]["participants"]}
+        found = {p["name"]: p["email"] for p in doc.json()["discussion"]["participants"]}
+        assert (attendee in doc.text) is (attendee in found.values()), doc.text[:900]
+        return found
 
     views = (
         ("knowledge.source.list", {}),
