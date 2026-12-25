@@ -85,8 +85,9 @@ autogen = ["autogen-core>=0.7,<0.8"]
 # Pydantic AI 2.68 has the ToolFailed result the adapter raises; 3.0 may change its tool API.
 pydantic-ai = ["pydantic-ai-slim>=2.68,<3"]
 # AG2 1.3 has the assembly policies and tool(schema=...) the adapter uses; AG2 changes
-# its agent and tool APIs between minor versions.
-ag2 = ["ag2>=1.3,<1.4"]
+# its agent and tool APIs between minor versions, so the extra allows only the minors the
+# adapter tests have run against.
+ag2 = ["ag2>=1.3,<1.5"]
 # Agent Framework 1.26 has the ContextProvider before_run/after_run hooks the adapter
 # implements; the extra allows only the minors the adapter tests have run against. The 1.26
 # observability module passes a version to opentelemetry._logs.get_logger positionally, a
