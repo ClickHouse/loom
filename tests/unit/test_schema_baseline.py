@@ -509,6 +509,7 @@ def test_the_journal_files() -> None:
         "409_ontology_types.sql",
         "410_write_trace.sql",
         "411_writer_proposals.sql",
+        "413_graph_link_formats.sql",
     ]
 
 

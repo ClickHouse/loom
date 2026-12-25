@@ -19945,9 +19945,9 @@ in ClickHouse as before.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-827. **A namespace's graph link format** (`164_graph_writes_link_format.sql` under the
-     Postgres authority; one more key per namespace in `loom.graph_projections` under
-     the ClickHouse authority, with no migration): before its first key link or row
+827. **A namespace's graph link format** (`165_graph_writes_link_format.sql` under the
+     Postgres authority; one more key per namespace in `loom.graph_projections` and
+     `413_graph_link_formats.sql` under the ClickHouse authority): before its first key link or row
      link into a namespace, N records the namespace's link format once, `LINK_FORMAT`
      when it holds no key link or row link yet and `LEGACY` when it does
      (`server/memory/app/graph_support.py`); a claim that fails fails the projection
@@ -19961,13 +19961,20 @@ in ClickHouse as before.
      the sweep until the sweep has gone past it, as it did; a namespace N-1 wrote first
      during a rollout holds links when N claims it, so it is `LEGACY` and waits for the
      sweep. The KeeperMap key stores the format one up in `finished`, so the sweep of
-     stale projection slots, which deletes keys at 0, leaves it. Under the Postgres
+     stale projection slots, which deletes keys at 0, leaves it. No backup holds the
+     KeeperMap, so each process also stores the recorded format in
+     `loom.graph_link_formats` before its first link into a namespace, and a read that
+     finds no key claims the key again at the format stored there: after a restore into
+     an empty Keeper a namespace keeps its format. N reads a namespace with no format
+     recorded again at every graph read, so it follows the format another replica's
+     first write recorded. Under the Postgres
      authority the claim inserts the namespace's `loom.graph_writes` row at generation
      0 when it has none, which a walk reads as before the namespace's first write, and
      sets `link_format` only where it is NULL. A format N does not know reads as
-     `LEGACY`. A rollback leaves the key and the column: N-1 ignores both.
+     `LEGACY`. A rollback leaves the key, the table and the column: N-1 ignores them.
      `tests/integration/test_graph_born_keyed.py` checks the reads, the race of two
-     first writes and that a relink pass finds nothing to link or key in a namespace N
+     first writes, a reader beside another replica's first write, a namespace whose
+     key is gone and that a relink pass finds nothing to link or key in a namespace N
      recorded at `LINK_FORMAT`, `tests/unit/test_graph_projections_layouts.py` each
      authority's statements, and `tests/unit/test_graph_relink_plan.py` the gate and the
      claim; the mixed-version gate does not check this rule.

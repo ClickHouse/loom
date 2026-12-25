@@ -19,8 +19,7 @@ from server.memory.store import graph_projections
 from server.memory.store import graph_relink as relink_store
 from server.workers import status_store
 
-# Seconds one read of the worker's cursor, or of a namespace with no link format
-# recorded, is trusted for.
+# Seconds one read of the worker's cursor is trusted for.
 _REFRESH_SECONDS = 30.0  # not a setting: bounds how late a namespace's switch is seen
 
 # The furthest place a read of the worker's cursor has shown, and when it was read. Kept
@@ -28,13 +27,16 @@ _REFRESH_SECONDS = 30.0  # not a setting: bounds how late a namespace's switch i
 _seen = Cursor()
 _read_at = float("-inf")
 # (org, namespace) -> whether its recorded link format is `LINK_FORMAT`, for the
-# namespaces whose format this process has read: a recorded format never changes.
+# namespaces whose format this process has read: a recorded format never changes. That
+# a namespace has none is never kept: another replica's first write records one, and a
+# read that trusted an older answer would follow that write's facts unsupported.
 _formats: TtlCache[tuple[str, str], bool] = TtlCache(
     ENTRY_LIFE_MAX_S, name="memory.graph_link_formats", maxsize=10_000
 )
-# (org, namespace) -> True, for the namespaces read with no format recorded.
-_unrecorded: TtlCache[tuple[str, str], bool] = TtlCache(
-    _REFRESH_SECONDS, name="memory.graph_link_formats_unrecorded", maxsize=10_000
+# (org, namespace) -> True, for the namespaces this process has claimed: their format is
+# recorded and kept where a restore of the links brings it back.
+_kept: TtlCache[tuple[str, str], bool] = TtlCache(
+    ENTRY_LIFE_MAX_S, name="memory.graph_link_formats_kept", maxsize=10_000
 )
 
 
@@ -62,14 +64,12 @@ async def swept(org: str, namespace: str) -> bool:
 
 async def born_keyed(org: str, namespace: str) -> bool:
     """Whether the namespace's recorded link format is `LINK_FORMAT`. One point read,
-    whose answer is cached once a format is recorded and kept for `_REFRESH_SECONDS`
-    while none is. A read that fails raises, as `swept`'s does."""
+    whose answer is kept once a format is recorded; while none is, every call reads
+    again. A read that fails raises, as `swept`'s does."""
     at = (org, namespace)
     known = _formats.get(at)
     if known is not None:
         return known
-    if _unrecorded.get(at):
-        return False
     return _note(at, await graph_projections.link_format(org, namespace))
 
 
@@ -83,21 +83,24 @@ async def claim(org: str, namespace: str, *, ch: Any) -> None:
     recorded then holds only the links of builds before this one, so the next claim,
     which the write's replay makes, probes it truly."""
     at = (org, namespace)
-    if _formats.get(at) is not None:
+    if _kept.get(at):
         return
     found = await graph_projections.link_format(org, namespace, ch=ch)
     if found is None:
         held = await relink_store.holds_links(ch, org=org, namespace=namespace)
         value = graph_projections.LEGACY if held else graph_projections.LINK_FORMAT
         found = await graph_projections.claim_link_format(org, namespace, value, ch=ch)
+    # Before the caller's first link, whichever process claimed: a claim whose process
+    # stopped before it kept the format is kept by the next writer.
+    await graph_projections.keep_link_format(org, namespace, found, ch=ch)
     _note(at, found)
+    _kept.put(at, True)
 
 
 def _note(at: tuple[str, str], found: int | None) -> bool:
     """Keep what a read of the namespace's link format found; whether it is
     `LINK_FORMAT`."""
     if found is None:
-        _unrecorded.put(at, True)
         return False
     keyed = found == graph_projections.LINK_FORMAT
     _formats.put(at, keyed)
@@ -109,4 +112,4 @@ def forget() -> None:
     global _seen, _read_at
     _seen, _read_at = Cursor(), float("-inf")
     _formats.clear()
-    _unrecorded.clear()
+    _kept.clear()

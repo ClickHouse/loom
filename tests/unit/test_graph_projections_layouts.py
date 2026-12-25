@@ -28,12 +28,25 @@ class _Keeper:
         self.reads: list[list[str]] = []
         self.lose_raises = 0
         self.fail_insert: Exception | None = None
+        # `loom.graph_link_formats`: (org, namespace) -> the formats kept, and its reads.
+        self.kept: dict[tuple[str, str], list[int]] = {}
+        self.kept_reads: list[tuple[str, str]] = []
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        assert table == gp.FORMATS and settings == {"async_insert": 0}  # stored when it returns
+        for row in rows:
+            self.kept.setdefault((row["org"], row["namespace"]), []).append(row["format"])
 
     async def query_one(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if gp.FORMATS in sql:  # the format kept beside the links, by its sort key
+            assert "select_sequential_consistency = 1" in sql
+            at = ((params or {})["org"], (params or {})["ns"])
+            self.kept_reads.append(at)
+            return {"format": min(self.kept[at])} if at in self.kept else None
         if "token = {token:String}" in sql:  # one key, by primary key
             key = (params or {})["token"]
             self.reads.append([key])
@@ -193,6 +206,32 @@ async def test_a_keeper_link_format_is_claimed_once_and_never_stored_as_a_slot_i
     # A walk's snapshot reads its slots and its write key, never the format key.
     await gp.snapshot("o", "n", stale_s=15, ch=ch)
     assert "o\x1fn\x1ff" not in ch.reads[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_with_no_key_is_claimed_again_at_the_format_kept_beside_its_links() -> (
+    None
+):
+    # Fails when a Keeper a restore left empty reads a namespace as having no format,
+    # so its reads follow every open fact and its next write records it as legacy; or
+    # when a namespace whose key is there reads the kept copy too.
+    ch = _Keeper()
+    await gp.keep_link_format("o", "n", gp.LINK_FORMAT, ch=ch)
+    await gp.keep_link_format("o", "old", gp.LEGACY, ch=ch)
+    assert ch.keys == {} and ch.sql == []  # keeping a format claims no key
+
+    assert await gp.link_format("o", "n", ch=ch) == gp.LINK_FORMAT
+    assert await gp.link_format("o", "old", ch=ch) == gp.LEGACY
+    assert ch.keys["o\x1fn\x1ff"][1] == gp.LINK_FORMAT + 1
+    assert ch.keys["o\x1fold\x1ff"][1] == gp.LEGACY + 1
+    assert ch.kept_reads == [("o", "n"), ("o", "old")]
+
+    # With its key back, a namespace is read by the key alone, and one with neither
+    # has no format.
+    assert await gp.link_format("o", "n", ch=ch) == gp.LINK_FORMAT
+    assert await gp.link_format("o", "none", ch=ch) is None
+    assert ch.kept_reads == [("o", "n"), ("o", "old"), ("o", "none")]
+    assert await gp.claim_link_format("o", "n", gp.LEGACY, ch=ch) == gp.LINK_FORMAT
 
 
 class _Postgres:

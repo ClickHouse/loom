@@ -346,6 +346,8 @@ class _Formats:
         self.recorded = dict(recorded)
         self.reads: list[str] = []
         self.claims: list[tuple[str, int]] = []
+        # The formats kept beside the links (`keep_link_format`), in order.
+        self.kept: list[tuple[str, int]] = []
 
     async def link_format(self, org: str, namespace: str, **_: object) -> int | None:
         self.reads.append(namespace)
@@ -354,6 +356,9 @@ class _Formats:
     async def claim(self, org: str, namespace: str, value: int, **_: object) -> int:
         self.claims.append((namespace, value))
         return self.recorded.setdefault(namespace, value)
+
+    async def keep(self, org: str, namespace: str, value: int, **_: object) -> None:
+        self.kept.append((namespace, value))
 
 
 @pytest.fixture
@@ -367,6 +372,7 @@ def formats(monkeypatch: pytest.MonkeyPatch) -> _Formats:
     monkeypatch.setattr(status_store, "read_resume_cursors", no_sweep)
     monkeypatch.setattr(graph_projections, "link_format", fake.link_format)
     monkeypatch.setattr(graph_projections, "claim_link_format", fake.claim)
+    monkeypatch.setattr(graph_projections, "keep_link_format", fake.keep)
     return fake
 
 
@@ -390,12 +396,13 @@ async def test_a_namespace_keyed_from_its_first_link_is_gated_before_any_sweep(
         assert not await graph_support.applies("acme", "old")
     assert formats.reads == ["born", "old", "later", "none"]
 
-    # A namespace with none recorded is read again once the refresh period passed.
-    formats.recorded["none"] = graph_projections.LINK_FORMAT
+    # That a namespace has none recorded is never kept: the next read sees the format
+    # another replica's first write recorded, and from then on it is not read again.
     assert not await graph_support.applies("acme", "none")
-    later = graph_support.time.monotonic() + graph_support._REFRESH_SECONDS + 1.0
-    monkeypatch.setattr(graph_support.time, "monotonic", lambda: later)
+    formats.recorded["none"] = graph_projections.LINK_FORMAT
     assert await graph_support.applies("acme", "none")
+    assert await graph_support.applies("acme", "none")
+    assert formats.reads[4:] == ["none", "none"]
 
 
 @pytest.mark.relink_cursor
@@ -423,9 +430,24 @@ async def test_a_first_write_claims_the_format_the_namespaces_links_allow_once(
         ("new", graph_projections.LINK_FORMAT),
     ]
     assert probes == ["old", "new"]
+    assert formats.kept == formats.claims
     assert await graph_support.applies("acme", "new")
     assert not await graph_support.applies("acme", "old")
     assert formats.reads == ["old", "new"]  # the claims' reads; applies read nothing
+
+
+@pytest.mark.relink_cursor
+async def test_a_first_write_keeps_a_format_another_process_claimed(formats: _Formats) -> None:
+    # Fails when a process that read a recorded format, or finds one at its first write,
+    # writes links without keeping the format beside them: a claimer that stopped before
+    # it kept the format would leave a restore of the links with none.
+    from server.memory.store import graph_projections
+
+    formats.recorded["n"] = graph_projections.LINK_FORMAT
+    assert await graph_support.applies("acme", "n")
+    for _ in range(2):
+        await graph_support.claim("acme", "n", ch=object())
+    assert formats.claims == [] and formats.kept == [("n", graph_projections.LINK_FORMAT)]
 
 
 @pytest.mark.relink_cursor
@@ -449,8 +471,9 @@ async def test_a_claim_that_fails_raises_and_records_nothing(
     with pytest.raises(ConnectionError, match="store down"):
         await graph_support.claim("acme", "n", ch=object())
     assert formats.claims == [] and not await graph_support.applies("acme", "n")
+    assert formats.kept == []
     await graph_support.claim("acme", "n", ch=object())
-    assert len(tries) == 2 and len(formats.claims) == 1
+    assert len(tries) == 2 and len(formats.claims) == 1 and formats.kept == formats.claims
 
 
 _LINK_TABLES = (

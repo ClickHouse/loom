@@ -1245,8 +1245,13 @@ no build that writes one without it serves beside this one
 current format needs no sweep. Of two first writes the first claim wins. A claim that fails fails the projection before it writes a link,
 and the projection's replay claims again, so a namespace with no format recorded holds no link of this build. The format is one more key in `loom.graph_projections`
 under the ClickHouse authority and `link_format` on the namespace's `loom.graph_writes`
-row under the Postgres authority, and a process keeps a recorded format, which never changes, in a bounded cache and the
-absence of one for 30 seconds. A legacy namespace waits for the sweep. A read of the
+row under the Postgres authority. No backup holds the KeeperMap, so under the ClickHouse
+authority each process also stores the format in `loom.graph_link_formats` before its
+first link into a namespace, and a read that finds no key claims it again at the format
+stored there: a restore into an empty Keeper brings the links and their format back
+together. A process keeps a recorded format, which never changes, in a bounded cache and never
+the absence of one: while a namespace has none, each graph read of it reads the format
+again, so a reader sees the format another replica's first write recorded. A legacy namespace waits for the sweep. A read of the
 cursor row or of the format that fails fails the walk or the path, and the next one
 reads it again: a row that could not be read never answers as before the sweep.
 A pass queues a status row with its cursor, dropped if its insert fails, and the table

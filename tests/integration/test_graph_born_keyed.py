@@ -235,6 +235,76 @@ async def test_a_facet_written_first_leaves_the_namespace_keyed(org) -> None:
     assert walked == set() and labeled == set()
 
 
+async def test_a_reader_follows_the_format_another_replicas_first_write_recorded(
+    org, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when a process that read the namespace with no format recorded keeps that
+    # answer: after another replica's first write and its delete, its walk would follow
+    # the open pair unsupported and keep that walk. The walk memo is never reset here.
+    from server.memory.api.models_facts import FactsTraverseInput
+    from server.memory.app import facts, graph_support
+
+    async def walked() -> set[str]:
+        walk = await facts.handle_facts_traverse(
+            FactsTraverseInput(org=org, namespace=NS, seed_entity="report-builder")
+        )
+        return {n.entity for n in walk.nodes}
+
+    assert await _marker(org) is None
+    assert await walked() == set() and not await graph_support.applies(org, NS)
+
+    await _set(org, "note-1", SAID, ENTITIES, RELATIONS)
+    await _delete(org, "note-1")
+    # The reader is another process than the writer: it never saw the claim.
+    graph_support._formats.clear()
+
+    assert await walked() == set()
+    # Past the settling window a walk is kept, and the kept one is the supported one.
+    monkeypatch.setattr(facts, "_settling", lambda marks: False)
+    assert await walked() == set()
+    assert await walked() == set()
+    assert await _listed(org) == set()
+
+
+async def _empty_keeper(ch: Any, org: str) -> None:
+    """What a native restore into a fresh Keeper leaves of the namespace: its links and
+    the format kept beside them, and no key in the KeeperMap no backup holds. The
+    processes that serve after it start with nothing remembered."""
+    from server.memory.app import facts, graph_support
+    from server.memory.store import graph_projections as gp
+
+    await ch.execute(gp._layout._DROP, {"token": gp._layout._format_key(org, NS)})
+    row = await ch.query_one(gp._layout._FORMAT, {"token": gp._layout._format_key(org, NS)})
+    assert row is None
+    graph_support.forget()
+    facts.reset_traverse_cache()
+
+
+async def test_a_namespace_restored_into_an_empty_keeper_keeps_its_format(org, ch) -> None:
+    # Fails when a namespace keyed from its first link loses its format with the Keeper:
+    # with no sweep, its reads would follow the open pair of a deleted memory again, and
+    # its next write would find the links and record it as legacy.
+    from server.core import pg
+    from server.memory.store import graph_projections
+
+    if pg.enabled():
+        pytest.skip("under the Postgres authority the format is a Postgres row, not a Keeper key")
+    await _set(org, "note-1", SAID, ENTITIES, RELATIONS)
+    await _delete(org, "note-1")
+    assert await _read(org) == (set(), set(), set())
+
+    await _empty_keeper(ch, org)
+    assert await _read(org) == (set(), set(), set())
+    assert await _marker(org) == graph_projections.LINK_FORMAT
+
+    # A write is the first to reach the namespace after the restore.
+    await _empty_keeper(ch, org)
+    await _set(org, "note-2", SAID_NOW, ENTITIES_NOW, RELATIONS_NOW)
+    assert await _marker(org) == graph_projections.LINK_FORMAT
+    await _delete(org, "note-2")
+    assert await _read(org) == (set(), set(), set())
+
+
 async def test_two_first_writes_leave_one_marker(org) -> None:
     # Fails when two writes that race to a namespace's first link record two markers,
     # or a claim answers a value other than the one recorded.
