@@ -19030,9 +19030,12 @@ in ClickHouse as before.
      `tests/unit/test_llm_missing_key.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-794. **The byte step of a user's erasure keeps each original that an open ingestion job
-     of another writer names as its file, its transcript or its artifact**
-     (`steps_memory.erase_blobs_by_user`; no migration, no stored form, no step name).
+794. **The byte step of a user's erasure, the originals sweep, a document purge's
+     originals step and the move of originals to the bucket keep each original that an
+     open ingestion job names as its file, its transcript or its artifact: the byte step
+     for a job of another writer, the other three for any job of the namespace**
+     (`steps_memory.erase_blobs_by_user`, `ingestions.HELD_SQL`,
+     `pg_documents.owed_originals`; no migration, no stored form, no step name).
      N's byte step, in a user's erasure and in a user's release runner under its filter,
      reads for each open ingestion job of another writer in the org the file it was
      uploaded with, the transcript it reads and the artifact it stored: under the
@@ -19041,12 +19044,18 @@ in ClickHouse as before.
      such a job names in its namespace is in no batch: its objects, its catalog rows and
      its bytes rows stay. The user's upload record of it goes in an erasure with no hold,
      as every upload record of the user's does, and under a filter where the filter takes
-     it. A server of N-1 reads the file alone. Both builds read columns and JSON keys both
-     write, and a job row with no transcript or artifact key names none of that kind. A
-     rollback needs no step of its own.
+     it. N's sweep, purge and move read the same three for each open ingestion job of the
+     namespace: under the ClickHouse authority in `HELD_SQL`, under the Postgres
+     authority in the one statement of `pg_documents.owed_originals`. A server of N-1
+     reads fewer of the three, the file alone or the file and the transcript. Both builds
+     read columns and JSON keys both write, and a job row with no transcript or artifact
+     key names none of that kind. A rollback needs no step of its own.
      `tests/unit/test_legal_holds_local_ch.py`,
      `tests/unit/test_document_object_store.py`,
+     `tests/unit/test_media_lane.py`,
+     `tests/unit/test_purge_keeps_held_originals.py`,
      `tests/integration/test_knowledge_pg_jobs.py`,
+     `tests/integration/test_knowledge_job_leases_pg.py`,
      `tests/integration/test_document_catalog_pg.py` and
      `tests/integration/test_erasure_user_originals_shared.py` check N's side; the
      mixed-version gate does not check this rule.
@@ -19772,6 +19781,20 @@ in ClickHouse as before.
      `tests/unit/test_live_query_budget.py`, `tests/unit/test_reply_budget.py`,
      `tests/unit/test_untrusted_fence.py` and `tests/unit/test_catalog_cards.py` check
      N's side; the mixed-version gate does not check this rule.
+
+821. **A stored `memory.ask` answer is keyed by what its search may read** (no migration;
+     no column changes). N hashes into each precedent's shape the label scope of each
+     namespace the ask's search reads (the addressed one, or the `all_mine` fan-out), read
+     alone as the search reads it: the namespaces read beside the addressed one while every
+     reader of each reads the same rows, else each scope whole. N stores no answer whose
+      window holds a row of a namespace the key does not read, or a labelled row those
+      scopes leave out. N-1 hashes no label scope, so no shape of N equals one of N-1's: N
+      matches no precedent N-1 stored, and N-1 none N stored. During the upgrade N-1 serves
+      its own precedents to its own readers without the label scope, so a deployment with
+      `memory_ask_precedents` on turns it off until every replica runs N. N-1's precedents
+      expire with the table's 30-day TTL. A rollback needs no step.
+      `tests/unit/test_memory_ask_precedents.py` checks N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

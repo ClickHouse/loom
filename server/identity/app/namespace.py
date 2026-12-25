@@ -1279,20 +1279,7 @@ async def handle_namespace_register(
             and str((existing or {}).get("classification") or "standard") != "restricted"
             else ""
         )
-        # resolved and judged first: a repository the caller cannot read, or a change
-        # the review refuses, refuses the whole call
-        change = await document_rules.rules_change(
-            input.org,
-            document_repo=input.document_repo,
-            document_auto_anchors=input.document_auto_anchors,
-            protected_prefixes=input.protected_prefixes,
-            document_review=input.document_review,
-        )
-        setter = document_rules.review_setter()
-        if change is not None:
-            await document_rules.admit_rules_change(
-                input.org, input.namespace, change, actor=setter
-            )
+        change, setter = await _admit_document_rules(input)
         # An account this call reactivates gets its row of the router's email-to-org index
         # first, and one it deactivates loses it after (`identity_index.account_gone`).
         revived = _reactivated(existing, row)
@@ -1440,6 +1427,25 @@ async def _dry_run(
         ),
         label_person_writes=input.label_person_writes,
     )
+
+
+async def _admit_document_rules(
+    input: NamespaceRegisterInput,
+) -> tuple[document_rules.RulesChange | None, str]:
+    """The document rules change the call names and the setter it is stored as, resolved
+    and judged before the call writes anything: a repository the caller cannot read, or a
+    change the review refuses, refuses the whole call."""
+    change = await document_rules.rules_change(
+        input.org,
+        document_repo=input.document_repo,
+        document_auto_anchors=input.document_auto_anchors,
+        protected_prefixes=input.protected_prefixes,
+        document_review=input.document_review,
+    )
+    setter = document_rules.review_setter()
+    if change is not None:
+        await document_rules.admit_rules_change(input.org, input.namespace, change, actor=setter)
+    return change, setter
 
 
 async def _document_rules_set(

@@ -593,6 +593,36 @@ async def test_an_open_jobs_transcript_is_owed_until_it_ends(dsn: str) -> None:
     assert not {"a" * 64, "b" * 64} & await pg_documents.owed_originals("acme", "docs")
 
 
+async def test_an_open_jobs_file_transcript_and_artifact_are_owed_until_it_ends(dsn: str) -> None:
+    """An open job's file, transcript and artifact are owed in its namespace alone, and an
+    open job of another org in a namespace of that name adds nothing. A job that names the
+    file alone adds that file and nothing else, whether its row holds the other two empty
+    or lacks their keys, and an ended job owes none."""
+    from server.knowledge.store import ingestions, pg_documents, pg_jobs
+
+    file, transcript, artifact = "c" * 64, "d" * 64, "e" * 64
+    empty, absent = "f" * 64, "9" * 64
+    job = await _job(
+        "acme", format="audio", sha256=file, transcript_sha256=transcript, artifact_sha256=artifact
+    )
+    await _job("acme", source_uri="repo://b.sql", sha256=empty)
+    await pg.execute(
+        "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state,"
+        " next_attempt_at, created_at, updated_at, user_id, version, row)"
+        " VALUES ('acme', 'docs', 'file-alone', 'repo://c.sql', 'pending', now(), now(),"
+        f" now(), '-', 1, '{{\"sha256\": \"{absent}\"}}')"
+    )
+    await _job("acme", namespace="wiki", sha256="1" * 64, artifact_sha256="2" * 64)
+    await _job("org-b", sha256="3" * 64, artifact_sha256="4" * 64)
+    owed = {file, transcript, artifact, empty, absent}
+    assert await pg_documents.owed_originals("acme", "docs") == owed
+    taken = await pg_jobs.take(*_key(job), ttl_s=30)
+    assert taken is not None
+    assert await pg_jobs.save(ingestions.ingestion_row(job, state="ready"), taken.token) == "saved"
+    await taken.release()
+    assert await pg_documents.owed_originals("acme", "docs") == {empty, absent}
+
+
 # ---- a source's media jobs ------------------------------------------------------------
 
 

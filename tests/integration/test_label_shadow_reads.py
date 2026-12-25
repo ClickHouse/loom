@@ -11,10 +11,9 @@ same names reads none of it; a key the target holds locked takes no labelled wri
 reads check no label; and `memory.promote` refuses to copy it to the shared layer, which
 carries no label (docs/architecture/labels.md).
 
-Skips without LOOM_BASE_URL and LOOM_CH_HOST. The ClickHouse reads of where a row is
-stored skip under the Postgres authority, whose heads live in Postgres. The search and
-parked page cases skip on a server that does not check bearers, where a run records none
-of its reads.
+Skips without LOOM_BASE_URL and LOOM_CH_HOST, and on a server that does not enforce auth
+(an auth-off server labels no write). The ClickHouse reads of where a row is stored skip
+under the Postgres authority, whose heads live in Postgres.
 """
 
 from __future__ import annotations
@@ -27,12 +26,15 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._eventually import wait_until
+from server.transport.mcp_op import is_hidden
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import auth_on_sync, unique_org
 
 SHADOW = "~derived"
 VALUE = "The r1 incident review names three follow-ups for the platform team."
 OWN_VALUE = "The platform team tracks each incident review follow-up on one board."
+CITED_VALUE = "Two of the review's follow-ups are owned by the storage team this quarter."
+ONWARD_VALUE = "The storage team reviews the platform board's incident items each week."
 
 
 @dataclass
@@ -106,6 +108,8 @@ class World:
 
 @pytest.fixture
 def world(control_plane_url: str, mint_test_token: Any) -> World:
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("needs a server that enforces auth (LOOM_AUTH_REQUIRED=true)")
     tag = uuid.uuid4().hex[:6]
     return World(
         control_plane_url,
@@ -120,19 +124,19 @@ def world(control_plane_url: str, mint_test_token: Any) -> World:
 
 def _postgres(base: str) -> bool:
     with httpx.Client(base_url=base, timeout=30.0) as c:
-        return c.get("/health").json().get("storage_authority") == "postgres"
+        return c.get("/v1/health").json().get("storage_authority") == "postgres"
 
 
 def _stored(ch_client: Any, org: str, ns: str, key: str) -> list[tuple[Any, ...]]:
-    """The live row of `key` in `ns`: its value, label set id and entries."""
-    return list(
-        ch_client.query(
-            "SELECT value, label_set_id, input_namespaces FROM loom.memory FINAL"
-            " WHERE org = {org:String} AND namespace = {ns:String}"
-            " AND memory_key = {key:String} AND tombstoned_at IS NULL",
-            parameters={"org": org, "ns": ns, "key": key},
-        ).result_rows
-    )
+    """The live row of `key` in `ns`: its value (stored as its JSON encoding), label set id
+    and entries."""
+    rows = ch_client.query(
+        "SELECT value, label_set_id, input_namespaces FROM loom.memory FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+        parameters={"org": org, "ns": ns, "key": key},
+    ).result_rows
+    return [(json.loads(value), set_id, list(entries)) for value, set_id, entries in rows]
 
 
 def _summary(w: World, value: str = VALUE) -> tuple[str, str]:
@@ -144,6 +148,9 @@ def _summary(w: World, value: str = VALUE) -> tuple[str, str]:
     assert w.get(x, w.r1, "incident", run)["found"] is True
     out = w.set(x, w.c, "summary", run, value=value)
     assert (out["label_checked"], out["input_namespaces"]) == (True, [w.r1]), out
+    # The write stored the shadow's first label set: another server process serves the row
+    # from its next watermark poll.
+    acl_change_adopted()
     return x, run
 
 
@@ -155,15 +162,14 @@ def test_a_write_from_a_restricted_read_is_served_only_to_readers_of_both(
     x, run = _summary(w)
     if not _postgres(w.base):
         [(value, set_id, entries)] = _stored(ch_client, w.org, f"{w.c}{SHADOW}", "summary")
-        assert (value, set_id != 0, list(entries)) == (VALUE, True, [f"{w.r1}#0"])
+        assert (value, set_id != 0, entries) == (VALUE, True, [f"{w.r1}#0"])
         assert _stored(ch_client, w.org, w.c, "summary") == []
 
     both = w.token(w.c, w.r1, role="viewer")
     entry = w.listed(both, w.c)["summary"]
-    assert entry["namespace"] == w.c
-    # A follow-up call naming the namespace the list answered reads the same row.
-    got = w.get(both, entry["namespace"], "summary")
-    assert (got["found"], got["namespace"], got["value"]) == (True, w.c, VALUE)
+    # A keyed read of the namespace the list was asked for serves the same row.
+    got = w.get(both, w.c, "summary")
+    assert (got["found"], got["memory_id"], got["value"]) == (True, entry["memory_id"], VALUE)
 
     def searched() -> bool:
         out = w.ok(both, "memory.search", {"namespace": w.c, "query": "incident review follow-ups"})
@@ -179,23 +185,27 @@ def test_a_write_from_a_restricted_read_is_served_only_to_readers_of_both(
     assert all(h.get("memory_key") != "summary" for h in out.get("results", []))
     assert "label" not in json.dumps((out.get("coverage") or {}).get("withheld") or {})
 
-    # The same write citing the run from a fresh run carries the same label.
+    # A write citing the run from a fresh run carries the same label. Each write below has a
+    # text of its own: one that restates a row its readers read is merged into it, and
+    # stores no row of its own.
     fresh = w.begin(x, "x")
-    out = w.set(x, w.c, "cited", fresh, derived_from_run=run)
+    out = w.set(x, w.c, "cited", fresh, value=CITED_VALUE, derived_from_run=run)
     assert (out["label_checked"], out["input_namespaces"]) == (True, [w.r1])
-    # A write into r1 itself is stored there, unlabelled.
-    out = w.set(x, w.r1, "own", run)
-    assert out["input_namespaces"] == []
+    # A write into r1 from a run that read r1 alone is stored there, unlabelled.
+    own = w.begin(x, "x")
+    assert w.get(x, w.r1, "incident", own)["found"] is True
+    out = w.set(x, w.r1, "own", own, value=OWN_VALUE)
+    assert (out["label_checked"], out["input_namespaces"]) == (True, []), out
     if not _postgres(w.base):
         [(_, set_id, _)] = _stored(ch_client, w.org, w.r1, "own")
         assert set_id == 0
-
-
-def _recorded(w: World) -> None:
-    """A run records what it read only on a server that checks bearers
-    (`run_reads.recorded_writer`); CI names these cases in its auth-on steps."""
-    if not auth_on_sync(w.base):
-        pytest.skip("a run records what it read only where the server checks bearers")
+    # A write's reply tells what its target holds, so `run` read c when it wrote `summary`:
+    # its write into r1 carries c, and is stored in r1's shadow.
+    out = w.set(x, w.r1, "onward", run, value=ONWARD_VALUE)
+    assert (out["label_checked"], out["input_namespaces"]) == (True, [w.c]), out
+    if not _postgres(w.base):
+        [(value, _, entries)] = _stored(ch_client, w.org, f"{w.r1}{SHADOW}", "onward")
+        assert (value, entries) == (ONWARD_VALUE, [f"{w.c}#0"])
 
 
 # A ticket number the labelled row holds: memory.ask's identifier lookup reads the row
@@ -215,7 +225,6 @@ def test_a_search_that_serves_a_labelled_row_labels_its_runs_next_write(
     number the row holds, which its identifier lookup reads and its ranked search can
     serve too: the run records the row's label whichever of them serves it."""
     w = world
-    _recorded(w)
     x, _ = _summary(w, f"{VALUE} It is tracked as ticket {TICKET}.")
     run = w.begin(x, "x")
     asked = _ASKED if op == "memory.ask" else {"query": "incident review follow-ups"}
@@ -243,7 +252,6 @@ def test_a_parked_memory_page_serves_a_labelled_row_only_to_a_reader_of_its_labe
     tail and none of that row; the reader of both is served it, and the run it read the
     page under records its label."""
     w = world
-    _recorded(w)
     _summary(w)
     plain = w.token(w.c)
     for name in ("alpha", "bravo", "charlie"):
@@ -292,12 +300,16 @@ def test_a_read_or_citation_of_a_labelled_row_carries_its_label(world: World) ->
     y = w.token(w.c, w.r1, w.d, subject=f"sa:y-{uuid.uuid4().hex[:6]}")
     run = w.begin(y, "x")
     assert w.get(y, w.c, "summary", run)["found"] is True
-    assert set(w.set(y, w.c, "again", run)["input_namespaces"]) == {w.r1}
-    assert set(w.set(y, w.d, "onward", run)["input_namespaces"]) == {w.c, w.r1}
+    # Each write has a text of its own: one that restates a row its readers read is merged
+    # into it, and stores no row of its own.
+    again = w.set(y, w.c, "again", run, value=CITED_VALUE)
+    assert set(again["input_namespaces"]) == {w.r1}, again
+    onward = w.set(y, w.d, "onward", run, value=OWN_VALUE)
+    assert set(onward["input_namespaces"]) == {w.c, w.r1}, onward
 
     # A citation of the row by the name it was served under carries the same label.
     fresh = w.begin(y, "x")
-    cited = w.set(y, w.d, "cited", fresh, derived_from=[f"memory:{w.c}/summary"])
+    cited = w.set(y, w.d, "cited", fresh, value=CITED_VALUE, derived_from=[f"memory:{w.c}/summary"])
     assert set(cited["input_namespaces"]) == {w.c, w.r1}
     refused = w.post(
         y,
@@ -340,15 +352,20 @@ def test_a_labelled_row_is_not_promoted_to_the_shared_layer(world: World) -> Non
 def test_a_row_of_two_restricted_namespaces_needs_both(world: World) -> None:
     w = world
     x = w.token(w.r1, w.r2, w.c)
-    w.set(x, w.r1, "one")
-    w.set(x, w.r2, "two")
+    # Each setup row by a token of its own: a bot's write outside a run is labelled from its
+    # token's run, which holds every reply it was served.
+    w.set(w.token(w.r1), w.r1, "one")
+    w.set(w.token(w.r2), w.r2, "two")
     run = w.begin(x, "x")
     w.get(x, w.r1, "one", run)
     w.get(x, w.r2, "two", run)
     assert set(w.set(x, w.c, "joined", run)["input_namespaces"]) == {w.r1, w.r2}
+    acl_change_adopted()
     assert "joined" in w.listed(w.token(w.c, w.r1, w.r2, role="viewer"), w.c)
     assert "joined" not in w.listed(w.token(w.c, w.r1, role="viewer"), w.c)
-    outline = w.ok(w.token(w.c, w.r1, w.r2, role="viewer"), "memory.outline", {"namespace": w.c})
+    outline = w.ok(
+        w.token(w.c, w.r1, w.r2, role="viewer"), "memory.outline", {"namespace": w.c, "agent": "x"}
+    )
     assert SHADOW not in json.dumps(outline)
 
 
@@ -359,8 +376,10 @@ def test_a_locked_key_of_the_target_takes_no_labelled_write(world: World, ch_cli
     is stored apart."""
     w = world
     x = w.token(w.r1, w.c, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
-    w.set(x, w.r1, "incident")
-    w.set(x, w.c, "held")
+    # Each setup row by a token of its own: a bot's write outside a run is labelled from its
+    # token's run, which holds every reply it was served.
+    w.set(w.token(w.r1), w.r1, "incident")
+    w.set(w.token(w.c), w.c, "held")
     lock = {"namespace": w.c, "agent": "x", "memory_key": "held", "reason": "kept as written"}
     assert w.ok(x, "memory.lock", lock)["locked"] is True
     run = w.begin(x, "x")
@@ -445,8 +464,9 @@ def test_a_parked_page_withholds_a_labelled_ref_its_reader_lost(world: World) ->
     serves the other refs in order."""
     w = world
     x = w.token(w.r1, w.r2, w.c)
-    w.set(x, w.r1, "one")
-    w.set(x, w.r2, "two")
+    # Each setup row by a token of its own, as in the case above.
+    w.set(w.token(w.r1), w.r1, "one")
+    w.set(w.token(w.r2), w.r2, "two")
     run = w.begin(x, "x")
     w.get(x, w.r1, "one", run)
     w.get(x, w.r2, "two", run)
@@ -456,9 +476,18 @@ def test_a_parked_page_withholds_a_labelled_ref_its_reader_lost(world: World) ->
             x, "knowledge.upsert", {"namespace": w.c, "source_uri": uri, "content": content}, run
         )
         assert set(out.get("input_namespaces") or ()) == {w.r1, w.r2}, out
+    # The documents stored the shadow's first label set: another server process serves
+    # them from its next watermark poll.
+    acl_change_adopted()
     plain = w.token(w.c)
     for i, words in enumerate(range(10, 6, -1)):
-        doc = {"namespace": w.c, "source_uri": f"notes/plain-{i}.md", "content": _document(words)}
+        doc = {
+            "namespace": w.c,
+            "source_uri": f"notes/plain-{i}.md",
+            "content": _document(words),
+            # A bot's document written outside a run declares its content from outside Loom.
+            "labels": [],
+        }
         assert not w.ok(plain, "knowledge.upsert", doc).get("input_namespaces")
 
     subject = f"reader-{uuid.uuid4().hex[:6]}"
@@ -527,11 +556,14 @@ def test_a_parked_page_withholds_a_labelled_ref_its_reader_lost(world: World) ->
 @pytest.mark.slow
 def test_no_answer_names_a_shadow(world: World) -> None:
     """The reads of each family serve the labelled rows under the target's name, over HTTP
-    and over MCP: the memory reads (keyed, bulk, listed, searched, dated), `loom.search`,
-    a context pack, and the knowledge reads of a labelled document, which a keyed
-    `knowledge.get` of the target answers as missing; an admin's snapshot and export of the
-    target name no shadow either. The answer is rewritten once at the transport for every
-    op (`label_scope.present_answer`), so one op of each family stands for its family."""
+    and, for each op MCP serves, over MCP: the memory reads (keyed, bulk, listed, searched,
+    dated), `loom.search`, a context pack, and the knowledge reads of a labelled document,
+    which a keyed `knowledge.get` of the target answers as missing to a reader of the target
+    alone. An admin's export of the target, the snapshot's refusal of a namespace whose
+    labelled rows the admin reads (a snapshot carries no label), and the snapshot of an
+    admin of the target alone, which holds none of them, name no shadow either. The answer
+    is rewritten once at the transport for every op (`label_scope.present_answer`), so one
+    op of each family stands for its family."""
     w = world
     x, run = _summary(w)
     out = w.ok(
@@ -548,7 +580,8 @@ def test_no_answer_names_a_shadow(world: World) -> None:
         "memory.get": {**at, "memory_key": "summary"},
         "memory.bulk_get": {**at, "memory_keys": ["summary"]},
         "memory.history": {**at, "memory_key": "summary"},
-        "memory.timeline": {**at, "top_k": 10},
+        # A timeline scans only what one of its filters names.
+        "memory.timeline": {**at, "top_k": 10, "memory_key_prefix": "summary"},
         "memory.search": {**at, "query": "incident review"},
         "search.query": {"namespace": w.c, "query": "incident review follow-ups"},
         "context.pack": {**at, "query": "incident review follow-ups"},
@@ -558,21 +591,38 @@ def test_no_answer_names_a_shadow(world: World) -> None:
     }
     for op, body in reads.items():
         w.ok(both, op, body)
-        w.mcp(both, op, body)
+        # An op MCP keeps off (memory.bulk_get, memory.search) is read over HTTP alone.
+        if not is_hidden(op):
+            w.mcp(both, op, body)
     # The bulk read answers the key with the row the keyed read serves.
     bulk = w.ok(both, "memory.bulk_get", reads["memory.bulk_get"])["results"]["summary"]
-    assert (bulk["value"], bulk["namespace"]) == (VALUE, w.c), bulk
+    keyed = w.ok(both, "memory.get", reads["memory.get"])
+    assert (bulk["value"], bulk["memory_id"]) == (VALUE, keyed["memory_id"]), bulk
     admin = w.token(w.c, w.r1, role="admin")
-    w.ok(admin, "namespace.snapshot", {"namespace": w.c})
+    refused = w.post(admin, "namespace.snapshot", {"namespace": w.c})
+    assert refused.status_code == 409, refused.text[:300]
+    assert refused.json()["detail"]["reason"] == "labels_not_in_release"
+    assert SHADOW not in refused.text
+    # An admin of c alone reads none of the shadow's label sets: the snapshot reads c alone.
+    alone = w.post(w.token(w.c, role="admin"), "namespace.snapshot", {"namespace": w.c})
+    assert alone.status_code == 200, alone.text[:300]
+    assert (alone.json()["memory_count"], alone.json()["memories"]) == (0, [])
+    # No part of it, its audit tail included, carries the labelled rows' content.
+    assert VALUE not in alone.text, alone.text[:400]
     export = {"scope_type": "namespace", "scope_value": w.c, "requester": "label-test"}
     w.ok(admin, "erasure.export", export)
     listed = w.ok(both, "knowledge.list", {"namespace": w.c})
     docs = [d for d in listed.get("rows", []) if d.get("source_uri") == "notes/review.md"]
     assert [d.get("namespace") for d in docs] == [w.c], listed
-    # A keyed get reads the target's own document alone: the labelled one is served by
-    # search and list.
-    got = w.ok(both, "knowledge.get", {"namespace": w.c, "source_uri": "notes/review.md"})
-    assert got.get("found") is False, got
+    # A keyed get serves the address's one current document across target and shadow:
+    # the labelled one, under the target's name, to a reader of both; a reader of c alone
+    # is answered as for a missing document.
+    address = {"namespace": w.c, "source_uri": "notes/review.md"}
+    got = w.ok(both, "knowledge.get", address)
+    assert (got.get("found"), got.get("namespace"), got.get("content")) == (True, w.c, VALUE), got
+    missing = w.ok(w.token(w.c, role="viewer"), "knowledge.get", address)
+    assert (missing.get("found"), missing.get("content")) == (False, None), missing
+    assert VALUE not in json.dumps(missing), missing
 
     def searched() -> bool:
         out = w.ok(both, "knowledge.search", reads["knowledge.search"])
@@ -592,7 +642,8 @@ def test_a_labelled_document_is_labelled_where_it_is_stored(world: World) -> Non
     x, run = _summary(w)
     labelled = {"namespace": w.c, "source_uri": "notes/review.md", "title": "Review"}
     w.ok(x, "knowledge.upsert", {**labelled, "content": VALUE}, run)
-    own = {"namespace": w.c, "source_uri": "notes/own.md", "title": "Board"}
+    # A bot's document written outside a run declares its content from outside Loom.
+    own = {"namespace": w.c, "source_uri": "notes/own.md", "title": "Board", "labels": []}
     w.ok(w.token(w.c), "knowledge.upsert", {**own, "content": OWN_VALUE})
     both = w.token(w.c, w.r1, role="viewer")
     query = {"namespace": w.c, "query": "incident review follow-ups platform team"}

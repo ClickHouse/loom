@@ -26,6 +26,9 @@ from server.erasure.store.predicates import NS_EQ, OUTSIDE_ROW_USER
 TABLE: Final = "loom.speaker_outside_rows"
 _INSERT_SETTINGS: Final = {"async_insert": 0, "wait_for_async_insert": 1}
 _MARK_BATCH: Final = 500  # not a setting: rows one read and one insert of a mark carry
+# A row no confirmation has judged: a later preview lists it, and an instance export
+# refuses its namespace.
+UNJUDGED: Final = "removed_by = ''"
 _READ: Final = (
     "namespace, row_key, erasure_id, kind, basis, label_set_id, person_sha256, runs_sha256,"
     " recorded_at, removed_by"
@@ -40,7 +43,7 @@ def _found(namespace_condition: str) -> str:
     return (
         "org = {org:String}"
         + namespace_condition
-        + " AND hasAny(person_sha256, {person:Array(String)}) AND removed_by = ''"
+        + f" AND hasAny(person_sha256, {{person:Array(String)}}) AND {UNJUDGED}"
     )
 
 
@@ -300,7 +303,7 @@ async def mark_removed(
                 f"SELECT {_READ} FROM {TABLE} FINAL WHERE org = {{org:String}}"
                 " AND namespace IN {nss:Array(String)}"
                 " AND (namespace, row_key, erasure_id) IN {keys:Array(Tuple(String, String, UUID))}"
-                " AND removed_by = ''",
+                f" AND {UNJUDGED}",
                 {"org": org, "nss": sorted({k[0] for k in part}), "keys": part},
                 settings=decision_settings(),
             )
@@ -318,6 +321,32 @@ async def mark_removed(
         )
         marked += len(rows)
     return marked
+
+
+@dataclass(frozen=True, slots=True)
+class Unjudged:
+    """An erasure that left a row of a namespace no confirmation has judged, and whether a
+    later confirmation can find its rows: one that named the person by upstream ids alone
+    kept no hash of them (`speaker_outside.person_hashes`), so none does."""
+
+    erasure_id: str
+    findable: bool
+
+
+async def left_in(
+    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+) -> list[Unjudged]:
+    """The erasures, at most `limit`, that left a row of `namespace` no confirmation has
+    judged, those no later confirmation finds first. A decision read: a short read would
+    let an instance export carry a copy it must refuse."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT toString(erasure_id) AS id, max(notEmpty(person_sha256)) AS findable "
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+        f"AND {UNJUDGED} GROUP BY erasure_id ORDER BY findable, id LIMIT {{lim:UInt32}}",
+        {"org": org, "ns": namespace, "lim": int(limit)},
+        settings=decision_settings(),
+    )
+    return [Unjudged(str(r["id"]), bool(r["findable"])) for r in rows]
 
 
 async def delete_namespace(
@@ -348,14 +377,17 @@ def parse_judged_item_key(text: str) -> tuple[str, str]:
 
 __all__ = [
     "TABLE",
+    "UNJUDGED",
     "Left",
     "Listed",
     "OutsideRow",
+    "Unjudged",
     "counts",
     "delete_namespace",
     "delete_user",
     "for_person",
     "judged_item_key",
+    "left_in",
     "listed",
     "mark_removed",
     "parse_judged_item_key",
