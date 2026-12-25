@@ -266,3 +266,63 @@ def test_missing_assistant_payload_and_mixed_session_identifiers():
     assert not row["stream_complete"] and row["dollars"] == 1
     with pytest.raises(ValueError, match="one client session"):
         cost.receipt([init, dict(result, session_id="other")], session())
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"type": "assistant", "message": {"id": "a", "content": [{"id": "t", "name": "Agent"}]}},
+        {
+            "type": "assistant",
+            "message": {"id": "a", "content": [{"type": "tool_use", "id": {}, "name": "Agent"}]},
+        },
+        {"type": "user", "message": {"content": [{"tool_use_id": "t"}]}},
+        {"type": "user", "message": None},
+        {"message": {"content": [{"type": "tool_use", "id": "t", "name": "Agent"}]}},
+    ],
+)
+def test_incomplete_event_never_means_no_calls(invalid):
+    from bench.agent_localization_ab import stream_trace
+
+    events = [
+        {"type": "system", "subtype": "init", "tools": [], "plugins": []},
+        {"type": "assistant", "message": {"id": "ok", "content": [{"type": "text", "text": "ok"}]}},
+        invalid,
+        {"type": "result", "total_cost_usd": 1},
+    ]
+    result, _, _ = stream_trace("\n".join(map(json.dumps, events)))
+    assert result["incomplete_tool_log"]
+    row = cost.receipt(events, session())
+    assert not row["stream_complete"] and row["dollars"] == 1
+
+
+@pytest.mark.parametrize("priced", [True, False])
+def test_cut_event_yields_an_incomplete_receipt_with_the_attempt(
+    tmp_path, monkeypatch, capsys, priced
+):
+    import sys
+
+    stream = tmp_path / "client"
+    context = tmp_path / "context"
+    context.write_text(json.dumps(session(resolved=False)))
+    valid = [
+        {"type": "system", "subtype": "init", "tools": [], "plugins": []},
+        {"type": "assistant", "message": {"id": "a", "content": []}},
+    ]
+    if priced:
+        valid.append({"type": "result", "total_cost_usd": 0.5})
+    stream.write_bytes(("\n".join(map(json.dumps, valid)) + "\n").encode() + b'{"type":"\xe2')
+    monkeypatch.setattr(sys, "argv", ["cost", "receipt", str(stream), str(context)])
+    cost.main()
+    row = json.loads(capsys.readouterr().out)
+    assert not row["stream_complete"] and row["resolved"] is False
+    assert row["dollars"] == (0.5 if priced else None)
+
+
+@pytest.mark.parametrize("flag", ["long", "multi_file"])
+def test_cohort_flags_must_be_boolean_in_both_comparison_orders(flag):
+    a, b = session(), session("C")
+    b[flag] = int(a[flag])
+    for left, right in [("B", "C"), ("C", "B")]:
+        with pytest.raises(ValueError, match="task flags"):
+            cost.report([a, b], left, right)

@@ -69,7 +69,11 @@ def receipt(events: Iterable[Row], context: Row) -> Row:
     initialized = False
     session_id = None
     for event in events:
-        if not isinstance(event, dict):
+        if (
+            not isinstance(event, dict)
+            or not isinstance(event.get("type"), str)
+            or not event["type"]
+        ):
             complete = False
             continue
         if session := event.get("session_id"):
@@ -94,17 +98,27 @@ def receipt(events: Iterable[Row], context: Row) -> Row:
             if not isinstance(message, dict) or not isinstance(message.get("content"), list):
                 complete = False
                 continue
-            if message.get("id"):
+            if isinstance(message.get("id"), str) and message["id"]:
                 messages.add(message["id"])
             else:
                 complete = False
             for block in message.get("content") or []:
-                if not isinstance(block, dict) or not block.get("type"):
+                if (
+                    not isinstance(block, dict)
+                    or not isinstance(block.get("type"), str)
+                    or not block["type"]
+                ):
                     complete = False
                     continue
                 if block.get("type") == "tool_use":
                     key = block.get("id")
-                    if not key or key in calls or not block.get("name"):
+                    if (
+                        not isinstance(key, str)
+                        or not key
+                        or key in calls
+                        or not isinstance(block.get("name"), str)
+                        or not block["name"].strip()
+                    ):
                         complete = False
                         continue
                     calls[key] = block["name"]
@@ -114,13 +128,20 @@ def receipt(events: Iterable[Row], context: Row) -> Row:
                 complete = False
                 continue
             content = event["message"].get("content")
+            if not isinstance(content, (str, list)):
+                complete = False
+                continue
             for block in content if isinstance(content, list) else []:
-                if not isinstance(block, dict):
+                if (
+                    not isinstance(block, dict)
+                    or not isinstance(block.get("type"), str)
+                    or not block["type"]
+                ):
                     complete = False
                     continue
                 if block.get("type") == "tool_result":
                     key = block.get("tool_use_id")
-                    if key not in pending:
+                    if not isinstance(key, str) or key not in pending:
                         complete = False
                     else:
                         pending.remove(key)
@@ -241,6 +262,7 @@ def treatment(pairs: list[tuple[Row, Row]]) -> Row:
                 not row.get("stream_complete")
                 or not isinstance(tools, list)
                 or not isinstance(hooks, list)
+                or not all(isinstance(v, str) and v for v in [*tools, *hooks])
             ):
                 reasons["incomplete trace"] += 1
                 continue
@@ -330,7 +352,10 @@ def report(rows: list[Row], left: str, right: str, *, historical: bool = False) 
             continue
         if not historical and any(not a.get(k) or a[k] != b.get(k) for k in FIXED):
             raise ValueError("missing or mismatched experiment controls")
-        if any(type(a.get(k)) is not bool or a[k] != b.get(k) for k in ("long", "multi_file")):
+        if any(
+            type(a.get(k)) is not bool or type(b.get(k)) is not bool or a[k] != b[k]
+            for k in ("long", "multi_file")
+        ):
             raise ValueError("missing or mismatched task flags")
         if not historical and any(
             r.get("known_site") is not None and type(r["known_site"]) is not bool for r in (a, b)
@@ -374,6 +399,18 @@ def timeline() -> list[Row]:
     return rows
 
 
+def _events(stream: Iterable[bytes]) -> Iterable[Row]:
+    """A timeout can cut a final event, even partway through a character."""
+    for line in stream:
+        if not line.strip():
+            continue
+        try:
+            yield json.loads(line)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            # Keep the attempt and flag the missing event through receipt's type check.
+            yield {}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -392,10 +429,8 @@ def main() -> None:
     elif args.action == "arms":
         output = ARMS
     elif args.action == "receipt":
-        with args.stream.open() as stream:
-            output = receipt(
-                (json.loads(line) for line in stream), json.loads(args.context.read_text())
-            )
+        with args.stream.open("rb") as stream:
+            output = receipt(_events(stream), json.loads(args.context.read_text()))
     else:
         rows = [json.loads(line) for line in args.receipts.read_text().splitlines()]
         output = report(rows, args.left, args.right)

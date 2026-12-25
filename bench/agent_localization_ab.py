@@ -296,6 +296,9 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
             incomplete = True
             continue
         kind = event.get("type")
+        if not isinstance(kind, str) or not kind:
+            incomplete = True
+            continue
         if result and kind in ("result", "user", "assistant"):
             incomplete = True
         if kind == "assistant":
@@ -318,8 +321,12 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
             for block in message.get("content") or []:
                 if (
                     not isinstance(block, dict)
-                    or block.get("type") == "tool_use"
-                    and not block.get("name")
+                    or not isinstance(block.get("type"), str)
+                    or not block["type"]
+                    or (
+                        block.get("type") == "tool_use"
+                        and (not isinstance(block.get("name"), str) or not block["name"].strip())
+                    )
                 ):
                     incomplete = True
                     continue
@@ -328,20 +335,33 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
                 if block.get("type") == "tool_use":
                     tools[block["name"]] = tools.get(block["name"], 0) + 1
                     call = {"tool": block["name"], "input": json.dumps(block.get("input"))[:160]}
-                    if not block.get("id") or str(block["id"]) in seen:
+                    if (
+                        not isinstance(block.get("id"), str)
+                        or not block["id"]
+                        or block["id"] in seen
+                    ):
                         incomplete = True
                     seen.add(str(block.get("id")))
                     pending[str(block.get("id"))] = call
                     step["calls"].append(call)
             steps.append(step)
         elif kind == "user":
-            content = (event.get("message") or {}).get("content")
+            message = event.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("content"), (str, list)):
+                incomplete = True
+                continue
+            content = message["content"]
             for block in content if isinstance(content, list) else []:
-                if not isinstance(block, dict):
+                if (
+                    not isinstance(block, dict)
+                    or not isinstance(block.get("type"), str)
+                    or not block["type"]
+                ):
                     incomplete = True
                     continue
                 if block.get("type") == "tool_result":
-                    call = pending.pop(str(block.get("tool_use_id")), None)
+                    key = block.get("tool_use_id")
+                    call = pending.pop(key, None) if isinstance(key, str) else None
                     if call is None:
                         incomplete = True
                     else:
