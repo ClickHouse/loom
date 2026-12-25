@@ -20581,7 +20581,46 @@ in ClickHouse as before.
      gate checks N's refusal and its dry run, N-1's `not_governable` and that neither
      build lists a window while N-1 serves.
 
-851. **A source worker puts originals** (`422_worker_originals_gate.sql`, no statement;
+851. **A webhook limited to one tag** (`422_memory_webhook_tag.sql`): the new columns
+     `required_tag` and `tagged_events` default to the empty string and an empty list.
+     A registration without a tag uses `events` as before. One with a tag leaves
+     `events` empty, so an older writer cannot announce an unrelated memory to it.
+     N-1 rejects the object form of `events` on registration. N waits for every live
+     replica to run migration 422 before accepting that form (`machines.require_fleet`).
+     Until then a registration with a tag returns 503 `rollout_incomplete`. An older
+     server could replace a subscription at the same URL without its tag. Remove
+     filtered registrations before rolling back.
+     `tests/unit/test_memory_webhooks.py` checks both the empty `events` list and
+     the refusal during an upgrade. The mixed-version gate does not check this rule.
+
+852. **An erasure tells a table or push source's owner webhook once every process sends
+     its notice as one** (`423_owner_notice_gate.sql`, no statement;
+     `owner_notices.OWNER_NOTICE_MIGRATION`). N's namespace and person erasure sagas run
+     `source_owner.capture` and `source_owner.notify`, which record the notices to the
+     owners of the table and push sources they reach in the ledger row's `detail`
+     (`owner_notices`, and `owner_notices_cut` past 1000) and enqueue a
+     `source.erasure_notice` for each owner webhook. N-1's delivery worker reads such an
+     event as a memory event: under the ClickHouse authority it finds no history for the
+     key column, which holds the source's name, and gives the event up as erased; under
+     the Postgres authority N files the job in namespace '' with the source's name as the
+     payload's `memory_key`, which N-1 does not read, so N-1 would POST it with an empty
+     `source`. So N leaves a webhook notice `pending` until `machines.fleet_at` says every
+     live process runs migration 423, and N's `erasure_recovery` pass sends the pending
+     notices of completed erasures then; N sends an email notice at once, since no other
+     build takes part in it. N-1 knows neither step: a saga N captured that N-1 resumes
+     completes without the notify step, its notices left `pending` for N's recovery pass to
+     send (two passes that overlap during the deploy may both send such an email, as a
+     crash just after the send may; a webhook notice keeps its event id and reaches the
+     receiver once), and a saga N-1 started records none, as before. N-1 reads the
+     receipt by its own keys and ignores these, and the status fields `owner_notices` and
+     `owner_notices_cut` are additions an N-1 client ignores. After a rollback, N-1 gives
+     up or sends without a source name each notice still in the outbox or the job table,
+     as above, and settles none: their receipts read `enqueued` until N's recovery pass,
+     after a new upgrade, settles them from their deliveries, or `webhook_unknown` once
+     the delivery records are gone. `tests/unit/test_owner_notices.py` checks the gate;
+     the mixed-version gate does not check this rule.
+
+853. **A source worker puts originals** (`424_worker_originals_gate.sql`, no statement;
      `worker_originals.WORKER_ORIGINALS_MIGRATION`; the claim mode of
      `POST /v1/knowledge.upload`, `payload_kind` `original` and `transcript` on
      `knowledge.source.worker.put`, and the source media jobs of kind `table` they

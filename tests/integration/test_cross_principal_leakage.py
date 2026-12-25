@@ -15840,6 +15840,80 @@ def test_a_session_erasure_in_a_restricted_namespace_shows_only_to_its_readers(
     assert sees(boss) == (False, False)
 
 
+def test_a_person_receipt_names_a_source_owners_notice_only_where_the_reader_sees_it(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A person receipt lists the notices to the owners of the table and push sources its
+    erasure reached, by each source's own namespace. An org admin reads the notice of a
+    source in the erasure's scope and of one in a namespace its view shows, and neither
+    the notice nor the count past the bound of a source in a restricted namespace it holds
+    no grant on (the canary); a mirror-marked receipt names the notices it shows without
+    their counts. The receipts are written as a completed saga leaves them."""
+    from server.erasure.domain import owner_notices as notices
+    from server.erasure.domain import scopes
+
+    nonce, hidden = uuid.uuid4().hex[:8], _canary()
+    org = unique_org("leak-owner-notice")
+    scope_ns, open_ns, vault = f"scope-{nonce}", f"open-{nonce}", f"vault-{hidden}"
+    _register(_restricted_row(org, vault, f"keeper-{nonce}@example.com", "restricted canary"))
+    boss = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject=f"boss-{nonce}")
+    request = {
+        "namespaces": [scope_ns],
+        "identifiers": {"emails": [f"ana-{nonce}@example.com"], "speaker_names": []},
+        "selection": {},
+        "titles": {},
+        "retitle_later": False,
+        "include_naming_decisions": False,
+    }
+    stored = scopes.hash_speaker_scope(
+        org,
+        scopes.parse_speaker_scope(json.dumps(request)),
+        preview_sha256="",
+        narrowed={},
+        decisions_reach="scope",
+    )
+    told = [
+        notices.NoticeRecord("s-1", scope_ns, "pages", 3, "mail", state="delivered"),
+        notices.NoticeRecord("s-2", open_ns, "pushed", 2, "mail", state="delivered"),
+        notices.NoticeRecord("s-3", vault, hidden, 1, "mail", state="delivered"),
+    ]
+    cut = {scope_ns: 2, open_ns: 1, vault: 5}
+    detail = json.dumps(notices.with_notices({}, told, cut=cut), sort_keys=True)
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    plain, marked = str(uuid.uuid4()), str(uuid.uuid4())
+    columns = ["id", "org", "scope_type", "scope_value", "requester", "status"]
+    columns += ["requested_at", "completed_at", "version", "detail", "mirror_marked"]
+    ch_client.insert(
+        "loom.erasure_requests",
+        [
+            [uuid.UUID(eid), org, "speaker", stored, "ops@example.com", "completed"]
+            + [now, now, 1, detail, eid == marked]
+            for eid in (plain, marked)
+        ],
+        column_names=columns,
+    )
+
+    def receipt(erasure_id: str) -> dict[str, Any]:
+        r = _post(control_plane_url, boss, "erasure.status", {"erasure_id": erasure_id})
+        assert r.status_code == 200, r.text
+        assert hidden not in r.text, "the receipt names the restricted namespace's source"
+        out = r.json()
+        assert out["found"], out
+        return dict(out)
+
+    shown = receipt(plain)
+    assert [(n["namespace"], n["documents"]) for n in shown["owner_notices"]] == [
+        (scope_ns, 3),
+        (open_ns, 2),
+    ]
+    assert shown["owner_notices_cut"] == 3
+    coded = receipt(marked)
+    assert [(n["source"], n["documents"]) for n in coded["owner_notices"]] == [
+        ("pages", None),
+        ("pushed", None),
+    ]
+
+
 def test_a_ref_is_never_read_in_a_namespace_the_caller_cannot_read(control_plane_url: str) -> None:
     """`conversation.get {ref}` looks a session up in the addressed namespace and the
     caller's other namespaces. A ref of a session in a namespace the caller holds no grant

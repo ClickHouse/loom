@@ -33,6 +33,7 @@ from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.api.models_contract import DeclaredContract, DeclaredContractField
 from server.knowledge.api.models_knowledge import KnowledgeMediaParticipant
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
+from server.knowledge.domain.entry_links import ENTRY_FACETS_MAX, ENTRY_LINKS_MAX
 from server.knowledge.domain.group_cap import GROUP_MEMBERS_MAX
 from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
@@ -525,6 +526,39 @@ class KnowledgeSourceWorkerCounts(BaseModel):
     objects_document: int = Field(
         default=0, ge=0, description="Object rows the turn handled of any other media type."
     )
+    links_invalid: int = Field(
+        default=0,
+        ge=0,
+        description="Declared links of the turn's uploads not kept with their copy, which "
+        "the worker could not read or the put found malformed, and links of its copies "
+        "their derive held back, for a target that holds a contact, a person's while the "
+        "profile's person_edges is off or a value that names no link, or whose attribute "
+        "or address the write found not of its type.",
+    )
+    facets_invalid: int = Field(
+        default=0,
+        ge=0,
+        description="Declared facet values of the turn's uploads not kept with their copy: "
+        "the worker could not read them, or the put found them malformed.",
+    )
+    links_refused: Annotated[dict[_ReaderKey, Annotated[int, Field(ge=0)]], _ReaderKeys] = Field(
+        default_factory=dict,
+        description="Links of the turn's copies the relation registry refused, by reason, "
+        "as the puts answered them.",
+    )
+    links_capped: int = Field(
+        default=0,
+        ge=0,
+        description="Links of the turn's copies not stored because their copy already "
+        "states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links, as the puts answered them.",
+    )
+    facets_dropped: int = Field(
+        default=0,
+        ge=0,
+        description="Facet values of the turn's copies their derive did not store, as the "
+        "puts answered them: a value its rule's type could not read or past a bound, or "
+        "one declared under a field no facet rule's id names.",
+    )
 
 
 class KnowledgeSourceWorkerObservation(BaseModel):
@@ -657,6 +691,53 @@ class KnowledgeSourceWorkerQualification(ClosedModel):
         if len({r.word for r in self.results}) != len(self.results):
             raise ValueError("results name each word once")
         return self
+
+
+class KnowledgeSourceWorkerTableKit(BaseModel):
+    """What a table reader's contract checks found at the turn's start."""
+
+    model_config = _PRIVATE
+
+    passed: bool = Field(..., description="Every check passed.")
+    check: str = Field(
+        "", max_length=32, description="The check that failed, such as `grants`; '' for none."
+    )
+    detail: str = Field(
+        "",
+        max_length=200,
+        description="What the failed check found, naming a column, a type or a grant and "
+        "never a value; '' for none.",
+    )
+
+
+class KnowledgeSourceWorkerTableContract(BaseModel):
+    """The table contract a table or push source's reader declares, and what its contract
+    checks found."""
+
+    model_config = _PRIVATE
+
+    contract: Literal[1] = Field(..., description="The contract's version.")
+    kind: Literal["table", "push"] = Field("table", description="The reader's kind.")
+    access: Literal["namespace", "per_document"] = Field(
+        ...,
+        description="Who reads the copies: every reader of the namespace, or each copy's "
+        "own access list.",
+    )
+    deletion_mode: Literal["column", "snapshot", "listing"] = Field(
+        ...,
+        description="How a document goes: a row marked deleted, a row no longer in the "
+        "table, or a document a complete listing no longer names.",
+    )
+    permission_lag_s: int | None = Field(
+        None,
+        ge=60,
+        le=604_800,
+        description="With per_document access: the seconds after a row's access list was "
+        "read upstream that it is sent with it.",
+    )
+    kit: KnowledgeSourceWorkerTableKit | None = Field(
+        None, description="What the turn's contract checks found; none before they ran."
+    )
 
 
 class KnowledgeSourceWorkerCommitInput(BaseModel):
@@ -800,6 +881,12 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="With `done`, on a turn whose claim named `qualify.revision`: the "
         "contract the revision declares, sent in place of `contract`, which such a turn "
         "does not store.",
+    )
+    table_contract: KnowledgeSourceWorkerTableContract | None = Field(
+        None,
+        description="With `done`, from a table or push reader: the contract it reads under "
+        "and what its contract checks found, shown on the source while it is assigned on "
+        "this profile; None keeps what the last turn sent.",
     )
     held: bool = Field(
         False,
@@ -1016,6 +1103,22 @@ class KnowledgeSourceWorkerDocument(BaseModel):
         description="A run whose recorded reads the document derives from; they join its "
         "label. Default none.",
     )
+    links: list[dict[str, Any]] = Field(
+        default_factory=list,
+        max_length=ENTRY_LINKS_MAX,
+        fail_fast=True,
+        description=f"Links the document declares, at most {ENTRY_LINKS_MAX}: each "
+        "`{relation, target, attributes}`, with string attributes. A malformed one is not "
+        "kept and is counted in `links_invalid`. Default none.",
+    )
+    facets: dict[str, Any] = Field(
+        default_factory=dict,
+        max_length=ENTRY_FACETS_MAX,
+        fail_fast=True,
+        description=f"The document's facet values by field, at most {ENTRY_FACETS_MAX} "
+        "fields of string lists. A malformed value is not kept and is counted in "
+        "`facets_invalid`. Default none.",
+    )
     moved_from: str = Field(
         "",
         max_length=MAX_ITEM_ID_BYTES,
@@ -1047,7 +1150,10 @@ class KnowledgeSourceWorkerPutInput(KnowledgeSourceWorkerDocument, _TurnCall):
     `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
     a namespace source `access` is refused as invalid input. A turn whose `qualify` names
     `revision` puts the access probe alone: any other document is refused as invalid
-    input with `reason` `revision_turn`.
+    input with `reason` `revision_turn`. The well-formed `links` and `facets` are kept
+    with the copy, and the answer counts the others (`links_invalid`, `facets_invalid`)
+    and what the copy's derive did not store (`links_invalid`, `links_refused`,
+    `links_capped`, `facets_dropped`).
 
     Once the claim's `server_features` lists `originals`, a put may carry a file instead
     of text (`payload_kind` `original`), uploaded first with POST /v1/knowledge.upload
@@ -1197,6 +1303,19 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
     reason: str = Field(default="", exclude_if=lambda reason: not reason)
     # With an original: the format the server reads it as. Left out of every other answer.
     format: str = Field(default="", exclude_if=lambda fmt: not fmt)
+    # The upload's declared links not kept, malformed or over a bound, and its copy's
+    # links its derive held back (`item_links.HELD_BACK`) or whose attribute or address
+    # the write found not of its type.
+    links_invalid: int = 0
+    # The upload's declared facet values not kept: malformed, or over a bound.
+    facets_invalid: int = 0
+    # Its copy's links the relation registry refused, by reason, such as `relation_unknown`.
+    links_refused: dict[str, int] = Field(default_factory=dict)
+    # Its copy's links past the per-item cap (LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX).
+    links_capped: int = 0
+    # Its copy's facet values not stored: one its rule's type could not read or past a
+    # bound, or one declared under a field no facet rule's id names.
+    facets_dropped: int = 0
     # With `budget_want_rps`: the turn's renewed share.
     budget: KnowledgeSourceWorkerBudget | None = _share()
 
@@ -1307,6 +1426,19 @@ class KnowledgeSourceWorkerBatchResult(BaseModel):
     error_code: str = ""
     # With `failed`: seconds to wait before sending the entry again; 0 for no wait.
     retry_after_s: int = 0
+    # The entry's declared links not kept, malformed or over a bound, and its copy's
+    # links its derive held back (`item_links.HELD_BACK`) or whose attribute or address
+    # the write found not of its type.
+    links_invalid: int = 0
+    # The entry's declared facet values not kept: malformed, or over a bound.
+    facets_invalid: int = 0
+    # Its copy's links the relation registry refused, by reason, such as `relation_unknown`.
+    links_refused: dict[str, int] = Field(default_factory=dict)
+    # Its copy's links past the per-item cap (LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX).
+    links_capped: int = 0
+    # Its copy's facet values not stored: one its rule's type could not read or past a
+    # bound, or one declared under a field no facet rule's id names.
+    facets_dropped: int = 0
 
 
 class KnowledgeSourceWorkerPutBatchOutput(BaseModel):

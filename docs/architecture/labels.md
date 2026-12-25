@@ -1276,7 +1276,10 @@ rows: the shadow it stopped in and every shadow after it are capped, and their t
 the subquery; the process keeps the shadow it stopped in and reads the later ones again.
 Under the Postgres memory authority, which keeps the sets in Postgres, no subquery is
 built: the term binds the ids read, so a capped shadow serves only the sets read. A read of
-the sets that fails serves no shadow row and keeps the removal part of the scope.
+the sets that fails serves no shadow row, keeps the removal part of the scope and marks
+the scope `shadows_unread`, as a set naming a namespace whose gate answer could not be
+verified does: a read serves the rows the scope holds, while an erasure's plan refuses
+([Erasure](#erasure)).
 
 A person entry is held by whom the request reads as, never through a grant
 (`label_scope.entry_admitted`). `user:<p>` and every bot's form of it are held by P read as
@@ -1634,13 +1637,15 @@ The plan admits every reached row with auth off or for an org-wide admin; otherw
 each reached namespace whose target the requester administers, the label set ids of its
 rows the requester's label scope reads (0 for a target's own rows), at most
 `label_removals_max` of them. An admin check of a reached target that cannot be read
-refuses the erasure with a retryable 503 `grants_unread` before any saga starts: every run
-and replay of the saga erases by the plan, so a target the requester may administer is
-never left out as one it does not. Postgres's ledger row keeps the request row's `detail` as
-the saga registered it, so after a restore of either store `loom reconcile` runs the step
-again with the same plan, and the reached rows the restore brought back go again; the step
-marks nothing in the ledger row, since its Postgres and ClickHouse deletes are one step.
-The step `label_reached.erase`, right after
+refuses the erasure with a retryable 503 `grants_unread` before any saga starts, and so
+does a reached shadow whose label scope is `shadows_unread`: its label sets, or the grant
+of a namespace one names, could not be read, so the scope may lack a set the requester
+reads. Every run and replay of the saga erases by the plan, so a target the requester may
+administer, or a set it may read, is never left out as one it may not. Postgres's ledger
+row keeps the request row's `detail` as the saga registered it, so after a restore of
+either store `loom reconcile` runs the step again with the same plan, and the reached rows
+the restore brought back go again; the step marks nothing in the ledger row, since its
+Postgres and ClickHouse deletes are one step. The step `label_reached.erase`, right after
 `namespace_incarnations.bump`, first deletes the admitted Postgres heads under its
 authority, each with every revision (`steps_pg.delete_pg_reached`), whose delete waits out
 every publisher that may still land a copy in ClickHouse. It then deletes the admitted

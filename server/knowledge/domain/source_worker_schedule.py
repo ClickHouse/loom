@@ -749,9 +749,10 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     names them, why its failed documents failed, the counts its reader last reported, the
     elements the HTML conversion of the turn's documents left out, whether a changed
     profile is still to be rewritten, what the turn's field profile did (None for
-    nothing), and with `upstream_disabled` what an admin of the upstream does. A worker
-    that puts originals also reports the originals its turn handed to transcription
-    (`pending_transcription`, None for none) and the objects it handled by media type."""
+    nothing), the links and facet values of its uploads not kept or not stored, and with
+    `upstream_disabled` what an admin of the upstream does. A worker that puts originals
+    also reports the originals its turn handed to transcription (`pending_transcription`,
+    None for none) and the objects it handled by media type."""
     state = turn_state(detail)
     counts = state.counts
     refused = {k: counts[k] for k in _REFUSED_COUNTS if counts.get(k)}
@@ -783,6 +784,10 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "dropped_elements": _whole_counts(detail, "dropped_elements"),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
+        "links_invalid": counts.get("links_invalid", 0),
+        "links_capped": counts.get("links_capped", 0),
+        "links_refused": links_refused(detail),
+        "facets_dropped": counts.get("facets_invalid", 0) + counts.get("facets_dropped", 0),
         "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
         "pending_transcription": counts.get("queued") or None,
         **{key: counts.get(key, 0) for key in OBJECT_COUNTS},
@@ -807,6 +812,15 @@ _REFUSED_COUNTS = (
 # The turn counts of the object rows a worker handled, by media type, which the sync block
 # shows as they are.
 OBJECT_COUNTS = ("objects_audio", "objects_video", "objects_document")
+
+
+def links_refused(detail: dict[str, Any]) -> dict[str, int]:
+    """The links of the turn's copies the relation registry refused, by reason, as its
+    counts hold them; a count that is no whole number above 0 is left out."""
+    counts = detail.get("counts")
+    if not isinstance(counts, dict):
+        return {}
+    return {reason: n for reason, n in _whole_counts(counts, "links_refused").items() if n}
 
 
 def _fields(counts: dict[str, int]) -> dict[str, Any] | None:

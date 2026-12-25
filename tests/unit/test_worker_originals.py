@@ -362,6 +362,31 @@ def test_a_document_is_extracted_and_stored_with_its_file_as_its_original(
     assert ops._put(claim, _original(PDF + b" revised")).status == "upload_required"
 
 
+def test_an_original_keeps_the_links_and_facets_it_can_and_counts_the_rest_once(
+    world: ops._World, library: ops._Library, files: _Files
+) -> None:
+    """Fails when an original's copy does not keep a well-formed link or facet value, or
+    its put answers counts other than a text put's, or counts them on the probe whose
+    `upload_required` the put that sends the bytes follows."""
+    src = world.assign()
+    claim = ops._claim().claim
+    link = {"relation": "cites", "target": "https://acme.example.com/a"}
+    declared: dict[str, Any] = {
+        "links": [link, {"relation": " ", "target": "x"}, {**link, "attributes": {"k": 1}}],
+        "facets": {"team": ["core", "core", 3], " padded": ["a"], "region": "emea"},
+    }
+    asked = ops._put(claim, _original(**declared))
+    assert (asked.status, asked.links_invalid, asked.facets_invalid) == ("upload_required", 0, 0)
+    files.upload(PDF)
+    answer = ops._put(claim, _original(upload_id=UPLOAD_ID, **declared))
+    assert (answer.status, answer.links_invalid, answer.facets_invalid) == ("stored", 2, 3)
+    metadata = json.loads(library.docs[assigned_uri(src.source_id, "page-1")]["metadata"])
+    assert metadata["entry_links"] == [{**link, "attributes": {}}]
+    assert metadata["entry_facets"] == {"team": ["core"]}
+    again = ops._put(claim, _original(**declared))
+    assert (again.status, again.links_invalid, again.facets_invalid) == ("unchanged", 2, 3)
+
+
 def test_an_upload_of_other_bytes_than_the_put_names_stores_nothing(
     world: ops._World, library: ops._Library, files: _Files
 ) -> None:

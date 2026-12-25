@@ -23,9 +23,22 @@ from loom_source_worker.loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync import PUT_BATCH, SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_types import ConfirmsAbsence, Page, ReaderError, SourceReader
-from table_fakes import BINDING, ORIGIN, PIN, START_MS, Row, Table, document, profile, secret
+from table_fakes import (
+    BINDING,
+    ORIGIN,
+    PIN,
+    READ_GRANT,
+    START_MS,
+    SYSTEM,
+    Row,
+    Table,
+    described,
+    document,
+    profile,
+    secret,
+)
 from turn_fakes import Loom, over_http
 
 _LIMITS = {
@@ -130,9 +143,7 @@ async def _turn(
     """One turn of the engine over the reader class the backend builds for `held`. With
     `http`, its ops reach `loom` through the worker's HTTP client, which writes each as
     the JSON it sends the server."""
-    backend = ServiceBackend(
-        [held], {"table": partial(TableSource, transport=table, resolve=table.resolve)}
-    )
+    backend = ServiceBackend([held], {"table": table.source})
     loom.digest = held.digest
     ops: LoomOps = loom
     if http:
@@ -222,12 +233,184 @@ async def test_a_session_that_is_not_readonly_2_is_refused(password: Path, reado
     reader = table.reader(profile(password, page_rows=2))
     await _pages(reader)
     await reader.fetch("row-1", deadline=_soon())
-    assert table.kinds() == ["readonly", "walk", "walk", "listing", "count", "body"]
+    assert table.kinds(kit=True) == [
+        "readonly",
+        *("grants", "grants_final", "roles", "columns", "clock", "unique"),
+        *("walk", "walk", "listing", "count", "body"),
+    ]
     asked, *bounded = table.requests
     assert not {*_LIMITS, "max_result_rows"} & set(asked.url.params)
-    for request, most in zip(bounded, ("2", "2", "2", "1", "1"), strict=True):
+    most_rows = ("1000", "1000", "1000", "10000", "1", "1", "2", "2", "2", "1", "1")
+    for request, most in zip(bounded, most_rows, strict=True):
         settings = {name: request.url.params[name] for name in _LIMITS}
         assert (settings, request.url.params["max_result_rows"]) == (_LIMITS, most)
+
+
+async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
+    password: Path,
+) -> None:
+    """Fails when a turn's last commit leaves out the contract its profile declares or
+    what the turn's checks found, when a turn reads past a failed check, or when a
+    failure does not end the turn with the check's code and name the check."""
+    table, loom = Table(_rows(2)), _Held()
+    report = await _turn(loom, table, profile(password), http=True)
+    assert (report.error, report.counts["uploaded"]) == ("", 2)
+    *earlier, last = loom.sent("commit")
+    assert last["table_contract"] == {
+        "contract": 1,
+        "kind": "table",
+        "access": "namespace",
+        "deletion_mode": "snapshot",
+        "permission_lag_s": None,
+        "kit": {"passed": True, "check": "", "detail": ""},
+    }
+    assert all("table_contract" not in commit for commit in earlier)
+
+    written = "GRANT INSERT ON feed.documents TO reader"
+    for change, code, check, detail in (
+        (
+            {"grants": [READ_GRANT, written], "grants_final": [READ_GRANT, written]},
+            "tool_not_allowed",
+            "grants",
+            "the user holds INSERT ON feed.documents; a table source reads with SELECT only",
+        ),
+        ({"described": {"item_id": "String"}}, "mapping_changed", "columns", "title (title) is"),
+        ({"now_ms": START_MS - 600_000}, "protocol", "clock", "the newest updated_at"),
+    ):
+        table, loom = Table(_rows(2)), _Held()
+        for name, value in change.items():
+            setattr(table, name, value)
+        report = await _turn(loom, table, profile(password))
+        assert (report.error, report.counts["listed"], loom.sent("put")) == (code, 0, [])
+        kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+        assert (kit["passed"], kit["check"]) == (False, check)
+        assert kit["detail"].startswith(detail)
+        assert not {"walk", "listing"} & set(table.kinds())
+
+
+def test_a_rows_links_and_facets_are_read_as_a_put_carries_them() -> None:
+    """Fails when a link object or a facet value a put can carry is left out, when one
+    it cannot is sent, when what was left out is not counted, or when a field with no
+    value to send is sent or spends one of the fields a put carries."""
+    link = {"relation": "cites", "target": "https://acme.example.com/a"}
+    assert table_reader.entry_links(json.dumps([link, 7, "x", link])) == ((link, link), 2)
+    many = json.dumps([link] * (table_reader.PUT_LINKS_MAX + 3))
+    assert table_reader.entry_links(many) == ((link,) * table_reader.PUT_LINKS_MAX, 3)
+    for none in (None, ""):
+        assert table_reader.entry_links(none) == ((), 0)
+    long = json.dumps([{"target": "x" * table_reader.LINKS_TEXT_BYTES}])
+    for unread in ("not json", '{"a": 1}', long, 7, "[" * 10_000):
+        assert table_reader.entry_links(unread) == ((), 1)
+
+    assert table_reader.entry_facets(None) == ({}, 0)
+    assert table_reader.entry_facets(["team"]) == ({}, 1)
+    found = {"team": ["core", 3], "region": ["emea"], "bad": "x", "none": []}
+    assert table_reader.entry_facets(found) == ({"team": ("core",), "region": ("emea",)}, 2)
+    wide = {f"f{n}": ["a", "b"] for n in range(table_reader.PUT_FACETS_MAX + 1)}
+    kept, invalid = table_reader.entry_facets({"empty": [], "unsent": [3], **wide})
+    assert (len(kept), invalid) == (table_reader.PUT_FACETS_MAX, 3)
+    assert "f0" in kept and "empty" not in kept
+    most = table_reader.PUT_FACET_VALUES_MAX
+    values = [f"v{n}" for n in range(most + 3)]
+    assert table_reader.entry_facets({"team": ["v0", *values]}) == (
+        {"team": tuple(values[:most])},
+        3,
+    )
+    long = "x" * (table_reader.PUT_FACET_VALUE_CHARS_MAX + 1)
+    named = "n" * (table_reader.PUT_FACET_NAME_CHARS_MAX + 1)
+    assert table_reader.entry_facets({"team": ["core", long], named: ["a", "b"]}) == (
+        {"team": ("core",)},
+        3,
+    )
+
+
+async def test_what_a_put_cannot_send_costs_a_count_and_never_the_turn(password: Path) -> None:
+    """Fails when a link holding NaN, an infinity or an escaped half of a surrogate pair,
+    a `links` text or a facet name or value UTF-8 cannot write, or a column type UTF-8
+    cannot write, reaches a put or a commit, whose JSON cannot hold it, or when what was
+    left out is not counted."""
+    link = {"relation": "cites", "target": "https://acme.example.com/a", "attributes": {}}
+    unsendable = (
+        '{"relation": "cites", "target": "a", "w": NaN}',
+        '{"relation": "cites", "target": "a", "w": -Infinity}',
+        '{"relation": "cites", "target": "a", "w": 1e999}',
+        r'{"relation": "cites", "target": "\ud800"}',
+    )
+    rows = _rows(2)
+    rows[0].links = f"[{json.dumps(link)}, {', '.join(unsendable)}]"
+    rows[0].facets = {"team": ["core", "\ud800"], "\udc00": ["x"]}
+    rows[1].links = "[\ud800]"
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, "links", "facets"), http=True)
+    assert (report.error, report.counts["uploaded"]) == ("", 2)
+    sent = {put["document_id"]: put for put in loom.sent("put")}
+    assert (sent["row-1"]["links"], sent["row-1"]["facets"]) == ([link], {"team": ["core"]})
+    assert "links" not in sent["row-2"]
+    assert (report.counts["links_invalid"], report.counts["facets_invalid"]) == (5, 2)
+
+    # A failed check's text holds the type the origin answered, escaped.
+    table, loom = Table(_rows(1)), _Held()
+    table.described = {"item_id": "String", "title": "Enum8('\x1b\ud800' = 1)"}
+    report = await _turn(loom, table, profile(password), http=True)
+    assert report.error == "mapping_changed"
+    kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+    assert kit["detail"].startswith("title (title) is Enum8('\\x1b\\ud800' = 1); admitted:")
+
+
+@pytest.mark.parametrize("batched", [False, True], ids=["put", "put_batch"])
+async def test_a_turn_sends_each_rows_links_and_facets_and_counts_what_it_left_out(
+    password: Path, batched: bool
+) -> None:
+    """Fails when an upload, by put or in a batch, leaves out a row's links or facets,
+    carries them for a row that has none, or when the entries the worker or the server
+    left out, or the copy's derive did not store, are not counted."""
+    link = {"relation": "cites", "target": "https://acme.example.com/a", "attributes": {}}
+    rows = _rows(3)
+    rows[0].links, rows[0].facets = json.dumps([link, 7]), {"team": ["core", 3]}
+    rows[1].links = "not json"
+    # What the server answers for a row with links: one it did not keep, and what the
+    # copy's derive did not store; a count that does not read is not added.
+    refused = {
+        "links_invalid": 1,
+        "links_refused": {"relation_unknown": 2, "self_link": "1"},
+        "links_capped": 1,
+        "facets_dropped": 2,
+    }
+
+    class _Refusing(_Held):
+        async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+            answer = await super().put(arguments)
+            return {**answer, **refused} if arguments.get("links") else answer
+
+        async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+            answer = await super().put_batch(arguments, key=key)
+            results = [
+                {**result, **refused} if entry.get("links") else result
+                for entry, result in zip(arguments["entries"], answer["results"], strict=True)
+            ]
+            return {"results": results}
+
+    table, loom = Table(rows), _Refusing()
+    loom.features = [PUT_BATCH] if batched else None
+    report = await _turn(loom, table, profile(password, "links", "facets"), http=True)
+    assert report.error == ""
+    uploads = [
+        *loom.sent("put"),
+        *(entry for call in loom.sent("put_batch") for entry in call["entries"]),
+    ]
+    assert len(loom.sent("put_batch" if batched else "put")) >= 1
+    sent = {one["document_id"]: one for one in uploads}
+    assert (sent["row-1"]["links"], sent["row-1"]["facets"]) == ([link], {"team": ["core"]})
+    assert not {"links", "facets"} & ({*sent["row-2"]} | {*sent["row-3"]})
+    # 1 the worker could not read on each of two rows, and 1 the server refused.
+    assert (report.counts["links_invalid"], report.counts["facets_invalid"]) == (3, 1)
+    counted = loom.sent("commit")[-1]["counts"]
+    assert (counted["links_invalid"], counted["links_capped"], counted["facets_dropped"]) == (
+        3,
+        1,
+        2,
+    )
+    assert counted["links_refused"] == report.counts["links_refused"] == {"relation_unknown": 2}
 
 
 @pytest.mark.parametrize(
@@ -290,12 +473,15 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
 
     by_kind: dict[str, set[str]] = {}
     for kind, statement, values in table.sent:
-        by_kind.setdefault(kind, set()).add(statement)
         assert hostile not in statement and item not in statement and " OR " not in statement
+        if kind in SYSTEM:
+            assert values in ({}, {"db": "feed", "t": "documents"})
+            continue
+        by_kind.setdefault(kind, set()).add(statement)
         if kind != "readonly":
             assert values["item"] == item
     assert {kind: len(texts) for kind, texts in by_kind.items()} == dict.fromkeys(
-        ("readonly", "walk", "listing", "body", "marks", "held"), 1
+        ("readonly", "clock", "unique", "walk", "listing", "body", "marks", "held"), 1
     )
     (walk,), (listing,), (still,) = by_kind["walk"], by_kind["listing"], by_kind["held"]
     # Every column is written with its table, so a column the profile maps is never
@@ -340,12 +526,12 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         (f"{START_MS // 1000}.000", hostile),
         (f"{START_MS // 1000}.001", "plain"),
     ]
-    sent = table.requests[3].url.params["param_id"]
+    sent = table.asked("listing")[1].url.params["param_id"]
     assert sent == "it's \\\\ a\\tid' OR 1 = 1 --"
     # `FINAL` is the profile's to ask.
     final = Table(_rows(1))
     await _pages(final.reader(profile(password, final=True)))
-    assert "FROM `feed`.`documents` FINAL WHERE" in final.sent[1][1]
+    assert "FROM `feed`.`documents` FINAL WHERE" in final.statements("listing")[0]
 
 
 async def test_a_statement_about_unnamed_copies_names_as_many_as_its_url_holds(
@@ -391,7 +577,8 @@ async def test_the_password_is_read_each_turn_and_sent_in_a_header_only(password
     await _pages(source.reader(BINDING))
 
     keys = [request.headers["x-clickhouse-key"] for request in table.requests]
-    assert keys == ["first-password"] * 5 + ["second-password"] * 4
+    # Each turn's first listing runs the contract's six checks before it.
+    assert keys == ["first-password"] * 11 + ["second-password"] * 10
     for request in table.requests:
         assert request.headers["x-clickhouse-user"] == "reader"
         assert "authorization" not in request.headers
@@ -504,6 +691,8 @@ async def test_the_body_read_repeats_the_container_predicate(password: Path) -> 
     assert await _refused(reader.fetch("8", deadline=_soon())) == "protocol"
     assert await reader.removed("8", deadline=_soon()) == "unknown"
     for kind, statement, values in table.sent[1:]:
+        if kind in SYSTEM:
+            continue
         assert "`feed`.`documents`.`repository` = {item:String}" in statement, kind
         assert values["item"] == "acme/widgets"
     assert table.kinds() == ["readonly", "walk", "listing", "count", "body", "body", "marks"]
@@ -532,7 +721,7 @@ async def test_a_stale_table_ends_the_turn_and_retires_nothing(
     report = await _turn(loom, table, held)
     assert (report.error, report.listing, loom.retired) == ("", "complete", ["row-7"])
     assert table.kinds()[:3] == ["readonly", "stale", "walk"]
-    assert table.sent[1][1].endswith("FROM `feed`.`documents` FORMAT JSON")
+    assert table.statements("stale")[-1].endswith("FROM `feed`.`documents` FORMAT JSON")
     # A profile that maps no `fresh_until` asks no such statement.
     plain = Table(_rows(1))
     await _pages(plain.reader(profile(password)))
@@ -1082,6 +1271,29 @@ async def test_a_row_whose_rendering_would_write_a_non_finite_number_fails_alone
     assert (report.error, report.listing) == ("", "complete")
     assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
     assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+
+
+async def test_a_kept_column_the_table_lacks_ends_the_turn_before_any_read(
+    password: Path,
+) -> None:
+    """Fails when a column a field profile keeps, which the table does not have, passes
+    the columns check, so the turn lists and each row's read fails at the table, instead
+    of ending the turn at its start `mapping_changed` with the column named; or when a
+    kept column the table has fails the check."""
+    held = profile(password, fields={"keep": ["item_id", "notes"]})
+    rows = _rows(2, extra={"notes": "A note."})
+    table, loom = Table(rows), _Held()
+    table.described = {name: kind for name, kind in described(held).items() if name != "notes"}
+    report = await _turn(loom, table, held)
+    assert (report.error, report.counts["listed"], loom.sent("put")) == ("mapping_changed", 0, [])
+    kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+    assert (kit["passed"], kit["check"]) == (False, "columns")
+    assert kit["detail"] == "kept column notes is missing"
+    assert table.kinds() == ["readonly"]
+
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, held)
+    assert (report.error, report.listing, report.counts["uploaded"]) == ("", "complete", 2)
 
 
 @pytest.mark.parametrize("keep", [["item_id", "contact-info"], ["item_id", "1st.email"]])

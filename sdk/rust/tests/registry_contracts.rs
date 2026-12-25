@@ -6681,6 +6681,31 @@ fn knowledge_source_worker_put() {
         "knowledge.source.worker.put:format"
     );
     assert_eq!(
+        encoded["links_invalid"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:links_invalid"
+    );
+    assert_eq!(
+        encoded["facets_invalid"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:facets_invalid"
+    );
+    assert_eq!(
+        encoded["links_refused"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "knowledge.source.worker.put:links_refused"
+    );
+    assert_eq!(
+        encoded["links_capped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:links_capped"
+    );
+    assert_eq!(
+        encoded["facets_dropped"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker.put:facets_dropped"
+    );
+    assert_eq!(
         encoded["budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker.put:budget"
@@ -7243,6 +7268,11 @@ fn knowledge_source_inspect() {
         encoded["contract"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:contract"
+    );
+    assert_eq!(
+        encoded["table_contract"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:table_contract"
     );
     assert_eq!(
         encoded["rate_budget"],
@@ -11320,6 +11350,16 @@ fn erasure_status() {
         encoded["user_erasure_sentence"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:user_erasure_sentence"
+    );
+    assert_eq!(
+        encoded["owner_notices"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.status:owner_notices"
+    );
+    assert_eq!(
+        encoded["owner_notices_cut"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "erasure.status:owner_notices_cut"
     );
 }
 #[test]

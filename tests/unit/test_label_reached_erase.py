@@ -4,7 +4,8 @@ requester's plan admits, counting the rest.
 
 A defect this fails on: a reach that misses an earlier incarnation or takes a later one, a
 plan that admits a namespace its requester does not administer or a set it cannot read, or
-leaves out one whose admin check could not be read, a step that erases a row outside its
+leaves out one whose admin check could not be read or a set its label scope could not read
+whole, a step that erases a row outside its
 plan or forgets its documents, deletes a key's reached version and leaves an older one to
 be served again, keeps a reached older version of a document whose latest version stays,
 runs its ClickHouse deletes before the Postgres heads', deletes a thread whole for its
@@ -25,8 +26,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, machines
+from server.auth import authz, machines, namespace_labels
 from server.auth import context as auth_context
+from server.auth.namespace_labels import NamespaceLabelFacts, ShadowSets
 from server.core import label_scope, pg
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.label_scope import LabelScope
@@ -145,9 +147,83 @@ async def test_an_admin_check_that_could_not_be_read_refuses_the_erasure(
         await labels.reach_plan("acme", REACHED)
     detail = refused.value.to_detail()
     assert (detail["reason"], detail["retryable"]) == ("grants_unread", True)
-    assert refused.value.message == labels.REACH_ADMIN_UNREAD_TEXT
+    assert refused.value.message == labels.REACH_PLAN_UNREAD_TEXT
     with pytest.raises(BackendUnavailableError):
         await label_reach.plan_detail("acme", ["r"])
+
+
+@pytest.fixture
+def loaded(caller: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The caller's label scope from the loader itself (`namespace_labels._with_shadows`):
+    c's shadow holds set 7 naming `r1` and set 8 naming `r2`, both of which the caller
+    reads, unless the sets cannot be read (`fail`) or the gate cannot verify a namespace of
+    `unverified`."""
+    world: dict[str, Any] = {"fail": False, "unverified": set()}
+
+    async def row_reach(org: str, ns: str, role: Any = Role.VIEWER) -> bool | None:
+        if role == Role.ADMIN:
+            return None if ns in caller["unread"] else ns in caller["admin_of"]
+        return None if ns in world["unverified"] else ns in {"r1", "r2"}
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        if world["fail"]:
+            raise RuntimeError("replica down")
+        held = {"c~derived": ShadowSets(((7, ("r1#0",)), (8, ("r2#0",))))}
+        return {s: held.get(s, ShadowSets()) for s in shadows}
+
+    async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return await namespace_labels._with_shadows(org, LabelScope(targets=tuple(targets)))
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(namespace_labels, "facts", facts)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    return world
+
+
+async def test_a_whole_scope_plans_every_set_the_caller_reads(loaded: dict[str, Any]) -> None:
+    plan = await labels.reach_plan("acme", {"c~derived": Reached((7, 8), ())})
+    assert plan == {"label_reach": {"c~derived": [7, 8]}}
+
+
+@pytest.mark.parametrize("unread", ["sets", "grant"])
+async def test_a_reached_shadow_whose_scope_is_not_whole_refuses_the_erasure(
+    stored: dict[str, Any], loaded: dict[str, Any], unread: str
+) -> None:
+    """The label sets of a reached shadow, or the grant of a namespace a set names, that
+    cannot be read hide sets from a read's scope: the plan would keep that shadow's rows
+    as outside the caller's scope for every run and replay of the saga. It refuses a
+    retryable 503 before any saga starts instead, naming no namespace."""
+    if unread == "sets":
+        loaded["fail"] = True
+    else:
+        loaded["unverified"] = {"r2"}
+    with pytest.raises(BackendUnavailableError) as refused:
+        await labels.reach_plan("acme", {"c~derived": Reached((7, 8), ())})
+    detail = refused.value.to_detail()
+    assert (detail["reason"], detail["retryable"]) == ("grants_unread", True)
+    assert refused.value.message == labels.REACH_PLAN_UNREAD_TEXT
+    # The request row's detail is never built, so no erasure is recorded.
+    with pytest.raises(BackendUnavailableError):
+        await label_reach.plan_detail("acme", ["r"])
+
+
+async def test_a_scope_not_whole_refuses_only_where_the_plan_reads_the_shadow(
+    loaded: dict[str, Any],
+) -> None:
+    """A target's own rows are planned by its admin check alone: an unread shadow scope
+    refuses only a plan that reaches the shadow."""
+    loaded["fail"] = True
+    plan = await labels.reach_plan("acme", {"c": Reached((), ("r#5:everyone",))})
+    assert plan == {"label_reach": {"c": [0]}}
 
 
 async def test_a_plan_holds_at_most_the_removal_bound_of_ids(

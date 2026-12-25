@@ -644,6 +644,25 @@ async def source_kinds(
     ]
 
 
+async def latest_by_id(
+    org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The latest row of each name that holds one of `source_ids`, active or not, by
+    namespace and name: an id whose name was assigned again since is absent. One
+    statement, the ids bound as `names_by_id` binds them."""
+    if not source_ids:
+        return []
+    if pg.enabled():
+        return [_source(r) for r in await pg_sources.by_ids(org, source_ids)]
+    ids, bound = ch_params.one_of("toString(source_id)", source_ids, "ids")
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND {ids} "
+        "ORDER BY namespace, name",
+        params={"org": org, **bound},
+    )
+    return [_source(r) for r in rows]
+
+
 async def active_sources_in(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
 ) -> list[KnowledgeSource]:
@@ -3720,6 +3739,7 @@ __all__ = [
     "insert_source",
     "insert_worker_registration",
     "is_agent_home",
+    "latest_by_id",
     "latest_source",
     "lent_by",
     "list_sources",

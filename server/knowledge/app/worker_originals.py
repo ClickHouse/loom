@@ -48,7 +48,9 @@ from server.knowledge.app import (
     extractors,
     ingest,
     ingest_jobs,
+    item_links_write,
     media_sources,
+    source_profile,
     suppression,
 )
 from server.knowledge.app import source_worker_turns as turns
@@ -57,6 +59,7 @@ from server.knowledge.domain import access_list, convert, hidden_text, media, tr
 from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
 from server.knowledge.domain.discussion import DiscussionItem, ItemMeta
 from server.knowledge.domain.ingest_states import OPEN_STATES
+from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.media import MediaCapabilities, MediaSourceRef
 from server.knowledge.domain.source_fields import BYTES_KEY
@@ -83,6 +86,12 @@ _RULES_UNREAD_ERRORS = (
 )
 
 
+# The answers of an original's or a transcript's put that count none of its links and
+# facet values: `upload_required`, which the put that sends the bytes follows, and
+# `access_missing` and `too_large`, which a text put answers before its upload is checked.
+_UNCOUNTED = frozenset({"upload_required", "access_missing", "too_large"})
+
+
 async def put(
     turn: turns.Turn,
     input: KnowledgeSourceWorkerPutInput,
@@ -90,12 +99,28 @@ async def put(
     now: datetime,
 ) -> Answer:
     """A put of an original (`probe` without an `upload_id`, else `put_original`) or of a
-    transcript (`put_transcript`), labelled from `declared` as a text put's copy is."""
-    if input.payload_kind == "transcript":
-        return await put_transcript(turn, input, declared, now)
-    if not input.upload_id:
-        return await probe(turn, input, declared, now)
-    return await put_original(turn, input, declared, now)
+    transcript (`put_transcript`), labelled from `declared` as a text put's copy is. Its
+    answer counts the declared links and facet values its copy does not keep, and what
+    its copy's derive in the put did not store (`turns.upload_counts`), as a text put's
+    does, once an item: no answer in `_UNCOUNTED` counts any."""
+    checked = turns.checked_upload(input)
+    derive_counts: dict[str, WriteCounts] = {}
+    with (
+        item_links_write.counts_into(derive_counts),
+        source_profile.pass_profiles(turns.turn_profiles(turn)),
+    ):
+        if input.payload_kind == "transcript":
+            answer = await put_transcript(turn, input, checked, declared, now)
+        elif not input.upload_id:
+            answer = await probe(turn, input, checked, declared, now)
+        else:
+            answer = await put_original(turn, input, checked, declared, now)
+    if answer.status in _UNCOUNTED:
+        return answer
+    counted = turns.upload_counts(
+        checked.links_invalid, checked.facets_invalid, derive_counts.get(answer.source_uri)
+    )
+    return answer.model_copy(update=counted)
 
 
 async def original_home(turn: turns.Turn) -> str:
@@ -124,14 +149,13 @@ def _answer(status: str, plan: Plan | None = None, **fields: Any) -> Answer:
 
 
 async def _plan(
-    turn: turns.Turn, input: KnowledgeSourceWorkerPutInput, now: datetime
+    turn: turns.Turn, input: KnowledgeSourceWorkerPutInput, checked: turns.Upload, now: datetime
 ) -> Plan | Answer:
     """The put's original checked and placed, writing nothing; the first answer of these,
     in order, wins: invalid input (no field echoed), `too_large` past
     knowledge_source_worker_max_original_bytes, `unchanged` for an address the exclusion
     list names, `access_missing`, `unchanged` for an upload the source's retention or
-    first-run window keeps out."""
-    checked = turns.checked_upload(input)
+    first-run window keeps out. `checked`: the put's upload (`checked_upload`)."""
     try:
         options = media.parse_media_options(
             {
@@ -388,6 +412,7 @@ async def _transcription_settled(
 async def probe(
     turn: turns.Turn,
     input: KnowledgeSourceWorkerPutInput,
+    checked: turns.Upload,
     declared: write_labels.Declared,
     now: datetime,
 ) -> Answer:
@@ -396,7 +421,7 @@ async def probe(
     transcription settled for them, `over_cap`), else `upload_required`, once the copy's
     label is computed from `declared` (`upload_label`), so a declaration the put refuses
     is refused before the bytes are sent."""
-    plan = await _plan(turn, input, now)
+    plan = await _plan(turn, input, checked, now)
     if isinstance(plan, Answer):
         return plan
     # An original's list is counted once, by its probe, which the put that sends the
@@ -422,6 +447,7 @@ async def probe(
 async def put_original(
     turn: turns.Turn,
     input: KnowledgeSourceWorkerPutInput,
+    checked: turns.Upload,
     declared: write_labels.Declared,
     now: datetime,
 ) -> Answer:
@@ -431,7 +457,7 @@ async def put_original(
     expires unused), then as `probe` answers, and last the copy written: a document
     extracted (`_extract_document`), an audio or video file queued (`_queue_media`), a
     transcript converted."""
-    plan = await _plan(turn, input, now)
+    plan = await _plan(turn, input, checked, now)
     if isinstance(plan, Answer):
         return plan
     src, copy = plan.turn.src, plan.copy
@@ -591,6 +617,7 @@ async def _queue_media(
 async def put_transcript(
     turn: turns.Turn,
     input: KnowledgeSourceWorkerPutInput,
+    checked: turns.Upload,
     declared: write_labels.Declared,
     now: datetime,
 ) -> Answer:
@@ -599,7 +626,6 @@ async def put_transcript(
     a payload the form refuses (the message names a path, never a value), `too_large`,
     `unchanged` for an address the exclusion list names, `access_missing`, then as
     `write_copy` answers."""
-    checked = turns.checked_upload(input)
     placed = await _placed(turn, input, checked, now, fmt="", ingested_format="transcript")
     if isinstance(placed, Answer):
         return placed
