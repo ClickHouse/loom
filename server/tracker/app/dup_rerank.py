@@ -140,10 +140,14 @@ def parse_top(text: str, numbers: list[int]) -> list[tuple[int, str, float]] | N
             x = {"n": x[0], "l": x[1], "c": x[2] if len(x) > 2 else 0.0}
         if not isinstance(x, dict):
             continue
+        raw = x.get("n") or x.get("number") or 0
         try:
-            n = int(x.get("n") or x.get("number") or 0)
+            n = int(raw)
             conf = float(x.get("c") or x.get("confidence") or 0.0)
         except (TypeError, ValueError, OverflowError):  # JSON reads 1e999 as infinity
+            continue
+        # `int` reads `true` as 1 and cuts 1.9 to 1, a number the reply did not name.
+        if isinstance(raw, bool) or (isinstance(raw, float) and n != raw):
             continue
         if not math.isfinite(conf):  # `min(1.0, nan)` is 1.0, which would sort the pick first
             continue

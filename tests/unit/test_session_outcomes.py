@@ -88,7 +88,10 @@ def test_parse_judgement_reads_json_and_never_invents_a_label() -> None:
     assert so.parse_judgement('{"outcome":"positive","confidence":7}')[1] == 1.0
 
 
-@pytest.mark.parametrize("confidence", ["NaN", "Infinity", "-Infinity", "1e999", "1" + "0" * 400])
+@pytest.mark.parametrize(
+    "confidence",
+    ["NaN", "Infinity", "-Infinity", "1e999", pytest.param("1" + "0" * 400, id="past a float")],
+)
 def test_a_confidence_that_is_no_finite_number_is_zero(confidence: str) -> None:
     """Fails when a confidence the JSON parser reads as not finite is clamped to 1.0, or
     an integer past a float raises out of the parse."""

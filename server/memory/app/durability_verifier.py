@@ -185,7 +185,7 @@ def _int(x: Any, n: int) -> int | None:
         i = int(x)
     except (TypeError, ValueError, OverflowError):  # JSON reads 1e999 as infinity
         return None
-    # `int` reads `true` as 1 and cuts 1.9 to 1: neither names a fact.
+    # `int` reads a boolean as 0 or 1 and cuts 1.9 to 1: neither names a fact.
     if isinstance(x, bool) or (isinstance(x, float) and i != x):
         return None
     return i if 0 <= i < n else None
