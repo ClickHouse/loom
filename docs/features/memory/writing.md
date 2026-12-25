@@ -513,7 +513,14 @@ recorded by then) from the version history, with what the answer covers
   keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
   before an edit, and `memory.get` and `memory.bulk_get` return the list. Unset, files are
-  detected from the value. The coding plugins' file block
+  detected from the value. In a memory tagged `repo:<id>` for an indexed repository, or
+  written in its code namespace, write each function or class the fact is about in
+  backticks (`` `record` ``) or as `record()`: the memory is then linked to it and marked
+  when it changes. A one-word name in plain prose is read as a word, which leaves the link
+  to the file. A name under four letters, or one the files define more than once, needs its
+  class or module, as in `` `Worker.run` ``
+  ([memories linked to code](../../concepts/memory.md#memories-linked-to-code)).
+  The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
   (the `project:` tag in a checkout with no remote), so a row saved there with `files` and
   without that tag is not in the block. The plugins' own captures carry the tag, and a
@@ -1984,6 +1991,10 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A record stores where its text came from (`source_class`): `asserted`, or the `derived`,
+  `external` or `imported` the write declares. A read names the class of a copied record,
+  whose text the fence passes to a model as data
+  ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
 
 ### Findings as links

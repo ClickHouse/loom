@@ -184,8 +184,6 @@ _CALLERS = {
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
     "server/memory/app/speaker_decisions.py": "a speaker erasure's residue check counts "
     "what the decision keys still hold; sends nothing",
-    "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
-    "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
     "server/memory/store/code_links.py": "the code-link worker's heads and linkable ids "

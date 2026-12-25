@@ -19267,6 +19267,7 @@ type MemoryRecordConflictRow struct {
 	IncomingMemoryID *string          `json:"incoming_memory_id,omitempty"`
 	DetectedAt       Optional[string] `json:"detected_at,omitempty"`
 	ResolvedAt       Optional[string] `json:"resolved_at,omitempty"`
+	SourceClass      *string          `json:"source_class,omitempty"`
 }
 
 // MemoryRecordConflictsInput is the request to memory.record.conflicts.
@@ -19365,6 +19366,7 @@ type MemoryRecordRow struct {
 	ValidBasis   Optional[string]            `json:"valid_basis,omitempty"`
 	Since        Optional[string]            `json:"since,omitempty"`
 	SupersededAt Optional[string]            `json:"superseded_at,omitempty"`
+	SourceClass  *string                     `json:"source_class,omitempty"`
 }
 
 // MemoryRecordWriteInput is the request to memory.record.write.
@@ -19382,6 +19384,7 @@ type MemoryRecordWriteInput struct {
 	ValidAt         Optional[string]            `json:"valid_at,omitempty"`
 	ValidTo         Optional[string]            `json:"valid_to,omitempty"`
 	IfRecordVersion Optional[string]            `json:"if_record_version,omitempty"`
+	SourceClass     Optional[string]            `json:"source_class,omitempty"`
 	IncludePerItem  json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
@@ -19400,6 +19403,7 @@ type MemoryRecordWriteOutput struct {
 	SupersededRecordID *string                     `json:"superseded_record_id,omitempty"`
 	Conflicts          *int64                      `json:"conflicts,omitempty"`
 	Finding            Optional[FindingLink]       `json:"finding,omitempty"`
+	SourceClass        *string                     `json:"source_class,omitempty"`
 }
 
 // MemoryRedactInput is the request to memory.redact.
@@ -21748,6 +21752,24 @@ type NamespaceRegisterOutput struct {
 	LabelPreview       Optional[LabelPreview]       `json:"label_preview,omitempty"`
 	LabelSettings      Optional[LabelSettingsOut]   `json:"label_settings,omitempty"`
 	LabelPersonWrites  Optional[bool]               `json:"label_person_writes,omitempty"`
+}
+
+// NamespaceRemoveCategoryInput is the request to namespace.remove_category.
+type NamespaceRemoveCategoryInput struct {
+	Org           string `json:"org"`
+	Namespace     string `json:"namespace"`
+	Name          string `json:"name"`
+	IfMatchSHA256 string `json:"if_match_sha256"`
+}
+
+// NamespaceRemoveCategoryOutput is the response from namespace.remove_category.
+type NamespaceRemoveCategoryOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Removed     bool               `json:"removed"`
+	CategoryID  *string            `json:"category_id,omitempty"`
 }
 
 // NamespaceRestoreInput is the request to namespace.restore.
@@ -25053,6 +25075,7 @@ type RecallTurn struct {
 	Content       *string `json:"content,omitempty"`
 	Truncated     *bool   `json:"truncated,omitempty"`
 	MatchedTokens *int64  `json:"matched_tokens,omitempty"`
+	SourceClass   *string `json:"source_class,omitempty"`
 }
 
 // ReceiptCoverage is a model used by Loom operations.
@@ -30125,13 +30148,20 @@ type TuneApplyProposal struct {
 
 // TuneApplyResult is a model used by Loom operations.
 type TuneApplyResult struct {
-	ID       string             `json:"id"`
-	Target   string             `json:"target"`
-	Status   string             `json:"status"`
-	Code     *string            `json:"code,omitempty"`
-	Detail   *string            `json:"detail,omitempty"`
-	Revision Optional[int64]    `json:"revision,omitempty"`
-	Undo     Optional[TuneUndo] `json:"undo,omitempty"`
+	ID           string                     `json:"id"`
+	Target       string                     `json:"target"`
+	Status       string                     `json:"status"`
+	Code         *string                    `json:"code,omitempty"`
+	Detail       *string                    `json:"detail,omitempty"`
+	Revision     Optional[int64]            `json:"revision,omitempty"`
+	Undo         Optional[TuneUndo]         `json:"undo,omitempty"`
+	UndoCategory Optional[TuneCategoryUndo] `json:"undo_category,omitempty"`
+}
+
+// TuneCategoryUndo is a model used by Loom operations.
+type TuneCategoryUndo struct {
+	Op            string `json:"op"`
+	IfMatchSHA256 string `json:"if_match_sha256"`
 }
 
 // TuneCodeSkip is a model used by Loom operations.

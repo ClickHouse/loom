@@ -358,6 +358,9 @@ export interface TuneApplyResult {
   /** For an applied guide draft, the guarded write that puts the guide back: its
    *  `expected_revision` is the revision the draft wrote. */
   undo: { op: string; restore_revision: number; expected_revision: number } | null;
+  /** For an applied category draft, the guarded removal that takes it back, sent with the
+   *  draft's name; absent from a server that does not answer it. */
+  undo_category?: { op: string; if_match_sha256: string } | null;
 }
 
 /** Apply the drafts a person selected, each named by its id: the body carries no value and

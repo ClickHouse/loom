@@ -202,7 +202,10 @@ _TAKEN_UP_NOTE = (
 # What `set` prints as the stored value of a field the `namespace.get` answer lacks.
 _NOT_SERVED = "(not served)"
 _GUIDE_UNDO = "undo available"
-_CATEGORY_UNDO = "no undo: corrected by registering it again"
+# When an applied category draft can be undone, and the operation that undoes it.
+_CATEGORY_UNDO_WHEN = "available while no memory is filed under it"
+_CATEGORY_UNDO = f"undo {_CATEGORY_UNDO_WHEN}"
+REMOVE_CATEGORY_OP = "namespace.remove_category"
 
 _LIST_DOC = """The namespaces you reach, and whether each is in your sessions.
 
@@ -426,8 +429,9 @@ draft's reject instead, which registers the name tombstoned with what was drafte
 it is not drafted again; it takes `--only` and ontology drafts alone.
 
 The command applies at most 20 guide and category drafts in one call. A guide draft has
-an undo, which the result prints as the two calls to make; a category draft has none
-and is corrected by registering the category again. An ontology draft is undone with
+an undo, which the result prints as the two calls to make. A category draft has one
+while no memory is filed under the category, which the result prints as the
+`loom call namespace.remove_category` to run. An ontology draft is undone with
 `loom ontology`. Every other draft's line names the operation and the role that apply
 it.
 
@@ -1543,7 +1547,7 @@ def _chosen_lines(at: int, draft: Mapping[str, Any]) -> list[str]:
         f"  name      {_line(named.get('name', ''))}",
         f"  current   {_line(current or '(none)')}",
         f"  proposed  {_line(named.get('description', ''))}",
-        f"  {_CATEGORY_UNDO}",
+        f"  undo: {_CATEGORY_UNDO_WHEN}",
     ]
 
 
@@ -1561,14 +1565,38 @@ def _undo_line(undo: Mapping[str, Any]) -> str:
     )
 
 
+def _category_undo_line(
+    undo: Mapping[str, Any], draft: Mapping[str, Any], namespace: str, session: Sequence[str]
+) -> str:
+    """The call that removes the category an applied draft registered: the draft's name
+    at the digest the answer carries."""
+    sent = _how(draft).get("args")
+    fields = {
+        "namespace": namespace,
+        "name": str(sent.get("name") or "") if isinstance(sent, Mapping) else "",
+        "if_match_sha256": str(undo.get("if_match_sha256") or ""),
+    }
+    words = ["loom", "call", REMOVE_CATEGORY_OP, *(token(n, v) for n, v in fields.items())]
+    return f"undo: {cli_output.printed_command(words, session)}"
+
+
 def _results(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     found = answer.get("results")
     return [r for r in found if isinstance(r, Mapping)] if isinstance(found, list) else []
 
 
-def render_applied(answer: Mapping[str, Any], namespace: str, chosen: Sequence[int]) -> str:
+def render_applied(
+    answer: Mapping[str, Any],
+    namespace: str,
+    chosen: Sequence[int],
+    drafts: Sequence[Mapping[str, Any]],
+    session: Sequence[str],
+) -> str:
     """What `namespace.tune_apply` did: the statuses it counts, in the server's words,
-    then one line a result in the order sent, under the draft's index in the file."""
+    then one line a result in the order sent, under the draft's index in the file, and
+    under an applied draft the undo its result names. `drafts` are the file's, which
+    `chosen` indexes from 1; `session` is the `--org`, `--server` and `--profile` this
+    command was given."""
     counted = [f"{answer[s]} {s}" for s in _STATUSES if (answer.get(s) or 0) > 0]
     lines = [f"{TUNE_APPLY_OP} for {_line(namespace)}: {', '.join(counted) or 'no result'}"]
     results = _results(answer)
@@ -1583,8 +1611,13 @@ def render_applied(answer: Mapping[str, Any], namespace: str, chosen: Sequence[i
         if code or detail:
             cells.append(_line(f"{code}: {detail}" if code and detail else code or detail))
         lines.append("  ".join(cells))
+        under = " " * (index + 6)
         if isinstance(undo := r.get("undo"), Mapping):
-            lines.append(f"{' ' * (index + 6)}{_undo_line(undo)}")
+            lines.append(f"{under}{_undo_line(undo)}")
+        if isinstance(removal := r.get("undo_category"), Mapping):
+            lines.append(
+                f"{under}{_category_undo_line(removal, drafts[at - 1], namespace, session)}"
+            )
     return "\n".join(lines)
 
 
@@ -1723,7 +1756,8 @@ def _applied(args: argparse.Namespace, drafts: Sequence[Mapping[str, Any]], sent
     if not args.json:
         lines = []
         if sent.answer is not None:
-            lines.append(render_applied(sent.answer, args.namespace, sent.applied))
+            session = cli_output.session_words(args)
+            lines.append(render_applied(sent.answer, args.namespace, sent.applied, drafts, session))
         lines += [
             _register_line(args, b, d) for b, d in zip(sent.registers, sent.registered, strict=True)
         ]

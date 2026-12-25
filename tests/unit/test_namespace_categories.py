@@ -1,6 +1,7 @@
 """Namespace categories: a registration takes the category's lease and a version
 above the row it replaces, a guarded one is refused when the category it read is
-no longer the live one, and namespace.search_categories answers nearest first.
+no longer the live one, a removal writes a row without text for a category no memory
+is filed under, and namespace.search_categories answers nearest first.
 
 `loom.categories` is a ReplacingMergeTree on `version` keyed by `(org,
 namespace, name)`, so the highest version of a name is the live category
@@ -22,6 +23,7 @@ from server.core.ch import sequential_reads_var
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterCategoryInput,
+    NamespaceRemoveCategoryInput,
     NamespaceSearchCategoriesInput,
 )
 from server.identity.app import namespace_catalog as catalog
@@ -54,12 +56,25 @@ class _Embedder:
         return [0.1, 0.2, 0.3]
 
 
+class _Claims(list[str]):
+    """The lease names taken, in order; `held` is true while a claim is held."""
+
+    held = False
+
+
 class _CH:
     """`loom.categories` as a register reads it: the live category is the highest version
     of a name unless that row is tombstoned, and the version statement answers the later
-    of the clock and one past the name's highest version."""
+    of the clock and one past the name's highest version. `links` is the live link count
+    of each category id, as the grouped read of `loom.memory_categories` answers it.
+    `under_claim` says, for each version read and each insert, whether the claim of the
+    `leased` fixture was held."""
 
-    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self, rows: list[dict[str, Any]] | None = None, claims: _Claims | None = None
+    ) -> None:
+        self.claims = claims
+        self.under_claim: list[tuple[str, bool]] = []
         self.inserted: list[dict[str, Any]] = []
         self.rows = rows or []
         self.params: dict[str, Any] = {}
@@ -67,18 +82,29 @@ class _CH:
         self.live_reads: list[str] = []
         self.version_reads = 0
         self.sequential: list[bool] = []
+        self.links: dict[str, int] = {}
+        self.count_reads: list[bool] = []
 
     def _of(self, org: Any, namespace: Any, name: Any) -> list[dict[str, Any]]:
         key = (org, namespace, name)
         return [r for r in self.stored if (r["org"], r["namespace"], r["name"]) == key]
 
+    def _note(self, step: str) -> None:
+        self.under_claim.append((step, self.claims is not None and self.claims.held))
+
     async def insert(self, table: str, rows: list[dict[str, Any]], **_k: Any) -> None:
         assert table == "loom.categories"
+        self._note("insert")
         self.inserted.extend(rows)
         self.stored.extend(rows)
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         self.params = dict(params or {})
+        if "FROM loom.memory_categories FINAL" in sql:
+            assert "tombstoned_at IS NULL" in sql and "GROUP BY category_id" in sql
+            assert self.params == {"org": "o", "ns": "n"}
+            self.count_reads.append(sequential_reads_var.get())
+            return [{"category_id": k, "item_count": n} for k, n in self.links.items()]
         return self.rows
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
@@ -86,6 +112,7 @@ class _CH:
         self.sequential.append(sequential_reads_var.get())
         if "max(version)" in sql:
             assert "FROM loom.categories WHERE org = " in sql
+            self._note("version")
             self.version_reads += 1
             versions = [int(r["version"]) for r in self._of(p["k0"], p["k1"], p["k2"])]
             return {"v": max(_CLOCK, max(versions, default=0) + 1)}
@@ -128,22 +155,26 @@ def embedder(monkeypatch: pytest.MonkeyPatch) -> _Embedder:
 
 
 @pytest.fixture
-def leased(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The lease names taken, each obtained at once."""
-    taken: list[str] = []
+def leased(monkeypatch: pytest.MonkeyPatch) -> _Claims:
+    """The lease names taken, each obtained at once; `held` is true inside a claim."""
+    taken = _Claims()
 
     @asynccontextmanager
     async def _held(name: str, **k: Any) -> AsyncIterator[bool]:
         assert k == {"ttl_s": 30, "wait_s": 5.0}
         taken.append(name)
-        yield True
+        taken.held = True
+        try:
+            yield True
+        finally:
+            taken.held = False
 
     monkeypatch.setattr(catalog.leases, "holding", _held)
     return taken
 
 
 @pytest.fixture
-def ch(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder, leased: list[str]) -> _CH:
+def ch(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder, leased: _Claims) -> _CH:
     fake = _CH(
         rows=[
             {
@@ -153,7 +184,8 @@ def ch(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder, leased: list[str]) 
                 "summary_excerpt": "how we bill",
                 "distance": 0.25,
             }
-        ]
+        ],
+        claims=leased,
     )
     monkeypatch.setattr(catalog, "get_client", lambda: fake)
     return fake
@@ -366,7 +398,7 @@ def test_a_lease_that_is_not_obtained_answers_overloaded_and_writes_nothing(
         with pytest.raises(OverloadedError) as busy:
             _register(description="mine", if_match_sha256=guard)
         assert busy.value.status_code == 503
-        assert "another registration of this category is being saved" in busy.value.message
+        assert "another write of this category is being saved" in busy.value.message
     assert ch.inserted == [] and ch.version_reads == 0
 
 
@@ -460,6 +492,208 @@ def test_two_guarded_registers_of_one_name_write_once(
     (row,) = ch.inserted
     assert row["description"] == ("shared" if same_text else f"by {first}")
     assert len(ch.live_reads) == 4, "each caller reads before its embedding and under the lease"
+
+
+def _remove(description: str = "invoices", name: str = "billing") -> Any:
+    body = NamespaceRemoveCategoryInput(
+        org="o", namespace="n", name=name, if_match_sha256=_sha(description)
+    )
+    return asyncio.run(catalog.handle_namespace_remove_category(body))
+
+
+def test_a_removal_of_an_unused_category_writes_one_row_without_text_under_the_claim(
+    ch: _CH, leased: list[str]
+) -> None:
+    """Fails when the removal row keeps the category's text or vector, is written outside
+    the name's claim or at a version the live row outranks, or when the link count is read
+    where a link another replica just wrote is not visible."""
+    ch.stored.append(_stored("invoices", "how we bill", version=_CLOCK + _HOUR))
+    ch.links = {"another-id": 4}
+    out = _remove()
+    assert (out.removed, out.category_id) == (True, "live-id")
+    (row,) = ch.inserted
+    assert row["tombstoned_at"] is not None and row["version"] > _CLOCK + _HOUR
+    assert (row["org"], row["namespace"], row["name"]) == ("o", "n", "billing")
+    assert (row["description"], row["summary"]) == ("", "")
+    assert (row["embedding"], row["embedding_model"], row["embedding_dim"]) == ([], "", 0)
+    assert leased == ['namespace-category:["o", "n", "billing"]']
+    assert ch.under_claim == [("version", True), ("insert", True)], (
+        "the row's version is read and the row is written while the claim is held"
+    )
+    assert len(ch.live_reads) == 2, "checked before the claim and again under it"
+    assert ch.count_reads == [True, True] and all(ch.sequential)
+
+
+def test_a_removal_at_the_hash_of_another_description_is_refused(
+    ch: _CH, leased: list[str]
+) -> None:
+    ch.stored.append(_stored("invoices and refunds", "stored summary text"))
+    with pytest.raises(PreconditionFailedError) as refused:
+        _remove("invoices")
+    e = refused.value
+    assert (e.status_code, e.code) == (409, "PRECONDITION_FAILED")
+    assert e.message == "category 'billing' changed since it was read; read the categories again"
+    detail = e.to_detail()
+    assert detail["reason"] == "category_moved" and detail["current_sha256"] == ""
+    assert "refunds" not in str(detail) and "stored summary text" not in str(detail)
+    assert ch.inserted == [] and leased == [] and ch.count_reads == []
+
+
+@pytest.mark.parametrize("stored_id", ["live-id", "the-id-an-import-stored"])
+def test_a_category_with_a_live_link_is_not_removed(
+    ch: _CH, leased: list[str], stored_id: str
+) -> None:
+    """The link count is looked up under the id the live row holds. Fails when the id is
+    derived from the name: an imported category holds another id, its count would read 0
+    and a category memories are filed under would be removed."""
+    ch.stored.append(_stored("invoices", "stored summary text", category_id=stored_id))
+    ch.links = {stored_id: 3, "another-id": 9}
+    with pytest.raises(PreconditionFailedError) as refused:
+        _remove()
+    e = refused.value
+    assert (e.status_code, e.code) == (409, "PRECONDITION_FAILED")
+    assert e.message == (
+        "category 'billing' has 3 live memory links, the item_count namespace.list_categories "
+        "answers; rescind each with memory.assign_category and tombstone true, then remove it"
+    )
+    detail = e.to_detail()
+    assert (detail["reason"], detail["item_count"]) == ("category_in_use", 3)
+    assert "invoices" not in str(detail) and "stored summary text" not in str(detail)
+    assert ch.inserted == [] and leased == []
+
+
+def test_a_removal_row_carries_the_id_the_live_row_holds(ch: _CH) -> None:
+    """Fails when the removal derives the id from the name: the row would then name a
+    category no link and no read knows."""
+    ch.stored.append(_stored(category_id="the-id-an-import-stored"))
+    out = _remove()
+    (row,) = ch.inserted
+    assert row["category_id"] == out.category_id == "the-id-an-import-stored"
+
+
+def test_a_removal_of_a_name_with_no_live_category_writes_nothing(
+    ch: _CH, leased: list[str]
+) -> None:
+    """A repeat of a removal that landed, and a name never registered."""
+    never = _remove()
+    assert (never.removed, never.category_id) == (False, "")
+    ch.stored.append(_stored())
+    assert _remove().removed is True
+    (row,) = ch.inserted
+    again = _remove()
+    assert (again.removed, again.category_id) == (False, "")
+    assert ch.inserted == [row] and leased == ['namespace-category:["o", "n", "billing"]']
+
+
+def test_a_removed_name_registers_again_under_the_same_id(ch: _CH) -> None:
+    first = _register(description="invoices")
+    removed = _remove()
+    assert (removed.removed, removed.category_id) == (True, first.category_id)
+    again = _register(description="refunds", if_match_sha256="absent")
+    assert again.written is True and again.category_id == first.category_id
+    registered, removal, live = ch.inserted
+    assert registered["version"] < removal["version"] < live["version"]
+    assert live["tombstoned_at"] is None and live["description"] == "refunds"
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [("replaced", "category_moved"), ("linked", "category_in_use"), ("removed", "")],
+)
+def test_a_change_between_the_first_check_and_the_claim_is_judged_under_the_claim(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, change: str, reason: str
+) -> None:
+    """Another write lands after the first check and before the claim is held. Fails when
+    the removal trusts its first check: it would remove a category whose description was
+    replaced or that a memory was filed under meanwhile."""
+    ch.stored.append(_stored("invoices"))
+
+    @asynccontextmanager
+    async def _held_after_another_write(name: str, **k: Any) -> AsyncIterator[bool]:
+        if change == "linked":
+            ch.links = {"live-id": 1}
+        elif change == "replaced":
+            ch.stored.append(_stored("theirs", version=_CLOCK))
+        else:
+            ch.stored.append(_stored("", "", version=_CLOCK, tombstoned_at="2020-01-01 00:00:00"))
+        yield True
+
+    monkeypatch.setattr(catalog.leases, "holding", _held_after_another_write)
+    if reason:
+        with pytest.raises(PreconditionFailedError) as refused:
+            _remove()
+        assert refused.value.to_detail()["reason"] == reason
+    else:
+        assert _remove().removed is False
+    assert ch.inserted == [] and len(ch.live_reads) == 2
+
+
+def test_a_refused_removal_quotes_the_name_and_escapes_what_a_reader_cannot_see(
+    ch: _CH,
+) -> None:
+    """Fails when a refusal writes the name as sent: a quote mark or a line break in it
+    would end the quoted name early or start a line of the caller's own."""
+    name = "it's\nmine"
+    quoted = r"category 'it\x27s\nmine' "
+    ch.stored.append(_stored("invoices and refunds", name=name))
+    with pytest.raises(PreconditionFailedError) as moved:
+        _remove("invoices", name=name)
+    assert moved.value.message.startswith(quoted + "changed since it was read")
+    ch.stored.append(_stored("invoices", name=name, version=_CLOCK))
+    ch.links = {"live-id": 1}
+    with pytest.raises(PreconditionFailedError) as in_use:
+        _remove("invoices", name=name)
+    assert in_use.value.message.startswith(quoted + "has 1 live memory link, ")
+    assert ch.inserted == []
+
+
+@pytest.mark.parametrize("value", ["", "absent", "A" * 64, "a" * 63, "a" * 65])
+def test_a_removal_needs_the_hash_of_the_description_read(value: str) -> None:
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["namespace.remove_category"]
+    assert op.handler is catalog.handle_namespace_remove_category
+    with pytest.raises(WireValidationError):
+        op.input_model(org="o", namespace="n", name="billing", if_match_sha256=value)
+    with pytest.raises(WireValidationError):
+        op.input_model(org="o", namespace="n", name="billing")
+    op.input_model(org="o", namespace="n", name="billing", if_match_sha256="a" * 64)
+
+
+def test_the_removal_is_a_writers_audited_repeatable_op() -> None:
+    """The role of the write it undoes: a caller who may register a category with a token
+    that is not narrowed to a person may remove one, and no caller below the role."""
+    from server.operations.base import Role
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["namespace.remove_category"]
+    register = OPERATIONS_BY_NAME["namespace.register_category"]
+    assert op.required_role == register.required_role == Role.WRITER
+    assert op.audit and op.idempotent and not op.read_only and op.maturity == "experimental"
+
+
+def test_the_audit_row_of_a_removal_records_what_the_call_removed(ch: _CH) -> None:
+    """The subject of a removal that landed names the id removed, and the subject of a
+    repeat says it removed nothing. Fails when the two calls leave one row, or when a row
+    holds the description or its digest."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["namespace.remove_category"]
+    assert op.audit_subject is not None
+    ch.stored.append(_stored("invoices", "how we bill"))
+    sent = NamespaceRemoveCategoryInput(
+        org="o", namespace="n", name="billing", if_match_sha256=_sha("invoices")
+    )
+    subjects = []
+    for _ in range(2):
+        out = asyncio.run(catalog.handle_namespace_remove_category(sent))
+        subjects.append(op.audit_subject(sent, out.model_dump(mode="json")))
+    named = {"org": "o", "namespace": "n", "name": "billing"}
+    assert subjects == [
+        {**named, "removed": True, "category_id": "live-id"},
+        {**named, "removed": False, "category_id": ""},
+    ]
+    assert _sha("invoices") not in str(subjects) and "invoices" not in str(subjects)
 
 
 def test_search_categories_answers_nearest_first_with_a_similarity(ch: _CH) -> None:

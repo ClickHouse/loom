@@ -768,8 +768,9 @@ A server with no server-side LLM (`LOOM_LLM_PROVIDER=none`) answers `retrieval_o
 it would synthesize, with `abstain_reason: "llm_disabled"` when the request asked for an
 answer; it reads no budget and calls no model ([no server-side LLM](../../architecture/llm-architecture.md#no-server-side-llm)).
 
-Superseded rows leave synthesis and sentences restating a retired value are masked
-(`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps them as
+Superseded rows leave synthesis, and a sentence or line of a chunk or summary that
+restates a retired value is masked unless it also states the current one
+(`superseded_dropped`, `stale_sentences_masked`); `include_superseded=true` keeps both as
 former values. A question whose premise no memory records is answered with that fact
 first (per request `presupposition_rule`). Cited keys get a `used_cited` usage event, so
 ranking follows use.
@@ -795,16 +796,27 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                  |
-| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; they still surface as hits. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                     |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists it; an answer as of a past time keeps it in `results`. |
 
-The setting holds rows and chunks out of the hits of the question's own search only.
-One any other leg adds is not held out: the searches of a compound question's parts and
-of a multi-hop question's hops, the bridge-entity follow, the rows and chunks the question
-names outright, the chunks of the sessions its dates mention, the rows that state each
-option of a multiple-choice question, bridge and facet completion, and an answer as of a
-past time.
+The setting holds such rows and chunks out of the pool whichever leg added them, as they
+join it: the question's own search, the searches of a compound question's parts and of a
+multi-hop question's hops, the bridge-entity follow, the rows and chunks the question
+names outright and each hop of their chase, the chunks of the sessions its dates mention,
+the rows that state each option of a multiple-choice question, and bridge and facet
+completion. No later leg reads a held row for what to fetch next, and the answer's
+`identifier_chase_added` and `facet_memories_added` count only the rows that stay.
+`memory.ask` drops a held row from both the answer's `results` and its receipt; a read
+outside `memory.ask` still lists it, and an answer as of a past time keeps it in
+`results`. An injected chunk whose parent rows could not be read is held. An answer as of
+a past time holds out of synthesis an `external` hit whose version no attestation of that
+version covers; a shared copy at another time names `imported`, so it is never held
+there. The rows the legs inject by identifier, complete by facet or key prefix and follow
+by key name the class their row stores and whether an attestation binds their text, as a
+search's fact hits do. A held row still takes one of the slots its leg's read is limited
+to. A stored answer whose window holds a key one of whose rows probation holds is not
+served again.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).
