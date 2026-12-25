@@ -1306,11 +1306,12 @@ retired in one bulk delete under the turn's lease, with one `knowledge.delete` a
 that carries the source id, the count and the reason `reported`, before the checkpoint
 is written: a checkpoint never moves past a removal that was not applied. A copy a legal
 hold covers is kept, with a deferral the hold's release runs. A reported copy has no
-retirement queue entry, so when the holds cannot be read, or a hold placed since the
-read refuses the delete, the commit is refused with 503 `HOLDS_UNREADABLE` before its
-checkpoint is written, and the next turn reads again from the checkpoint before it. A
-copy past the source's retention that the retention funnel already removed stays
-removed, and the retry no longer counts it. The answer's `retired` is the number of
+retirement queue entry, except on a revoked last commit, whose entry covers every copy of
+the source: so on any other commit, when the holds cannot be read, or a hold placed
+since the read refuses the delete, the commit is refused with 503 `HOLDS_UNREADABLE`
+before its checkpoint is written, and the next turn reads again from the checkpoint
+before it. A copy past the source's retention that the retention funnel already removed
+stays removed, and the retry no longer counts it. The answer's `retired` is the number of
 copies retired, and the source's `sync.removed` is the total its turn's commits retired.
 A worker reader whose upstream marks each document it deletes sends no `absent`
 observation at all, so a copy its listing no longer names stays: a table profile with
@@ -1430,8 +1431,8 @@ turn's lease and releases the lease. A retry of that commit is answered and leav
 lease to the request that retires. The `knowledge_source_retire` worker retires what is
 left, as for a removal. The copies such a commit's `observations` report go with the
 rest, once the status is written, so legal holds that cannot be read do not refuse it.
-Before the rest, the request removes those of them past the source's retention that no
-hold keeps through the retention funnel for good, as any other commit does. A copy a
+Before the rest, the request removes for good, through the retention funnel, those of
+them past the source's retention that no hold keeps, as any other commit does. A copy a
 hold covers stays, and the entry stays queued until the copy is gone: the request's own
 pass records a deferral for it, while on a mirrored source the worker's later passes
 record it `cancelled`. `sync.removed` counts every copy the source held when the entry
