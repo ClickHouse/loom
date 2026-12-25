@@ -7,6 +7,7 @@ each op refuses the prior where it reads no credit."""
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,7 @@ from server.knowledge.app import citation_prior, knowledge_search, past_time, so
 from server.knowledge.store import citation_credits as credits_store
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, handler
+from server.memory.app.loom_search import sections as loom_sections
 from server.observability import degradations
 from server.settings import settings
 from tests.unit._search_plan import NO_DEADLINE, search_plan
@@ -93,13 +95,13 @@ async def test_a_credited_hit_moves_and_gains_the_reason_last(credits: Any) -> N
     read = credits({"b": 2})
     a, b, b2 = _hit("a", 0.6, "words"), _hit("b", 0.6), _hit("b", 0.3, chunk=1)
     out = await citation_prior.apply_to_models(ORG, [a, b, b2], 0.5)
-    assert [(h.source_uri, h.chunk_idx) for h in out] == [("b", 0), ("a", 0), ("b", 1)]
+    assert [(h.source_uri, h.chunk_idx) for h in out] == [("b", 0), ("b", 1), ("a", 0)]
     assert [h.matched_by for h in out] == [
         ["words", "meaning", "citation_prior"],
-        ["words"],
         ["words", "meaning", "citation_prior"],
+        ["words"],
     ]
-    assert out[1] is a  # an uncredited hit is served as it was
+    assert out[2] is a  # an uncredited hit is served as it was
     # One read: the request's org, each document once, within the receipts' retention.
     days = int(settings.retention_read_receipts_days)
     assert read.reads == [(ORG, [("document", NS, "a"), ("document", NS, "b")], days)]
@@ -149,22 +151,64 @@ async def test_no_credit_keeps_the_very_hits(credits: Any) -> None:
 
 async def test_the_dumped_hits_move_as_the_models_do(credits: Any) -> None:
     """Fails when the dict path reads a field otherwise than the model path, reorders
-    keys or loses a lowered hit, which a dump no longer marks."""
-    credits({"b": 3, "c": 3, "lowered": 3})
+    keys or loses a lowered hit, which a dump no longer marks. At a small prior only a
+    tie moves a hit: b ties a on `score`, f ties e on `rerank_score`, and d ties nothing,
+    since a reranker ordered it without a score (`ranked_by`)."""
+    credits({"b": 3, "d": 3, "f": 3, "lowered": 3})
+    unscored, scored = "rerank:builtin:openai", "rerank:builtin:local"
     models = [
         _hit("a", 0.5, "literal"),
-        _hit("b", 0.4, "literal"),
-        _hit("c", 0.45, rerank_score=0.2),
+        _hit("b", 0.5, "literal"),
+        _hit("c", 0.3, ranked_by=unscored),
         _lowered(_hit("lowered", 0.1)),
-        _hit("d", 0.3, rerank_score=0.25),
+        _hit("d", 0.3, ranked_by=unscored),
+        _hit("e", 0.2, rerank_score=0.25, ranked_by=scored),
+        _hit("f", 0.1, rerank_score=0.25, ranked_by=scored),
     ]
-    want = [h.model_dump() for h in await citation_prior.apply_to_models(ORG, models, 0.5)]
+    want = [h.model_dump() for h in await citation_prior.apply_to_models(ORG, models, 0.01)]
     lowered = {(NS, "lowered", 0)}
     got = await citation_prior.apply_to_dicts(
-        ORG, [h.model_dump() for h in models], 0.5, lowered=lowered
+        ORG, [h.model_dump() for h in models], 0.01, lowered=lowered
     )
     assert got == want and [list(h) for h in got] == [list(h) for h in want]
-    assert [h["source_uri"] for h in got] == ["b", "a", "c", "lowered", "d"]
+    assert [h["source_uri"] for h in got] == ["b", "a", "c", "lowered", "d", "f", "e"]
+
+
+async def test_a_head_a_reranker_ordered_without_scores_moves_by_place(credits: Any) -> None:
+    """Fails when the fused scores, which did not order a reranked head, weigh its hits:
+    their running minimum ties b, c and d, and a credited d passes b and c at any prior."""
+    credits({"d": 1})
+    by = "rerank:builtin:openai"
+    hits = [
+        _hit(uri, s, ranked_by=by)
+        for uri, s in zip("abcd", (0.030, 0.016, 0.033, 0.025), strict=True)
+    ]
+    out = await citation_prior.apply_to_models(ORG, hits, 0.01)
+    assert [(h.source_uri, h.matched_by[-1]) for h in out] == [
+        ("a", "meaning"),
+        ("b", "meaning"),
+        ("c", "meaning"),
+        ("d", "citation_prior"),
+    ]
+
+
+async def test_negative_rerank_scores_move_by_place(credits: Any) -> None:
+    """Fails when a cross-encoder's negative logits floor at 0: every hit from the first
+    negative one would tie, and a credited last hit would pass them all at any prior."""
+    credits({"d": 1})
+    by = "rerank:builtin:local"
+    logits = (-0.3, -2.0, -5.0, -6.0)
+    hits = [
+        _hit(uri, 0.02, rerank_score=r, ranked_by=by) for uri, r in zip("abcd", logits, strict=True)
+    ]
+    assert [h.source_uri for h in await citation_prior.apply_to_models(ORG, hits, 0.01)] == [
+        "a",
+        "b",
+        "c",
+        "d",
+    ]
+    out = await citation_prior.apply_to_models(ORG, hits, 1.0)
+    assert [h.source_uri for h in out] == ["d", "a", "b", "c"]
 
 
 async def test_knowledge_search_reorders_what_it_serves(
@@ -187,6 +231,34 @@ async def test_knowledge_search_reorders_what_it_serves(
         ("b", "citation_prior"),
         ("a", "meaning"),
     ]
+
+
+async def test_knowledge_search_reads_credits_within_its_budget(
+    credits: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the credit read of a search that spent its budget waits on a slow store
+    for longer than the least time the read gets."""
+    hits = [_hit("a", 0.6), _hit("b", 0.6)]
+
+    async def ordinary(_input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+        return KnowledgeSearchOutput(results=list(hits), embedding_model="fake")
+
+    asked: list[str] = []
+
+    def spent(op: str) -> float:
+        asked.append(op)
+        return 0.0
+
+    monkeypatch.setattr(knowledge_search, "_ordinary_search", ordinary)
+    monkeypatch.setattr(citation_prior, "request_time_left_s", spent)
+    credits({"b": 2}, delay_s=60)
+    degradations.begin()
+    primed = KnowledgeSearchInput(org=ORG, namespace=NS, query="q", citation_prior=0.5)
+    async with asyncio.timeout(30):
+        out = await knowledge_search.handle_knowledge_search(primed)
+    assert [h.source_uri for h in out.results] == ["a", "b"]
+    assert "citation_prior: order_kept (TimeoutError)" in degradations.current()
+    assert asked == ["knowledge.search"]
 
 
 @pytest.fixture
@@ -244,21 +316,29 @@ async def test_search_query_reorders_its_knowledge_section_and_keeps_a_lowered_h
         assert served == [("b", "citation_prior"), ("lowered", "meaning"), ("a", "meaning")]
 
 
-class _Left:
-    """A deadline `left_s` seconds away whenever it is read."""
+class _AfterSections:
+    """A deadline that cuts no section and is `left_s` seconds away once they returned."""
 
     def __init__(self, left_s: float) -> None:
-        self.left_s = left_s
+        self.left_s, self.returned = left_s, False
 
     def left(self) -> float:
-        return self.left_s
+        return self.left_s if self.returned else math.inf
 
 
 async def test_search_query_reads_credits_within_its_deadline(
-    credits: Any, documents: list[_SearchHit]
+    credits: Any, documents: list[_SearchHit], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the credit read, the one step after the sections' deadline, waits on a
     slow store past it."""
+    deadline = _AfterSections(0.05)
+
+    async def sections(*args: Any) -> Any:
+        results = await loom_sections.run_sections(*args)
+        deadline.returned = True
+        return results
+
+    monkeypatch.setattr(fanout, "run_sections", sections)
     credits({"b": 2}, delay_s=60)
     documents.extend([_hit("a", 0.6), _hit("b", 0.6)])
     plan = await search_plan(
@@ -272,7 +352,7 @@ async def test_search_query_reads_credits_within_its_deadline(
     )
     degradations.begin()
     async with asyncio.timeout(30):
-        payload, _ = await fanout.search_sections(plan, _Left(0.5))
+        payload, _ = await fanout.search_sections(plan, deadline)
     assert [h["source_uri"] for h in payload["knowledge"]["results"]] == ["a", "b"]
     assert "citation_prior: order_kept (TimeoutError)" in degradations.current()
 

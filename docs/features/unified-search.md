@@ -1141,9 +1141,10 @@ page keeps the replaced facts its first page found.
 
 `citation_prior` reorders the knowledge section's hits by how many distinct callers cited
 each document ([citation credits](../architecture/read-receipts.md#citation-credits)), as
-`knowledge.search` does ([citation prior](./knowledge.md#citation-prior)). It runs after every step that drops a
-knowledge hit, so it moves only the hits the section serves, and no other section. The
-MCP tool's schema does not list it, and a call that sends it is served.
+`knowledge.search` does ([citation prior](./knowledge.md#citation-prior)). It runs after
+every step that drops a knowledge hit, so it moves only the hits the section serves, and
+no other section. The MCP tool's schema does not list it, and a call that sends it is
+served.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \

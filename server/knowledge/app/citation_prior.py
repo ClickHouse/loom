@@ -26,10 +26,17 @@ from server.knowledge.domain import citation_prior
 from server.knowledge.domain.citation_prior import REASON, Key
 from server.knowledge.store import citation_credits as credits_store
 from server.observability import degradations
+from server.observability.budgets import request_time_left_s
 from server.settings import settings
 
 # One served field of a hit, by name: a search model's attribute or a dumped hit's key.
 _Field = Callable[[Any, str], Any]
+
+# not a setting: what `knowledge.search` keeps of its budget for the reply after the
+# credit read, and the least time the read gets, so a search that spent its budget before
+# the read still applies the prior from a store that answers at once
+_REPLY_RESERVE_S = 0.05
+_MIN_READ_S = 0.1
 
 
 async def _counts(org: str, keys: Sequence[Key], within_s: float) -> dict[Key, int] | None:
@@ -62,9 +69,13 @@ async def _ranked[H](
     def key(hit: H) -> Key:
         return ("document", field(hit, "namespace"), field(hit, "source_uri"))
 
-    def score(hit: H) -> float:
-        rerank = field(hit, "rerank_score")  # a reranked hit is ordered by the reranker
-        return float(field(hit, "score") if rerank is None else rerank)
+    def level(hit: H) -> tuple[str, float] | None:
+        # What ordered the hit and its value there: the reranker's score, else the fused
+        # one; None for a hit a reranker ordered without a score (`builtin:openai`).
+        by, rerank = field(hit, "ranked_by") or "", field(hit, "rerank_score")
+        if rerank is None and by.startswith("rerank:"):
+            return None
+        return by, float(field(hit, "score") if rerank is None else rerank)
 
     def pinned(hit: H) -> bool:
         placed = field(hit, "glossary_name") or field(hit, "noise")
@@ -77,16 +88,18 @@ async def _ranked[H](
     if not counts:
         return None
     return citation_prior.reorder(
-        hits, counts, prior, key=key, score=score, pinned=pinned, literal=literal
+        hits, counts, prior, key=key, level=level, pinned=pinned, literal=literal
     )
 
 
 async def apply_to_models(org: str, hits: list[_SearchHit], prior: float) -> list[_SearchHit]:
     """`knowledge.search`'s results under the prior. At 0, or with no hit, the very list
-    given, read and copied by nothing."""
+    given, read and copied by nothing. The credits are read within what is left of the
+    op's budget less `_REPLY_RESERVE_S`, and never less than `_MIN_READ_S`."""
     if prior <= 0 or not hits:
         return hits
-    ranked = await _ranked(org, hits, prior, getattr, lambda h: h._lowered_by is not None, math.inf)
+    within_s = max(request_time_left_s("knowledge.search") - _REPLY_RESERVE_S, _MIN_READ_S)
+    ranked = await _ranked(org, hits, prior, getattr, lambda h: h._lowered_by is not None, within_s)
     if ranked is None:
         return hits
     return [
