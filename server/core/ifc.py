@@ -46,7 +46,8 @@ RESTRICTED_PREFIX: Final = "restricted:"
 # only the asker or its writer may read.
 PERSONAL: Final = "personal"
 # The audience label of an item read through its own access list: a mirror's, and a live
-# source's operation, which its card lists only to the roles and subjects it admits.
+# source's operation read with no audience that narrows the read, which its card lists to
+# the roles and subjects it admits.
 ITEM_ACCESS: Final = "item_access"
 # What a label names for a stored field Loom could not read (an audience label) or did not
 # keep (the source class of a row stored before its class was kept, '').

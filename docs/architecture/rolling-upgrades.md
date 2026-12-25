@@ -20283,13 +20283,40 @@ in ClickHouse as before.
      narrows the read serves the hit of each operation the card lists, those the audience
      may call, with that call as its `next`. N-1 names no audience in either call and
      serves no operation hit under such an audience. While both builds serve, the same
-     search under an audience lists operation hits from N and none from N-1, and a call
-     taken from a card N-1 served reads for the caller alone. A page of such a search that
-     N parked with an operation hit is read on N-1 with that hit counted in
+     search under an audience lists operation hits from N and none from N-1, and a card
+     N-1 served names no audience in its calls, so a call sent from it with no audience by
+     header or token reads for the caller alone. A page of such a search that N parked
+     with an operation hit is read on N-1 with that hit counted in
      `withheld.changed_since_page`, as a card no longer shown. Nothing is stored in
      another form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
      `tests/unit/test_catalog_section.py` and `tests/unit/test_composite_cards.py` check
      N's side; the mixed-version gate does not check this rule.
+
+840. **Under an audience that narrows the read, a live source's card lists no operation of
+     a source that reads a person's account, an operation's catalogue hit reads its
+     namespace's label, and a catalogue page's `next` names the audience** (no migration;
+     no wire field added or removed; no stored form). Under such an audience, N lists no
+     operation of a `connected` or `obo` source on its card (`knowledge.catalog`, and
+     `knowledge.get` of the card's `catalog://` address) or as a `search.query` hit, and
+     labels each operation hit it serves with its namespace's `audience_label` as read
+     for the audience. N-1 lists those operations, each of whose calls answers
+     `skipped: audience`, and labels every operation hit `item_access`, which a client
+     posts to no audience. N's `knowledge.catalog` names in a cut page's `next` the
+     `audience` the request named by its field, the `X-Loom-Audience` header or its token;
+     N-1 names it only when the field did. While both builds serve, the same search under
+     such an audience lists an operation of such a source from N-1 and not from N, and an
+     operation hit both serve reads the namespace's label from N and `item_access` from
+     N-1. A page of such a search that N-1 parked with an operation hit of such a source
+     is read on N with that hit counted in `withheld.changed_since_page`, as a card that
+     no longer lists it; a page N parked holds no such hit, and N-1 reads it with the
+     same count as N, labelling its operation hits `item_access`. Both builds bind a
+     catalogue cursor to the audience (`principal_of` in its digest): N-1's `next` of a
+     page read for an audience sent by header, followed with no header, is refused
+     `CURSOR_FILTERS_CHANGED` on either build, and N's, which names the audience, is
+     served by either. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_live_cards.py`, `tests/unit/test_catalog_section.py` and
+     `tests/unit/test_catalog_cards.py` check N's side; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

@@ -312,10 +312,14 @@ Every `next` the answer names (a cut's next page, a reduction's wider plan, an e
 handle's call made again) carries the audience. A handle is paged only for the audience
 its call was cut for; for another, or for none, it answers `handle_not_found`. Under an
 audience, a search lists the hit of each operation the audience may call, and the
-source's card lists those operations alone. The hit's `next` and the card's example
-call of each operation carry the audience, so a call made from either reads for it too.
-The search's live leg runs the search operations the audience may read. A token pinned
-to one user (`read_user_id`) is refused `live.query`, with an audience or without one.
+source's card lists those operations alone: none of a source that reads a person's
+account, whose calls answer `skipped: audience`, and none its spec keeps to a role or a
+subject. The hit's `next` and the card's example call of each operation carry the
+audience, so a call made from either reads for it too, and the hit's `audience_label` is
+its namespace's as read for the audience
+([result labels](../architecture/security.md#result-labels)). The search's live leg runs
+the search operations the audience may read. A token pinned to one user (`read_user_id`)
+is refused `live.query`, with an audience or without one.
 
 ## Estimates and ceilings
 

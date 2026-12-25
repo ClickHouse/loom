@@ -2699,9 +2699,10 @@ connection's), the entries that fit, each measured as dumped with a live operati
 over HTTP with no `reply_chars` it is the whole answer up to 5,000 entries. A cut page
 is `truncated`: `cut` names why (`reply_budget`, `transport_ceiling`, or `cap` at 5,000
 entries) and how many entries remain, and `next`, the same call as `cut.next`, reads on
-with the request's own fields and a `cursor`. A page takes the entries after the cursor
-in order and stops at the first that does not fit, so following `next` to the end serves
-each entry once while no page says `set_changed` (below). An entry too long for a
+with the request's own fields, the `audience` the request named by its field, the
+`X-Loom-Audience` header or its token, and a `cursor`. A page takes the entries after
+the cursor in order and stops at the first that does not fit, so following `next` to the
+end serves each entry once while no page says `set_changed` (below). An entry too long for a
 cursor to name, such as a pushed set whose tag runs to thousands of characters, is left
 out of every answer. An item or waiting channel whose card the page does not serve
 brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
@@ -2717,11 +2718,11 @@ archive date or replacements or an item's description or tags changed, says
 now, and a card row keeps no earlier version: an item whose description was added or
 removed since moves between the described and the other items, so that chain may serve
 it a second time or not at all. A client that needs every entry exactly once starts
-again without the cursor when a page says `set_changed`. A cursor is bound
-to its request and its caller: sent with other filters or by another caller it is
-refused `CURSOR_FILTERS_CHANGED`. One the server did not make, or one whose first page
-read the catalogue more than an hour before its newest refresh, is refused
-`CURSOR_INVALID`: start again without it. A budget too small for the first entry is
+again without the cursor when a page says `set_changed`. A cursor is bound to its
+request, its caller and the audience it was read for: sent with other filters, by another
+caller, or for another audience or none, it is refused `CURSOR_FILTERS_CHANGED`. One the
+server did not make, or one whose first page read the catalogue more than an hour before
+its newest refresh, is refused `CURSOR_INVALID`: start again without it. A budget too small for the first entry is
 refused with `reply_budget_too_small`, which names `sources`, `kinds`, `fields` and
 `include_items` to narrow by; sent back as `reply_chars`, its `min_reply_chars` serves
 the first page.
@@ -3047,10 +3048,13 @@ names the field.
 
 Each approved composite read is a catalogue card of type `composite`, at
 `catalog://<namespace>/composite/<name>`, with its parameter schema, its parts and the call
-that runs it, which names the `audience` the read of the card named, and a line of the
-catalogue index, so a `loom_search` for its name finds it. Each text is linted again at
-every read with the phrases and operation names in
-force: a description or a parameter's description that a refusing finding holds is left
+that runs it, and a line of the catalogue index, so a `loom_search` for its name finds it.
+The card's `example` that `knowledge.catalog` returns is one call item (`op` and
+`params`), an entry of a `live.query` request's `calls`, and names no audience; the whole
+`live.query` request that `knowledge.get` renders for the card carries the `audience` the
+read of the card named. Each text is linted again at every read with the phrases and
+operation names in force: a description or a parameter's description that a refusing
+finding holds is left
 out, and so is a parameter's default that holds one. The card and the line serve only to
 readers of its namespace; a card whose namespace grant cannot be verified is left out,
 and the answer says so in `degraded` (`identity: composite_reach_unverified`).

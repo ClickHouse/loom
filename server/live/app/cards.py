@@ -24,7 +24,8 @@ values than `live_value_index_max_values` or a value longer than VALUE_MAX_CHARS
 its column out, with the reason on the card.
 
 `LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): one
-card per registration with the operations the caller's role and subject admit, read in
+card per registration with the operations the caller's role and subject admit (`_admitted`;
+under an audience that narrows the read, only those the audience may call), read in
 three statements whatever the number of registrations, and an index line of each
 registration and operation, which holds no probe state, once every live replica runs
 `schema_cards.CATALOG_LINES_MIGRATION`. A serving registration's card reads `failed` while
@@ -81,6 +82,7 @@ from server.live.app.reach import LiveReach
 from server.live.domain import cards as schema_cards
 from server.live.domain import checks, outcomes, probes, schema_text
 from server.live.domain.cards import ColumnValues
+from server.live.domain.leg_identity import PERSON_MODES
 from server.live.domain.model import SYSTEM_ACTOR, Operation, SourceRow
 from server.live.store import remote_clickhouse, specs
 from server.live.store.specs import ActiveOp, DueOp
@@ -898,15 +900,21 @@ def _state(row: SourceRow, ops: Sequence[ActiveOp]) -> CardState:
 
 async def _admitted(
     reach: LiveReach,
-    ns: str,
+    row: SourceRow,
     ops: Sequence[ActiveOp],
     seen: dict[tuple[str, tuple[str, ...]], bool],
 ) -> list[ActiveOp]:
-    """The operations of `ops` whose audience admits the caller on `ns`, each verdict read
-    once per namespace and audience into `seen`."""
+    """The operations of `ops`, the registration `row`'s, whose audience admits the caller
+    on its namespace, each verdict read once per namespace and audience into `seen`. None
+    under an audience that narrows the read for a source that reads a person's account
+    (`connected` or `obo`), whose every call answers `skipped: audience` there
+    (`broker._classify`): the card lists none of them, and so no catalogue hit, which is
+    read from the card, serves one."""
+    if reach.narrowed and row.credential_mode in PERSON_MODES:
+        return []
     out: list[ActiveOp] = []
     for a in ops:
-        key = (ns, a.operation.audience)
+        key = (row.namespace, a.operation.audience)
         if (verdict := seen.get(key)) is None:
             verdict = seen[key] = await reach.audience_admits(*key) is True
         if verdict:
@@ -935,8 +943,10 @@ class LiveCards:
     ) -> list[CatalogCard]:
         """The card of every live registration of `namespaces`, or of each named in
         `names` when given, which the caller reads, each listing the operations its role
-        and subject admit: one registration read and two spec reads, whatever the number
-        of registrations, and one role read per namespace and role an audience names."""
+        and subject admit, and under an audience that narrows the read those the audience
+        may call (`_admitted`): one registration read and two spec reads, whatever the
+        number of registrations, and one role read per namespace and role an audience
+        names."""
         from server.knowledge.api.models_catalog import (
             CatalogCard,
             LiveCardView,
@@ -957,7 +967,7 @@ class LiveCards:
         seen: dict[tuple[str, tuple[str, ...]], bool] = {}
         out: list[CatalogCard] = []
         for row, active, description in found:
-            ops = await _admitted(reach, row.namespace, active, seen)
+            ops = await _admitted(reach, row, active, seen)
             out.append(
                 CatalogCard(
                     type=self.card_type,
