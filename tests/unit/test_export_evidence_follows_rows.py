@@ -1,9 +1,11 @@
-"""memory.export_evidence serves a typed link and a chunk only beside the rows they name: a
-link with an end, or a chunk with a parent, that is a row the caller does not read is left
-out, and a chunk names only the linked rows the caller reads. A key is hidden when a live
-row of the namespace or of its derived shadow holds it and the request's label scope and
-read scope admit none of those rows; a key no live row holds (a digest, a deleted row) is
-not."""
+"""memory.export_evidence serves a typed link, a chunk and a digest only beside the rows they
+name: a link with an end, or a chunk with a parent, that is a row the caller does not read
+is left out, and a chunk names only the linked rows the caller reads; a digest any of whose
+source rows the caller's label scope leaves out is left out. Chunks and digests are read
+inside the request's read scope, so under a scope bound to one user none of another
+user's is read, even at a key both users hold. A key is hidden when a live row of the namespace or
+of its derived shadow holds it and the request's label scope and read scope admit none of
+those rows; a key no live row holds (a digest, a deleted row) is not."""
 
 from __future__ import annotations
 
@@ -13,27 +15,31 @@ import pytest
 
 import server.memory.store as memory_repo
 from server.core import label_scope
-from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.memory.api.models_evidence_transfer import MemoryExportEvidenceInput
 from server.memory.app import chunk_links, evidence_transfer
-from server.memory.store import operator_edges, reads
+from server.memory.store import operator_edges, reads, summary_sources
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.memory_store import seed_summary_sources
 
 # A removal the caller does not hold: a row of the target that carries it is left out.
 _LAPSED = "ops#1:public"
+# A token bound to one user.
+_U1 = ReadFilters(scope="own_user", user_id="u1", session_id=None)
 
 
 def _row(
-    key: str, namespace: str = "team", *, label_set_id: int = 0, user_id: str = "-", **more: Any
+    key: str, namespace: str = "team", *, label_set_id: int = 0, in_scope: int = 1, **more: Any
 ) -> dict[str, Any]:
+    """One answer row of the read: a key's label set, and whether the read scope reads any
+    of its rows."""
     return {
         "memory_key": key,
         "namespace": namespace,
-        "user_id": user_id,
-        "session_id": "-",
         "label_set_id": label_set_id,
         "reach_removed": [],
         "input_namespaces": [],
+        "in_scope": in_scope,
         **more,
     }
 
@@ -71,19 +77,27 @@ async def test_a_key_is_hidden_when_no_live_row_of_it_is_read(scope: None) -> No
     (read,) = ch.statements()
     assert "tombstoned_at IS NULL" in read.sql
     assert read.params["keys"] == sorted(set(asked))
-    # Every live row of the namespace and its shadow, whatever the caller may read.
+    # Every live row of the namespace and its shadow, whatever the caller may read, one
+    # answer row per label set of a key, each read by an unbounded scope.
     assert ["team", "team~derived"] in read.params.values()
+    assert "max(1) AS in_scope" in read.sql and "LIMIT {lim:UInt32}" in read.sql
+    assert "user_id" not in read.sql
 
 
 async def test_a_key_only_another_users_rows_hold_is_hidden_from_a_token_bound_to_one(
     scope: None,
 ) -> None:
     ch = RecordingCH().on(
-        "FROM loom.memory FINAL", [_row("mine", user_id="u1"), _row("theirs", user_id="u2")]
+        "FROM loom.memory FINAL", [_row("mine"), _row("theirs", in_scope=0), _row("shared")]
     )
-    bound = ReadFilters(scope="own_user", user_id="u1", session_id=None)
-    hidden = await reads.hidden_keys("acme", "team", ["mine", "theirs"], scope=bound, ch=ch)  # type: ignore[arg-type]
+    asked = ["mine", "theirs", "shared"]
+    hidden = await reads.hidden_keys("acme", "team", asked, scope=_U1, ch=ch)  # type: ignore[arg-type]
     assert hidden == {"theirs"}
+    # The read scope is tested in the statement, over every row of a label set, so a key
+    # answers one row per label set however many users hold it.
+    (read,) = ch.statements()
+    assert "max(user_id = {scope_uid:String}) AS in_scope" in read.sql
+    assert read.params["scope_uid"] == "u1"
 
 
 async def test_no_key_reads_nothing() -> None:
@@ -185,3 +199,91 @@ async def test_a_chunk_of_a_hidden_row_is_left_out_and_a_chunk_names_only_rows_r
     # The cursor follows the last chunk read, the left-out one.
     assert page.has_more
     assert evidence_transfer._decode_cursor(page.next_cursor) == ("s", 2)
+
+
+async def test_a_scope_bound_to_one_user_reads_no_chunk_of_another_at_a_key_both_hold(
+    monkeypatch: pytest.MonkeyPatch, no_blacklisted_values: None
+) -> None:
+    # u1 and u2 each hold a row at `prefs`, so the key is one u1 reads.
+    stored = [
+        {"session_id": "s", "chunk_index": 0, "user_id": "u1", "content": "short answers"},
+        {"session_id": "s", "chunk_index": 1, "user_id": "u2", "content": "long answers"},
+        {"session_id": "t", "chunk_index": 0, "user_id": "u2", "content": "other talk"},
+    ]
+    for chunk in stored[:2]:
+        chunk["parent_memory_key"] = "prefs"
+    statements: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            statements.append((sql, params))
+            # The statement's read scope, as ClickHouse applies it.
+            uid = params["scope_uid"] if "user_id = {scope_uid:String}" in sql else None
+            return [{**r, "embedding_dim": 2} for r in stored if uid in (None, r["user_id"])]
+
+    asked: list[tuple[set[str], ReadFilters]] = []
+
+    async def hidden_keys(_org: str, _ns: str, keys: Any, *, scope: ReadFilters) -> set[str]:
+        asked.append((set(keys), scope))
+        return set()
+
+    async def links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
+        return {}
+
+    async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
+        return memory_repo.EvidenceMarks(set(), set(keys))
+
+    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
+    monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
+    monkeypatch.setattr(memory_repo, "evidence_marks", marks)
+    monkeypatch.setattr(memory_repo, "hidden_keys", hidden_keys)
+    with read_filters_bound(None, _U1):
+        page = await evidence_transfer.handle_memory_export_evidence(
+            MemoryExportEvidenceInput(org="o", namespace="team", kind="chunks")
+        )
+    assert [(c.session_id, c.chunk_index, c.user_id) for c in page.chunks] == [("s", 0, "u1")]
+    ((sql, params),) = statements
+    assert "loom.memory_chunks" in sql and params["scope_uid"] == "u1"
+    assert asked == [({"prefs"}, _U1)]
+
+
+async def test_a_digest_of_a_row_the_caller_does_not_read_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, scope: None, no_blacklisted_values: None
+) -> None:
+    identity = {"org": "o", "namespace": "team", "agent": "a", "user_id": "u1"}
+    digests = [
+        {**identity, "session_id": "s1", "summary_text": "short answers", "derived_from": ["p"]},
+        {**identity, "session_id": "s2", "summary_text": "the old plan", "derived_from": ["q"]},
+    ]
+    seed_summary_sources(monkeypatch, digests)
+    seeded = summary_sources.memory_rows_by_identity_keys
+
+    async def heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        # The source of `q` carries a removal the caller does not hold.
+        found = await seeded(keys, **kw)
+        lapsed = {"reach_removed": [_LAPSED]}
+        return {k: h.model_copy(update=lapsed) if k[-1] == "q" else h for k, h in found.items()}
+
+    monkeypatch.setattr(summary_sources, "memory_rows_by_identity_keys", heads)
+    statements: list[tuple[str, dict[str, Any]]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            statements.append((sql, params))
+            return digests
+
+    async def marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
+        return memory_repo.EvidenceMarks(set(), set(keys))
+
+    monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
+    monkeypatch.setattr(memory_repo, "evidence_marks", marks)
+    with read_filters_bound(None, _U1):
+        page = await evidence_transfer.handle_memory_export_evidence(
+            MemoryExportEvidenceInput(org="o", namespace="team", kind="digests")
+        )
+    assert [d.session_id for d in page.digests] == ["s1"]
+    assert page.held_high == 0
+    # Another user's digests are not read.
+    ((sql, params),) = statements
+    assert "loom.session_summaries" in sql and "user_id = {scope_uid:String}" in sql
+    assert params["scope_uid"] == "u1"
