@@ -2116,6 +2116,8 @@ export interface CodeEditContextInput {
   flow_to?: string;
   clues?: string[];
   names?: string[];
+  /** Return bodies by default or locations for a required local read. */
+  source_mode?: "inline" | "local_read";
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;

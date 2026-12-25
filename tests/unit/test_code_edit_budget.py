@@ -345,3 +345,72 @@ def test_a_short_definition_costs_less_than_its_omitted_ranges():
     assert actual.tokens_returned == budget
     assert actual.definitions[0].body == unit.body
     assert actual.edit_budget == expected.edit_budget
+
+
+def test_local_read_keeps_the_verified_location_without_duplicating_the_body(monkeypatch):
+    code_plane_on(monkeypatch)
+    from server.code.api.models_read import CodeReadWindow
+
+    async def verify(repo, org, ns, spans):
+        spans[0].status = "complete"
+        spans[0].indexed_commit = SHA
+        spans[0].windows = [CodeReadWindow(start_line=10, end_line=10, text="<body f>")]
+
+    monkeypatch.setattr("server.code.app.read.fill_verified_ranges", verify)
+    row = dict(edit_row("f", "Cart::checkout", "src/cart.py", end_line=10), indexed_commit="b" * 40)
+    args = dict(name="src/cart.py:10", source_mode="local_read")
+    for budget in (0, 600):
+        repo = EditRepo([row])
+        out = run_edit_context(repo, token_budget=budget, **args)
+        (trace,) = repo.traces
+        assert trace["trace_run_id"] == out.trace_run_id
+        assert trace["tokens_returned"] == out.tokens_returned
+        assert trace["args"]["source_mode"] == "local_read"
+        unit = out.definitions[0]
+        assert not unit.body and not unit.body_hash and unit.elided
+        assert unit.granularity == "card"
+        assert not out.read_sources
+        assert out.edit_budget == {
+            "source_mode": "local_read",
+            "indexed_commit": SHA,
+            "read_lines": [10, 10],
+        }
+        assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json"))
+    with pytest.raises(ValidationError, match="token_budget="):
+        run_edit_context(EditRepo([row]), reply_chars=55, **args)
+
+
+def test_local_read_plan_keeps_test_evidence_and_uses_the_clue_for_the_window():
+    from server.code.app.symbol.edit_budget import local_read
+
+    answer = _answer()
+    answer.edit_budget["match_line"] = 304
+    local_read(answer, "")
+    out = pack_edit(answer, "", 470)
+    assert out.edit_budget["read_lines"] == [301, 307]
+    assert out.definitions[0].examples[0]["line"] == 10
+    assert not out.definitions[0].body and not out.read_sources
+    assert out.tokens_returned <= 470
+
+
+def test_local_read_never_promises_a_pin_for_unverified_or_ambiguous_targets():
+    from server.code.app.symbol.edit_budget import local_read
+
+    answer = _answer()
+    answer.edit_budget = {}
+    local_read(answer, "src/cart.py:240")
+    assert answer.edit_budget["source_unverified"]
+    assert "read_lines" not in answer.edit_budget and not answer.definitions[0].body
+    answer = _answer()
+    answer.ambiguous = True
+    answer.definitions.append(answer.definitions[0].model_copy())
+    local_read(answer, "src/cart.py:42")
+    assert not any(u.body for u in answer.definitions)
+    assert "read_lines" not in answer.edit_budget and answer.ambiguous
+
+
+@pytest.mark.parametrize("kw", [{"names": ["a"]}, {"diff": "one"}])
+def test_local_read_refuses_a_batch(monkeypatch, kw):
+    code_plane_on(monkeypatch)
+    with pytest.raises(ValidationError, match="local_read"):
+        run_edit_context(EditRepo([]), source_mode="local_read", **kw)

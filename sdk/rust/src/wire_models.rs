@@ -24200,6 +24200,15 @@ pub struct CodeSymbolOutput {
     pub overlay_head_sha: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeEditContextInputSourceMode {
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "local_read")]
+    LocalRead,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CodeEditContextInput {
@@ -24304,6 +24313,12 @@ pub struct CodeEditContextInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub source_mode: Option<CodeEditContextInputSourceMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub include_related_source: Option<bool>,
     #[serde(
         default,
@@ -24354,6 +24369,7 @@ impl CodeEditContextInput {
             flow_to: None,
             clues: None,
             names: None,
+            source_mode: None,
             include_related_source: None,
             at_commit: None,
             diff: None,
@@ -24446,6 +24462,10 @@ impl CodeEditContextInput {
     }
     pub fn names(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.names = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn source_mode(mut self, source_mode: CodeEditContextInputSourceMode) -> Self {
+        self.source_mode = Some(source_mode);
         self
     }
     pub fn include_related_source(mut self, include_related_source: bool) -> Self {
