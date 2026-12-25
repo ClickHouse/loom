@@ -39,10 +39,11 @@ _SCOPE_OF: Final[Mapping[str, str]] = {
     "loom.memory_embeddings": "toString(scope)",
     "loom.memory_chunks": "'chunks'",
 }
-# The graph tables a scope serving `hnsw` reads, with the scope of their rows.
-GRAPH_TABLES: Final[Mapping[VectorClass, tuple[str, str]]] = {
-    "documents": ("loom.chunk_vectors", "''"),
-    "memory": ("loom.memory_vectors", "toString(scope)"),
+# The scope of the rows of each class's graph table, the `ClassTables.graph` of its first
+# base table, which a scope serving `hnsw` reads.
+_GRAPH_SCOPE_OF: Final[Mapping[VectorClass, str]] = {
+    "documents": "''",
+    "memory": "toString(scope)",
 }
 
 
@@ -106,7 +107,7 @@ class Sized(NamedTuple):
     rows: int
     # Whether the table has a graph table (`ClassTables.graph`): memory's `chunks` scope
     # has none, so no graph can serve it.
-    graphed: bool = True
+    graphed: bool
 
 
 class Graph(NamedTuple):
@@ -149,7 +150,8 @@ async def graph_rows(
     """The rows and active parts of every scope's graph, by (class, org, namespace, scope)."""
     client = ch or _default_client()
     out: dict[tuple[VectorClass, str, str, str], Graph] = {}
-    for cls, (table, scope) in GRAPH_TABLES.items():
+    for cls, scope in _GRAPH_SCOPE_OF.items():
+        table = CLASS_TABLES[cls][0].graph[0]
         for r in await client.query_all(_graph_sql(table, scope), settings=_SIZE_SETTINGS):
             key = (cls, str(r["org"]), str(r["namespace"]), str(r["scope"]))
             out[key] = Graph(int(r["rows"]), int(r["parts"]))

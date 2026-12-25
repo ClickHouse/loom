@@ -1489,6 +1489,8 @@ export interface VectorSearchStatus {
    *  null (and `recommended` and `flags` empty) while the watch has not evaluated it. */
   threshold_state?: VectorThresholdState | null;
   evaluated_method?: VectorMethodId | null;
+  /** The phase of the graph the namespace's `method` row set, while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
   share?: number | null;
   binding?: VectorBinding | null;
   recommended?: VectorMethodId[];
@@ -1518,6 +1520,9 @@ export type VectorBinding =
   | "filtered_share"
   | "below_minimum";
 export type VectorReportFlag = "method_threshold_passed" | "method_not_helping";
+/** The phase of a graph a scope's own `method` row set while it serves nothing yet: a set
+ *  of `hnsw` changes nothing then, so it is not recommended. */
+export type VectorPendingBuild = "queued" | "building" | "held";
 
 /** One scope `knowledge.vector_search_report` lists. */
 export interface VectorSearchReportEntry {
@@ -1532,6 +1537,8 @@ export interface VectorSearchReportEntry {
   scope_kind: "namespace" | "memory" | "derived" | "mirror";
   configured: VectorMethodId;
   serving: VectorMethodId;
+  /** The phase of the graph the scope's own `method` row set, while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
   threshold_state: VectorThresholdState;
   not_helping: boolean;
   share: number;

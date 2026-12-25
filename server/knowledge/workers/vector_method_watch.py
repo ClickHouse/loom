@@ -10,6 +10,12 @@ name; a derived shadow's go under its target, with scope `derived`, slots and al
 store's rows have no control of their own and are left out, as is a scope serving a
 method no share is measured for (`ivf`). Memory's `chunks` scope has no graph table, so
 no recommendation names `hnsw` for it.
+
+A recommendation never names `hnsw` where a graph would be refused on the facts
+`knowledge.vector_search_set` refuses it on (a ClickHouse release below the floor, a
+process below the index's migration, a chunk retention, a namespace below the graph
+minimum), `codes_first` where it reads as `exact`, nor a graph the scope's own row
+already set that is still to serve.
 """
 
 from __future__ import annotations
@@ -21,22 +27,25 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final, NamedTuple
 
+from server.auth.machines import fleet_at
 from server.core import leases, naming, org_registry
 from server.core.background import bounded_gather
-from server.core.ch import set_query_tag
+from server.core.ch import get_client, set_query_tag
 from server.core.datetimes import utc_now
+from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient
-from server.core.schema import vector_index_ddl
+from server.core.schema import preflight, vector_index_ddl
 from server.core.vectors.index import budget, methods, thresholds
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import VECTOR_CLASSES, VectorClass
+from server.core.vectors.index.classes import VECTOR_CLASSES, Method, VectorClass
 from server.core.vectors.index.domain import ReportSlot
+from server.identity.app import retention_stamp
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_method_report as report
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import mirrors
 from server.knowledge.store import vector_method_watch as store
-from server.memory.domain.vector_index import MEMORY_INDEX
+from server.memory.domain.vector_index import MEMORY_INDEX, state_spec
 from server.settings import settings
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -115,6 +124,75 @@ async def _graph_memory(ch: _CHClient | None) -> int:
     if budget.switched_off():
         return 0
     return int(await budget.limit_bytes(ch=ch) * settings.vector_index_memory_org_share_max)
+
+
+async def _refused_graphs(ch: _CHClient) -> set[VectorClass]:
+    """The classes whose graphs are refused everywhere now, on the facts
+    `knowledge.vector_search_set` refuses `hnsw` on: every graph class while the oldest
+    ClickHouse replica is below Loom's floor or cannot be asked, each while a live process
+    is below its index's migration, and documents under the deployment's chunk
+    retention."""
+    try:
+        floor = preflight.floor_refusal(await preflight.oldest_replica_version(ch))
+    except Exception as e:  # noqa: BLE001 — an unread release refuses graphs, never fails the pass
+        log.warning("vector method watch: ClickHouse release unread: %s", error_summary(e))
+        floor = "unread"
+    out: set[VectorClass] = set()
+    for cls in VECTOR_CLASSES:
+        if "hnsw" in methods.SERVED[cls] and (
+            floor or not await fleet_at(ch, state_spec(cls).migration)
+        ):
+            out.add(cls)
+    if settings.retention_chunks_days > 0:
+        out.add("documents")
+    return out
+
+
+async def _retained(scopes: Iterable[Scope]) -> set[tuple[str, str]]:
+    """The (org, namespace) of each namespace's documents under a retention of its own or
+    its org's, which refuses its graph as `knowledge.vector_search_set` does."""
+    keys = {
+        (s.org, s.namespace) for s in scopes if s.cls == "documents" and s.at.kind == "namespace"
+    }
+    if not keys:
+        return set()
+    found = await retention_stamp.stamps(keys)
+    return {k for k, st in found.items() if st.retention_days or st.org_retention_days}
+
+
+def _offered(
+    s: Scope,
+    t: report.Thresholds,
+    no_graph: Collection[VectorClass],
+    retained: Collection[tuple[str, str]],
+) -> frozenset[Method]:
+    """The methods the scope could move to now: its class's served methods, less
+    `codes_first` where the class's base column carries no codec (it reads as `exact`
+    there), and less `hnsw` where no graph table holds the scope's rows or a graph is
+    refused: everywhere (`no_graph`), or for a namespace's documents below the graph
+    minimum or under a retention, as `knowledge.vector_search_set` refuses it."""
+    out = set(methods.SERVED[s.cls])
+    if methods.class_scan(s.cls) == "exact":
+        out.discard("codes_first")
+    refused_here = s.cls == "documents" and (
+        s.rows < t.min_rows or (s.org, s.namespace) in retained
+    )
+    if not s.graphed or s.cls in no_graph or refused_here:
+        out.discard("hnsw")
+    return frozenset(out)
+
+
+def _pending_build(state: methods.MethodState) -> report.PendingBuild | None:
+    """The phase of the graph the scope's own `method` row set, while it serves nothing
+    yet: a set of `hnsw` changes nothing then. None otherwise, and on a failed build,
+    which a set starts again."""
+    if state.source != "override" or state.serving == "hnsw":
+        return None
+    phase = state.phase
+    match phase:
+        case "queued" | "building" | "held":
+            return phase
+    return None
 
 
 def _scopes(sizes: Iterable[store.Sized], owners: Mapping[tuple[str, str], str]) -> list[Scope]:
@@ -199,24 +277,25 @@ def _prev(rows: Mapping[str, store.SlotRow], cls: VectorClass, scope: str) -> re
     return report.Prev(state, hurt is not None and hurt.value == report.OPEN)
 
 
-def _due(
-    rows: Mapping[str, store.SlotRow],
-    cls: VectorClass,
-    scope: str,
-    j: report.Judgement,
-    prev: report.Prev,
-    now: datetime,
-) -> bool:
-    """Whether the scope's slots are written this pass: its judgement changed, or its
-    slots exist and are `report.REWRITE_S` old. A scope never listed holds none."""
-    if (j.state, j.not_helping) != (prev.state, prev.not_helping):
+def _due(rows: Mapping[str, store.SlotRow], j: _Judged, now: datetime) -> bool:
+    """Whether the scope's slots are written this pass: its state or its advice (the
+    methods recommended, the phase of a graph still to serve) changed, so a set shows at
+    the next pass, or its slots exist and are `report.REWRITE_S` old. A scope never
+    listed holds none."""
+    s, verdict = j.scope, j.judgement
+    if (verdict.state, verdict.not_helping) != (j.prev.state, j.prev.not_helping):
         return True
     held = [
         r
         for k in (store.THRESHOLD, store.NOT_HELPING)
-        if (r := rows.get(store.slot(k, cls, scope))) is not None
+        if (r := rows.get(store.slot(k, s.cls, s.at.slot_scope))) is not None
     ]
-    return any((now - r.written_at).total_seconds() >= report.REWRITE_S for r in held)
+    advice = {"recommended": list(verdict.recommended), "pending_build": j.facts.pending_build}
+    return any(
+        (now - r.written_at).total_seconds() >= report.REWRITE_S
+        or any(r.detail.get(k) != v for k, v in advice.items())
+        for r in held
+    )
 
 
 class _Judged(NamedTuple):
@@ -251,6 +330,8 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
     for r in await store.report_slots(ch=ch):
         slots[r.org, r.namespace][r.slot] = r
     values = await _values({s.org for s in scopes})
+    no_graph = await _refused_graphs(ch or get_client())
+    retained = set() if "documents" in no_graph else await _retained(scopes)
     widths = {
         True: await index_state.declared_width(MEMORY_INDEX, ch=ch) or settings.embedding_dim,
         False: await index_state.declared_width(DOCUMENT_INDEX, ch=ch) or settings.embedding_dim,
@@ -265,8 +346,10 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
         at = s.at
         state = methods.method_from(found, s.namespace, s.cls, s.scope)
         configured, serving = state.configured, state.serving
+        pending = _pending_build(state) if s.graphed else None
         if at.kind == "mirror":
             configured = serving = methods.class_scan(s.cls)
+            pending = None
         if serving not in report.JUDGED:  # no share is measured for it (`JUDGED`)
             continue
         graph = graphs.get((s.cls, s.org, s.namespace, s.scope)) if serving == "hnsw" else None
@@ -290,9 +373,10 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             kind=at.kind,
             configured=configured,
             serving=serving,
-            served=methods.SERVED[s.cls] if s.graphed else methods.SERVED[s.cls] - {"hnsw"},
+            offered=_offered(s, t, no_graph, retained),
             rows=rows,
             graph_built=serving == "hnsw",
+            pending_build=pending,
             reads=n,
             filtered=filtered,
             conflict_p95_ms=conflicts.get((s.org, s.namespace)) if s.scope == "private" else None,
@@ -332,7 +416,7 @@ def _writes(
     for i, j in enumerate(judged):
         s, verdict = j.scope, j.judgement
         held = slots.get((s.org, s.at.slot_namespace), {})
-        if not _due(held, s.cls, s.at.slot_scope, verdict, j.prev, now):
+        if not _due(held, j, now):
             continue
         detail = json.dumps(
             _detail(j.facts, verdict, shares[i], j.dims, now), sort_keys=True, separators=(",", ":")
@@ -382,6 +466,7 @@ def _detail(
         "scope_kind": f.kind,
         "configured": f.configured,
         "serving": f.serving,
+        "pending_build": f.pending_build,
         "share": j.share,
         "binding": j.binding,
         "recommended": list(j.recommended),

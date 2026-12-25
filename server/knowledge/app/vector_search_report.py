@@ -60,6 +60,7 @@ _ENTRY_DETAIL: Final = (
     "scope_kind",
     "configured",
     "serving",
+    "pending_build",
     "share",
     "binding",
     "scan_cpu_share",
@@ -72,6 +73,7 @@ _ENTRY_DETAIL: Final = (
     "evaluated_at",
 )
 _STATUS_DETAIL: Final = (
+    "pending_build",
     "share",
     "binding",
     "scope_vectors",

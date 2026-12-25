@@ -30,9 +30,11 @@ describe("vector threshold report words", () => {
     expect(size(2 * 1024 ** 4)).toBe("2.0 TiB");
   });
 
-  it("say why a mirror has no recommendation, and why any other scope has none", () => {
+  it("say why a mirror has no recommendation, why a scope whose graph is set has none, and why any other has none", () => {
     expect(noRecommendationText("mirror")).toBe(NO_RECOMMENDATION.mirror);
     expect(noRecommendationText("shared")).toBe(NO_RECOMMENDATION.other);
-    expect(noRecommendationText("")).toBe(NO_RECOMMENDATION.other);
+    expect(noRecommendationText("", null)).toBe(NO_RECOMMENDATION.other);
+    expect(noRecommendationText("", "building")).toBe(NO_RECOMMENDATION.building);
+    expect(noRecommendationText("", "held")).toBe(NO_RECOMMENDATION.held);
   });
 });

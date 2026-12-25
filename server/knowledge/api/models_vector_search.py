@@ -36,6 +36,7 @@ from server.core.vectors.index import classes
 from server.knowledge.domain.vector_method_report import (
     Binding,
     Flag,
+    PendingBuild,
     RateSource,
     ReportState,
     ScopeKind,
@@ -172,6 +173,10 @@ class VectorSearchStatusOutput(BaseModel):
     threshold_state: ReportState | None = None
     # The method the watch judged the scope on: the one its reads used then.
     evaluated_method: classes.Method | None = None
+    # The phase of the graph the namespace's `method` row set, while it serves nothing
+    # yet: `queued`, `building` or `held`. A set of `hnsw` changes nothing then, so it is
+    # not recommended.
+    pending_build: PendingBuild | None = None
     # The share of the bound `binding` names: 1.0 is at it.
     share: float | None = None
     # What `share` is a share of: `vector_rows` (the serving method's row threshold),
@@ -240,6 +245,10 @@ class VectorSearchReportEntry(BaseModel):
     # The method set for the scope, and the one its reads use now.
     configured: classes.Method
     serving: classes.Method
+    # The phase of the graph the scope's own `method` row set, while it serves nothing
+    # yet: `queued`, `building` or `held`. A set of `hnsw` changes nothing then, so it is
+    # not recommended.
+    pending_build: PendingBuild | None = None
     # `clear`, `report` or `over`.
     threshold_state: ReportState
     not_helping: bool

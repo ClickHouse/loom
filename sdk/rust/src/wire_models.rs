@@ -64453,6 +64453,17 @@ pub enum VectorSearchReportEntryServing {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum VectorSearchReportEntryPendingBuild {
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "held")]
+    Held,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum VectorSearchReportEntryThresholdState {
     #[serde(rename = "clear")]
     Clear,
@@ -64532,6 +64543,8 @@ pub struct VectorSearchReportEntry {
     pub scope_kind: VectorSearchReportEntryScopeKind,
     pub configured: VectorSearchReportEntryConfigured,
     pub serving: VectorSearchReportEntryServing,
+    #[serde(default = "default_vector_search_report_entry_pending_build")]
+    pub pending_build: Option<VectorSearchReportEntryPendingBuild>,
     pub threshold_state: VectorSearchReportEntryThresholdState,
     pub not_helping: bool,
     pub share: f64,
@@ -64802,6 +64815,17 @@ pub enum VectorSearchSetOutputEvaluatedMethod {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum VectorSearchSetOutputPendingBuild {
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "held")]
+    Held,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum VectorSearchSetOutputBinding {
     #[serde(rename = "vector_rows")]
     VectorRows,
@@ -64895,6 +64919,8 @@ pub struct VectorSearchSetOutput {
     pub threshold_state: Option<VectorSearchSetOutputThresholdState>,
     #[serde(default = "default_vector_search_set_output_evaluated_method")]
     pub evaluated_method: Option<VectorSearchSetOutputEvaluatedMethod>,
+    #[serde(default = "default_vector_search_set_output_pending_build")]
+    pub pending_build: Option<VectorSearchSetOutputPendingBuild>,
     #[serde(default = "default_vector_search_set_output_share")]
     pub share: Option<f64>,
     #[serde(default = "default_vector_search_set_output_binding")]
@@ -65071,6 +65097,17 @@ pub enum VectorSearchStatusOutputEvaluatedMethod {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum VectorSearchStatusOutputPendingBuild {
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "building")]
+    Building,
+    #[serde(rename = "held")]
+    Held,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum VectorSearchStatusOutputBinding {
     #[serde(rename = "vector_rows")]
     VectorRows,
@@ -65164,6 +65201,8 @@ pub struct VectorSearchStatusOutput {
     pub threshold_state: Option<VectorSearchStatusOutputThresholdState>,
     #[serde(default = "default_vector_search_status_output_evaluated_method")]
     pub evaluated_method: Option<VectorSearchStatusOutputEvaluatedMethod>,
+    #[serde(default = "default_vector_search_status_output_pending_build")]
+    pub pending_build: Option<VectorSearchStatusOutputPendingBuild>,
     #[serde(default = "default_vector_search_status_output_share")]
     pub share: Option<f64>,
     #[serde(default = "default_vector_search_status_output_binding")]
@@ -130789,6 +130828,10 @@ fn default_knowledge_upsert_output_decision_warnings() -> Vec<DecisionWarningOut
 fn default_vector_search_report_entry_label() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_vector_search_report_entry_pending_build() -> Option<VectorSearchReportEntryPendingBuild>
+{
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_vector_search_report_entry_filtered_share() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -130864,6 +130907,9 @@ fn default_vector_search_set_output_threshold_state() -> Option<VectorSearchSetO
 }
 fn default_vector_search_set_output_evaluated_method(
 ) -> Option<VectorSearchSetOutputEvaluatedMethod> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_pending_build() -> Option<VectorSearchSetOutputPendingBuild> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_search_set_output_share() -> Option<f64> {
@@ -130954,6 +131000,10 @@ fn default_vector_search_status_output_threshold_state(
 }
 fn default_vector_search_status_output_evaluated_method(
 ) -> Option<VectorSearchStatusOutputEvaluatedMethod> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_pending_build(
+) -> Option<VectorSearchStatusOutputPendingBuild> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_search_status_output_share() -> Option<f64> {

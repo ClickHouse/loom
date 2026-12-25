@@ -22696,6 +22696,11 @@ fn knowledge_vector_search_status() {
         "knowledge.vector_search_status:evaluated_method"
     );
     assert_eq!(
+        encoded["pending_build"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_status:pending_build"
+    );
+    assert_eq!(
         encoded["share"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_status:share"
@@ -22846,6 +22851,11 @@ fn knowledge_vector_search_set() {
         encoded["evaluated_method"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.vector_search_set:evaluated_method"
+    );
+    assert_eq!(
+        encoded["pending_build"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_set:pending_build"
     );
     assert_eq!(
         encoded["share"],

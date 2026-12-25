@@ -36,7 +36,7 @@ def facts(**kw: object) -> r.ScopeFacts:
         "kind": "memory",
         "configured": "codes_first",
         "serving": "codes_first",
-        "served": frozenset({"exact", "codes_first", "hnsw"}),
+        "offered": frozenset({"exact", "codes_first", "hnsw"}),
         "rows": 500_000,
         "graph_built": False,
         "model_bytes": GiB,
@@ -71,8 +71,8 @@ def test_only_the_methods_a_share_is_measured_for_are_judged() -> None:
     """An `ivf` read scans the clusters it probes, which the scope's rows do not bound:
     no share is measured for it, and no recommendation names it."""
     assert r.JUDGED == {"exact", "codes_first", "hnsw"}
-    served = frozenset({"exact", "codes_first", "hnsw", "ivf"})
-    past = facts(cls="documents", scope="", kind="namespace", served=served, rows=2_400_000)
+    offered = frozenset({"exact", "codes_first", "hnsw", "ivf"})
+    past = facts(cls="documents", scope="", kind="namespace", offered=offered, rows=2_400_000)
     assert "ivf" not in r.judge(past, T, r.Prev()).recommended
 
 
@@ -185,7 +185,7 @@ def test_recommend_lists_served_methods_cheapest_first() -> None:
         cls="code",
         scope="",
         kind="namespace",
-        served=frozenset({"exact", "codes_first"}),
+        offered=frozenset({"exact", "codes_first"}),
         configured="exact",
         serving="exact",
         rows=150_000,
@@ -212,8 +212,41 @@ def test_recommend_names_a_default_graph_that_was_never_built() -> None:
     assert r.judge(built, T, r.Prev()).recommended == ()
 
 
+@pytest.mark.parametrize("phase", ["queued", "building", "held"])
+def test_recommend_never_names_a_graph_its_row_set_that_is_still_to_serve(
+    phase: r.PendingBuild,
+) -> None:
+    """A set of `hnsw` over a row that holds it changes nothing until its build fails: the
+    scope waiting on its graph is not told to set it again."""
+    waiting = facts(
+        cls="documents",
+        scope="",
+        kind="namespace",
+        configured="hnsw",
+        serving="codes_first",
+        rows=2_000_000,
+        pending_build=phase,
+    )
+    j = r.judge(waiting, T, r.Prev())
+    assert j.state == "report" and j.recommended == ()
+    # A failed build is no pending one: a set starts it again.
+    assert r.judge(replace(waiting, pending_build=None), T, r.Prev()).recommended == ("hnsw",)
+
+
+def test_recommend_names_only_the_methods_offered() -> None:
+    """A method a set cannot move the scope to (a graph the set refuses, or `codes_first`
+    on a column without a codec) is never named."""
+    no_graph = facts(cls="documents", scope="", kind="namespace", rows=2_000_000)
+    no_graph = replace(no_graph, configured="hnsw", offered=frozenset({"exact", "codes_first"}))
+    assert r.judge(no_graph, T, r.Prev()).recommended == ()
+    uncoded = facts(cls="code", scope="", kind="namespace", configured="exact", serving="exact")
+    uncoded = replace(uncoded, offered=frozenset({"exact"}), rows=150_000)
+    j = r.judge(uncoded, T, r.Prev())
+    assert j.state == "report" and j.recommended == ()
+
+
 def test_recommend_names_no_graph_for_a_scope_no_graph_table_holds() -> None:
-    chunks = facts(scope="chunks", served=frozenset({"exact", "codes_first"}), rows=984_400)
+    chunks = facts(scope="chunks", offered=frozenset({"exact", "codes_first"}), rows=984_400)
     j = r.judge(chunks, T, r.Prev())
     assert j.state == "report" and j.recommended == ()
 
@@ -237,14 +270,16 @@ def test_a_not_helping_scope_whose_threshold_is_clear_is_told_codes_first() -> N
 
 
 def test_the_incident_detail_names_the_recommendation_or_why_there_is_none() -> None:
-    assert report_detail("vector_rows", 0.844, "codes_first", None, ["hnsw"], "shared") == (
+    assert report_detail("vector_rows", 0.844, "codes_first", None, ["hnsw"], "shared", None) == (
         "84% of the codes_first row threshold; recommended: hnsw"
     )
-    mirror = report_detail("vector_rows", 0.92, "codes_first", None, [], "mirror")
+    mirror = report_detail("vector_rows", 0.92, "codes_first", None, [], "mirror", None)
     assert mirror == f"92% of the codes_first row threshold. {NO_RECOMMENDATION['mirror']}"
-    other = report_detail("vector_rows", 1.3, "codes_first", None, [], "shared")
+    other = report_detail("vector_rows", 1.3, "codes_first", None, [], "shared", None)
     assert other.endswith(NO_RECOMMENDATION["other"])
     assert "hnsw" not in mirror + other
+    waiting = report_detail("vector_rows", 0.9, "codes_first", None, [], "", "building")
+    assert waiting.endswith(NO_RECOMMENDATION["building"])
 
 
 def test_scan_cpu_shares_sum_to_at_most_one() -> None:

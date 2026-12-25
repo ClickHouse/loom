@@ -2946,6 +2946,7 @@ Set a namespace's document vector search method.
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
 | `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the scope has never been listed: the watch has not evaluated it, or has found it clear each time. |
 | `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
+| `pending_build` | `Literal['queued', 'building', 'held'] \| None` | The phase of the graph the namespace's `method` row set, while it serves nothing yet: `queued`, `building` or `held`. |
 | `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
 | `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
 | `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would. |
@@ -2998,6 +2999,7 @@ Read a namespace's document vector search method and the status of its index.
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
 | `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the scope has never been listed: the watch has not evaluated it, or has found it clear each time. |
 | `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
+| `pending_build` | `Literal['queued', 'building', 'held'] \| None` | The phase of the graph the namespace's `method` row set, while it serves nothing yet: `queued`, `building` or `held`. |
 | `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
 | `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
 | `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would. |

@@ -277,7 +277,14 @@ than 100 reads counted at 100), its share of the deployment's scan CPU, and the 
 methods other than the one serving it that would bring it back under the report share,
 cheapest first, with the estimate of the first. A namespace whose `hnsw` is the class
 default serves the scan, since no graph is built until `hnsw` is set, so its entry can
-recommend `hnsw`. A mirror's method is fixed, so its entry recommends nothing, and the
+recommend `hnsw`. Once `hnsw` is set, a set of it changes nothing until its build
+fails, so while its graph waits, builds or is held (`pending_build`) the entry names
+that phase in place of a recommendation. No entry recommends `hnsw` where
+`knowledge.vector_search_set` refuses it: a ClickHouse release below Loom's floor, a
+process below the index's migration, a chunk retention of the deployment, the namespace
+or its org, or a namespace below `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`. Nor does one
+recommend `codes_first` on a table whose vector column carries no codec, where it reads
+as `exact`. A mirror's method is fixed, so its entry recommends nothing, and the
 `chunks` memory scope has no graph, so its entry never recommends `hnsw`. The list is
 ranked by scan CPU share, then share.
 

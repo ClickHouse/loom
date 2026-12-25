@@ -523,8 +523,18 @@ reads the scopes listed at its own share in the report. The watch changes no met
 
 First step: `loom knowledge vector-search report --every-org` lists each scope past the
 report share, ranked by its share of the scan CPU, with the methods that would bring it
-back under the share and the cost of the first. An admin of the namespace sets one of
-them; a scope with none recommended needs fewer rows, or a later release's methods.
+back under the share and the cost of the first. Only a namespace's documents (scope
+`whole namespace`) take a method of their own: an admin of the namespace applies `hnsw`
+with `loom knowledge vector-search set hnsw --namespace <ns> --apply`, and `codes_first`
+with `loom knowledge vector-search set brute_force --namespace <ns> --apply`, since
+`brute_force` reads as the class's scan method. No op sets the method of any other
+scope: a memory scope, or a scope of another class, follows its stored `method` row,
+else its class default (`LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`), which sets every scope of
+the class that has no row, and a memory graph is built only for a namespace whose memory
+`method` row says `hnsw`. A documents scope whose graph is set and still to serve names
+its build's phase in place of a recommendation;
+`loom knowledge vector-search status --namespace <ns>` says what holds it. A scope with
+no recommendation otherwise needs fewer rows.
 
 ## LoomVectorMethodNotHelping
 
@@ -536,8 +546,11 @@ costs memory and builds for nothing. A scope whose graph was never built is neve
 flagged.
 
 First step: the scope in `loom knowledge vector-search report --every-org`, which
-recommends `codes_first`. Setting it drops the graph; the flag clears once the scope no
-longer holds one.
+recommends `codes_first`. For a namespace's documents,
+`loom knowledge vector-search set brute_force --namespace <ns> --apply` sets the scan,
+which reads as `codes_first`, and drops the graph. No op changes a memory scope's
+method: a memory graph stays while its namespace's memory `method` row says `hnsw`. The
+flag clears once the scope no longer holds a graph.
 
 ## LoomAgentTrustSurging
 

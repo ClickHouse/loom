@@ -2,7 +2,7 @@
 // server/knowledge/domain/vector_search_option.py holds the same two maps; both are tested
 // against vectorBindingText.fixture.json, so a template changes in all three places.
 
-import type { VectorBinding } from "../api";
+import type { VectorBinding, VectorPendingBuild } from "../api";
 
 /** What a report's `share` is a share of, by its binding. `{share}` and `{filtered}` are
  *  whole percents, `{method}` the serving method. */
@@ -16,9 +16,13 @@ export const BINDING_TEXT: Record<VectorBinding, string> = {
   below_minimum: "fewer rows than the graph minimum",
 };
 
-/** What a report with no recommended method says in its place, by the scope's kind. */
+/** What a report with no recommended method says in its place: a mirror's, else the phase
+ *  of the graph set for the scope that serves nothing yet, else the last. */
 export const NO_RECOMMENDATION = {
   mirror: "No method to change: mirrored sources keep compressed scan in this release.",
+  queued: "No method to change: the graph set for this scope waits to be built, and searches scan until it is ready.",
+  building: "No method to change: the graph set for this scope is building, and searches scan until it is ready.",
+  held: "No method to change: the build of the graph set for this scope is held, and searches scan until it is ready.",
   other: "No method this release serves would bring this scope below its threshold.",
 } as const;
 
@@ -45,7 +49,9 @@ export function bindingText(binding: VectorBinding, share: number, method: strin
     .replace("{filtered}", String(percent(filtered ?? 0)));
 }
 
-/** The sentence a report of `scope` with no recommended method shows. */
-export function noRecommendationText(scope: string): string {
-  return scope === "mirror" ? NO_RECOMMENDATION.mirror : NO_RECOMMENDATION.other;
+/** The sentence a report of `scope` with no recommended method shows, whose graph set
+ *  and still to serve is in phase `pendingBuild`. */
+export function noRecommendationText(scope: string, pendingBuild?: VectorPendingBuild | null): string {
+  if (scope === "mirror") return NO_RECOMMENDATION.mirror;
+  return pendingBuild ? NO_RECOMMENDATION[pendingBuild] : NO_RECOMMENDATION.other;
 }

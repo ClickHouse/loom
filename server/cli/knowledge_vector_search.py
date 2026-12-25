@@ -155,7 +155,7 @@ def threshold_line(out: dict[str, Any]) -> list[str]:
         )
     if recommended:
         return [f"{head} (recommended {', '.join(recommended)})"]
-    return [f"{head}. {no_recommendation(out.get('scope') or '')}"]
+    return [f"{head}. {no_recommendation(out.get('scope') or '', out.get('pending_build'))}"]
 
 
 def _show_status(out: dict[str, Any]) -> None:
@@ -240,8 +240,8 @@ def _report_state(out: dict[str, Any]) -> list[str]:
 _SCOPE_WORDS = {"": "whole namespace", "mirror": "mirrored sources"}
 
 
-def _report_rows(rank: int, e: dict[str, Any]) -> list[str]:
-    """Three lines of one scope."""
+def _report_rows(rank: int | None, e: dict[str, Any]) -> list[str]:
+    """Three lines of one scope, the first led by its rank when it is known."""
     where = f"{e['org']}/{e.get('label') or e['namespace']}"
     state = e["threshold_state"]
     if e["not_helping"]:
@@ -249,8 +249,9 @@ def _report_rows(rank: int, e: dict[str, Any]) -> list[str]:
     text = binding_text(e["binding"], e["share"], e["serving"], e.get("filtered_share"))
     filtered = e.get("filtered_share")
     head = (
-        f"{rank:>2}  {e['vector_class']}  {where}  {_SCOPE_WORDS.get(e['scope'], e['scope'])}  "
-        f"{e['configured']}→{e['serving']}  {state}  {text}"
+        f"{'' if rank is None else f'{rank:>2}  '}{e['vector_class']}  {where}  "
+        f"{_SCOPE_WORDS.get(e['scope'], e['scope'])}  {e['configured']}→{e['serving']}  "
+        f"{state}  {text}"
     )
     figures = (
         f"      scan CPU {percent(e['scan_cpu_share'])}%; projected p95 "
@@ -259,7 +260,7 @@ def _report_rows(rank: int, e: dict[str, Any]) -> list[str]:
     )
     recommended = e.get("recommended") or []
     if not recommended:
-        return [head, figures, f"      {no_recommendation(e['scope'])}"]
+        return [head, figures, f"      {no_recommendation(e['scope'], e.get('pending_build'))}"]
     advice = f"      recommended {', '.join(recommended)}"
     if cost := e.get("cost"):
         minutes = max(1, round(cost["build_seconds"] / 60))
@@ -270,12 +271,21 @@ def _report_rows(rank: int, e: dict[str, Any]) -> list[str]:
     return [head, figures, advice]
 
 
-def _show_report(out: dict[str, Any], next_cursor: str | None) -> None:
+def _show_report(
+    out: dict[str, Any], args: argparse.Namespace, org: str | None, next_cursor: str | None
+) -> None:
+    """The report as text. A page read from `--cursor` prints no rank, which counts from
+    the first page; a page with more after it ends with the command that reads the next,
+    whose cursor is bound to the org and the class."""
     lines = _report_state(out)
     for rank, e in enumerate(out.get("entries") or [], start=1):
-        lines += _report_rows(rank, e)
+        lines += _report_rows(None if args.cursor else rank, e)
     if next_cursor:
-        lines.append(f"More scopes: rerun with --cursor {next_cursor}, or --all for every page.")
+        who = "--every-org" if org is None else f"--org {org}"
+        cls = f" --class {args.vector_class}" if args.vector_class else ""
+        lines.append(
+            f"More scopes: rerun with {who}{cls} --cursor {next_cursor}, or --all for every page."
+        )
     print("\n".join(lines))
 
 
@@ -328,5 +338,5 @@ def _cmd_report(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(merged if args.all else last, indent=2, sort_keys=True))
     else:
-        _show_report(merged, cursor)
+        _show_report(merged, args, org, cursor)
     return 0

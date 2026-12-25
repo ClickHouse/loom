@@ -25695,6 +25695,7 @@ class VectorSearchReportEntry(TypedDict, total=False):
     scope_kind: Required[Literal["namespace", "memory", "derived", "mirror"]]
     configured: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     serving: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    pending_build: NotRequired[Optional[Literal["queued", "building", "held"]]]
     threshold_state: Required[Literal["clear", "report", "over"]]
     not_helping: Required[bool]
     share: Required[float]
@@ -25788,6 +25789,7 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     class_defaults: NotRequired[list["VectorClassDefault"]]
     threshold_state: NotRequired[Optional[Literal["clear", "report", "over"]]]
     evaluated_method: NotRequired[Optional[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    pending_build: NotRequired[Optional[Literal["queued", "building", "held"]]]
     share: NotRequired[Optional[float]]
     binding: NotRequired[
         Optional[
@@ -25892,6 +25894,7 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     class_defaults: NotRequired[list["VectorClassDefault"]]
     threshold_state: NotRequired[Optional[Literal["clear", "report", "over"]]]
     evaluated_method: NotRequired[Optional[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    pending_build: NotRequired[Optional[Literal["queued", "building", "held"]]]
     share: NotRequired[Optional[float]]
     binding: NotRequired[
         Optional[

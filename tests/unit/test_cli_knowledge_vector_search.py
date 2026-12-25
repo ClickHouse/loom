@@ -431,18 +431,28 @@ def test_report_posts_the_op_with_no_namespace_and_prints_three_lines_a_scope(
         "      recommended hnsw (hnsw: 1.2 GiB loaded, about 40 min to build)",
     ]
     assert lines[3].startswith(" 2  documents  acme/handbook  mirrored sources")
-    assert lines[5] == f"      {cli.no_recommendation('mirror')}"
+    assert lines[5] == f"      {cli.no_recommendation('mirror', None)}"
 
 
-def test_report_text_names_the_cursor_of_the_next_page(
+def test_report_text_names_the_command_that_reads_the_next_page(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The cursor is bound to the org and the class, so the line names both; a page read
+    from a cursor prints no rank, which counts from the first page."""
     _report_server(monkeypatch, _page(next_cursor="c1"))
-    args = _parse("report", "--org", "acme")
+    args = _parse("report", "--org", "acme", "--class", "memory")
     assert args.func(args) == 0
-    assert capsys.readouterr().out.splitlines()[-1] == (
-        "More scopes: rerun with --cursor c1, or --all for every page."
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(" 1  memory  acme/support")
+    assert lines[-1] == (
+        "More scopes: rerun with --org acme --class memory --cursor c1, or --all for every page."
     )
+    _report_server(monkeypatch, _page(next_cursor="c2"))
+    args = _parse("report", "--every-org", "--cursor", "c1")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("memory  acme/support")
+    assert lines[-1] == "More scopes: rerun with --every-org --cursor c2, or --all for every page."
 
 
 def test_report_every_org_sends_a_null_org(
@@ -517,7 +527,7 @@ def test_the_threshold_line_of_a_mirror_ends_with_its_sentence() -> None:
     line = cli.threshold_line(MIRROR_ENTRY | {"filtered_share": None})
     assert line == [
         "threshold report: 92% of the codes_first row threshold; projected p95 230 ms, 460 ms "
-        f"CPU per search. {cli.no_recommendation('mirror')}"
+        f"CPU per search. {cli.no_recommendation('mirror', None)}"
     ]
     helping = ENTRY | {
         "threshold_state": "clear",
@@ -531,3 +541,17 @@ def test_the_threshold_line_of_a_mirror_ends_with_its_sentence() -> None:
         "does not serve (recommended codes_first)"
     ]
     assert cli.threshold_line(_answer()) == []
+
+
+def test_a_scope_waiting_on_the_graph_it_set_names_its_build_phase() -> None:
+    waiting = ENTRY | {
+        "vector_class": "documents",
+        "scope": "",
+        "configured": "hnsw",
+        "pending_build": "held",
+        "recommended": [],
+        "cost": None,
+    }
+    (line,) = cli.threshold_line(waiting)
+    assert line.endswith(f"CPU per search. {cli.no_recommendation('', 'held')}")
+    assert cli._report_rows(1, waiting)[2] == f"      {cli.no_recommendation('', 'held')}"

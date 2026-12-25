@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import get_args
 
-from server.knowledge.domain.vector_method_report import Binding
+from server.knowledge.domain.vector_method_report import Binding, PendingBuild
 from server.knowledge.domain.vector_search_option import (
     BINDING_TEXT,
     NO_RECOMMENDATION,
@@ -28,10 +28,14 @@ def test_every_binding_has_a_template() -> None:
     assert set(BINDING_TEXT) == set(get_args(Binding))
 
 
+def test_every_phase_of_a_graph_still_to_serve_has_a_sentence() -> None:
+    assert set(NO_RECOMMENDATION) == {"mirror", "other", *get_args(PendingBuild)}
+
+
 def test_a_conflict_check_reads_its_template() -> None:
     assert binding_text("conflict_scan", 1.12, "codes_first", None) == (
         "write-time conflict check p95 at 112% of its 200 ms target"
     )
-    assert report_detail("conflict_scan", 1.12, "codes_first", None, ["hnsw"], "private") == (
+    assert report_detail("conflict_scan", 1.12, "codes_first", None, ["hnsw"], "private", None) == (
         "write-time conflict check p95 at 112% of its 200 ms target; recommended: hnsw"
     )

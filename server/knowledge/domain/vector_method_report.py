@@ -56,6 +56,9 @@ Binding = Literal[
 ]
 Flag = Literal["method_threshold_passed", "method_not_helping"]
 RateSource = Literal["ledger", "default"]
+# The phase of a graph the scope's own `method` row set while it serves nothing yet: a set
+# of `hnsw` changes nothing then.
+PendingBuild = Literal["queued", "building", "held"]
 ScopeKind = Literal["namespace", "memory", "derived", "mirror"]
 # The words of a scope's threshold and not-helping slots.
 CLEAR: Final = "clear"
@@ -90,14 +93,18 @@ class ScopeFacts:
     kind: ScopeKind
     configured: Method
     serving: Method
-    # Every method this release serves for the scope: its class's, less `hnsw` where no
-    # graph table holds the scope's rows.
-    served: frozenset[Method]
+    # The methods the scope could move to now: its class's served methods, less
+    # `codes_first` where it reads as `exact`, and less `hnsw` where no graph table holds
+    # the scope's rows or a graph is refused, as `knowledge.vector_search_set` refuses it.
+    offered: frozenset[Method]
     # Physical rows the serving method scans or its graph holds.
     rows: int
     # The scope holds a built graph: a graph serves it, or keeps serving while a rebuild
     # or a method change runs.
     graph_built: bool
+    # The phase of the graph the scope's own `method` row set, while it serves nothing
+    # yet; None otherwise, and on a failed build, which a set starts again.
+    pending_build: PendingBuild | None = None
     # Vector legs over the scope in the window, and those that were filtered, key-range
     # or version-resolved.
     reads: int = 0
@@ -252,16 +259,21 @@ def _graph_would_open(f: ScopeFacts, t: Thresholds) -> bool:
 
 
 def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: bool) -> list[Method]:
-    """The served methods other than the serving one that would bring the scope back
-    under the report share, cheapest first. A configured `hnsw` that serves the scan
-    stays a candidate: a class default builds no graph until `hnsw` is set. A scope past
-    its threshold lists each one whose share at its rows is below the report share, and
-    `hnsw` only where its graph would help and the scope is no shadow; a not-helping
-    scope whose threshold is clear lists `codes_first`. A mirror's method is fixed: it
-    lists none."""
+    """The offered methods that would change the scope and bring it back under the
+    report share, cheapest first. The serving method changes nothing, nor does
+    a graph the scope's own row set that is still to serve (`pending_build`); a
+    configured `hnsw` that serves the scan by the class default stays a candidate, since
+    no graph is built until `hnsw` is set. A scope past its threshold lists each one
+    whose share at its rows is below the report share, and `hnsw` only where its graph
+    would help and the scope is no shadow; a not-helping scope whose threshold is clear
+    lists `codes_first`. A mirror's method is fixed: it lists none."""
     if f.kind == "mirror":
         return []
-    candidates = [m for m in _CHEAPEST if m in f.served and m != f.serving]
+    candidates = [
+        m
+        for m in _CHEAPEST
+        if m in f.offered and m != f.serving and (f.pending_build is None or m != f.configured)
+    ]
     if state == "clear":
         return ["codes_first"] if not_helping and "codes_first" in candidates else []
     out: list[Method] = []

@@ -245,7 +245,13 @@ async def _vector_methods(org: str) -> list[OpsIncident]:
             subject=f"{e.namespace}/{e.vector_class}/{e.scope}",
             severity="error" if e.threshold_state == "over" else "warn",
             detail=report_detail(
-                e.binding, e.share, e.serving, e.filtered_share, e.recommended, e.scope
+                e.binding,
+                e.share,
+                e.serving,
+                e.filtered_share,
+                e.recommended,
+                e.scope,
+                e.pending_build,
             ),
         )
         for e in await vector_search_report.rows(org, None)

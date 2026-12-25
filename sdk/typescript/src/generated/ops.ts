@@ -13091,6 +13091,7 @@ export interface VectorSearchReportEntry {
   scope_kind: "namespace" | "memory" | "derived" | "mirror";
   configured: "exact" | "codes_first" | "hnsw" | "ivf";
   serving: "exact" | "codes_first" | "hnsw" | "ivf";
+  pending_build?: "queued" | "building" | "held" | null;
   threshold_state: "clear" | "report" | "over";
   not_helping: boolean;
   share: number;
@@ -13168,6 +13169,7 @@ export interface KnowledgeVectorSearchSetOutput {
   class_defaults?: VectorClassDefault[];
   threshold_state?: "clear" | "report" | "over" | null;
   evaluated_method?: "exact" | "codes_first" | "hnsw" | "ivf" | null;
+  pending_build?: "queued" | "building" | "held" | null;
   share?: number | null;
   binding?: "vector_rows" | "conflict_scan" | "graph_memory" | "graph_parts" | "graph_rebuild" | "filtered_share" | "below_minimum" | null;
   recommended?: Array<"exact" | "codes_first" | "hnsw" | "ivf">;
@@ -13214,6 +13216,7 @@ export interface KnowledgeVectorSearchStatusOutput {
   class_defaults?: VectorClassDefault[];
   threshold_state?: "clear" | "report" | "over" | null;
   evaluated_method?: "exact" | "codes_first" | "hnsw" | "ivf" | null;
+  pending_build?: "queued" | "building" | "held" | null;
   share?: number | null;
   binding?: "vector_rows" | "conflict_scan" | "graph_memory" | "graph_parts" | "graph_rebuild" | "filtered_share" | "below_minimum" | null;
   recommended?: Array<"exact" | "codes_first" | "hnsw" | "ivf">;

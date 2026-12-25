@@ -25528,6 +25528,7 @@ type VectorSearchReportEntry struct {
 	ScopeKind      string                         `json:"scope_kind"`
 	Configured     string                         `json:"configured"`
 	Serving        string                         `json:"serving"`
+	PendingBuild   Optional[string]               `json:"pending_build,omitempty"`
 	ThresholdState string                         `json:"threshold_state"`
 	NotHelping     bool                           `json:"not_helping"`
 	Share          float64                        `json:"share"`
@@ -25603,6 +25604,7 @@ type VectorSearchSetOutput struct {
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 	ThresholdState  Optional[string]                `json:"threshold_state,omitempty"`
 	EvaluatedMethod Optional[string]                `json:"evaluated_method,omitempty"`
+	PendingBuild    Optional[string]                `json:"pending_build,omitempty"`
 	Share           Optional[float64]               `json:"share,omitempty"`
 	Binding         Optional[string]                `json:"binding,omitempty"`
 	Recommended     *[]string                       `json:"recommended,omitempty"`
@@ -25655,6 +25657,7 @@ type VectorSearchStatusOutput struct {
 	ClassDefaults   *[]VectorClassDefault           `json:"class_defaults,omitempty"`
 	ThresholdState  Optional[string]                `json:"threshold_state,omitempty"`
 	EvaluatedMethod Optional[string]                `json:"evaluated_method,omitempty"`
+	PendingBuild    Optional[string]                `json:"pending_build,omitempty"`
 	Share           Optional[float64]               `json:"share,omitempty"`
 	Binding         Optional[string]                `json:"binding,omitempty"`
 	Recommended     *[]string                       `json:"recommended,omitempty"`

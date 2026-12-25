@@ -10,6 +10,9 @@
   },
   "no_recommendation": {
     "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
+    "queued": "No method to change: the graph set for this scope waits to be built, and searches scan until it is ready.",
+    "building": "No method to change: the graph set for this scope is building, and searches scan until it is ready.",
+    "held": "No method to change: the build of the graph set for this scope is held, and searches scan until it is ready.",
     "other": "No method this release serves would bring this scope below its threshold."
   }
 }

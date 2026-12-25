@@ -15,10 +15,12 @@ import pytest
 
 from server.core import org_registry, pg
 from server.core.errors import AuthInsufficientError
+from server.core.vectors import codes_state
 from server.core.vectors.index import methods, pg_state, thresholds
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import REPORT_KINDS, ReportSlot
 from server.core.vectors.index.state import SlotValues
+from server.identity.app.retention_stamp import Stamp
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.app import vector_search_report as report_app
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -44,6 +46,10 @@ class World:
         self.written: list[ReportSlot] = []
         self.held = True
         self.leases: list[str] = []
+        self.clickhouse = "26.9.1.1"
+        self.fleet = True
+        # Each (org, namespace)'s own retention days, and its org's.
+        self.retention: dict[tuple[str, str], tuple[int, int]] = {}
 
     def slot_rows(self) -> list[store.SlotRow]:
         """What the slots hold after the writes so far."""
@@ -98,6 +104,15 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def conflicts(**_: Any) -> dict[tuple[str, str], float]:
         return w.conflicts
 
+    async def clickhouse(ch: Any) -> str:
+        return w.clickhouse
+
+    async def fleet(ch: Any, migration: int) -> bool:
+        return w.fleet
+
+    async def stamps(keys: set[tuple[str, str]], **_: Any) -> dict[tuple[str, str], Stamp]:
+        return {k: Stamp(*w.retention.get(k, (0, 0)), warm_days=0, read_at=0.0) for k in keys}
+
     monkeypatch.setattr(watch.leases, "holding", holding)
     monkeypatch.setattr(watch.index_state, "slot_values", slot_values)
     monkeypatch.setattr(watch.index_state, "declared_width", width)
@@ -112,6 +127,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(store, "conflict_p95", conflicts)
     monkeypatch.setattr(store, "report_slots", slots)
     monkeypatch.setattr(store, "write_slots", write)
+    monkeypatch.setattr(watch.preflight, "oldest_replica_version", clickhouse)
+    monkeypatch.setattr(watch, "fleet_at", fleet)
+    monkeypatch.setattr(watch.retention_stamp, "stamps", stamps)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 64 * 1024**3)
     thresholds.record_levels(None)
     return w
@@ -138,8 +156,8 @@ def test_a_pass_writes_a_scope_past_the_report_share_and_again_only_on_a_change(
     world: World,
 ) -> None:
     world.sizes = [
-        store.Sized("memory", "acme", "support", "shared", 984_400),
-        store.Sized("memory", "acme", "small", "shared", 10_000),
+        store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True),
+        store.Sized("memory", "acme", "small", "shared", 10_000, graphed=True),
     ]
     assert run(world) == {"scopes": 2, "listed": 1, "written": 1}
     row = written(world)["support", "threshold/memory/shared"]
@@ -163,7 +181,7 @@ def test_a_listed_scope_the_watch_no_longer_judges_expires(world: World) -> None
     """A scope whose rows are gone, or whose org takes no work, is not judged and its
     slots are not rewritten: two rewrites on, the report and the status read it as never
     evaluated, as the gauges already do."""
-    world.sizes = [store.Sized("memory", "acme", "support", "shared", 1_123_500)]
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 1_123_500, graphed=True)]
     run(world)
     world.slots, world.written = world.slot_rows(), []
     world.sizes = []
@@ -178,10 +196,10 @@ def test_a_listed_scope_the_watch_no_longer_judges_expires(world: World) -> None
 
 
 def test_a_scope_that_shrinks_below_the_clear_share_is_written_clear(world: World) -> None:
-    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400)]
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True)]
     run(world)
     world.slots, world.written = world.slot_rows(), []
-    world.sizes = [store.Sized("memory", "acme", "support", "shared", 400_000)]
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 400_000, graphed=True)]
     run(world)
     assert written(world)["support", "threshold/memory/shared"].value == "clear"
 
@@ -189,7 +207,7 @@ def test_a_scope_that_shrinks_below_the_clear_share_is_written_clear(world: Worl
 def test_an_unreadable_setting_writes_nothing_and_raises(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400)]
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True)]
 
     def broken(cls: str) -> int:
         raise ValueError(f"unknown vector class {cls!r}")
@@ -202,7 +220,7 @@ def test_an_unreadable_setting_writes_nothing_and_raises(
 
 def test_a_new_document_namespace_configured_hnsw_is_never_flagged(world: World) -> None:
     world.values[False] = SlotValues({("fresh", "method"): "hnsw"})
-    world.sizes = [store.Sized("documents", "acme", "fresh", "", 50_000)]
+    world.sizes = [store.Sized("documents", "acme", "fresh", "", 50_000, graphed=True)]
     world.legs = [("acme", leg("fresh", "documents", "", "codes_first", "filtered"), 500)]
     run(world)
     assert world.written == []
@@ -218,12 +236,81 @@ def test_a_documents_namespace_on_the_default_graph_is_told_to_set_it(
     default, but no graph is built until `hnsw` is set: past its threshold on the scan it
     is told `hnsw`, with the graph's estimate."""
     monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
-    world.sizes = [store.Sized("documents", "acme", "big", "", 2_000_000)]
+    world.sizes = [store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True)]
     run(world)
     row = written(world)["big", "threshold/documents/"]
     assert row.value == "report"
     assert (row.detail["configured"], row.detail["serving"]) == ("hnsw", "codes_first")
     assert row.detail["recommended"] == ["hnsw"] and row.detail["cost"]["memory_bytes"] > 0
+    # Once the admin sets it, the next pass writes the build's phase in its place.
+    world.slots, world.written = world.slot_rows(), []
+    world.values[False] = SlotValues({("big", "method"): "hnsw"})
+    assert run(world)["written"] == 1
+    row = written(world)["big", "threshold/documents/"]
+    assert row.detail["recommended"] == [] and row.detail["pending_build"] == "queued"
+
+
+def test_a_namespace_waiting_on_the_graph_it_set_is_not_told_to_set_it_again(
+    world: World,
+) -> None:
+    """A set of `hnsw` over a row that holds it changes nothing while its build waits,
+    runs or is held: the entry names the build's phase instead. A failed build is set
+    again to start it, so it is told `hnsw`, written at the next pass as advice that
+    changed."""
+    world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "building"})
+    world.sizes = [store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True)]
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert row.value == "report" and row.detail["recommended"] != ["hnsw"]
+    assert row.detail["recommended"] == [] and row.detail["cost"] is None
+    assert row.detail["pending_build"] == "building"
+    world.slots = world.slot_rows()
+    (entry,) = asyncio.run(report_app.rows("acme", None))
+    assert entry.pending_build == "building"
+    world.written = []
+    world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "failed"})
+    assert run(world)["written"] == 1
+    row = written(world)["big", "threshold/documents/"]
+    assert row.detail["recommended"] == ["hnsw"] and row.detail["pending_build"] is None
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    ["clickhouse_floor", "fleet", "chunk_retention", "namespace_retention", "org_retention"],
+)
+def test_a_graph_the_set_would_refuse_is_never_recommended(
+    world: World, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    """`knowledge.vector_search_set` refuses `hnsw` below Loom's ClickHouse floor, while a
+    process is below the index's migration, and under a chunk retention: a namespace on
+    the default graph past its threshold is told nothing it would refuse."""
+    match refusal:
+        case "clickhouse_floor":
+            world.clickhouse = "25.3.1.1"
+        case "fleet":
+            world.fleet = False
+        case "chunk_retention":
+            monkeypatch.setattr(settings, "retention_chunks_days", 30)
+        case "namespace_retention":
+            world.retention = {("acme", "big"): (30, 0)}
+        case "org_retention":
+            world.retention = {("acme", "big"): (0, 90)}
+    monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
+    world.sizes = [store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True)]
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert row.value == "report" and row.detail["recommended"] == []
+
+
+def test_a_class_on_a_column_without_a_codec_is_not_told_codes_first(world: World) -> None:
+    """`codes_first` reads as `exact` on a table whose vector column carries no codec: a
+    scope past its exact threshold there is not told the method it already serves."""
+    codes_state.set_coded(set())
+    world.sizes = [store.Sized("code", "acme", "api-main", "", 150_000, graphed=False)]
+    run(world)
+    row = written(world)["api-main", "threshold/code/"]
+    assert (row.detail["configured"], row.detail["serving"]) == ("exact", "exact")
+    assert row.value == "report" and row.detail["recommended"] == []
 
 
 def test_the_memory_chunks_scope_is_never_told_a_graph(world: World) -> None:
@@ -251,7 +338,7 @@ def test_the_size_read_marks_the_scopes_no_graph_table_holds() -> None:
 
 def test_a_graph_whose_reads_are_mostly_filtered_is_not_helping(world: World) -> None:
     world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "ready"})
-    world.sizes = [store.Sized("documents", "acme", "big", "", 900_000)]
+    world.sizes = [store.Sized("documents", "acme", "big", "", 900_000, graphed=True)]
     world.graphs = {("documents", "acme", "big", ""): store.Graph(900_000, 12)}
     # The filtered reads the graph sent to the scan, and those it served.
     world.legs = [
@@ -277,7 +364,7 @@ def test_a_scope_that_serves_a_method_no_share_is_measured_for_is_not_judged(
     served = {**methods.SERVED, "documents": methods.SERVED["documents"] | {"ivf"}}
     monkeypatch.setattr(methods, "SERVED", served)
     world.values[False] = SlotValues({("big", "method"): "ivf"})
-    world.sizes = [store.Sized("documents", "acme", "big", "", 5_000_000)]
+    world.sizes = [store.Sized("documents", "acme", "big", "", 5_000_000, graphed=True)]
     assert run(world) == {"scopes": 0, "listed": 0, "written": 0}
     levels = thresholds.levels()
     assert levels is not None and levels.share == {}
@@ -288,7 +375,7 @@ def test_the_gauge_levels_lapse_once_no_pass_completes(
 ) -> None:
     """A process whose passes stop completing stops reporting its last levels after three
     intervals, as the report reads the watch as stale."""
-    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400)]
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True)]
     run(world)
     found = thresholds.levels()
     assert found is not None and found.share["memory", "codes_first"] == 0.92
@@ -301,7 +388,7 @@ def test_a_mirror_is_reported_under_its_owner_and_its_slots_stay_under_its_own_n
     world: World,
 ) -> None:
     world.owners = {("acme", MIRROR): "handbook"}
-    world.sizes = [store.Sized("documents", "acme", MIRROR, "", 2_100_000)]
+    world.sizes = [store.Sized("documents", "acme", MIRROR, "", 2_100_000, graphed=True)]
     run(world)
     row = written(world)[MIRROR, "threshold/documents/"]
     assert row.value == "report"
@@ -316,12 +403,14 @@ def test_a_mirror_is_reported_under_its_owner_and_its_slots_stay_under_its_own_n
 
 
 def test_a_mirror_without_a_live_owner_is_not_judged(world: World) -> None:
-    world.sizes = [store.Sized("documents", "acme", MIRROR, "", 2_100_000)]
+    world.sizes = [store.Sized("documents", "acme", MIRROR, "", 2_100_000, graphed=True)]
     assert run(world)["scopes"] == 0
 
 
 def test_a_shadow_is_reported_under_its_target_with_scope_derived(world: World) -> None:
-    world.sizes = [store.Sized("memory", "acme", "support~derived", "shared", 1_000_000)]
+    world.sizes = [
+        store.Sized("memory", "acme", "support~derived", "shared", 1_000_000, graphed=True)
+    ]
     run(world)
     row = written(world)["support", "threshold/memory/derived"]
     assert row.detail["scope_kind"] == "derived" and "hnsw" not in row.detail["recommended"]
@@ -330,8 +419,8 @@ def test_a_shadow_is_reported_under_its_target_with_scope_derived(world: World) 
 
 def test_the_conflict_check_reads_on_the_private_scope(world: World) -> None:
     world.sizes = [
-        store.Sized("memory", "acme", "support", "private", 100_000),
-        store.Sized("memory", "acme", "support", "shared", 100_000),
+        store.Sized("memory", "acme", "support", "private", 100_000, graphed=True),
+        store.Sized("memory", "acme", "support", "shared", 100_000, graphed=True),
     ]
     world.conflicts = {("acme", "support"): 224.0}
     run(world)
@@ -341,7 +430,7 @@ def test_the_conflict_check_reads_on_the_private_scope(world: World) -> None:
 
 
 def test_the_lease_is_held_and_a_pass_that_stands_aside_reads_nothing(world: World) -> None:
-    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400)]
+    world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True)]
     world.held = False
     assert run(world) == {}
     assert world.leases == ["vector_method_watch"] and world.written == []
@@ -368,7 +457,7 @@ def test_a_code_entry_carries_its_repository_and_branch(
         ]
 
     monkeypatch.setattr(repo_registry, "refresh_db_repos", repos)
-    world.sizes = [store.Sized("code", "acme", "api-main", "", 1_000_000)]
+    world.sizes = [store.Sized("code", "acme", "api-main", "", 1_000_000, graphed=False)]
     run(world)
     world.slots = world.slot_rows()
     (entry,) = asyncio.run(report_app.rows("acme", "code"))
@@ -392,7 +481,7 @@ def test_the_report_ranks_by_scan_cpu_share_and_pages_with_a_bound_cursor(
     world: World, fresh_watch: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.sizes = [
-        store.Sized("memory", "acme", n, "shared", rows)
+        store.Sized("memory", "acme", n, "shared", rows, graphed=True)
         for n, rows in (("a", 900_000), ("b", 1_000_000), ("c", 950_000))
     ]
     world.legs = [("acme", leg("b", "memory", "shared", "codes_first"), 7200)]
@@ -410,7 +499,7 @@ def test_a_scan_cpu_tie_is_ranked_by_share(world: World, fresh_watch: None) -> N
     """Scopes whose scan CPU shares round down to one value rank by their share, highest
     first, and the cursor carries both."""
     world.sizes = [
-        store.Sized("memory", "acme", n, "shared", rows)
+        store.Sized("memory", "acme", n, "shared", rows, graphed=True)
         for n, rows in (("a", 900_000), ("b", 1_000_000), ("c", 950_000))
     ]
     world.legs = [("acme", leg("b", "memory", "shared", "codes_first"), 100_000_000)]
@@ -426,8 +515,8 @@ def test_the_report_hides_a_restricted_namespace_with_its_mirror(
 ) -> None:
     world.owners = {("acme", MIRROR): "secret"}
     world.sizes = [
-        store.Sized("documents", "acme", MIRROR, "", 2_100_000),
-        store.Sized("memory", "acme", "open", "shared", 984_400),
+        store.Sized("documents", "acme", MIRROR, "", 2_100_000, graphed=True),
+        store.Sized("memory", "acme", "open", "shared", 984_400, graphed=True),
     ]
     run(world)
 
@@ -448,7 +537,7 @@ def test_every_org_needs_a_platform_admin(world: World, fresh_watch: None) -> No
 def test_an_unread_restricted_set_answers_no_entry(
     world: World, fresh_watch: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.sizes = [store.Sized("memory", "acme", "open", "shared", 984_400)]
+    world.sizes = [store.Sized("memory", "acme", "open", "shared", 984_400, graphed=True)]
     run(world)
 
     async def unread(org: str) -> tuple[list[str], bool]:
@@ -477,8 +566,8 @@ def test_reported_scopes_are_incidents_for_a_caller_that_reads_the_org_whole(
 
     world.owners = {("acme", MIRROR): "handbook"}
     world.sizes = [
-        store.Sized("documents", "acme", MIRROR, "", 2_100_000),
-        store.Sized("memory", "acme", "support", "shared", 1_123_500),
+        store.Sized("documents", "acme", MIRROR, "", 2_100_000, graphed=True),
+        store.Sized("memory", "acme", "support", "shared", 1_123_500, graphed=True),
     ]
     run(world)
     world.slots = world.slot_rows()
