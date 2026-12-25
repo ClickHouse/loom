@@ -20089,7 +20089,40 @@ in ClickHouse as before.
      `tests/unit/test_chunk_hits_resolve_to_parent.py` check N's side; the mixed-version
      gate does not check this rule.
 
-830. **A tool observation can lose confidence without a deletion deadline**
+830. **A query Loom composed from a copy that may be rolling is not logged** (no
+     migration; no wire field added or removed). N stores a query Loom composed from
+     records in `loom.search_trace_log.query` and `loom.query_nodes` only when its
+     composer read those records as no copy that may be rolling
+     ([rolling sources](source-governance.md#rolling-sources)): the restatement check of
+     a decision mined from a Drive copy and each entity follow of `memory.ask` that
+     searches by meaning write the trace row with an empty query and no query node. N-1
+     stores each such query where query capture is on, so during the rollout a search
+     N-1 serves still logs one. The rows N-1 logged, as those logged before the upgrade,
+     keep it, and no step but a namespace's erasure removes them sooner: the trace log
+     keeps them to its 180-day TTL, the query nodes with no TTL. A reader of either build
+     reads N's empty query as one not captured, as under a namespace whose capture is
+     off. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_search_trace_row.py`, `tests/unit/test_ask_scope_settles_once.py`,
+     `tests/unit/test_decision_extract.py` and
+     `tests/unit/test_memory_search_handler_gates.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+831. **A citation of a companion's run that recorded no read is refused** (no migration;
+     no stored form or wire field differs). N answers a write whose `derived_from_run`
+     names a run of a bot that names the writer its companion writer, when neither that
+     run nor a run it continues recorded a read, 422 `VALIDATION_FAILED` with reason
+     `derivation_unknown`, in the body every other run the writer may not cite answers,
+     and stores nothing; a bulk entry is refused alone
+     ([labels](labels.md#writer-rules)). N-1 stores such a write with the label the rest
+     of its evidence gives: with none, as content from outside Loom, an empty label whose
+     audit row names the declaration `external` and the cited run. While both builds
+     serve, the same write is stored by one replica and refused by another; a client that
+     is refused sends `labels: []` for content from outside Loom, or cites a run that
+     read. The rows N-1 stored stay as they are, and a rollback leaves nothing behind.
+     `tests/unit/test_label_for_write.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+832. **A tool observation can lose confidence without a deletion deadline**
      (`413_capture_demote_days.sql`). A nullable interval on `loom.memory` and
      `loom.memory_versions` travels through the version view. N schedules it only
      when every live process has the column. An older worker cannot apply that

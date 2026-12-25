@@ -14067,6 +14067,24 @@ fn namespace_ontology_verbs() {
     );
 }
 #[test]
+fn namespace_export_ontology() {
+    let value: clickhouse_loom::NamespaceExportOntologyInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceExportOntologyOutput = serde_json::from_str(
+        "{\"document\":\"sample\",\"format\":\"yaml\",\"terms\":1,\"partial\":{}}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.export_ontology:audience"
+    );
+}
+#[test]
 fn mentor_brief() {
     let value: clickhouse_loom::MentorBriefInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

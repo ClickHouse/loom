@@ -444,6 +444,7 @@ module ClickHouse
         "namespace.cancel_request" => OpSpec.new("namespace.cancel_request", "namespace", "cancel_request", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
         "namespace.confirm_ontology" => OpSpec.new("namespace.confirm_ontology", "namespace", "confirm_ontology", true, false, "admin", "experimental", %w[audience org namespace kind name seen_commits note include_per_item].freeze, %w[org namespace kind name seen_commits].freeze),
         "namespace.delete" => OpSpec.new("namespace.delete", "namespace", "delete", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
+        "namespace.export_ontology" => OpSpec.new("namespace.export_ontology", "namespace", "export_ontology", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace format with_meta include_per_item].freeze, %w[org namespace].freeze),
         "namespace.findings_history" => OpSpec.new("namespace.findings_history", "namespace", "findings_history", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace days].freeze, %w[org namespace].freeze),
         "namespace.get" => OpSpec.new("namespace.get", "namespace", "get", true, true, "viewer", "stable", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace protected_counts include_per_item].freeze, %w[org namespace].freeze),
         "namespace.guide_get" => OpSpec.new("namespace.guide_get", "namespace", "guide_get", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace revision known_as_of include_per_item].freeze, %w[org namespace].freeze),
@@ -929,6 +930,7 @@ module ClickHouse
         "namespace.audit" => { "reply_offset" => "" }.freeze,
         "namespace.browse" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "namespace.confirm_ontology" => { "audience" => "audience" }.freeze,
+        "namespace.export_ontology" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "namespace.findings_history" => { "reply_offset" => "" }.freeze,
         "namespace.get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "namespace.guide_get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -4075,6 +4077,13 @@ module ClickHouse
         # Required: org, namespace.
         def delete(body = nil, request_options: nil, **fields)
           call_op("namespace.delete", body, fields, request_options)
+        end
+
+        # `namespace.export_ontology` (viewer, read-only, experimental).
+        # Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs
+        # Required: org, namespace.
+        def export_ontology(body = nil, request_options: nil, **fields)
+          call_op("namespace.export_ontology", body, fields, request_options)
         end
 
         # `namespace.findings_history` (viewer, read-only, experimental).
