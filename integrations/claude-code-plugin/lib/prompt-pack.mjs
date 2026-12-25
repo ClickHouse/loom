@@ -111,7 +111,8 @@ const IMPACT_RES = [
   ),
 ];
 
-const CODE_WORD = /\b(?:code|functions?|class|methods?|tests?|implementation|module|repo|repository|files?|symbols?|bug|errors?|failed|crash|regression|exception|traceback|panic|segfault|timeout|compiler|compile|stack trace)\b/i;
+const CODE_WORD =
+  /\b(?:code|functions?|class|methods?|tests?|implementation|module|repo|repository|files?|symbols?|bug|errors?|failed|crash|regression|exception|traceback|panic|segfault|timeout|compiler|compile|stack trace)\b/i;
 const CODE_SHAPE = /[a-z][A-Z]|\w_\w|::|[\w-]+\.[A-Za-z]\w*/;
 const LOCATION = /^([A-Za-z0-9_-][A-Za-z0-9_.-]*\/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\.[A-Za-z0-9_]+:[1-9]\d{0,8}$/;
 const FLOW = new RegExp(
@@ -131,7 +132,10 @@ function compactLookup(prompt, query, token) {
     return { op: "code.edit_context", name, flowTo, compact: true };
   }
   // A filename in a traceback or an instruction may have nothing to do with the edit.
-  const target = /^(?:fix|edit|change|inspect|explain|review|read|open|update|locate)(?: (?:the )?(?:code|bug|error|function))?(?: (?:in|at))? (`?[^\s`]+`?)(?:[.,!?]|$|\s)/i.exec(query);
+  const target =
+    /^(?:fix|edit|change|inspect|explain|review|read|open|update|locate)(?: (?:the )?(?:code|bug|error|function))?(?: (?:in|at))? (`?[^\s`]+`?)(?:[.,!?]|$|\s)/i.exec(
+      query,
+    );
   if (target) {
     const name = target[1].replace(/^`|`$/g, "").replace(/[.,!?]$/, "");
     if (name.length <= 256 && LOCATION.test(name)) {

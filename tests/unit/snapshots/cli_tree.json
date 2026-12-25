@@ -56157,6 +56157,8 @@
                 "permission_lag_bound_s",
                 "identity_stream",
                 "identity_kind",
+                "owner_webhook",
+                "derived",
                 "preview_sha256",
                 "dry_run"
                ]
@@ -56298,7 +56300,7 @@
                "nargs": null,
                "type": null,
                "required": true,
-               "help": "The reader the worker runs",
+               "help": "The reader the worker runs; push for a source the owner's own service sends (PushSession in the SDKs), with the push profile digest, --selection listed and the one --item '*'",
                "metavar": null
               },
               {
@@ -56487,6 +56489,39 @@
                "required": false,
                "help": "The entity kind the source's users are recorded as, one the namespace defines. Left out: person for a new source, and an assigned source keeps its own",
                "metavar": "KIND"
+              },
+              {
+               "option_strings": [
+                "--owner-webhook"
+               ],
+               "dest": "owner_webhook",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a table or push source: the webhook_id of a webhook of the namespace that takes source.erasure_notice, told when an erasure removes documents of the source; '' clears it. Left out, the source keeps its own",
+               "metavar": "WEBHOOK_ID"
+              },
+              {
+               "option_strings": [
+                "--derived"
+               ],
+               "dest": "derived",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "true",
+                "false"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Of a table or push source: true when its documents are produced from Loom reads, so each declares labels or derived_from_run. Left out, the source keeps its own",
+               "metavar": null
               },
               {
                "option_strings": [
@@ -67528,7 +67563,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "auto: send each session's day from its evidence (skipped for rows that carry the ingest minute); none: never send observation_date",
+       "help": "auto: send with each request the earliest day of its part's turns (none when the session's rows carry the ingest minute); none: never send observation_date",
        "metavar": null
       },
       {
@@ -67573,7 +67608,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "List the sessions and dates; post nothing",
+       "help": "List each call with its session, date and class; post nothing",
        "metavar": null
       }
      ]

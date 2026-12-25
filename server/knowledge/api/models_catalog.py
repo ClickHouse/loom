@@ -147,6 +147,12 @@ class SourceCardSummary(BaseModel):
     examples: list[CardExample] = Field(default_factory=list)
     # The source's archive; null when no archive date is set.
     lifecycle: CardLifecycle | None = None
+    # Of a table or push source: the id of the namespace's webhook that takes the source's
+    # erasure notices, '' for none; to a namespace admin only, null for anyone else.
+    owner_webhook: str | None = None
+    # Whether the source's documents are produced from Loom reads: each entry it stores
+    # declares what it came from (`labels` or `derived_from_run`).
+    derived: bool = False
 
 
 # The card fields of `knowledge.source.add` and `.update`: None keeps a field.
@@ -591,7 +597,8 @@ class LiveCardView(BaseModel):
     engine: str
     # The approved spec's digest.
     active_spec: str
-    # The approved operations the caller's role and subject admit.
+    # The approved operations the caller's role and subject admit; on a request narrowed
+    # to an audience, those with no audience alone.
     operations: list[LiveOperationView] = Field(default_factory=list)
     # The addresses of its allowed tables' schema cards (`live-card:<source>:<db.table>`).
     schema_cards: list[str] = Field(default_factory=list)

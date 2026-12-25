@@ -336,6 +336,12 @@ export interface SourceCardSummary {
   tags_pending: boolean | null;
   examples: CardExample[];
   lifecycle: CardLifecycle | null;
+  /** Whether the source's documents are produced from Loom reads; absent from an older
+   *  server. */
+  derived?: boolean;
+  /** Of a table or push source, to a namespace admin alone: the id of the webhook told of
+   *  its erasures, "" for none; null for anyone else, absent from an older server. */
+  owner_webhook?: string | null;
 }
 
 export interface CatalogCard {

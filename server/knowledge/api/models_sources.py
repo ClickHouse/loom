@@ -74,6 +74,7 @@ from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.source_probe_state import ProbeStatus
 from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
+from server.knowledge.domain.source_worker_schedule import FAILED_REASONS
 from server.knowledge.domain.sources import (
     IDENTITY_KIND_PATTERN,
     LINEAR_DATA_SETS,
@@ -1995,6 +1996,13 @@ class KnowledgeSourceSync(BaseModel):
     # over_budget (the model gateway refused the embedding call for the namespace's
     # identity).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
+    failed_reasons: dict[str, int] = Field(
+        default_factory=dict,
+        description="Only for a source assigned to a worker subject: why the last sync pass's "
+        f"`failed` documents failed, documents by reason, each one of {', '.join(FAILED_REASONS)}. "
+        "Empty when none failed, for a worker that does not report them, for a source whose "
+        "copies are in a mirror, and for every other source.",
+    )
     too_large: int = Field(
         default=0,
         description="How many of the source's files are given up for their size: past "
@@ -4608,6 +4616,21 @@ class WorkerAssignFields(BaseModel):
         description="The entity kind the source's users are recorded as, a kind the "
         "namespace's ontology defines. null: person for a new source, kept for a held one.",
     )
+    owner_webhook: str | None = Field(
+        None,
+        max_length=64,
+        description="Of a `table` or `push` source: the webhook_id of a webhook of this "
+        "namespace that takes source.erasure_notice, told when an erasure removes documents of "
+        "the source so the owner erases its own copy; '' clears it, null keeps the source's. "
+        "Set only once every live process stores it (503 OVERLOADED `rollout_incomplete`).",
+    )
+    derived: bool | None = Field(
+        None,
+        description="Of a `table` or `push` source: its documents are produced from Loom "
+        "reads, so an entry that sends neither labels nor derived_from_run is refused; null "
+        "keeps the source's. Set only once every live process stores it (503 OVERLOADED "
+        "`rollout_incomplete`).",
+    )
     preview_sha256: str = Field(
         "",
         pattern=r"^([0-9a-f]{64})?$",
@@ -4656,9 +4679,13 @@ class KnowledgeSourceWorkerAssignInput(PerItemInput, WorkerAssignFields, Audienc
     remove and a new assignment (SOURCE_REPLACED), under another name or, once the
     removed source's copies are retired, the same one: until then the name answers
     SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
-    (SOURCE_WORKER_NAMESPACE_SHARED). `modes`, `lag_bounds` and `terms` set the source's
-    contract as knowledge.source.update does; a new profile digest has no qualification
-    report yet, so any rung but `none` waits for one (BAD_CONFIG `rung_unproven`)."""
+    (SOURCE_WORKER_NAMESPACE_SHARED). A `push` source, whose documents the owner's own
+    service sends on the worker turn protocol (the SDKs' PushSession), is assigned with
+    the push contract's profile digest, selection `listed` and the one item `*`
+    (BAD_CONFIG names each field that differs); its turn is full only when the owner
+    asks for a full one. `modes`, `lag_bounds` and `terms` set the source's contract as
+    knowledge.source.update does; a new profile digest has no qualification report yet,
+    so any rung but `none` waits for one (BAD_CONFIG `rung_unproven`)."""
 
 
 class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
@@ -4668,8 +4695,8 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     source_id: str
     # Whether this call made the source.
     created: bool = False
-    # Whether this call wrote the source's registry row, false when the assignment was
-    # already as sent; a contract change shows in `contract`.
+    # Whether this call wrote the source's registry row or its card, false when the
+    # assignment was already as sent; a contract change shows in `contract`.
     changed: bool = False
     switch: AccessSwitch = Field(
         "",

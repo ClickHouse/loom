@@ -24,9 +24,10 @@ values than `live_value_index_max_values` or a value longer than VALUE_MAX_CHARS
 its column out, with the reason on the card.
 
 `LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): one
-card per registration with the operations the caller's role and subject admit, read in
-three statements whatever the number of registrations, and an index line of each
-registration and operation, which holds no probe state, once every live replica runs
+card per registration with the operations the caller's role and subject admit, on a
+request narrowed to an audience those with no audience alone, read in three statements
+whatever the number of registrations, and an index line of each registration and
+operation, which holds no probe state, once every live replica runs
 `schema_cards.CATALOG_LINES_MIGRATION`. A serving registration's card reads `failed` while
 one of its operations, shown to the reader or not, failed its scheduled probe
 `probes.PROBE_FAILURES_FAILED` times in a row.
@@ -903,7 +904,9 @@ async def _admitted(
     seen: dict[tuple[str, tuple[str, ...]], bool],
 ) -> list[ActiveOp]:
     """The operations of `ops` whose audience admits the caller on `ns`, each verdict read
-    once per namespace and audience into `seen`."""
+    once per namespace and audience into `seen`. A request narrowed to an audience is
+    admitted to those with no audience alone and reads no role
+    (`LiveReach.audience_admits`)."""
     out: list[ActiveOp] = []
     for a in ops:
         key = (ns, a.operation.audience)
@@ -935,8 +938,9 @@ class LiveCards:
     ) -> list[CatalogCard]:
         """The card of every live registration of `namespaces`, or of each named in
         `names` when given, which the caller reads, each listing the operations its role
-        and subject admit: one registration read and two spec reads, whatever the number
-        of registrations, and one role read per namespace and role an audience names."""
+        and subject admit, on a request narrowed to an audience those with no audience
+        alone: one registration read and two spec reads, whatever the number of
+        registrations, and one role read per namespace and role an audience names."""
         from server.knowledge.api.models_catalog import (
             CatalogCard,
             LiveCardView,

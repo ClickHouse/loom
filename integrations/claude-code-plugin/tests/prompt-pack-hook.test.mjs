@@ -1303,7 +1303,8 @@ test("compact planning skips conversation, memory, supplied code and local work"
     "What does this function do?\r\n~~~py\r\nx = func()\r\n~~~",
     "Review my uncommitted changes in the code",
     "Trace the call path from handler to handler",
-  ]) assert.equal((await ask(prompt)).out, "");
+  ])
+    assert.equal((await ask(prompt)).out, "");
   assert.deepEqual(seen, []);
 });
 
@@ -1330,12 +1331,12 @@ test("compact planning resolves one location or name without sending a report or
 
 test("compact impact sends one caller even when related tests and files are available", async (t) => {
   const impact = {
-    impacted_symbols: [{qualified_name: "processCart", path: "cart.py"}],
-    impacted_tests: [{test_path:"test_checkout.py"}, {test_path:"test_submit.py"}],
-    co_change_missing: [{path:"store.py",prs:3}],
-    owners: [{author:"Sam",prs:2}],
+    impacted_symbols: [{ qualified_name: "processCart", path: "cart.py" }],
+    impacted_tests: [{ test_path: "test_checkout.py" }, { test_path: "test_submit.py" }],
+    co_change_missing: [{ path: "store.py", prs: 3 }],
+    owners: [{ author: "Sam", prs: 2 }],
   };
-  const {ask,seen} = await contractFixture(t, {"code.impact":impact}, compactEnv);
+  const { ask, seen } = await contractFixture(t, { "code.impact": impact }, compactEnv);
   const out = context(await ask("What would changing checkout affect?"));
   assert.equal(seen[0].body.per_hop_limit, 1);
   assert.match(out, /processCart \(cart\.py\)/);
@@ -1343,8 +1344,14 @@ test("compact impact sends one caller even when related tests and files are avai
 });
 
 test("compact flow needs a path from the server and adds one location", async (t) => {
-  const flow = { status: "found", hops: [{path:"cart.py",line:41}, {path:"other.py",line:27}] };
-  const { ask, seen } = await contractFixture(t, {"code.edit_context": {flow}}, compactEnv);
+  const flow = {
+    status: "found",
+    hops: [
+      { path: "cart.py", line: 41 },
+      { path: "other.py", line: 27 },
+    ],
+  };
+  const { ask, seen } = await contractFixture(t, { "code.edit_context": { flow } }, compactEnv);
   const prompt = "Trace the call path from Order::checkout to store.persist";
   const out = context(await ask(prompt));
   assert.equal(seen[0].op, "code.edit_context");
@@ -1363,11 +1370,14 @@ test("compact flow needs a path from the server and adds one location", async (t
 });
 
 test("compact search keeps the confidence gate and skips the model pick", async (t) => {
-  const reply = { retrieval_risk:"low", results: [
-    {path:"cart.py",kind:"function",start_line:3,end_line:5,symbol:"checkout"},
-    {path:"other.py",kind:"function",start_line:6,end_line:8,symbol:"fetch"},
-  ] };
-  const { ask, seen } = await contractFixture(t, {"code.search":reply}, compactEnv);
+  const reply = {
+    retrieval_risk: "low",
+    results: [
+      { path: "cart.py", kind: "function", start_line: 3, end_line: 5, symbol: "checkout" },
+      { path: "other.py", kind: "function", start_line: 6, end_line: 8, symbol: "fetch" },
+    ],
+  };
+  const { ask, seen } = await contractFixture(t, { "code.search": reply }, compactEnv);
   const prompt = "Why does the shopping cart crash when the network drops during checkout?";
   const out = context(await ask(prompt));
   assert.match(out, /cart\.py:3-5/);
@@ -1375,7 +1385,7 @@ test("compact search keeps the confidence gate and skips the model pick", async 
   assert.equal(seen[0].body.rerank, "none");
   assert.equal(seen[0].body.llm_legs, "none");
   assert.equal(seen[0].body.top_k, 1);
-  assert.equal(seen[0].body.bodies,"none");
+  assert.equal(seen[0].body.bodies, "none");
   reply.retrieval_risk = "high";
   assert.equal((await ask(prompt)).out, "");
   assert.equal(seen.length, 2);
