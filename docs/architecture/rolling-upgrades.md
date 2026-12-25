@@ -19723,7 +19723,8 @@ in ClickHouse as before.
      then end earlier than N-1's and the least budget it names can be larger. A `next`
      of either build names where its page stopped, which both read alike, so the pages N
      and N-1 serve in turn join. Over HTTP both builds measure a reply alike. The coding
-     plugins' file hook leaves out a row it already gave whose line holds check lines
+     plugins' file hook leaves out a row it already gave whose line spans several lines,
+     with check lines or with the other definitions of a disputed definition under it,
      from 1.2.730 on, against either build. Nothing is stored, so a rollback needs no
      step. `tests/unit/test_unconfirmed_decision_surfaces.py`,
      `tests/unit/test_live_query_budget.py`, `tests/unit/test_reply_budget.py`,
