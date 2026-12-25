@@ -173,6 +173,9 @@ test("rows kept in the person's own memories are named by the write's answer and
   // The list left them out (`false`): counted from the answer alone, and the save is no empty one.
   const unlisted = keptOf([{ memory_key: "k2", value: "B" }], ["k1"]);
   assert.deepEqual([unlisted.n, unlisted.aside, unlisted.unlisted], [1, undefined, 1]);
+  // One the list returned held for review counts as held alone, not as left out too.
+  const held = keptOf([{ memory_key: "k1", value: "A", status: "proposed" }], ["k1"]);
+  assert.deepEqual([held.n, held.proposed, held.aside, held.unlisted], [0, 1, undefined, undefined]);
   assert.equal(person([save("a"), { ...done("a", 0), unlisted: 2 }]), asideLine(2));
   assert.equal(
     person([save("a"), { ...done("a", 1), unlisted: 1 }]),

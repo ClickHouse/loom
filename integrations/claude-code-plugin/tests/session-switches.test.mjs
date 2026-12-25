@@ -112,6 +112,11 @@ test("a session the session rule flags reads off; nothing typed lifts it, and it
   const unkept = offStartAnswer(both, { systemMessage: true, notice: unkeptNotice(true) }).notice;
   assert.ok(unkept.startsWith("Loom: still off the record;"), unkept);
   assert.ok(unkept.endsWith(` ${unkeptNotice(true).text}`), unkept);
+  // `on-record` lifts the person's switch alone: the tool hold lets the agent's calls go on.
+  const on = b.apply("loom: on-record", { sid: "kept-1" });
+  assert.deepEqual([on.person, on.agent], [PROTECTED_LINE, agentLine("T-ON")]);
+  assert.deepEqual([on.view.protected, on.view.offRecord], [true, false]);
+  assert.equal(view({ protection: false }).off, false);
 });
 
 // --- the grammar ---------------------------------------------------------------
@@ -566,6 +571,8 @@ test("agent line by outcome", () => {
     "T-UNREAD": still,
     "T-UNREAD-DOUBLE": still,
     "T-ON": "Loom: back on the record from this prompt; Loom tools work again.",
+    "T-ON-PROTECTED": "Loom: back on the record from this prompt; Loom tools work again.",
+    "T-PROTECTED": "",
     "T-NR": nr,
     "T-NR-NEXT": nr,
     "T-NR-PART": nr,

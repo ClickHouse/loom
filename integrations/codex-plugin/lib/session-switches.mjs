@@ -217,6 +217,7 @@ const TEXTS = {
     `In Claude Code also /clickhouse-loom:loom-switch <switch>; in Codex $loom-switch <switch>. This session: ${ctx.state || "on the record"}.`,
   "T-UNREAD": () => `Loom: still off the record: ${UNREAD}`,
   "T-PROTECTED": () => PROTECTED_LINE,
+  "T-ON-PROTECTED": () => PROTECTED_LINE,
   "T-UNREAD-OFF": () =>
     `Loom: off the record from this prompt on. ${UNREAD} This session stays off after that, until \`loom: on-record\` or until the temp directory is cleared.`,
   "T-UNREAD-DOUBLE": () =>
@@ -235,6 +236,7 @@ const AGENT_LINES = {
   "T-UNREAD": A_STILL,
   "T-UNREAD-DOUBLE": A_STILL,
   "T-ON": A_ON,
+  "T-ON-PROTECTED": A_ON,
   "T-NR": A_NR,
   "T-NR-NEXT": A_NR,
   "T-NR-PART": A_NR,
@@ -820,8 +822,9 @@ export function applyPromptSwitch(
   const sid = String(payload?.session_id ?? "");
   const sw = parseSwitch(payload?.prompt);
   const view = sessionView(sid, { env });
-  // A session the session rule flags keeps it whatever is typed: nothing goes back
-  // on, and nothing is saved or bound to a workstream from it.
+  // A session the session rule flags keeps it whatever is typed: nothing is saved
+  // or bound to a workstream from it. `on-record` lifts only the person's own
+  // switch, which holds the agent's Loom tools, and answers with the rule's line.
   const flagged = payloadProtection(payload, { env }).protected;
   const file = sid ? durablePath("sessions", sid, { env }) : "";
   const key = promptKey(payload);
@@ -857,7 +860,7 @@ export function applyPromptSwitch(
     if (sw.kind === "off-record")
       outcome = view.durableFail || writeOffhold(payload, now) ? "T-UNREAD-OFF" : "T-UNREAD-DOUBLE";
     else outcome = sw.kind === "help" ? "T-HELP" : "T-UNREAD";
-  } else if (flagged && ["on-record", "save", "work"].includes(sw.kind)) {
+  } else if (flagged && (sw.kind === "save" || sw.kind === "work" || (sw.kind === "on-record" && !view.off))) {
     outcome = "T-PROTECTED";
   } else if (sw.kind === "off-record") {
     if (view.off) outcome = "T-STILL";
@@ -882,7 +885,7 @@ export function applyPromptSwitch(
         no_recall: CLEARED,
       }));
       // An offhold that cannot be removed still holds the session off.
-      outcome = done && removeFile(offholdPath(sid)) ? "T-ON" : "T-ON-FAIL";
+      outcome = !done || !removeFile(offholdPath(sid)) ? "T-ON-FAIL" : flagged ? "T-ON-PROTECTED" : "T-ON";
     }
   } else if (sw.kind === "no-recall") {
     if (view.off) outcome = "T-STILL-NR";

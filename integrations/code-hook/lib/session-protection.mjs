@@ -227,7 +227,10 @@ export function findProtectionAlias(host, identity, { base = defaultBase() } = {
 // fork binds the root of the session it was forked from, and a child started from
 // the session's shell (`claude -p`) binds the root PROTECTION_ENV names, which the
 // start hook exports to that shell. A new binding is flagged when a session it
-// descends from is flagged, cannot be read or is unknown. A session whose root
+// descends from is flagged, cannot be read or is unknown. A hook process whose
+// environment names a root that is flagged or cannot be read was started from a
+// flagged session's shell, so it flags its own session (lib/loom-client.mjs): that
+// covers a session resumed there, which keeps a root of its own. A session whose root
 // could not be bound or flagged is held by a file in the temp directory instead
 // (protectionHoldPath), which its later hook processes read: the host starts them,
 // so they see no environment its start sets. A platform that keeps no root
@@ -250,7 +253,8 @@ export const PROTECTED_LINE =
   "Loom keeps nothing from this session automatically. Ask the agent to save a note or decision to your own memories.";
 
 /** What a start whose state could not be kept says instead, at every start: why,
- *  and what the state directory needs. `held` says whether the session's hold was
+ *  what the state directory needs, and the doctor, which names a record that is
+ *  damaged rather than open to others. `held` says whether the session's hold was
  *  written, so that its later hooks keep nothing either. */
 export function unkeptNotice(held) {
   const outcome = held
@@ -262,7 +266,8 @@ export function unkeptNotice(held) {
     always: true,
     text:
       `Loom could not keep this session's state in ~/.loom/session-protection/v1${outcome}. ` +
-      "Fix: that directory and each one in it must be yours, writable and private (chmod 700).",
+      "Fix: that directory and each one in it must be yours, writable and private (chmod 700); " +
+      "`loom doctor --client` names the entry to fix.",
   };
 }
 

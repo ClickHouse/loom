@@ -216,7 +216,8 @@ function unseal(dir) {
  * "last" runs the Codex switch writer (loom-session-switch) before or after
  * the prompt's other hooks, instead of beside them; `transcript` false names
  * no transcript, so the hooks read the turn journal; `seed({home, tmp, sid})`
- * runs before the first hook, to set up the session's client state;
+ * runs before the first hook, to set up the session's client state, and
+ * before `env` is read, so it may add to it;
  * `mirrored` names the ops whose answers carry the per-item flag;
  * `source` is SessionStart's.
  * Resolves to {ops, requests, rounds, startText, promptContext,

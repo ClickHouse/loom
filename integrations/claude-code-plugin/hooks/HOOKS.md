@@ -399,12 +399,13 @@ names no `include_per_item` gets the value `automatic_per_item` says
 then the install option, else `own`), and every read gets
 `X-Loom-Read: automatic`. `decision.pr_block` and `memory.instructions_plan`
 render a block and get the header alone. The run ledger's marks and the
-captures that answer no content (`run.*`, `observe.crystallize`,
-`conversation.append`, `working_memory.*`, `cost.record_turns`, `code.outcome`,
-`code.hook_events` and the like) get neither. A script under `bin/` that the
-agent runs sends neither; the MCP headers helper, which Claude Code runs, and
-SessionStart's detached `loom-instructions offer-refresh` mark their reads as
-the hooks do (`hostRunsThisProcess`).
+captures that answer no content (`run.begin`, `run.complete`, `run.progress`,
+`observe.crystallize`, `conversation.append`, `working_memory.*`,
+`cost.record_turns`, `code.outcome`, `code.hook_events` and the like) get
+neither. A script under `bin/` that the agent runs sends neither; the MCP
+headers helper, which Claude Code runs, and SessionStart's detached
+`loom-instructions offer-refresh` mark their reads as the hooks do
+(`hostRunsThisProcess`).
 
 - **The session rule.** An answer with `mirrored: true` served per-item
   content. When one reaches an automatic read, `requestJson` flags the
@@ -422,9 +423,12 @@ the hooks do (`hostRunsThisProcess`).
   parent's (a fork), else a new one. A new binding is flagged when one of
   those roots is flagged or cannot be read, when the parent is held, and for
   a fork whose parent the transcript does not name; a held session's own root
-  is flagged at its next start. SessionStart puts the root in its own environment
-  and, under Claude Code, writes `LOOM_SESSION_PROTECTION_ROOT` to
-  `CLAUDE_ENV_FILE`, so a `claude -p` started from the session's shell shares
+  is flagged at its next start. A hook whose host's environment names, in
+  `LOOM_SESSION_PROTECTION_ROOT`, a root that is flagged or cannot be read
+  flags its own session, so a session resumed from a flagged session's shell
+  (`claude -p --resume`), which keeps its own root, is flagged too. SessionStart
+  puts the root in its own environment and, under Claude Code, writes
+  `LOOM_SESSION_PROTECTION_ROOT` to `CLAUDE_ENV_FILE`, so a `claude -p` started from the session's shell shares
   its root; state that could not be kept is named `unkept`, which reads
   flagged. Where that file cannot be written, the shell's children start with
   state of their own, and the session says so once (`unsharedNotice` in
@@ -448,18 +452,20 @@ the hooks do (`hostRunsThisProcess`).
   writes the hold before its first write and flags the root before the alias
   names it, so a start stopped part way still reads flagged. A start whose
   state could not be kept says so at every start, naming
-  `~/.loom/session-protection/v1` and what it needs (`unkeptNotice`), after
-  the off-the-record line where the person switched the session off, and
-  `loom doctor --client` checks that directory, the modes and records of every
-  root and alias in it, and, before it is made, the directory it is made in
-  (`client:session-state`). The
-  stale sweep removes a hold as it does an offhold file.
+  `~/.loom/session-protection/v1`, what it needs and `loom doctor --client`
+  (`unkeptNotice`), after the off-the-record line where the person switched
+  the session off. The doctor checks that directory, the modes and records of
+  every root and alias in it, and, before it is made, the directory it is made
+  in (`client:session-state`), and names the entry to fix. The stale sweep
+  removes a hold as it does an offhold file.
 - **What the person sees.** A flagged session starts, and its next prompt
   answers, with one line, once: "Loom keeps nothing from this session
   automatically. Ask the agent to save a note or decision to your own
-  memories." `loom: on-record`, `loom: save` and `loom: work` answer with that
-  line and change nothing; `loom: off-record` still works. `loom-tool-hold`
-  does not deny the agent's Loom tools in a flagged session.
+  memories." `loom: save` and `loom: work` answer with that line and change
+  nothing; `loom: off-record` still works, and `loom: on-record` answers with
+  that line, lifting only the person's own switch where one is set.
+  `loom-tool-hold` does not deny the agent's Loom tools in a flagged session
+  unless the person's switch holds them.
 - **Forks.** A forked session's first `run.begin` names the run of the session
   it was made from as `parent_run` (`parentRunOf` in `lib/run-hook.mjs`); a
   404, `parent_is_self` or `parent_chain_too_long` sends it again without the

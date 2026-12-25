@@ -124,6 +124,8 @@ export function queuedSince(events, since) {
   return [...ids];
 }
 
+const keyOf = (entry) => String(entry?.memory_key ?? "");
+
 /** A list entry's title: its value (its JSON when not a string, its key when
  *  withheld), first line, cut to 60 characters with "…" when cut; and where it
  *  applies when that is one session or one branch. */
@@ -140,24 +142,26 @@ function titleOf(entry) {
 export function asideKeys(body) {
   const keptAside = (row) => Boolean(row?.withheld?.kept_in);
   const rows = (Array.isArray(body?.written) ? body.written : []).filter(keptAside);
-  return (rows.length ? rows : [body].filter(keptAside)).map((row) => String(row.memory_key ?? ""));
+  return (rows.length ? rows : [body].filter(keptAside)).map(keyOf);
 }
 
 /** A done event's fields for the memory.list `entries` of a save's rows:
  *  the rows kept and those held for review (`status: "proposed"`), and the
  *  first kept rows' titles and keys. Of the rows the write kept in the person's
  *  own memories alone (`aside`, asideKeys'), `aside` counts the kept rows listed
- *  and `unlisted` the others, which a list that reads no per-item rows leaves out. */
+ *  and `unlisted` those the list did not return at all, which a list that reads
+ *  no per-item rows leaves out; one held for review counts as held alone. */
 export function keptOf(entries, aside = []) {
   const kept = entries.filter((e) => e?.status !== "proposed");
-  const listed = new Set(kept.map((e) => String(e?.memory_key ?? "")));
-  const shown = aside.filter((key) => listed.has(key)).length;
-  const unlisted = aside.length - shown;
+  const keptKeys = new Set(kept.map(keyOf));
+  const listed = new Set(entries.map(keyOf));
+  const shown = aside.filter((key) => keptKeys.has(key)).length;
+  const unlisted = aside.filter((key) => !listed.has(key)).length;
   return {
     n: kept.length,
     proposed: entries.length - kept.length,
     titles: kept.slice(0, TITLES_MAX).map(titleOf),
-    keys: kept.slice(0, KEYS_MAX).map((e) => String(e?.memory_key ?? "")),
+    keys: kept.slice(0, KEYS_MAX).map(keyOf),
     ...(shown && { aside: shown }),
     ...(unlisted && { unlisted }),
   };

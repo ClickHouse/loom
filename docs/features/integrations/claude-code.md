@@ -591,21 +591,24 @@ not deny them. The flag holds for:
 - a session resumed or compacted from it, which keeps its id, and one forked from it,
   which shares the state of the session it was made from;
 - a `claude -p` started from its shell, which inherits `LOOM_SESSION_PROTECTION_ROOT` from
-  the file Claude Code reads before the session's shell commands (not on Windows).
+  the file Claude Code reads before the session's shell commands (not on Windows), and one
+  that resumes another session from there, which is flagged with it.
 
 A child that sees an answer with the flag flags the session it was started from as well,
 since they share the state. A session also starts flagged when a session it descends from
 is flagged or its state cannot be read, and when it is a fork of a session the plugin cannot
-name. `loom: on-record` does not lift the flag, and `loom: save` and `loom: work` answer with
-the same line. The state is content-free and private to your user, in
-`~/.loom/session-protection/v1`; state that cannot be read counts as flagged. A start that
+name. `loom: on-record` does not lift the flag: it answers with the same line, and where you
+also switched the session off the record, it lifts that switch, so the agent's Loom tools
+work again. `loom: save` and `loom: work` answer with the same line. The state is
+content-free and private to your user, in `~/.loom/session-protection/v1`; state that
+cannot be read counts as flagged. A start that
 cannot name the state in the session's shell file says once that a `claude -p` started from
 that shell does not share the session's rule. A start that cannot keep the
 session's state holds the session through a file in the temp directory, which its hooks and
 the sessions forked from it read as flagged, and says why at every start, naming the
 directory and what it needs; `loom doctor --client` checks that directory and what it
-holds. The state of a session never flagged is removed 90 days after its last start, and a
-flagged session's is kept; state the plugin did not bind to a session, such as the Python
+holds, and names the entry to fix. The state of a session never flagged is removed 90 days
+after its last start, and a flagged session's is kept; state the plugin did not bind to a session, such as the Python
 SDK's, is left alone. On
 Windows, where the plugin cannot confirm that the state is private, it keeps none: an
 automatic answer that served per-item content is withheld from its hook instead, and a

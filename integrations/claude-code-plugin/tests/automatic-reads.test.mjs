@@ -27,6 +27,7 @@ import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 import {
   PROTECTED_LINE,
   PROTECTION_ENV,
+  UNKEPT_ROOT,
   bindProtectionAlias,
   createProtectionRoot,
   protectSession,
@@ -308,6 +309,33 @@ test("another process of a flagged session holds its sends from its next request
   assert.equal(sent.length, 1);
 });
 
+test("a hook whose host's environment names a flagged or unreadable root flags its session's own", POSIX, () => {
+  const payload = hookPayload();
+  const own = createProtectionRoot({ base: base() });
+  bindProtectionAlias(own, "claude-code", payload.session_id);
+  const shell = createProtectionRoot({ base: base() });
+  // A host started from a session's shell, its session resumed with a root of its own.
+  const arm = (name) => {
+    process.env[PROTECTION_ENV] = name;
+    delete process.env.LOOM_GATE_OFF;
+    attributeHook(payload);
+    assert.equal(process.env[PROTECTION_ENV], own.id);
+    return sessionProtection("claude-code", payload.session_id).protected;
+  };
+  assert.equal(arm(shell.id), false);
+  assert.equal(process.env.LOOM_GATE_OFF, undefined);
+  protectSession(shell);
+  assert.equal(arm(shell.id), true);
+  assert.equal(process.env.LOOM_GATE_OFF, "protected");
+  // A shell whose state could not be kept.
+  const other = hookPayload();
+  const theirs = createProtectionRoot({ base: base() });
+  bindProtectionAlias(theirs, "claude-code", other.session_id);
+  process.env[PROTECTION_ENV] = UNKEPT_ROOT;
+  attributeHook(other);
+  assert.equal(sessionProtection("claude-code", other.session_id).protected, true);
+});
+
 /** A root bound to `payload`'s session, as its start binds one, named in the environment. */
 function flagRootFor(payload) {
   const root = createProtectionRoot({ base: base() });
@@ -435,6 +463,36 @@ test(
     }
   },
 );
+
+/** A seed for a session with its own root, unflagged, resumed from the shell of a
+ *  flagged session, whose root it names in `env`. */
+function resumedFromFlagged(host, env) {
+  return ({ home, sid }) => {
+    const v1 = path.join(home, ".loom", "session-protection", "v1");
+    bindProtectionAlias(createProtectionRoot({ base: v1 }), host, sid.toLowerCase());
+    const shell = createProtectionRoot({ base: v1 });
+    protectSession(shell);
+    env[PROTECTION_ENV] = shell.id;
+  };
+}
+
+test("a resume started from a flagged session's shell sends only the ledger mark and says so", POSIX, async () => {
+  for (const [label, run, host] of [
+    ["claude-code", {}, "claude-code"],
+    ["codex", { codex: true, owned: false }, "codex"],
+  ]) {
+    const env = {};
+    const session = await runSession({
+      ...run,
+      helper: false,
+      source: "resume",
+      env,
+      seed: resumedFromFlagged(host, env),
+    });
+    onlyMarks(session.requests, label);
+    assert.ok(session.startText.includes(PROTECTED_LINE), `${label}: ${session.startText}`);
+  }
+});
 
 test("a fork of a session its start cannot name is flagged before any read", POSIX, async () => {
   // Codex names a fork's source; a transcript that names no other session leaves its parent unknown.

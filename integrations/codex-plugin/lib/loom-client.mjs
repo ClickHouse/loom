@@ -1417,30 +1417,34 @@ export async function requestJson(
 /** Flag the session of `payload` (the hook's, else the one PROTECTION_ENV names)
  *  under the session rule, and hold this process's sends from now on. False when
  *  the flag could not be kept. */
-function keepFlag(payload, env = process.env) {
-  const root = flagSession(protectionHost(payload ?? {}), String(payload?.session_id ?? ""), { env });
-  if (root) env[PROTECTION_ENV] = root.id;
-  holdProtected(env);
+function keepFlag(payload) {
+  const root = flagSession(protectionHost(payload ?? {}), String(payload?.session_id ?? ""));
+  if (root) process.env[PROTECTION_ENV] = root.id;
+  holdProtected();
   return Boolean(root);
 }
 
 /** The session rule's state for a hook of `payload`'s session: a Loom tool's
- *  answer that carries the flag flags the session before anything is sent, and the
- *  session's root goes in PROTECTION_ENV for the processes the hook starts. True
- *  when a flag could not be kept, so the hook's sends are held anyway. */
-function armProtection(payload, env = process.env) {
+ *  answer that carries the flag flags the session before anything is sent, and so
+ *  does a root the host's environment names that is flagged or cannot be read.
+ *  The session's root then goes in PROTECTION_ENV for the processes the hook
+ *  starts. True when a flag could not be kept, so the hook's sends are held anyway. */
+function armProtection(payload) {
   const host = protectionHost(payload);
   const sid = String(payload.session_id ?? "");
   // A host's process serves many sessions: a root another session's hook named is not this one's.
-  if (_hostProcess) delete env[PROTECTION_ENV];
-  // The server puts `mirrored: true` in a flagged answer's JSON, which a text block
-  // may lead with the lines resultObjects reads past.
+  if (_hostProcess) delete process.env[PROTECTION_ENV];
+  // A host started from a flagged session's shell carries what that session read,
+  // also where its session has a root of its own (`claude -p --resume`). The server
+  // puts `mirrored: true` in a flagged answer's JSON, which a text block may lead
+  // with the lines resultObjects reads past.
   const flagged =
-    payload.tool_response !== undefined &&
-    isLoomTool(payload.tool_name) &&
-    resultObjects(payload.tool_response).some((o) => o.mirrored === true);
-  const root = flagged ? flagSession(host, sid, { env }) : sessionProtection(host, sid, { env }).root;
-  if (root) env[PROTECTION_ENV] = root.id;
+    envProtected() ||
+    (payload.tool_response !== undefined &&
+      isLoomTool(payload.tool_name) &&
+      resultObjects(payload.tool_response).some((o) => o.mirrored === true));
+  const root = flagged ? flagSession(host, sid) : sessionProtection(host, sid).root;
+  if (root) process.env[PROTECTION_ENV] = root.id;
   return flagged && !root;
 }
 
