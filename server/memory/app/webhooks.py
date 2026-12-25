@@ -76,7 +76,7 @@ from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
-TAG_FILTER_MIGRATION = 421
+TAG_FILTER_MIGRATION = 422
 
 
 @dataclass(frozen=True, slots=True)

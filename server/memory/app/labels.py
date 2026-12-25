@@ -49,6 +49,7 @@ from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import audit_label, grant_cache, label_scope, naming, pg, request_work
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import (
+    BackendUnavailableError,
     DerivationPendingError,
     DerivationRequiredError,
     DerivationUnknownError,
@@ -173,6 +174,11 @@ PERSON_ENTRY_USER_TEXT: Final = (
 DERIVED_SOURCE_TEXT: Final = (
     "This source carries content built from Loom reads: send labels or derived_from_run "
     "with each entry."
+)
+REACH_ADMIN_UNREAD_TEXT: Final = (
+    "A grant that decides whether you may erase the rows another namespace holds labelled "
+    "with a namespace this erasure names could not be read; no erasure was started. Send "
+    "the same request again."
 )
 # The entries of one bulk call written alone for their label, at most; each past them is
 # refused on its own. It is the most sets the Python SDK coalesces into one
@@ -1276,7 +1282,10 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
     admin; else, for each reached namespace whose target the caller administers, the label
     set ids of its rows the caller's label scope admits (0 for a target's unlabelled rows,
     a shadow's readable sets), at most `label_removals_max` of them. A row the plan leaves
-    out stays, counted as outside the erasure's scope."""
+    out stays, counted as outside the erasure's scope. A retryable 503 `grants_unread`
+    when a target's admin check could not be read: the saga keeps the plan for every run
+    and replay, so a target the caller may administer is never left out as one it does
+    not."""
     from server.auth import authz
     from server.auth.context import current_auth
 
@@ -1286,7 +1295,14 @@ async def reach_plan(org: str, reached: Mapping[str, Reached]) -> dict[str, Any]
     plan: dict[str, list[int]] = {}
     room = settings.label_removals_max
     for target in sorted({naming.target_of(n) for n in reached}):
-        if room <= 0 or not await authz.row_in_scope(org, target, Role.ADMIN, hides_answer=False):
+        if room <= 0:
+            break
+        administers = await authz.row_reach(org, target, Role.ADMIN)
+        if administers is None:
+            raise BackendUnavailableError(
+                REACH_ADMIN_UNREAD_TEXT, reason="grants_unread", retryable=True
+            )
+        if not administers:
             continue
         scope = await label_scope.scope(org, [target])
         for n in (target, naming.shadow_of(target)):

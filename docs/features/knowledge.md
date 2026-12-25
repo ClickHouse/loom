@@ -764,6 +764,12 @@ The server authorizes each call, and a refusal is shown as it came back:
 | A source assigned to a worker subject | A platform admin                                                    | Retire                                                                                                                                  |
 | A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or a platform admin can choose; anyone else sees it listed with the reason |
 
+A namespace admin also gets **Privacy and retention…** before Retire on every worker
+source, which opens on a source assigned to a worker subject whose copies live in the
+namespace ([retention of a source](#retention-of-a-source)) and, on any other, stays
+listed with the reason that retention applies to a source whose copies live in the
+namespace.
+
 The owner of a source worker's registration, with the writer role, also gets **Edit
 selection**, first in the menu, when the list entry carries `worker.source_id`
 ([changing a source worker's selection](#changing-a-source-workers-selection)). A
@@ -2244,11 +2250,25 @@ namespace, an assigned source's copies are queued the same way.
 A namespace admin sets how many days a source keeps each document after the item's own
 time: a meeting's start on a `recording` source, a file's or page's last change on
 `gdrive`, `notion` and `linear`, a thread's last message on `slack`, an issue's last
-change (`updated_at`) on `github`, so an old issue with a new comment is kept. A
-document past it is deleted for good with the decisions mined only from it (a decision
-a person kept stays, marked 'Source gone'), cannot be restored, and is never fetched
-again. A document with no item time is never deleted by retention. Retention applies to
-a shared source, whose copies live in the namespace.
+change (`updated_at`) on `github`, so an old issue with a new comment is kept, and the
+upload's `modified_at` on a source assigned to a worker subject. A document past it is
+deleted for good with the decisions mined only from it (a decision a person kept stays,
+marked 'Source gone'), cannot be restored, and is never fetched again. A document with no
+item time is never deleted by retention. Retention applies to a source whose copies live
+in the namespace: a shared source, and a source assigned to a worker subject with
+namespace access (a worker, mapped, table, push or feed source), whose retention reaches
+every document.
+
+A source assigned to a worker subject also takes a first-run window: how many days
+before the source was added its worker reads items. An item older than that, with no
+copy stored, is neither fetched nor stored; `0` reads only items from after the source
+was added, and no window, the default, reads every item. The window deletes nothing
+already stored and is in force at once. It is set with `loom sources retention
+--backfill-days N` or `--backfill-all`, `backfill_days` and `backfill_all` on
+`knowledge.source.set_retention`, or **First run reads back (days)** in **Privacy and
+retention…**, where an empty field reads every item. How the floor, the gate at upload
+and the retirement work is in
+[source governance](../architecture/source-governance.md#assigned-sources).
 
 What it reaches is its scope: `discussions` (meeting transcripts; the default on
 `gdrive`, where it reaches Meet transcripts and leaves other files) or `all` (every
