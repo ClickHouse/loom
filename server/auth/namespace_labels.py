@@ -676,7 +676,8 @@ async def _scope(
     """The scope over `targets` under the org's `removals` (None: they could not be read,
     or the org holds more than `label_removals_max`). An entry whose rule lapsed is held
     only by a caller the gate admits to its namespace now (`_gate_reads`), at the
-    incarnation the entry names; an answer the gate could not verify holds nothing."""
+    incarnation the entry names; an answer the gate could not verify holds nothing. The
+    rows a target's unheld entries hold by estimate are its `est_hidden`."""
     from server.auth.fail_closed import note_answered_unverified
 
     if removals is None:
@@ -691,6 +692,7 @@ async def _scope(
     p = await primitives(org, {*of_target, *(r.namespace for e in of_target.values() for r in e)})
     readable: dict[str, bool] = {}
     unheld: dict[str, tuple[str, ...]] = {}
+    hidden: dict[str, int] = {}
     for target, entries in of_target.items():
         facts = label_scope.grant_facts(target, {r.namespace for r in entries}, p)
         gone = label_scope.lapsed(entries, facts)
@@ -710,7 +712,9 @@ async def _scope(
             left_out.add(r.entry)
         if left_out:
             unheld[target] = tuple(sorted(left_out))
-    return LabelScope(targets=targets, unheld=unheld)
+            if rows := sum(r.est_rows for r in entries if r.entry in left_out and not r.cleared):
+                hidden[target] = rows
+    return LabelScope(targets=targets, unheld=unheld, est_hidden=hidden)
 
 
 async def _gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool | None:
@@ -935,9 +939,9 @@ def _audience_hides_a_person(entries: Iterable[str], admit: AdmitContext) -> boo
     )
 
 
-# The label namespaces one admission asks the gate about at once.
+# The namespaces one admission, or one dry run's targets, asks the gate about at once.
 # not a setting: one request's fan-out; the client pools bound the total
-_ADMISSION_AT_ONCE: Final = 16
+_GATE_CHECKS_AT_ONCE: Final = 16
 
 
 async def _admission(org: str, names: set[str], *, needs_persons: bool = False) -> AdmitContext:
@@ -965,7 +969,7 @@ async def _admission(org: str, names: set[str], *, needs_persons: bool = False) 
     asked = sorted(n for n in names if (org, n, bound) not in known)
     with request_work.handler_checks_unnoted():
         verdicts = await bounded_gather(
-            _ADMISSION_AT_ONCE, (authz.row_reach(org, n) for n in asked)
+            _GATE_CHECKS_AT_ONCE, (authz.row_reach(org, n) for n in asked)
         )
     for name, verdict in zip(asked, verdicts, strict=True):
         if verdict is None:
@@ -1043,9 +1047,10 @@ async def grant_facts(org: str, target: str, names: Iterable[str]) -> GrantFacts
 async def primitives(org: str, names: Iterable[str]) -> Primitives:
     """The org facts the lapse rule reads for `names`, from values cached until a change
     moves their watermark: the label state (default labels, working namespaces), the
-    collection tree and the grants to everyone and to the public, beside the incarnations
-    of the names, read by key. A collection's grant counts once it is in the tree. Raises
-    `LabelStateUnavailable` when the label state cannot be read, and the grant cache's
+    collection tree, the grants to everyone and to the public and, when a name is code,
+    the repositories' audience grants, beside the incarnations of the names, read by key.
+    A collection's grant counts once it is in the tree. Raises `LabelStateUnavailable`
+    when the label state or the audience grants cannot be read, and the grant cache's
     error when a grant cannot."""
     from server.auth import authz, sharing
     from server.auth.directory import directory
@@ -1067,6 +1072,7 @@ async def primitives(org: str, names: Iterable[str]) -> Primitives:
         org_readable=frozenset(
             [n for n in code if await authz.is_org_readable_code_namespace(org, n)]
         ),
+        audience_public=code & await _public_repositories(org) if code else frozenset(),
         default_label=state.default_labels,
         working_for=state.working,
     )
@@ -1075,6 +1081,20 @@ async def primitives(org: str, names: Iterable[str]) -> Primitives:
 def _granted(grants: grant_cache.GrantMap, collections: Mapping[str, str]) -> frozenset[str]:
     """The collections of the tree `grants` holds a live grant on."""
     return frozenset(ns for ns, rank in grants.ranks.items() if rank and ns in collections)
+
+
+async def _public_repositories(org: str) -> frozenset[str]:
+    """The repository namespaces the public reads by their audience grants, with every
+    branch that takes the readers of one of them, as an audience read reaches them. Raises
+    `LabelStateUnavailable` when the grants cannot be read: unread grants decide no
+    removal."""
+    from server.auth.directory import ClassificationUnavailable, directory
+
+    try:
+        granted = await directory().audience_granted(org, [PUBLIC])
+    except ClassificationUnavailable as e:
+        raise LabelStateUnavailable("The repositories' audience grants could not be read.") from e
+    return granted.union(*directory().inheriting_branches(org, granted).values())
 
 
 # The least bound of one read of `entries_of` or `entries_naming`, which reads one entry
@@ -1152,12 +1172,17 @@ async def _entries(
 async def newly_lapsing(org: str, change: GrantChange) -> dict[str, list[Removal]]:
     """The removal entries `change` would lapse, by target, cleared ones included: those
     that drop a namespace the change reaches (with every collection below it for a change
-    of `everyone` or a move), and those of a target the change lets the public reach or
-    whose default label it sets. Raises `LabelStateUnavailable` when the label state
+    of `everyone` or a move, and every branch that takes a repository's readers for a
+    change of its audience grants), and those of a target the change lets the public reach
+    or whose default label it sets. Raises `LabelStateUnavailable` when the label state
     cannot be read."""
     from server.auth import sharing
+    from server.auth.directory import directory
 
     n = change.namespace
+    spans = {n}
+    if change.kind == "audience":
+        spans.update(*directory().inheriting_branches(org, [n]).values())
     names: set[str] = set()
     targets: set[str] = set()
     if change.kind == "default_label":
@@ -1167,18 +1192,24 @@ async def newly_lapsing(org: str, change: GrantChange) -> dict[str, list[Removal
     ):
         # The public reaching a namespace reaches each working namespace labelled with it.
         state = await _state(org)
-        targets = {n, *(w for w in state.working if n in state.default_labels.get(w, ()))}
+        labelled = (
+            w for w in state.working if not spans.isdisjoint(state.default_labels.get(w, ()))
+        )
+        targets = {*spans, *labelled}
     if change.kind == "move" or (change.kind, change.subject) == ("revoke", EVERYONE):
         names = (await sharing.tree(org)).with_descendants({n})
     elif change.kind in ("revoke", "audience", "org_readable"):
-        names = {n}
+        names = spans
     found = {*(await entries_naming(org, names)), *(await entries_of(org, targets))}
     if not found:
         return {}
     # A new default label's namespaces decide whether the public reaches a working target.
     asked = {*(r.namespace for r in found), *(r.target for r in found), *change.default_label}
     before = await primitives(org, asked)
-    return label_scope.newly_lapsed(found, before, label_scope.with_change(before, change))
+    after = before
+    for span in sorted(spans):
+        after = label_scope.with_change(after, replace(change, namespace=span))
+    return label_scope.newly_lapsed(found, before, after)
 
 
 # The targets one dry run lists, at most.
@@ -1202,21 +1233,26 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
     target, and whether the list was cut at `LAPSE_PREVIEW_TARGETS_MAX`. A target is
     listed only when it holds rows, or entries no count has estimated yet, and the caller
     reads it: one the gate refuses or cannot verify leaves no trace, its name, its count
-    or its absence."""
+    or its absence. The gate is asked `_GATE_CHECKS_AT_ONCE` targets at a time, and keeps
+    none of its checks for a repeat of the call: they decide what the reply lists, not a
+    namespace the call acts on."""
     from server.auth import authz
+    from server.core.background import bounded_gather
     from server.operations.base import Role
 
     newly = await newly_lapsing(org, change)
-    out: list[Withheld] = []
-    for target in sorted(newly):
-        # A cleared entry still lapses, and a count found it on no row.
-        live = [r for r in newly[target] if not r.cleared]
-        rows = sum(r.est_rows for r in live)
-        counted = all(r.est_rows for r in live)
-        if live and await authz.row_reach(org, target, Role.VIEWER) is True:
-            out.append(Withheld(target, rows, counted))
-            if len(out) > LAPSE_PREVIEW_TARGETS_MAX:
-                break
+    # A cleared entry still lapses, and a count found it on no row.
+    live = {t: [r for r in held if not r.cleared] for t, held in newly.items()}
+    targets = sorted(t for t, held in live.items() if held)
+    with request_work.handler_checks_unnoted():
+        verdicts = await bounded_gather(
+            _GATE_CHECKS_AT_ONCE, (authz.row_reach(org, t, Role.VIEWER) for t in targets)
+        )
+    out = [
+        Withheld(t, sum(r.est_rows for r in live[t]), all(r.est_rows for r in live[t]))
+        for t, verdict in zip(targets, verdicts, strict=True)
+        if verdict is True
+    ]
     return out[:LAPSE_PREVIEW_TARGETS_MAX], len(out) > LAPSE_PREVIEW_TARGETS_MAX
 
 

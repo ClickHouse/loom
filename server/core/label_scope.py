@@ -10,9 +10,9 @@ knows is one of the two or is listed in `UNLABELLED_TABLES` with the reason it n
 `memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes
 (`working_memory.set`, `working_memory.append`, `working_memory.replace`) compute their own
 label and store a labelled write in its target's shadow with the label columns
-(`server/memory/app/labels.py`); a copy rule's copy computes its own from the row it
-copies; every other version write carries the columns from the row it replaces, so a row
-keeps its label through rewrites.
+(`server/memory/app/labels.py`); a copy (a copy rule's, `memory.copy_to`,
+`memory.cross_promote`) computes its own from the row it copies; every other version write
+carries the columns from the row it replaces, so a row keeps its label through rewrites.
 
 A read of a labelled or dependent table takes its whole namespace condition from here
 (`where`, `namespaces_sql`, `admits`): the namespaces the request reads, and the rows whose
@@ -312,12 +312,14 @@ def summary_entry(row: Mapping[str, Any]) -> SummaryEntry:
 
 
 def removal_key(entry: str) -> tuple[str, int, RemovalRule] | None:
-    """A removal as a row carries it (`<namespace>#<incarnation>:<rule>`) as its parts;
-    None for text of another shape."""
-    holder, _, rule = entry.rpartition(":")
-    namespace, _, incarnation = holder.rpartition("#")
-    if namespace and incarnation.isdigit() and rule in _RULES:
-        return namespace, int(incarnation), cast("RemovalRule", rule)
+    """`removal_parts` of text a row carries in `reach_removed`, its rule one of
+    `RemovalRule`; None for text of another shape."""
+    try:
+        namespace, incarnation, rule = removal_parts(entry)
+    except ValueError:  # an incarnation that is no number
+        return None
+    if "#" in entry and namespace and rule in _RULES:
+        return namespace, incarnation, cast("RemovalRule", rule)
     return None
 
 
@@ -577,7 +579,9 @@ class LabelScope:
     read whole. `org` and `admit` (what the request holds) let the term of a shadow past
     `SHADOW_IDS_BOUND_MAX` ids, or of a capped one, apply the same rule in SQL over
     `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
-    the ids the scope holds, and a capped shadow serves only those."""
+    the ids the scope holds, and a capped shadow serves only those. `est_hidden` maps a
+    target to the rows its `unheld` entries hold by the summary's estimate, cleared
+    entries counting none: what a read plan weighs, never what a read serves."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -587,6 +591,7 @@ class LabelScope:
     capped: frozenset[str] = frozenset()
     org: str = ""
     admit: AdmitContext | None = None
+    est_hidden: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def narrows(self) -> bool:
@@ -635,6 +640,15 @@ class LabelScope:
             self.org,
             None if self.admit is None else (tuple(sorted(self.admit.allowed)), self.admit.persons),
         )
+
+
+def removal_share(scope: LabelScope, namespace: str, rows: int) -> float | None:
+    """The share of `namespace`'s `rows` the scope's removals leave in, by the summary's
+    estimate (`est_hidden`); None when the scope leaves none of them out, so a read there
+    takes no removal condition. A plan reads it, never a read's answer."""
+    if not scope.unheld.get(namespace):
+        return None
+    return max(0.0, 1.0 - scope.est_hidden.get(namespace, 0) / max(rows, 1))
 
 
 def _column(column: str, alias: str) -> tuple[str, str]:

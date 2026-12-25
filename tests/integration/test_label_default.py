@@ -29,10 +29,12 @@ changes or previews the label over MCP, a validation message that confirms anoth
 namespace, a copy or a move out of a labelled namespace that serves its rows unlabelled,
 and a citation of a labelled memory that leaves the label off.
 
-Nothing is copied or moved out of a labelled namespace, by `memory.copy_to`,
-`knowledge.move` or a copy rule, whose schedule its owner's standing refuses as restricted,
-while a copy inside it is made, and a write that cites a memory of it carries the namespace
-and its label into the target's shadow, missed by a reader who does not hold the label.
+A copy out of a labelled namespace, by `memory.copy_to` or a copy rule, computes its own
+label and carries the namespace's, so it is missed by a reader of the destination who does
+not hold the label, while `knowledge.move` (as `memory.promote`, `memory.move_to_team` and
+the forks) still refuses such a source; and a write that cites a memory of it carries the
+namespace and its label into the target's shadow, missed by a reader who does not hold
+the label.
 The bot writes the label applies to are covered by the label
 write tests, and a replica a release behind by the rolling-upgrade gate
 (`scripts/gates/mixed_version.py`). Skips without LOOM_BASE_URL and LOOM_CH_HOST, with

@@ -9,7 +9,8 @@ read `n` within a grant poll, on every replica, and an id read answers as for a 
 row, while a reader who holds `n` is still served it; the row stays where it is with its
 removal, and no vector is written again. Narrowing a default label lapses the removals of
 the namespaces it no longer names the same way, and so does a grant to the public on `t`,
-seeded in the store since no op writes one. A revoke dry run lists `t`, leaves no trace
+seeded in the store since no op writes one, or, where `t` is a repository, audience grants
+that name the public, whose dry run lists `t`. A revoke dry run lists `t`, leaves no trace
 of a place its caller does not read and changes nothing. A revision and a copy keep the
 removal, so the change hides them too, and a copy carries the source's default label.
 
@@ -32,7 +33,8 @@ from typing import Any
 import pytest
 
 from server.core.naming import shadow_of
-from tests.integration._eventually import acl_change_adopted, wait_until
+from tests.integration import _in_process
+from tests.integration._eventually import acl_change_adopted, registry_change_adopted, wait_until
 from tests.integration._resources import unique_org
 from tests.integration._spawn import loom_server
 from tests.integration.test_copy_rules_stored import needs_sign_in, ok, post
@@ -126,20 +128,24 @@ def _world(
     *,
     parent: bool = False,
     collection: bool = False,
+    repository: bool = False,
     warm: tuple[str, ...] = (),
 ) -> World:
     """`n` granted to everyone (through a parent granted to everyone with `parent`), a
     memory of `n`, and a bot's memory in `t` derived from it; with `collection`, `t` is a
-    collection everyone in the org writes. Each process of `warm` reads `t` before the
-    bot's write, so the removal summary it holds lacks the write's entry."""
+    collection everyone in the org writes, and with `repository` a repository's trunk the
+    owner maintains, on which the bot and the readers hold grants. Each process of `warm`
+    reads `t` before the bot's write, so the removal summary it holds lacks the write's
+    entry."""
     needs_sign_in(base)
     _skip_under_postgres(base)
     org, tag = unique_org("label-lapse-grant"), uuid.uuid4().hex[:6]
-    n, t, owner_subject = (
-        f"col-n-{tag}",
-        f"col-t-{tag}" if collection else f"t-{tag}",
-        f"owner-{tag}",
-    )
+    n, owner_subject = f"col-n-{tag}", f"owner-{tag}"
+    t = f"col-t-{tag}" if collection else f"t-{tag}"
+    if repository:
+        t = f"code-{t}"
+        roles = {owner_subject: "admin", f"bot-{tag}": "writer", f"reader-{tag}": "viewer"}
+        _repository(org, t, roles)
     owner = mint(org=org, namespaces=["*"], roles=["admin", "org_admin"], subject=owner_subject)
     granted = f"col-p-{tag}" if parent else n
     if parent:
@@ -177,6 +183,47 @@ def _world(
         entry=entry,
         memory_id=str(written["memory_id"]),
     )
+
+
+def _repository(org: str, namespace: str, roles: dict[str, str]) -> None:
+    """A standard repository of `org` registered at its trunk `namespace`, with a grant
+    there for each subject of `roles`, once every server process read the registry,
+    before any request names the org."""
+
+    async def register() -> None:
+        from server.code.app.index import repo_registry
+        from server.core.datetimes import naive_utc_now
+        from server.identity.store import grants
+
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=namespace,
+            repo=f"acme/{namespace}",
+            branch="main",
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="label-lapse-suite",
+        )
+        for subject, role in roles.items():
+            await grants.insert_row(
+                {
+                    "org": org,
+                    "namespace": namespace,
+                    "subject": subject,
+                    "role": role,
+                    "granted_at": naive_utc_now().replace(microsecond=0),
+                    "granted_by": "label-lapse-suite",
+                    "revoked_at": None,
+                    "version": 1,
+                    "status": "active",
+                }
+            )
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
 
 
 def _grant_public(ch_client: Any, org: str, namespace: str) -> None:
@@ -341,6 +388,27 @@ def test_a_public_grant_on_the_place_hides_the_rows_written_from_a_collection_ev
     assert w.listed(w.lacking) and w.listed(w.holding)
     _grant_public(ch_client, w.org, w.t)
     _hidden_in_place(w, ch_client, within=_ADOPTED_S)
+
+
+def test_a_public_audience_on_the_repository_hides_the_rows_written_from_a_collection(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`t` is a repository's trunk, and a bot's row there written from `n`, which everyone
+    in the org reads, carries a removal of `n`. Once the repository's audience grants name
+    the public, everyone in the org no longer stands for every reader of `t`, so the
+    removal lapses. Fails when the change's dry run does not list `t` or changes anything,
+    or when the confirmed change leaves the row served to a reader of `t` who cannot read
+    `n`, hides it from one who can, or moves it."""
+    w = _world(control_plane_url, mint_test_token, ch_client, repository=True)
+    assert w.listed(w.lacking) and w.listed(w.holding)
+    change = {"org": w.org, "namespace": w.t, "audience_grants": ["public"]}
+    shown = ok(w.base, w.owner, "code.repo.set_access", {**change, "dry_run": True})
+    preview = shown["audience_preview"]
+    assert [p["namespace"] for p in preview["withheld"]] == [w.t], preview
+    assert shown["audience_grants"] == [] and w.listed(w.lacking)
+    confirm = {**change, "preview_sha256": preview["preview_sha256"]}
+    assert ok(w.base, w.owner, "code.repo.set_access", confirm)["audience_grants"] == ["public"]
+    _hidden_in_place(w, ch_client)
 
 
 def test_every_replica_hides_the_rows_within_a_poll(

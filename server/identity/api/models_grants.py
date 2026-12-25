@@ -192,9 +192,10 @@ class GrantsRevokeInput(BaseModel):
 
 
 class WithheldTarget(BaseModel):
-    # A place whose rows were written from the namespace the revoke narrows.
+    # A place holding rows written from a namespace whose removal the change lapses (a
+    # revoke, or a change of `public` in a repository's audience grants).
     namespace: str = Field(max_length=256)
-    # The rows there that only readers of that namespace would still be served, as the
+    # The rows there that only readers of such a namespace would still be served, as the
     # removal summary estimates them as of each entry's last count: head rows, each with
     # its chunks, embeddings and fields, over the place and its derived shadow, which can
     # count shadow rows the caller cannot read.

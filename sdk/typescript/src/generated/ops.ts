@@ -3383,6 +3383,14 @@ export interface RepoAudiencePreview {
   files?: number;
   rows?: number;
   preview_sha256: string;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
+}
+
+export interface WithheldTarget {
+  namespace: string;
+  rows: number;
+  counted?: boolean;
 }
 
 export interface RepoAudienceCounts {
@@ -8210,12 +8218,6 @@ export interface GrantsRevokeInput {
   namespace: string;
   subject: string;
   dry_run?: boolean;
-}
-
-export interface WithheldTarget {
-  namespace: string;
-  rows: number;
-  counted?: boolean;
 }
 
 export interface GrantsRevokeOutput {

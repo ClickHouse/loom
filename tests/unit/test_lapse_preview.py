@@ -10,6 +10,7 @@ them; the caller reads `t1` and not `t2`."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -17,12 +18,13 @@ import pytest
 
 from server.auth import authz, directory, namespace_labels, sharing
 from server.auth.namespace_labels import LabelStateUnavailable
+from server.code.app import repo_audience
 from server.core import grant_cache
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.grant_cache import GrantMap
 from server.core.label_scope import GrantChange, Primitives, Removal
 from server.core.principals import EVERYONE, PUBLIC
-from server.identity.api.models_grants import GrantsRevokeInput
+from server.identity.api.models_grants import GrantsRevokeInput, WithheldTarget
 from server.identity.app import grants, token_grants
 from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
@@ -153,18 +155,134 @@ async def test_the_cut_is_taken_after_the_reach_filter(world: Any) -> None:
     assert ([w.target for w in listed], cut) == (names[:200], True)
 
 
+# A repository the public reads by its audience grants, `code-a`, with the branch
+# `code-a-1` that takes its readers; `n` is a collection everyone in the org reads.
+_REPOSITORY = Primitives(
+    everyone_direct=frozenset({"n"}),
+    parent={"n": ""},
+    code=frozenset({"code-a", "code-a-1"}),
+    audience_public=frozenset({"code-a", "code-a-1"}),
+)
+
+
+@pytest.fixture
+def repository(world: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`world` over `_REPOSITORY`, whose directory names the branch of `code-a`."""
+
+    async def primitives(org: str, names: Any) -> Primitives:
+        return _REPOSITORY
+
+    async def state(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([])
+
+    branches = SimpleNamespace(
+        inheriting_branches=lambda org, trunks: (
+            {"code-a": ("code-a-1",)} if "code-a" in trunks else {}
+        )
+    )
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    monkeypatch.setattr(namespace_labels, "_state", state)
+    monkeypatch.setattr(directory, "_directory", branches)
+    return world
+
+
+async def test_dropping_public_from_a_repositorys_audience_lists_its_branchs_places(
+    repository: Any,
+) -> None:
+    """Fails when dropping `public` from `code-a`'s audience grants leaves out a place
+    whose rows carry a `public` removal of the branch that takes its readers, or lists one
+    whose removal rests on a namespace the change leaves public."""
+    summary, reach = repository
+    reach["t2"] = True
+    summary.entries = [
+        Removal("t1", "code-a", 0, "public", est_rows=3),
+        Removal("t2", "code-a-1", 0, "public", est_rows=2),
+        Removal("t1", "code-b", 0, "public", est_rows=7),
+    ]
+    change = GrantChange("audience", "code-a", audience_public=False)
+    assert await namespace_labels.lapse_preview(ORG, change) == (
+        [("t1", 3, True), ("t2", 2, True)],
+        False,
+    )
+    assert summary.named == [{"code-a", "code-a-1"}]
+
+
+async def test_adding_public_to_a_repositorys_audience_lists_the_everyone_removals_in_it(
+    repository: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row of the branch `code-a-1` written from `n`, which everyone in the org reads,
+    carries a removal of `n`. Fails when the public reaching the repository, its branch
+    included, leaves that row served to a reader of the branch who cannot read `n`."""
+    summary, reach = repository
+
+    async def primitives(org: str, names: Any) -> Primitives:
+        return replace(_REPOSITORY, audience_public=frozenset())
+
+    monkeypatch.setattr(namespace_labels, "primitives", primitives)
+    reach["code-a-1"] = True
+    summary.entries = [Removal("code-a-1", "n", 0, "everyone", est_rows=4)]
+    change = GrantChange("audience", "code-a", audience_public=True)
+    assert await namespace_labels.lapse_preview(ORG, change) == ([("code-a-1", 4, True)], False)
+
+
+async def test_an_audience_change_previews_only_a_change_of_public(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `code.repo.set_access`'s dry run lists no rows for a change that adds or
+    drops `public`, or reads the summary for one that only changes the groups."""
+    asked: list[GrantChange] = []
+
+    async def preview(org: str, change: GrantChange) -> Any:
+        asked.append(change)
+        return [namespace_labels.Withheld("t1", 4, False)], True
+
+    monkeypatch.setattr(namespace_labels, "lapse_preview", preview)
+
+    def change(old: tuple[str, ...], new: tuple[str, ...]) -> repo_audience.Change:
+        return repo_audience.Change(None, old, new)
+
+    groups = change(("group:a",), ("group:a", "group:b"))
+    assert await repo_audience.withheld(ORG, "code-a", groups) == ([], False)
+    assert await repo_audience.withheld(ORG, "code-a", change((PUBLIC,), ("group:a",))) == (
+        [WithheldTarget(namespace="t1", rows=4, counted=False)],
+        True,
+    )
+    await repo_audience.withheld(ORG, "code-a", change((), (PUBLIC,)))
+    assert asked == [
+        GrantChange("audience", "code-a", audience_public=False),
+        GrantChange("audience", "code-a", audience_public=True),
+    ]
+
+
 class _Directory:
     """The configured code namespaces: `code-x` org-readable, `code-y` not, and
-    `code-r` restricted though its flag says org-readable."""
+    `code-r` restricted though its flag says org-readable. The audience grants of `code-y`
+    name the public, and its branch `code-y-1` takes its readers; `code-z` keeps its own,
+    which name a group. With `unread`, the audience grants cannot be read."""
 
     _entries: ClassVar[dict[str, SimpleNamespace]] = {
         "code-x": SimpleNamespace(classification="internal", org_readable=True),
         "code-y": SimpleNamespace(classification="internal", org_readable=False),
+        "code-y-1": SimpleNamespace(classification="internal", org_readable=False),
+        "code-z": SimpleNamespace(classification="internal", org_readable=False),
         "code-r": SimpleNamespace(classification="restricted", org_readable=True),
     }
 
+    def __init__(self, *, unread: bool = False) -> None:
+        self.unread = unread
+        self.asked: list[list[str]] = []
+
     def code_entry(self, org: str, namespace: str) -> SimpleNamespace | None:
         return self._entries.get(namespace)
+
+    async def audience_granted(self, org: str, grants: Any) -> frozenset[str]:
+        self.asked.append(list(grants))
+        if self.unread:
+            raise directory.ClassificationUnavailable("the audience grants could not be read")
+        return frozenset({"code-y"}) if PUBLIC in grants else frozenset({"code-z"})
+
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {"code-y": ("code-y-1",)} if "code-y" in trunks else {}
 
 
 async def test_the_facts_are_read_from_the_grants_the_tree_and_the_label_state(
@@ -205,15 +323,52 @@ async def test_the_facts_are_read_from_the_grants_the_tree_and_the_label_state(
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(directory, "_directory", _Directory())
     try:
-        p = await namespace_labels.primitives(ORG, ["w", "code-y", "code-r", "t"])
+        p = await namespace_labels.primitives(ORG, ["w", "code-y-1", "code-z", "code-r", "t"])
     finally:
         grant_cache.clear()
     assert (p.everyone_direct, p.public_direct, dict(p.parent)) == ({"col-a"}, {"col-c"}, tree)
-    assert (p.code, p.org_readable) == ({"code-x", "code-y", "code-r"}, {"code-x"})
+    assert (p.code, p.org_readable) == ({"code-x", "code-y-1", "code-z", "code-r"}, {"code-x"})
     assert (dict(p.default_label), p.working_for) == ({"w": ("code-x",)}, {"w"})
-    assert (dict(p.incarnations), p.audience_public) == ({"code-r": 2}, frozenset())
+    # The public reads `code-y-1` through its trunk's audience grants, and not `code-z`,
+    # whose grants name a group.
+    assert (dict(p.incarnations), p.audience_public) == ({"code-r": 2}, {"code-y-1"})
     # The incarnations are read by key, of the names asked and those a default label holds.
-    assert asked == [["code-r", "code-x", "code-y", "t", "w"]]
+    assert asked == [["code-r", "code-x", "code-y-1", "code-z", "t", "w"]]
+
+
+async def test_the_audience_grants_are_read_only_for_code_and_refuse_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the facts of names that hold no code namespace read the repositories'
+    audience grants, or when grants that cannot be read decide a removal instead of
+    refusing it."""
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([])
+
+    async def incarnations(org: str, names: Any) -> dict[str, int]:
+        return {}
+
+    async def tree_of(org: str) -> sharing.Tree:
+        return sharing.Tree(parent={})
+
+    async def grant_map(org: str, subject: str) -> GrantMap:
+        return GrantMap(ranks={})
+
+    unread = _Directory(unread=True)
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(namespace_labels, "_incarnations", incarnations)
+    monkeypatch.setattr(sharing, "tree", tree_of)
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(directory, "_directory", unread)
+    try:
+        assert (await namespace_labels.primitives(ORG, ["t", "n"])).audience_public == set()
+        assert unread.asked == []
+        with pytest.raises(LabelStateUnavailable):
+            await namespace_labels.primitives(ORG, ["t", "code-y"])
+    finally:
+        grant_cache.clear()
 
 
 @pytest.mark.parametrize(("least", "held_max", "cap"), [(200, 100, 200), (2, 100, 101)])

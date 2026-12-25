@@ -30858,6 +30858,15 @@ pub enum CodeRepoSetAccessOutputAudienceGrantsSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct WithheldTarget {
+    pub namespace: String,
+    pub rows: Integer,
+    #[serde(default = "default_withheld_target_counted")]
+    pub counted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RepoAudiencePreview {
     #[serde(default = "default_repo_audience_preview_namespaces")]
     pub namespaces: Vec<String>,
@@ -30868,6 +30877,10 @@ pub struct RepoAudiencePreview {
     #[serde(default = "default_repo_audience_preview_rows")]
     pub rows: Integer,
     pub preview_sha256: String,
+    #[serde(default = "default_repo_audience_preview_withheld")]
+    pub withheld: Vec<WithheldTarget>,
+    #[serde(default = "default_repo_audience_preview_withheld_truncated")]
+    pub withheld_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53296,15 +53309,6 @@ impl GrantsResolveInput {
     ) -> Result<crate::CallResult<GrantsResolveOutput>, crate::CallFailure> {
         client.call("grants.resolve", &self, options).await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct WithheldTarget {
-    pub namespace: String,
-    pub rows: Integer,
-    #[serde(default = "default_withheld_target_counted")]
-    pub counted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -159101,6 +159105,15 @@ fn default_repo_audience_preview_files() -> Integer {
 fn default_repo_audience_preview_rows() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_withheld_target_counted() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_repo_audience_preview_withheld() -> Vec<WithheldTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_repo_audience_preview_withheld_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_code_repo_set_access_output_audience_preview() -> Option<RepoAudiencePreview> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -162615,9 +162628,6 @@ fn default_grants_revoke_output_revoked_at() -> Option<String> {
 }
 fn default_grants_revoke_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_withheld_target_counted() -> bool {
-    serde_json::from_str("true").expect("schema default")
 }
 fn default_grants_revoke_output_withheld() -> Vec<WithheldTarget> {
     serde_json::from_str("[]").expect("schema default")

@@ -1419,6 +1419,12 @@ of the trunk and of each branch that takes its readers, and the rows written the
 one user (shared memories, records and documents), with a `preview_sha256` over the
 change, the repository's live grants and its current audience grants, never the counts.
 A call that adds `public` without the hash answers that preview and stores nothing.
+A dry run of a change that adds or drops `public` also lists, in `withheld`, each place you
+read whose rows it would withhold from readers who cannot read a namespace they were
+written from, with the rows' estimated count (`withheld_truncated` past 200 places):
+dropping `public` hides the rows written from the repository under a removal that rested
+on it, and adding it hides the rows of the repository written from collections everyone in
+the org reads ([lapsed removals](../../architecture/labels.md#lapsed-removals)).
 A call that leaves a repository restricted, or opens it, drops `public` from its grants,
 so an opening serves `public` again only after a new dry run. A value an operator entry
 sets has no dry run: it serves `public` again once the configuration is applied at a

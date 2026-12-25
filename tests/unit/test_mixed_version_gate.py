@@ -7,7 +7,7 @@ import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
@@ -4838,29 +4838,39 @@ def test_the_cost_check_polls_its_operation_and_reads_partial_as_the_base_declar
     assert all(p["agent"].startswith("cost_") for p in polls)
 
 
+_DRY_RUN: Final = (200, {"revoked": False, "dry_run": True})
+_UNKNOWN: Final = (422, {"detail": {"code": "UNKNOWN_ARGUMENT"}})
+
+
 @pytest.mark.parametrize(
-    ("base", "failures"),
+    ("base", "head", "failures"),
     [
-        pytest.param((422, {"detail": {"code": "UNKNOWN_ARGUMENT"}}), 0, id="refused-by-n-1"),
-        pytest.param((200, {"revoked": False, "dry_run": True}), 0, id="served-by-n-1"),
-        pytest.param((422, {"detail": {"code": "VALIDATION_ERROR"}}), 1, id="refused-otherwise"),
+        pytest.param(_UNKNOWN, _DRY_RUN, 0, id="refused-by-n-1"),
+        pytest.param(_DRY_RUN, _DRY_RUN, 0, id="served-by-n-1"),
+        pytest.param(
+            (422, {"detail": {"code": "VALIDATION_ERROR"}}), _DRY_RUN, 1, id="refused-otherwise"
+        ),
         # A build that ignores the key revokes the grant: the answer and both lists fail.
-        pytest.param((200, {"revoked": True}), 3, id="revoked-by-n-1"),
+        pytest.param((200, {"revoked": True}), _DRY_RUN, 3, id="revoked-by-n-1"),
+        # N has the key: a refusal of it is a regression, whatever its code.
+        pytest.param(_DRY_RUN, _UNKNOWN, 1, id="refused-by-n"),
     ],
 )
 def test_a_revoke_dry_run_is_refused_or_answered_as_one_and_revokes_nothing(
-    monkeypatch: pytest.MonkeyPatch, base: tuple[int, dict[str, object]], failures: int
+    monkeypatch: pytest.MonkeyPatch,
+    base: tuple[int, dict[str, object]],
+    head: tuple[int, dict[str, object]],
+    failures: int,
 ) -> None:
-    """Fails when a build answers a revoke dry run with other than 422 UNKNOWN_ARGUMENT
-    or a dry run's answer, or when the grant is not listed active on both builds after."""
+    """Fails when N answers a revoke dry run with other than a dry run's answer, when N-1
+    answers it with other than 422 UNKNOWN_ARGUMENT or a dry run's answer, or when the
+    grant is not listed active on both builds after."""
     revoked: list[bool] = []
     subject = "gate-reader@example.com"
 
     def post(url: str, **kwargs: object) -> SimpleNamespace:
         assert url.endswith("/v1/grants.revoke") and kwargs["json"]["dry_run"] is True  # type: ignore[index]
-        status, body = (
-            base if url.startswith("http://base") else (200, {"revoked": False, "dry_run": True})
-        )
+        status, body = base if url.startswith("http://base") else head
         if body.get("revoked"):
             revoked.append(True)
         return SimpleNamespace(status_code=status, json=lambda: body, text=str(body))

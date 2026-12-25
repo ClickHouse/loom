@@ -14539,13 +14539,21 @@ class InheritancePreview(TypedDict, total=False):
 
 
 class RepoAudiencePreview(TypedDict, total=False):
-    "An audience grants change's dry run: its counts, and the hash that confirms it."
+    "An audience grants change's dry run: its counts, the rows it withholds, its hash."
 
     namespaces: NotRequired[list[str]]
     chunks: NotRequired[int]
     files: NotRequired[int]
     rows: NotRequired[int]
     preview_sha256: Required[str]
+    withheld: NotRequired[list["WithheldTarget"]]
+    withheld_truncated: NotRequired[bool]
+
+
+class WithheldTarget(TypedDict, total=False):
+    namespace: Required[str]
+    rows: Required[int]
+    counted: NotRequired[bool]
 
 
 class RepoAudienceCounts(TypedDict, total=False):
@@ -21249,12 +21257,6 @@ class GrantsRevokeOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     withheld: NotRequired[list["WithheldTarget"]]
     withheld_truncated: NotRequired[bool]
-
-
-class WithheldTarget(TypedDict, total=False):
-    namespace: Required[str]
-    rows: Required[int]
-    counted: NotRequired[bool]
 
 
 class GrantsShareAgentInput(TypedDict, total=False):

@@ -6865,9 +6865,9 @@ class Scenario:
         )
 
     def revoke_dry_run_across(self) -> None:
-        """A revoke dry run sent to each build. A build whose revoke has no `dry_run`
-        refuses it with 422 UNKNOWN_ARGUMENT; one that has it answers `dry_run: true`. On
-        either answer the grant stays active, as both builds list it."""
+        """A revoke dry run sent to each build. N answers `dry_run: true`; N-1, whose
+        revoke may have no `dry_run`, refuses it with 422 UNKNOWN_ARGUMENT or answers it the
+        same. On either answer the grant stays active, as both builds list it."""
         scope = {"org": self.org, "namespace": "mixed-revoke"}
         token = mint(self.org, scope["namespace"], subject="gate-admin@example.com", person=True)
         grant = {**scope, "subject": "gate-reader@example.com", "role": "viewer"}
@@ -6890,7 +6890,7 @@ class Scenario:
                 answer = r.json()
             detail = answer.get("detail")
             code = detail.get("code") if isinstance(detail, dict) else None
-            if r.status_code == 422:
+            if r.status_code == 422 and label == "N-1":
                 self.check(
                     code == "UNKNOWN_ARGUMENT",
                     f"{label} refuses a revoke dry run it cannot honour ({code})",

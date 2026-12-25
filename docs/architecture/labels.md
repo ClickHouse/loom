@@ -652,29 +652,36 @@ by hand.
 A grant or setting change hides rows in place: no row is rewritten, moved or embedded
 again. The lapse rule reads the org's primitives (`namespace_labels.primitives`): each
 namespace's incarnation and default label, the working namespaces, the collection tree,
-the collections granted to everyone and to the public, and the org-readable code
-namespaces. Each comes from its own cache and moves with its own watermark, so every
-replica applies a change within `acl_watermark_poll_seconds`, or `grant_cache_ttl_seconds`
-where no watermark is written. A collection is granted to everyone when it or an ancestor
-holds the grant (`label_scope.grant_facts`), walked up the tree as the gate walks it
-(`collection_tree.lineage`), while a public grant reaches only the collection it names.
+the collections granted to everyone and to the public, the org-readable code namespaces,
+and the repositories whose audience grants name the public, with each branch that takes
+the readers of one. Each comes from its own cache and moves with its own watermark, so
+every replica applies a change within `acl_watermark_poll_seconds`, or
+`grant_cache_ttl_seconds` where no watermark is written. A collection is granted to
+everyone when it or an ancestor holds the grant (`label_scope.grant_facts`), walked up the
+tree as the gate walks it (`collection_tree.lineage`), while a public grant reaches only
+the collection it names. The audience grants are read only when a name the rule asks
+about is code, and grants that cannot be read refuse 503 rather than decide a removal.
 An entry lapses when:
 
-| Change                                                                                    | Entries that lapse                                                               |
-| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `everyone` revoked on a collection, or on one above it                                    | `everyone` entries of it and of each one below it that holds no grant of its own |
-| a collection moved out from under a parent granted to everyone                            | its `everyone` entries                                                           |
-| `public` revoked on a collection                                                          | its `public` entries                                                             |
-| a code namespace no longer org-readable                                                   | its `org_readable` entries                                                       |
-| `public` granted on the target, or on every namespace of a working target's default label | the target's `everyone` and `org_readable` entries                               |
-| the target's default label narrowed                                                       | its `default_label` entries for the names it left out                            |
-| the target made a working namespace whose whole default label the public reaches          | the target's `everyone` and `org_readable` entries                               |
-| the removed namespace erased                                                              | every entry of the earlier incarnation                                           |
+| Change                                                                           | Entries that lapse                                                               |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `everyone` revoked on a collection, or on one above it                           | `everyone` entries of it and of each one below it that holds no grant of its own |
+| a collection moved out from under a parent granted to everyone                   | its `everyone` entries                                                           |
+| `public` revoked on a collection                                                 | its `public` entries                                                             |
+| `public` dropped from a repository's audience grants                             | its `public` entries, and those of each branch that takes its readers            |
+| a code namespace no longer org-readable                                          | its `org_readable` entries                                                       |
+| `public` granted on the target, or added to its repository's audience grants     | the target's `everyone` and `org_readable` entries                               |
+| `public` granted on every namespace of a working target's default label          | the target's `everyone` and `org_readable` entries                               |
+| the target's default label narrowed                                              | its `default_label` entries for the names it left out                            |
+| the target made a working namespace whose whole default label the public reaches | the target's `everyone` and `org_readable` entries                               |
+| the removed namespace erased                                                     | every entry of the earlier incarnation                                           |
 
 The same rule over the primitives before and after a change (`label_scope.with_change`,
 `newly_lapsed`) names the entries the change would lapse. A dry run reads it
 (`namespace_labels.lapse_preview`): `grants.revoke` with `dry_run` for `everyone` or
-`public`, and the default label's dry run. A preview reads the summary entries that name
+`public`, the default label's dry run, and `code.repo.set_access`'s dry run of a change
+that adds or drops `public` in a repository's audience grants, over the repository and
+each branch that takes its readers. A preview reads the summary entries that name
 the namespaces the change reaches, or those of the targets it changes, at most
 `ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
 that meets the bound logs the org and refuses 503 rather than undercount; only an org
@@ -685,8 +692,9 @@ shadow rows the caller cannot read; an entry no count has estimated yet adds not
 its target is listed as not counted (`counted: false`), its rows a lower bound. A target
 is listed only when it holds rows, or entries not yet counted, and the caller reads it
 (`authz.row_reach` answers yes): a target the caller does not read, or whose reach cannot
-be verified, leaves no name, count or absence in the reply. The list is cut at
-`LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter. The default label's dry run applies
+be verified, leaves no name, count or absence in the reply. The gate is asked about 16
+targets at a time, and none of its checks is kept for a repeat of the call. The list is
+cut at `LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter. The default label's dry run applies
 both settings it changes, the default label and `working_for`, before it counts.
 
 A copy carries no label column as stored: it computes its own from what the source row

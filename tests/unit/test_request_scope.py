@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -80,6 +81,21 @@ async def test_an_entry_of_an_erased_incarnation_is_unheld_by_a_caller_who_holds
     _reach(monkeypatch, {"r": True})
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert scope == LabelScope(targets=("t",), unheld={"t": (ERASED.entry,)})
+
+
+async def test_a_target_weighs_the_rows_its_unheld_entries_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the scope's estimate of the rows its removals hide in `t` counts an entry
+    the caller holds, one whose rule still holds, or a cleared one: a plan would weigh
+    rows the read serves."""
+    held = Removal("t", "h", 0, "default_label", est_rows=50)
+    cleared = Removal("t", "c", 0, "default_label", est_rows=9, cleared=True)
+    lapsed, standing = replace(LAPSED, est_rows=30), replace(STANDING, est_rows=70)
+    _removals(monkeypatch, lapsed, held, cleared, standing)
+    _reach(monkeypatch, {"h": True})
+    scope = await namespace_labels.request_scope(ORG, ("t",))
+    assert (scope.unheld, scope.est_hidden) == ({"t": (cleared.entry, lapsed.entry)}, {"t": 30})
 
 
 async def test_a_lapsed_entry_is_held_only_where_the_gate_says_yes(

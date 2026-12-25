@@ -857,7 +857,10 @@ async def label_for_copy(
     and everything `src` carries. Raises 422 `label_too_wide` or `derived_from_mirror` for a
     label that cannot be stored, 503 `derivation_pending` when the label state cannot be
     read, and 503 `rollout_incomplete` until every build stores what the label needs. The
-    writer rule and kind go on the call's ledger row, as `label_for_write` puts them."""
+    writer rule and kind go on the call's ledger row, as `label_for_write` puts them. With
+    auth off the one user reads every namespace, so no copy is labelled, as no write is."""
+    if not settings.auth_actually_required():
+        return LabelSet((), (), "person", "person")
     p = shared_by.principal if shared_by is not None else None
     by_person = p is not None and p.rule == "person"
     source = naming.target_of(str(src.namespace))

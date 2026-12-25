@@ -26,7 +26,7 @@ from server.core.errors import (
 from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.app import copy_rules
+from server.memory.app import copy_rules, labels
 from server.memory.app.copy_ops import copied_memory_row
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING
@@ -62,6 +62,8 @@ SHADOW = f"{SOURCE}~derived"
 ALICE = principal("writer", subject="alice", namespaces=BOTH, service_account=False)
 BOB = principal("admin", subject="bob", namespaces=BOTH, service_account=False)
 ROBOT = principal("admin", subject="alice", namespaces=BOTH, service_account=True)
+# The copy's label as the server computes it, which the `one` fixture stubs.
+_LABEL_FOR_COPY = labels.label_for_copy
 
 
 @pytest.fixture
@@ -700,7 +702,7 @@ async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
     """A labelled copy is stored in the destination's shadow. Fails when the live version
     of the key under the destination's own name is left served beside it, or is
     tombstoned with another trace than every other write's supersede."""
-    from server.memory.app import handlers, labels
+    from server.memory.app import handlers
 
     tombstoned: list[tuple[list[Any], str, str, bool]] = []
 
@@ -719,6 +721,21 @@ async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
     [(row, _, _)] = one.inserts
     assert (out.status, row["namespace"]) == ("applied", shadow_of(TEAM))
     assert tombstoned == [([one.other], labels.SUPERSEDED_TRACE, "memory.copy_rule.run", True)]
+
+
+async def test_a_single_user_servers_copy_lands_in_the_destination_unlabelled(
+    one: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With auth off the one user reads every namespace, under the plain filter, which
+    reads no shadow. Fails when a copy rule's copy of a labelled source is labelled, so
+    stored in the destination's shadow where the user can neither review nor read it."""
+    monkeypatch.setattr(labels, "label_for_copy", _LABEL_FOR_COPY)
+    serve(monkeypatch)
+    one.source = _memory("a", input_namespaces=["r1#0"], reach_removed=["n#0:everyone"])
+    out = await one.copy()
+    [(row, _, _)] = one.inserts
+    assert (out.status, row["namespace"]) == ("applied", TEAM)
+    assert (row["input_namespaces"], row["label_set_id"], row["reach_removed"]) == ([], 0, [])
 
 
 async def test_a_locked_head_is_not_replaced(one: Any) -> None:
