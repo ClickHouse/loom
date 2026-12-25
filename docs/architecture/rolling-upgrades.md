@@ -20211,7 +20211,42 @@ in ClickHouse as before.
      `tests/unit/test_code_lexical_lookup_sql.py` runs N's leg over underscore identifiers;
      the mixed-version gate does not check this rule.
 
-836. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
+836. **A read by request id stays inside its caller's scope** (no migration; no wire field
+     added or removed). N's `run.reliance` with `request_id` lists the caller's own
+     receipts of the request, and every reader's only to a caller who administers the
+     namespace, by the rule the session reads hold; a request whose receipts are all
+     another reader's answers `found: false`, as an id that left no receipt does. N-1 lists
+     every reader's receipts of the request to any viewer of the namespace. N's
+     `memory.lineage` reads the audit chain of a shared memory among the events of the
+     memory's own organization and namespace, and leaves out an event that names a
+     labelled row the caller's label scope does not admit, as `audit.list` does, where
+     N-1 reads the chain by the promotion's id alone and serves its every event. A
+     dashboard tab on N-1's bundle prints N's `found: false` with its own sentence, which
+     names no reader, until it reloads. Nothing is stored in another form, so the builds
+     differ only in those answers until the upgrade ends, and a rollback needs no step.
+     `tests/unit/test_run_reliance.py`, `tests/unit/test_memory_lineage.py` and
+     `tests/unit/test_audit_repo.py` check N's side; the mixed-version gate does not check
+     this rule.
+
+837. **A tool observation can lose confidence without a deletion deadline**
+     (`414_capture_demote_days.sql`). A nullable interval on `loom.memory` and
+     `loom.memory_versions` travels through the version view. N schedules it only
+     when every live process has the column. An older worker cannot apply that
+     change, an older Postgres writer can lose the interval, and an older
+     ClickHouse edit can carry it onto new text. N-1 accepts `observe.record`
+     without scheduling the action and returns no `capture_demote_days`. N returns
+     null until the fleet is ready. Check that field before counting a timer as
+     set. Before rolling back under the Postgres authority, pause memory writes
+     including workers that can create a revision. Keep N's delivery workers
+     running. N-1 refuses a delivery that carries the new interval. Resolve any
+     parked deliveries on N. Check the Postgres primary with
+     `SELECT count(*) FROM loom.memory_deliveries WHERE NOT settled`.
+     Wait for zero. Keep writes paused until N-1 takes over. On rollback the
+     sweep leaves scheduled demotions pending. Table deletion still uses the
+     configured window. `tests/integration/test_memory_expiry.py` checks both
+     orders of capture and policy changes.
+
+838. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
      (no migration; no stored form: the registry stores no key and no id). The rule is
      about an operator's entry whose remote names no host (a path or a `file://` URL)
      and whose name starts with an IPv6 address in brackets that holds a `.`, one
