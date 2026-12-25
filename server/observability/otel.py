@@ -83,13 +83,13 @@ _SIGN_IN_URLS = "/oauth/,/v1/connect/,/worker-connect/"
 
 
 class UnenvelopedRequests:
-    """ASGI middleware, the outermost of the server's own: a request no server span holds
-    runs under `roots.declared_only()`. The instrumentor opens none on an excluded URL (the
-    health poll, the sign-in routes), nor on any request when it did not instrument the app
-    (no traces backend, or the instrumentation failed). A span opened there that would
-    start a trace without declaring its origin (an issuer key fetch, a token exchange, an
-    MCP batch entry) is dropped instead of exported as an orphan root; a call root and the
-    spans under it still record."""
+    """ASGI middleware around every middleware of the server's that opens a span: a request
+    no server span holds runs under `roots.declared_only()`. The instrumentor opens none on
+    an excluded URL (the health poll, the sign-in routes), nor on any request when it did
+    not instrument the app (no traces backend, or the instrumentation failed). A span
+    opened there that would start a trace without declaring its origin (an issuer key
+    fetch, a token exchange, an MCP batch entry) is dropped instead of exported as an
+    orphan root; a call root and the spans under it still record."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -265,7 +265,8 @@ def _start_tracing(exporter_mode: str, endpoint: str) -> tuple[Any, Any, Any] | 
 
     from server.observability.otel_privacy import public_span_processor
 
-    # The sampler OTEL_TRACES_SAMPLER names, with nothing sampled under `roots.untraced()`.
+    # The sampler OTEL_TRACES_SAMPLER names, except under `roots.untraced()` and, for an
+    # undeclared root, `roots.declared_only()`.
     provider = TracerProvider(resource=resource, sampler=roots.LoomSampler(roots.env_sampler()))
     # First: an orphan root is marked before any exporter sees it.
     roots.install(provider)

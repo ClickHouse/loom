@@ -50,8 +50,8 @@ because `LOOM_LLM_PROVIDER=none` took effect after they were queued
 
 Loom attaches a second span processor beside the ClickHouse exporter and forwards the
 OpenTelemetry span tree to Langfuse's OTLP endpoint. Each Loom call is its own trace,
-rooted at its call span (`loom.http`, `mcp.tool` or `assistant.chat`), with the handler's spans and each
-generation beneath it, the session id and per-generation cost; see
+rooted at its call span (`loom.http`, `mcp.tool` or `assistant.chat`), with the handler's
+spans and each generation beneath it, the session id and per-generation cost; see
 [Loom call observations](../../operations/monitoring.md#loom-call-observations).
 A chat call is a `GENERATION` observation and an embedding call that reached the provider
 is an `EMBEDDING`; an embedding served from Loom's own cache is a plain span. Every span

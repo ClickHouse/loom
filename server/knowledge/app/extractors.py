@@ -259,11 +259,16 @@ def _capabilities(data: bytes) -> Capabilities:
     )
 
 
+def _cached(url: str) -> Capabilities | None:
+    """What the service at `url` declared to a read within the last minute, if any."""
+    hit = _declared.get(url)
+    return hit[1] if hit is not None and hit[0] > time.monotonic() else None
+
+
 async def capabilities(url: str) -> Capabilities:
     """What the service at `url` declares, read at most once a minute."""
-    hit = _declared.get(url)
-    if hit is not None and hit[0] > time.monotonic():
-        return hit[1]
+    if (cached := _cached(url)) is not None:
+        return cached
     try:
         async with (
             asyncio.timeout(settings.document_extractor_timeout_s),
@@ -338,9 +343,8 @@ async def _declared_within(url: str, timeout_s: float) -> frozenset[str] | None:
     """`_formats_within` for a listing: None for a service not read, which is not
     read again for a minute (unless a capabilities read of it succeeds first)."""
     # A fresh read (an ingest's) wins over a mark a slower read left after it.
-    hit = _declared.get(url)
-    if hit is not None and hit[0] > time.monotonic():
-        return hit[1].formats
+    if (cached := _cached(url)) is not None:
+        return cached.formats
     if _unreadable.get(url, 0.0) > time.monotonic():
         return None
     formats = await _formats_within(url, timeout_s)
@@ -470,7 +474,12 @@ async def refresh_hidden_text_routes() -> None:
         declared = tuple(f for f in formats if f in caps.formats)
         return HiddenTextRoute(named.get(url, ""), declared, caps.hidden_text) if declared else None
 
-    read_all = await asyncio.gather(*(read(u, f) for u, f in candidates.items()))
+    # A root only around a read that goes out. With no service configured, or each one
+    # read within the minute (by an ingest, say), none does: a root would be an empty trace
+    # each tick, and a span that would start a trace is dropped instead.
+    goes_out = any(_cached(url) is None for url in candidates)
+    with roots.background("extractor_capabilities") if goes_out else roots.declared_only():
+        read_all = await asyncio.gather(*(read(u, f) for u, f in candidates.items()))
     _hidden_routes = tuple(r for r in read_all if r is not None)
 
 
@@ -495,8 +504,7 @@ async def capabilities_refresh_loop() -> None:
     set_query_tag("knowledge.extractor_capabilities")
     while True:
         try:
-            with roots.background("extractor_capabilities"):
-                await refresh_hidden_text_routes()
+            await refresh_hidden_text_routes()
         except Exception as e:  # noqa: BLE001 — the snapshot must outlive one bad refresh
             logger.warning("extractor capabilities refresh failed: %s", type(e).__name__)
         await asyncio.sleep(_CAPABILITIES_TTL_S)

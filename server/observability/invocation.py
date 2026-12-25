@@ -303,8 +303,7 @@ def open_call(
         span, outer = _start(name, _trace_context(headers), {ROOT_ATTR: origin})
         if span is not None:
             stamp(span)
-            span.set_attribute("loom.operation", operation)
-            span.set_attribute("langfuse.trace.name", operation)
+            _name(span, operation)
     return OpenCall(span, outer, values)
 
 
@@ -350,8 +349,12 @@ def name_call(operation: str) -> None:
     """Name the current call's span after the operation it resolved to."""
     span = _active.get().call
     if span is not None:
-        span.set_attribute("loom.operation", operation)
-        span.set_attribute("langfuse.trace.name", operation)
+        _name(span, operation)
+
+
+def _name(span: Any, operation: str) -> None:
+    span.set_attribute("loom.operation", operation)
+    span.set_attribute("langfuse.trace.name", operation)
 
 
 def _trace_context(*sources: Mapping[str, Any]) -> dict[str, str]:

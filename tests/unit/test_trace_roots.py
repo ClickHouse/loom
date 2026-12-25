@@ -6,6 +6,7 @@ touch private sources exports no span at all. The chat route's root:
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections import Counter
 from typing import Any
@@ -29,6 +30,7 @@ from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.engine import ScriptedEngine
 from tests.fixtures.live.registrations import leg, reach, registration
 from tests.fixtures.span_capture import Capture, capture
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_answer_judge import JUDGE_MODEL, _item
 from tests.unit.test_answer_judge import world as world
 from tests.unit.test_http_idempotency_after_auth import BODY
@@ -285,6 +287,36 @@ async def test_a_calibration_refresh_roots_only_its_probe(
     assert cap.orphans() == []
 
 
+async def test_a_capabilities_refresh_roots_only_a_read_that_goes_out(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    """The tick that reads the extractor is one background root over the read; a tick with
+    no extractor configured, or one read within the minute, opens no span."""
+    from server.knowledge.app import extractors
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        trace.get_tracer("opentelemetry.instrumentation.httpx").start_span("GET").end()
+        body = {"contract_version": extractors.SCHEMA_VERSION, "formats": [], "max_bytes": 1}
+        # A stream: the client reads the answer raw.
+        return httpx.Response(200, stream=httpx.ByteStream(json.dumps(body).encode()))
+
+    monkeypatch.setattr(extractors, "transport", httpx.MockTransport(answer))
+    monkeypatch.setattr(extractors, "_declared", {})
+    monkeypatch.setattr(extractors, "_hidden_routes", None)
+    settings_override(document_extractor_url="", document_extractors_json="{}")
+    with capture(monkeypatch) as cap:
+        await extractors.refresh_hidden_text_routes()  # no extractor configured
+        assert extractors.hidden_text_routes() == () and cap.spans() == []
+        settings_override(document_extractor_url="https://extractor.example.com")
+        await extractors.refresh_hidden_text_routes()  # reads it
+        await extractors.refresh_hidden_text_routes()  # holds the read
+    (root,) = cap.roots()
+    (read,) = cap.named("GET")
+    assert root.name == "background.extractor_capabilities"
+    assert read.parent.span_id == root.context.span_id
+    assert cap.orphans() == []
+
+
 async def test_background_work_is_a_root_of_its_own_inside_a_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -389,11 +421,12 @@ def test_a_sign_in_routes_tenancy_check_exports_no_undeclared_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """In a cell the tenancy check verifies a sign-in route's bearer before the route runs,
-    with no envelope around it. The server adds `UnenvelopedRequests` last, so it wraps the
-    check, and an issuer key fetch the check makes exports nothing."""
+    with no envelope around it. Only the retirement middleware wraps `UnenvelopedRequests`,
+    which wraps the check, so an issuer key fetch the check makes exports nothing."""
     from server.auth import jwt, tenancy
     from server.main import app as server
     from server.settings import settings
+    from server.transport.retirement import RetirementMiddleware
     from server.transport.tenancy_gate import TenancyMiddleware
 
     upstream = _keys_client()
@@ -418,7 +451,7 @@ def test_a_sign_in_routes_tenancy_check_exports_no_undeclared_root(
         return {}
 
     stack = server.user_middleware  # outermost first
-    assert stack[0].cls is otel.UnenvelopedRequests
+    assert stack[0].cls is RetirementMiddleware and stack[1].cls is otel.UnenvelopedRequests
     app.user_middleware = [
         m for m in stack if m.cls in (otel.UnenvelopedRequests, TenancyMiddleware)
     ]
@@ -446,6 +479,8 @@ async def test_the_cell_router_reader_exports_no_span(monkeypatch: pytest.Monkey
     monkeypatch.setattr(settings, "cell_router_url", "https://router.example.com")
     monkeypatch.setattr(settings, "cell_router_token", "router-token")
     monkeypatch.setattr(cell, "_view", cell._View(read_at=time.monotonic(), first=(True, "eu-1")))
+    # Set by the boot and cleared by the first read, which is faked: restored afterwards.
+    monkeypatch.setattr(cell, "_awaiting_first_read", False)
     monkeypatch.setattr(cell, "gated_by_state", lambda: True)
     monkeypatch.setattr(cell, "refresh", refreshed)
     monkeypatch.setattr(cell, "start_refresh_loop", lambda: None)
@@ -517,13 +552,13 @@ def test_private_work_is_neither_exported_nor_counted(monkeypatch: pytest.Monkey
 
 
 def test_the_count_covers_the_last_hour(monkeypatch: pytest.MonkeyPatch) -> None:
-    now = [10_000.0]
-    monkeypatch.setattr(roots, "_now", lambda: now[0])
+    clock = ManualClock(t=10_000.0)
+    monkeypatch.setattr(roots, "_now", clock.monotonic)
     with capture(monkeypatch):
         trace.get_tracer("loom.handlers").start_span("stray", context=context.Context()).end()
-        now[0] += 59 * 60
+        clock.advance(59 * 60)
         assert roots.orphan_roots_last_hour() == 1
-        now[0] += 2 * 60
+        clock.advance(2 * 60)
         assert roots.orphan_roots_last_hour() == 0
 
 
