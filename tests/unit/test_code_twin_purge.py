@@ -29,6 +29,7 @@ from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefix_twin as pt_store
 from server.code.store.index.base import write_fence
+from server.core import governance_journal
 from server.core.ch import _check_attempt, statement_timeout_var
 from server.core.errors import OverloadedError
 from server.core.vectors import code_tables as vt
@@ -266,6 +267,21 @@ async def test_a_lease_lost_after_the_copy_stops_the_delete(twin_configured: Non
         write_fence.reset(token)
     _weight, copy = ch.sent
     assert copy.startswith("INSERT INTO loom.code_chunks_prefix")
+
+
+async def test_the_delete_runs_on_its_journal_path(
+    twin_configured: None, census_guard: Callable[[Any], None]
+) -> None:
+    """Fails when the purge's delete runs outside the `code.twin_purge` housekeeping path: the
+    guard refuses it, where a server counts a governance bypass and fails its health check."""
+    ch = _Statements()
+    census_guard(ch)
+    assert await _purge(ch) == (12, 5)
+    delete = ch.sent[-1]
+    assert delete.startswith("DELETE FROM loom.code_chunks_prefix")
+    # Outside the path, the guard checks the same statement and refuses it.
+    with pytest.raises(governance_journal.GovernanceBypass):
+        governance_journal.observe_statement(delete)
 
 
 def _clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:

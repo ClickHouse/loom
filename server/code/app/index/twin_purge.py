@@ -2,14 +2,11 @@
 
 Every chunk insert fans a projected copy of each row out to the twin, tombstones included,
 and big parts rarely merge, so a namespace's twin keeps every copy of a key and every key
-the index has dropped. The vector leg's shortlist reads all of them under FINAL to answer
-the live ones. Once per `code_twin_purge_interval_seconds` per namespace, the pass counts
-each configured twin's rows and live keys, and when the rows reach
-`code_twin_purge_min_ratio` times the keys it purges the rows FINAL no longer serves
-(`prefix_twin.purge_sql`), up to the version one interval back. A writer writes a chunk row
-within its pass of stamping its version, or, where it runs with no deadline, within its
-round of files or right away, and the interval is longer
-(`CodeSettings._check_twin_purge_interval`), so no row a writer is still holding is touched.
+the index has dropped, which the vector leg's shortlist reads under FINAL. Once per
+`code_twin_purge_interval_seconds` per namespace, when the twin's rows reach
+`code_twin_purge_min_ratio` times its live keys, the pass purges the rows up to the version
+one interval back (`prefix_twin.purge_sql`), which no writer still holds
+(`CodeSettings._check_twin_purge_interval`).
 """
 
 from __future__ import annotations
@@ -43,13 +40,11 @@ async def maybe_purge(
 ) -> None:
     """Purge each configured twin of `cfg`'s namespace that needs it when the last attempt
     is an interval old. The time is recorded first (`code_index_state` key `twin_purge`, the
-    Unix seconds), so a purge that fails is a pass error and is tried again an interval
-    later, not on every pass. A purge runs only in a supervised pass: like every unit of the
-    walk it starts only before the pass budget's stop, which the walk checks before the
-    step, and its statements end halfway through the tail the budget leaves before the
-    pass's deadline, which erasure waits for, and within their usual deadlines; one cut at
-    either is a pass error, and the rest of the tail is the pass's to finish in. A refresh's
-    pass has no deadline and purges nothing. `head` is the steady-state steps' argument."""
+    Unix seconds), so a failed purge is a pass error tried again an interval later. Only a
+    supervised pass purges: its statements end halfway through the tail the pass budget
+    leaves before the pass's deadline, which erasure waits for, each bound as
+    `prefix_twin._until` gives it, and the rest of the tail is the pass's. `head` is the
+    steady-state steps' argument."""
     interval = settings.code_twin_purge_interval_seconds
     labels = [label for label in mapping() if is_prefix_twin(label)]
     # The copy rewrites every live row of the namespace's twin, and a cut insert runs on in

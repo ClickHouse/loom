@@ -13,6 +13,7 @@ from typing import Any
 
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index.base import CodeRepoBase, _fenced
+from server.core import governance_journal
 from server.core.ch import checked_attempts, class_timeout_s, statement_timeout
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
@@ -185,7 +186,11 @@ class PrefixTwinMixin(CodeRepoBase):
                 # waits for, outlasts it.
                 await sent.outlast()
                 raise
-        with _fenced(), _until(stop_at, "ddl"):
+        with (
+            _fenced(),
+            _until(stop_at, "ddl"),
+            governance_journal.not_journalled("code.twin_purge"),
+        ):
             await self._ch.execute(delete, params)
         return rows, live
 
