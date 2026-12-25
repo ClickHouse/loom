@@ -246,8 +246,8 @@ type and not `high`, with no `relations`, not stored in a derived shadow by its 
 proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
 chunked, and waits) answers once its `loom.memory` row is stored: `conflict_verdict` is
 `pending`, `peers` and `next` are empty, and the row has no search document yet.
-`memory.get` by key reads it at once. The blacklist, the erased-content and legal-hold
-refusals and a pinned key still answer on the request.
+`memory.get` by key reads it at once. The blacklist, the erased-content, review-rule,
+protection and required-suite refusals and a pinned key still answer on the request.
 
 Who waits:
 
@@ -299,13 +299,17 @@ another value or made `high` meanwhile is owed neither.
 
 A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
 `LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before the search
-document is stored, or a process that stops first, leaves the row to the embedding worker, which
-embeds it with no verdict; a later write close to it is judged against it. After a hard stop, or
-while ClickHouse is down, nothing queues the row, so the worker takes it once it is older than
-`LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then `memory.get`
-reads it and `memory.search` does not find it. A step that fails records a `set.verdict` drop
-(`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest
-drops](../../operations/maintenance.md#memory-ingest-drops)).
+document is stored, or a process that stops first, leaves the row to the embedding worker,
+which embeds it with no verdict; a later write close to it is judged against it. After a
+hard stop, or while ClickHouse is down, nothing queues the row, so the worker takes it once
+it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then
+`memory.get` reads it and `memory.search` does not find it. A step that fails records a
+`set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
+(`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)). A
+conflict, a close pinned row or a duplicate the step lands leaves a hash-only
+`memory.set.verdict` audit row, and a refinement its `memory.auto_supersede` row, or
+`memory.auto_supersede_refused` when a peer of higher standing stays live
+([audit](../observability/audit.md)).
 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
 writes that both answer before their verdict, on any Loom process, the later is judged

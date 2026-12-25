@@ -2,18 +2,19 @@
 insert, and its vectors and conflict verdict follow the answer.
 
 Before the answer the write stores what the answer and its refusals need: its label state,
-the `loom.memory` row through the write fence (the erased-content, legal-hold and suite
-refusals), its audit receipt, its same-key supersession and the entity projection's
-in-flight mark, which a graph walk on any process reads (`graph_write_marks`). The answer's
-`conflict_verdict` is "pending".
+the `loom.memory` row through the write fence (the erased-content, review-rule, protection
+and required-suite refusals), its audit receipt, its same-key supersession and the entity
+projection's in-flight mark, which a graph walk on any process reads (`graph_write_marks`).
+The answer's `conflict_verdict` is "pending".
 
 After the answer (`after_write.schedule`, step `loom-set-verdict`) the write embeds the row,
 writes its search document, then reaches its verdict and lands it on the row while the row
 still holds the content judged (`conflicts.judged_write`); the status mirror carries it to
-the document. A step that fails records a `set.verdict` drop (`step_failed`), and one
-cancelled at shutdown records one too (`cancelled`). What the step spends is a
-`worker.set_verdict` ledger row under the write's identity: the request's own row took its
-total when it answered.
+the document, and a hash-only audit row (`VERDICT_EVENT`) records a conflict, a close pinned
+row or a duplicate, which the write's receipt could not. A step that fails records a
+`set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
+(`cancelled`). What the step spends is a `worker.set_verdict` ledger row under the write's
+identity: the request's own row took its total when it answered.
 
 Another op can change the row before its document is in, and then finds no document to
 mirror its change onto. So the document is built from the row as it is now, whatever its
@@ -47,7 +48,7 @@ import time
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import pg
+from server.core import audit_label, pg
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
@@ -77,7 +78,7 @@ from server.memory.store import refusals
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
 from server.memory.store.lifecycle import finish_followups
 from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
-from server.observability import cost_accumulator, degradations
+from server.observability import audit, cost_accumulator, degradations
 from server.observability.otel import traced
 from server.settings import settings
 from server.workers.cost_event import emit_worker_cost_event_for
@@ -86,6 +87,8 @@ log = logging.getLogger(__name__)
 
 # The step that embeds a new key and reaches its verdict after the answer.
 VERDICT_STEP = "loom-set-verdict"
+# The audit event of a verdict the step lands: the write's receipt says `pending`.
+VERDICT_EVENT = "memory.set.verdict"
 
 # not a setting: how often a step writes a document whose row changes under each insert
 _DOCUMENT_WRITES_MAX = 3
@@ -256,14 +259,18 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
     write's outcome (`count_write`)."""
     input = w.input
     if result.verdict == "conflict":
+        peers = [p.memory_id for p in result.peers]
         landed = await conflicts.mark_peers_conflicted(
             org=input.org,
             new_memory_id=w.memory_id,
-            peer_ids=[p.memory_id for p in result.peers],
+            peer_ids=peers,
             namespace=input.namespace,
             expected_sha256=judged,
         )
-        return "conflicted" if landed == "conflict" else "created"
+        if landed != "conflict":
+            return "created"
+        await _audit_verdict(w, judged, "conflict", "conflicted", peers)
+        return "conflicted"
     if result.verdict == "refines" and result.refined_peers:
         follows: list[Follow] = []
         flagged: set[str] = set()
@@ -307,7 +314,10 @@ async def _land_verdict(w: _SetWrite, ch: Any, cfg: Any, result: Any, *, judged:
             expected_sha256=judged,
             update=flagged_by_pin,
         )
-        return "conflicted" if pinned_flag else "created"
+        if not pinned_flag:
+            return "created"
+        await _audit_verdict(w, judged, "rejected", "conflicted", [blocker])
+        return "conflicted"
     return "created"
 
 
@@ -318,8 +328,8 @@ async def _land_duplicate(
     duplicate of since the check. It stays as it is when that row is no longer served (its
     end passed since the check included), is the row itself, or is an idea nobody decided
     that the row restates as decided (`restates_open_idea`). A merge also reinforces the
-    canonical when the writer may read it, as the merge of a write that waits does; it
-    counts as a duplicate, since its row is stored."""
+    canonical when the input allows it (`_reinforce`) and the writer may read it, as the
+    merge of a write that waits does. It counts as a duplicate, since its row is stored."""
     input = w.input
     canonical_row = await _stored(w, canonical)
     if canonical_row is not None and canonical_row.status == "duplicate":
@@ -342,9 +352,34 @@ async def _land_duplicate(
     )
     if not landed:
         return "created"
-    if result.verdict == "merge" and _peer_in_read_scope(canonical_row):
+    await _audit_verdict(w, judged, result.verdict, "duplicate", [canonical])
+    if result.verdict == "merge" and input._reinforce and _peer_in_read_scope(canonical_row):
         await conflicts.auto_reinforce_peer(input, canonical, ch=ch, cfg=cfg)
     return "duplicate"
+
+
+async def _audit_verdict(
+    w: _SetWrite, judged: str, verdict: str, status: str, peers: list[str]
+) -> None:
+    """The hash-only audit row of a verdict the step landed on the row holding the hash
+    `judged`: the `status` it left and the `peers` it was reached against (the canonical row
+    of a duplicate)."""
+    input = w.input
+    await audit.emit(
+        VERDICT_EVENT,
+        org=input.org,
+        namespace=input.namespace,
+        actor=w.writer_actor or "-",
+        subject={
+            "memory_id": w.memory_id,
+            "memory_key": input.memory_key,
+            "content_sha256": judged,
+            "verdict": verdict,
+            "status": status,
+            "peers": peers,
+            **audit_label.subject_field(w.memory_row),
+        },
+    )
 
 
 async def _document_head(w: _SetWrite, ch: Any) -> dict[str, Any] | None:
