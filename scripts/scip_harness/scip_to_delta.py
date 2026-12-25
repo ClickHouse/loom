@@ -142,6 +142,9 @@ class _TsContext:
         self.pkg_dirs = pkg_dirs
         self.src = src
         self.def_kinds: dict[str, str] = {}
+        # A definition we could not classify differs from one outside this
+        # index. The latter can use the stored kind at apply time.
+        self.unresolved: dict[str, str] = {}
 
 
 _TS: _TsContext | None = None
@@ -314,6 +317,17 @@ def _ts_descriptors(desc: str) -> list[tuple[str, str, str]]:
     return out
 
 
+def _ts_descriptor_file(desc: str) -> str | None:
+    segs: list[str] = []
+    for name, suffix, _disamb in _ts_descriptors(desc):
+        if suffix != "/":
+            return None
+        segs.append(name)
+        if name.endswith(_TS_CODE_EXTS):
+            return "/".join(segs)
+    return None
+
+
 def _ts_symbol_file(symbol: str) -> str | None:
     """The workspace file a scip-typescript symbol is defined in; None for locals,
     externals and a symbol with no file."""
@@ -323,15 +337,9 @@ def _ts_symbol_file(symbol: str) -> str | None:
     parts = symbol.split(" ", 4)
     if len(parts) < 5 or parts[1] != "npm" or parts[2] not in ctx.pkg_dirs:
         return None
-    segs: list[str] = []
-    for name, suffix, _disamb in _ts_descriptors(parts[4]):
-        if suffix != "/":
-            return None
-        segs.append(name)
-        if name.endswith(_TS_CODE_EXTS):
-            pkg_dir = ctx.pkg_dirs[parts[2]]
-            return f"{pkg_dir}/{'/'.join(segs)}" if pkg_dir else "/".join(segs)
-    return None
+    rel = _ts_descriptor_file(parts[4])
+    pkg_dir = ctx.pkg_dirs[parts[2]]
+    return f"{pkg_dir}/{rel}" if pkg_dir and rel else rel
 
 
 def _ts_needs_failed_kind(doc: Any, failed: set[str], skipped: set[str]) -> bool:
@@ -345,7 +353,9 @@ def _ts_needs_failed_kind(doc: Any, failed: set[str], skipped: set[str]) -> bool
         symbol = occ.symbol
         if occ.symbol_roles & 0x1 or not symbol.endswith(".") or symbol.endswith(")."):
             continue
-        if symbol in _TS.def_kinds:
+        # An unresolved definition is present. Check the role of a reference
+        # to it at its call site, regardless of document order.
+        if symbol in _TS.def_kinds or symbol in _TS.unresolved:
             continue
         file = _ts_symbol_file(symbol)
         if file in failed or file in skipped:
@@ -426,8 +436,8 @@ def _ts_statement_span(lines: list[str], line: int) -> tuple[int, int]:
 def _ts_def_kind(symbol: str, occ, lines: list[str] | None) -> str:
     """The kind a TypeScript definition occurrence has: a `#` symbol by the
     keyword on its line (`interface` / `type` / `enum` / `class`), a `().`
-    method a function, a `.` term a function when it has a body span
-    (a const-bound arrow / function expression) else a const."""
+    method a function. Without a body span a `.` term needs its source line
+    to distinguish a function from a constant or field."""
     desc = symbol.split(" ", 4)[-1]
     descs = _ts_descriptors(desc)
     suffix = descs[-1][1] if descs else ""
@@ -448,6 +458,8 @@ def _ts_def_kind(symbol: str, occ, lines: list[str] | None) -> str:
         span = _span_of(occ.enclosing_range)
         if span[0] or "=>" in line_text or "function" in line_text or _TS_HOC_RE.search(line_text):
             return "function"
+        if not line_text:
+            return "unknown"
         # A term under a type (`StringFilter#field.`) is a
         # class property, not a module const
         return "field" if len(descs) >= 2 and descs[-2][1] == "#" else "const"
@@ -468,14 +480,35 @@ def _ts_prepass(data: bytes, scip_pb2, ctx: _TsContext, skips: _Skips) -> None:
     for doc in _stream_documents(data, scip_pb2, skips=skips):
         if doc.relative_path.startswith("node_modules/") or "/node_modules/" in doc.relative_path:
             continue
-        lines = ctx.src.lines(doc.relative_path)
+        rel = doc.relative_path
+        try:
+            lines = ctx.src.document(doc)
+        except ValueError:
+            # The emit reports the mismatch if this file is in the window.
+            # Other files cannot rely on a kind inferred from the wrong text.
+            lines = None
+        if rel in ctx.src.unaligned:
+            lines = None
         for occ in doc.occurrences:
             if not occ.symbol_roles & 0x1 or occ.symbol.startswith("local "):
                 continue
             if occ.symbol in ctx.def_kinds:
                 continue
+            parts = occ.symbol.split(" ", 4)
+            if len(parts) < 5 or parts[0] != TS_SCHEME or parts[1] != "npm":
+                continue
             kind = _ts_def_kind(occ.symbol, occ, lines)
-            if kind:
+            if not kind:
+                continue
+            if parts[2] not in ctx.pkg_dirs:
+                # Only a definition in its own document proves the missing
+                # package is a workspace member. External imports are normal.
+                file = _ts_descriptor_file(parts[4])
+                if file and (rel == file or rel.endswith("/" + file)):
+                    ctx.unresolved[occ.symbol] = "cannot map workspace definition to package.json"
+            elif kind == "unknown":
+                ctx.unresolved[occ.symbol] = "missing source to classify TypeScript term"
+            else:
                 ctx.def_kinds[occ.symbol] = kind
 
 
@@ -1067,7 +1100,7 @@ class _SourceLines:
         self.root = root
         prefix = path_prefix.strip("/")
         self._base = root / prefix if (root is not None and root_is_checkout and prefix) else root
-        self._cache: dict[tuple[str, bool], list[str] | None] = {}
+        self._cache: dict[str, list[str] | None] = {}
         self.unaligned: set[str] = set()
         self.invalid_utf8: set[str] = set()
 
@@ -1075,11 +1108,10 @@ class _SourceLines:
     def available(self) -> bool:
         return self._base is not None and self._base.is_dir()
 
-    def lines(self, rel: str, *, keep_cr: bool = False) -> list[str] | None:
+    def _checkout(self, rel: str) -> list[str] | None:
         if not self.available:
             return None
-        key = (rel, keep_cr)
-        if key not in self._cache:
+        if rel not in self._cache:
             if len(self._cache) > 64:
                 self._cache.clear()
             try:
@@ -1089,7 +1121,7 @@ class _SourceLines:
                 ) as fh:
                     text = fh.read()
             except OSError:
-                self._cache[key] = None
+                self._cache[rel] = None
             else:
                 if re.search(r"[\udc80-\udcff]", text):
                     self.invalid_utf8.add(rel)
@@ -1098,8 +1130,21 @@ class _SourceLines:
                     self.unaligned.add(rel)
                 # Rejoin with LF. Keep every CR so byte ranges
                 # refer to the original file even with mixed line endings.
-                self._cache[key] = text.split("\n") if keep_cr else text.splitlines()
-        return self._cache[key]
+                self._cache[rel] = text.split("\n")
+        return self._cache[rel]
+
+    def document(self, doc: Any) -> list[str] | None:
+        """Use the same source for definition kinds and call sites."""
+        rel = doc.relative_path
+        lines = self._checkout(rel)
+        if text := getattr(doc, "text", ""):
+            if lines is not None and (rel in self.invalid_utf8 or "\n".join(lines) != text):
+                raise ValueError("compiler document text disagrees with the checkout")
+            if lines is None:
+                lines = text.split("\n")
+                if _UNALIGNED_RE.search(text):
+                    self.unaligned.add(rel)
+        return lines
 
 
 def _factory_type_ref(lines: list[str] | None, rng) -> re.Match[str] | None:
@@ -1720,6 +1765,8 @@ def _source_edges(doc, run: _Run, lines, definitions, references) -> tuple[list[
         result = sites.reference(node, type_ref=type_ref)
         if result is None:
             continue
+        if target is None:
+            raise ValueError("reference needs an unresolved TypeScript definition")
         owner, span = result
         kind = "calls" if span is not None else "uses_type"
         edge = _edge(kind, owner, *target, _line_of(occ.range))
@@ -1809,14 +1856,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     is_ts, ctors = run.is_ts, run.ctors
     if is_ts and (rel.startswith("node_modules/") or "/node_modules/" in rel):
         return None  # a dependency's declaration file is not the repository
-    lines = run.src.lines(rel, keep_cr=True)
-    if text := getattr(doc, "text", ""):
-        if lines is not None and (rel in run.src.invalid_utf8 or "\n".join(lines) != text):
-            raise ValueError("compiler document text disagrees with the checkout")
-        if lines is None:
-            lines = text.split("\n")
-            if _UNALIGNED_RE.search(text):
-                run.src.unaligned.add(rel)
+    lines = run.src.document(doc)
     if run.exclude_generated and _is_generated(rel, lines):
         run.skipped_generated += 1  # the stub's source is in the index
         return None
@@ -1827,7 +1867,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     }
     symbols = []
     definitions = []
-    references = []
+    references: list[tuple[Any, tuple[str, str] | None, bool, bool]] = []
     # A qualified type can have several occurrences for one factory invocation.
     factory_refs: dict[tuple[int, int], None] = {}
     factory_types: dict[tuple[int, int], str | None] = {}
@@ -1838,6 +1878,14 @@ def _convert_document(doc, run: _Run) -> dict | None:
     )
     factory_ends = _factory_ends(doc, factory_lines, scan_factories)
     for occ in doc.occurrences:
+        if is_ts and _TS is not None and occ.symbol in _TS.unresolved:
+            if occ.symbol_roles & 0x1:
+                raise ValueError(_TS.unresolved[occ.symbol])
+            if not occ.symbol_roles & (0x2 | 0x4 | 0x40):
+                # Only a reference that would emit an edge needs the missing
+                # definition. Imports and values leave its caller usable.
+                references.append((occ, None, occ.symbol.endswith("#"), False))
+            continue
         parsed = _parse_symbol(occ.symbol)
         if parsed is None:
             continue

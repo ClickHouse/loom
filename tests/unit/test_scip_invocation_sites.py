@@ -217,6 +217,57 @@ def test_missing_checkout_skips_only_files_with_an_edge_to_bind(tmp_path: Path, 
         converter.convert(str(path), None, [], "a" * 40, "", stop_on_failed_document=True)
 
 
+def test_typescript_workspace_definitions_require_a_package_mapping(tmp_path: Path) -> None:
+    source = "function target() {}\nfunction run() { target() }\n"
+    idx = _index(tmp_path, "ts", source)
+    complete = _entry(tmp_path, idx)
+    assert len(complete["symbols"]) == 2
+    assert _sites(complete, source) == [("run", "target", 2, ["target()"])]
+    path = tmp_path / "index.scip"
+    missing_root = converter.convert(str(path), None, [], "a" * 40, "")
+    assert missing_root["skipped_files"] == ["main.ts"]
+    assert missing_root["files"] == []
+    manifest = tmp_path / "package.json"
+    manifest.unlink()
+    missing_package = _delta(tmp_path, idx)
+    assert missing_package["skipped_files"] == ["main.ts"]
+    assert missing_package["files"] == []
+    manifest.write_text('{"name":"demo"}')
+    assert _entry(tmp_path, idx) == complete
+
+
+def test_typescript_external_references_do_not_require_a_workspace_definition(
+    tmp_path: Path,
+) -> None:
+    idx = _index(tmp_path, "ts", "function run() { external() }\n")
+    external = "scip-typescript npm dep 1 `index.ts`/external()."
+    idx.documents[0].occurrences.add(symbol=external, range=[0, 17, 25])
+    dep = idx.documents.add(relative_path="node_modules/dep/index.ts")
+    dep.occurrences.add(symbol=external, range=[0, 9, 17], symbol_roles=pb.SymbolRole.Definition)
+    delta = _delta(tmp_path, idx)
+    assert delta["skipped_files"] == []
+    (entry,) = delta["files"]
+    assert [s["name"] for s in entry["symbols"]] == ["run"]
+    assert entry["edges"] == []
+
+
+def test_typescript_arrow_kinds_recover_from_embedded_source(tmp_path: Path) -> None:
+    source = "export const target = () => {};\nexport const run = () => target();\n"
+    idx = _index(tmp_path, "ts", source)
+    doc = idx.documents[0]
+    for occ in doc.occurrences:
+        occ.symbol = occ.symbol.replace("().", ".")
+    complete = _entry(tmp_path, idx)
+    assert [s["kind"] for s in complete["symbols"]] == ["function", "function"]
+    assert _sites(complete, source) == [("run", "target", 2, ["target()"])]
+    (tmp_path / "main.ts").unlink()
+    missing = _delta(tmp_path, idx)
+    assert missing["files"] == []
+    assert missing["skipped_files"] == ["main.ts"]
+    doc.text = source
+    assert _entry(tmp_path, idx) == complete
+
+
 def test_explicit_source_free_conversion_keeps_symbol_rows(tmp_path: Path) -> None:
     idx = _index(tmp_path, "py", "def target(): pass\ndef run(): target()\n")
     path = tmp_path / "index.scip"

@@ -304,7 +304,9 @@ What the converter makes of a scip-typescript symbol
   `package.json` files (`--source-root`), so the qualified name is the
   tree-sitter tier's module-scoped name
   (`packages.shared.src.server.repositories.scores::getScoreById`) and
-  reads merge the tiers by qualified name;
+  reads merge the tiers by qualified name. A missing workspace mapping
+  skips the defining document and callers that need that definition.
+  External references alone do not require a workspace mapping.
 - `Name#` is a class / interface / type alias / enum (the keyword on the
   definition's line decides), `f().` a function or method, `x.` a
   const — or a function when its definition has a body span (a const-bound
@@ -315,6 +317,11 @@ What the converter makes of a scip-typescript symbol
   and `typeof` type queries give `uses_type` edges. The `is_implementation`
   relationships are `inherits` (types, interfaces included) / `overrides`
   (methods);
+- a `x.` term defined in the index without a body span needs a source line
+  to identify its kind. The converter uses checkout or embedded text.
+  If neither is usable, it skips the definition's file and any selected
+  caller whose edge needs that kind, even when the definition is outside
+  the update window.
 - a reference to a `x.` term whose definition the index does not hold (a delta
   that indexed one member, the term in another) is read as a function only
   by the store: the converter lists the edge in the file's `held_edges`, apart

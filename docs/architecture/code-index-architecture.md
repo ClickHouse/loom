@@ -580,6 +580,13 @@ If the source is missing or cannot be aligned, the converter lists the file in
 An explicit `--source-root ''` permits a conversion without source that can
 replace calls with an empty list.
 
+TypeScript resolves workspace packages from the checkout's `package.json`
+files. A term without a compiler body span needs its source line to distinguish
+a function from a constant or field. The definition pass uses the same
+checkout or embedded text as the call check. A missing package mapping or
+unresolved term kind protects both the definition and any caller whose edge
+depends on it, including callers in a window that excludes the definition.
+
 An older compiler delta without ranges replaces the evidence with an empty
 array. A skipped document keeps the existing stale mark rules.
 
