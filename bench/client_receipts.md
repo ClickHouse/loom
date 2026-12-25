@@ -78,7 +78,7 @@ File and blob numbers are aliases valid only within one receipt.
   revision and lines in a tracked UTF-8 file of at most 4 MiB. A budgeted
   edit uses its verified file commit and displayed definition window. A
   range read uses each returned window. Requested and omitted ranges do
-  not count. Related source needs its own file commit.
+  not count. Each retained test, forwarding caller or related source excerpt needs its own matching file commit. A location without an excerpt adds no source lines.
 - `rereads` counts a local read once if it overlaps earlier delivered
   source. Supported local results are numbered `Read` output, a literal
   single-file `cat` or `sed -n` line range. A pointer alone is no source

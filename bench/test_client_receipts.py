@@ -353,3 +353,34 @@ def test_pointer_without_a_line_does_not_hide_the_next_pointer(
         stream(INIT, hook, MESSAGE, END), context, tmp_path, codex=False, include_hooks=True
     )
     assert row["pointers_delivered"] == count
+
+
+@pytest.mark.parametrize("via", [True, False])
+def test_edit_example_delivery_needs_its_own_file_revision(
+    tmp_path: Path, context: Row, via: bool
+) -> None:
+    span = dict(commit=context["revision"], start_line=2, end_line=2, text="δ-private\n")
+    location: Row = {"path": "twin.py", "line": 2}
+    example = {"path": PATH, "line": 1, "via": location} if via else location
+    answer_row = {
+        "definitions": [{"examples": [example]}],
+        "edit_budget": {"indexed_commit": context["revision"]},
+    }
+
+    def read_after_edit() -> Row:
+        rows = stream(
+            INIT,
+            *call("1", "loom_code_edit_context", json.dumps(answer_row)),
+            *call("2", "Read", "2→δ-private", file_path="twin.py"),
+            END,
+        )
+        return collect(rows, context, tmp_path, codex=False)
+
+    assert read_after_edit()["rereads"] == 0
+    location["context"] = span
+    result = read_after_edit()
+    assert result["rereads"] == 1
+    assert "private" not in json.dumps(result) and "twin.py" not in json.dumps(result)
+    for change in (dict(commit="e" * 40), dict(text="changed"), dict(path=PATH)):
+        location["context"] = dict(span, **change)
+        assert read_after_edit()["rereads"] is None

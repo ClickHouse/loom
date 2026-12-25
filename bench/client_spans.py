@@ -159,6 +159,19 @@ class Spans:
             raise ValueError("unverified body")
         self._record(row["path"], row["start_line"], row["end_line"], row["body"], local=False)
 
+    def _example(self, site: Row) -> None:
+        # A budget can retain a location without its excerpt.
+        if "context" not in site:
+            return
+        self._check_scope(site)
+        context = site["context"]
+        self._check_scope(context)
+        if context["commit"] != self.revision or context.get("path", site["path"]) != site["path"]:
+            raise ValueError("example source differs")
+        self._record(
+            site["path"], context["start_line"], context["end_line"], context["text"], local=False
+        )
+
     def _answer(self, op: str, args: Row, content: str) -> None:
         data = json.loads(content)
         for source in (args, data, data.get("as_of", {})):
@@ -203,6 +216,10 @@ class Spans:
                 raise ValueError("no revision")
             for row in rows:
                 self._body(row)
+                for site in row.get("examples", []):
+                    self._example(site)
+                    if site.get("via"):
+                        self._example(site["via"])
             for row in data.get("read_sources", []):
                 if row["commit"] != self.revision:
                     raise ValueError("related source revision differs")
