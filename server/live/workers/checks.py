@@ -87,11 +87,11 @@ async def run_pass() -> dict[str, int]:
         refused=refused_orgs,
         limit=_DUE_MAX,
     )
-    refused, stale, held = await sources.unsafe_counts(
+    refused, stale, tier_held = await sources.unsafe_counts(
         settings.live_registration_check_max_age_s, deployment_tier=tier
     )
     metrics.set_live_registrations_unsafe(refused + stale)
-    metrics.set_live_registrations_tier_held(held)
+    metrics.set_live_registrations_tier_held(tier_held)
     with record_pass("live_registration_check") as rec:
         rec.outcome = result
         any_due = await _probe_phase(refused_orgs, result)

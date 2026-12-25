@@ -236,9 +236,11 @@ change of `LOOM_ENVIRONMENT_TIER` for instance, serves no call: each reads
 check, a rotate or an approval is refused until the tier is set. `live.source.list` shows each
 source's `tier` and `tier_check` (`unchecked` while the deployment names no tier,
 `inherited`, `match`, `override` or `mismatch`), the override's reason to namespace admins
-only. `loom live source list` prints the tier beside each source, a source that does not
-match as `not serving`, and a `TIER` line for each such source with the command that sets
-its tier. That command is a re-add with
+only. `loom live source list` prints each source's tier followed by its check's state
+unless that is `match`, so `tier staging (inherited)`, a source that takes the deployment's
+tier and that a tier change does not hold, reads apart from `tier staging`. A source that
+does not match reads `not serving`, and a `TIER` line after the list gives the command that
+sets its tier. That command is a re-add with
 `--tier` and no credential option: it sends only the tier, so every other field keeps its
 stored value, and a source another change reached first is refused with nothing stored.
 

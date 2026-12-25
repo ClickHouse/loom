@@ -651,26 +651,39 @@ def test_an_add_refused_for_its_tier_says_how_to_add_it_anyway(
 def test_list_prints_each_tier_and_a_tier_line_with_the_commands_that_set_it(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a source held for its tier lists as serving, or its line's commands do
-    not parse back to an add that sets the tier."""
+    """Fails when a source held for its tier lists as serving, one that takes the
+    deployment's tier reads as one stored with it, or the `TIER` line's commands do not
+    parse back to an add that sets the tier."""
     monkeypatch.setattr("loom.cli_live._age", lambda at: "3h")
-    held = {"state": "mismatch", "tier": "production", "deployment_tier": "staging"}
-    overridden = {"state": "override", "tier": "production", "deployment_tier": "staging"}
+
+    def check(state: str, tier: str = "production") -> dict[str, str]:
+        return {"state": state, "tier": tier, "deployment_tier": "staging"}
+
     rows = [
-        _row(check_ok_at="2026-12-01T10:00:00Z", tier="production", tier_check=held),
-        _row(name="other", tier="production", tier_check=overridden),
+        _row(check_ok_at="2026-12-01T10:00:00Z", tier="production", tier_check=check("mismatch")),
+        _row(name="other", tier="production", tier_check=check("override")),
+        _row(name="own", tier="staging", tier_check=check("match", "staging")),
+        _row(name="taken", tier_check=check("inherited", "staging")),
+        _row(
+            name="loose",
+            tier="production",
+            tier_check={**check("unchecked"), "deployment_tier": ""},
+        ),
         _row(name="plain"),
     ]
     wired(ScriptedServer(live_source_list=[{"sources": rows}]))
     code, out, _ = _source(capsys, "list")
     assert code == 0
     lines = out.splitlines()
-    assert lines[:3] == [
+    assert lines[:6] == [
         "events  clickhouse  not serving  last passing check 3h ago  tier production (mismatch)",
         "other  clickhouse  ready  last passing check -  tier production (override)",
+        "own  clickhouse  ready  last passing check -  tier staging",
+        "taken  clickhouse  ready  last passing check -  tier staging (inherited)",
+        "loose  clickhouse  ready  last passing check -  tier production (unchecked)",
         "plain  clickhouse  ready  last passing check -",
     ]
-    [line] = lines[3:]
+    [line] = lines[6:]
     assert line.startswith(
         "TIER events: tier production does not match this staging deployment; not serving."
     )

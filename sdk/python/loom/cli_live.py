@@ -80,9 +80,16 @@ TIER_OVERRIDE_HINT: Final = (
 # A list row's tier check whose tier does not match the deployment's: the row's state
 # reads NOT_SERVING whatever its checks say, as the broker serves it no call.
 MISMATCH, NOT_SERVING = "mismatch", "not serving"
-# How a list row's tier reads beside the tier, by its check's state.
+# How a list row's tier reads beside the tier, by its check's state: every state but a
+# match is named, so a source that takes the deployment's tier (`inherited`) reads apart
+# from one stored with that tier, which a change of the deployment's tier would hold.
 _TIER_NOTES: Final[Mapping[str, str]] = MappingProxyType(
-    {"override": " (override)", MISMATCH: " (mismatch)"}
+    {
+        "unchecked": " (unchecked)",
+        "inherited": " (inherited)",
+        "override": " (override)",
+        MISMATCH: " (mismatch)",
+    }
 )
 # What a refused checklist left as it was: the tab's sentences.
 REFUSED_LINES: Final[Mapping[str, str]] = MappingProxyType(
@@ -701,8 +708,8 @@ def _pending_lines(
 
 
 def _tier_cell(check: object) -> str:
-    """A list row's tier: `<tier>`, `<tier> (override)` or `<tier> (mismatch)`; '' for a
-    row with no tier check."""
+    """A list row's tier: `<tier>` for a match, else `<tier> (<state>)` (`_TIER_NOTES`);
+    '' for a row with no tier check."""
     if not isinstance(check, Mapping):
         return ""
     return f"  tier {_line(check.get(TIER_FIELD))}{_TIER_NOTES.get(str(check.get('state')), '')}"
