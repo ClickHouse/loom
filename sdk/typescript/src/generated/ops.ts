@@ -13232,9 +13232,9 @@ export interface KnowledgeSourceTranscription {
   fits: boolean;
   /** The media files or meetings the projection counted; a Drive source counts no file its retention or exclusion rules keep out. */
   files_counted?: number;
-  /** Some lengths were estimated from file size, or were not given. */
+  /** The hours are an estimate: some lengths were estimated from file size, or a recording scope's count was scaled from the people read. */
   estimated?: boolean;
-  /** The hours are not exact: a floor when the count stopped at its bound, the probe's time limit, a rate limit, a store search or listing that did not finish or a r */
+  /** The hours are a floor: the count stopped at its bound, the probe's time limit, a rate limit or a store search or listing that did not finish, or it left out a r */
   cut?: boolean;
   /** Hours of audio the first sync (a Drive source) or the first backfill (a recording source, over backfill_days) transcribes. */
   backfill_hours: number;

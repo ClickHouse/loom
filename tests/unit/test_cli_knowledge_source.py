@@ -3880,9 +3880,9 @@ NO_ROUTE = (
         (
             _projection(route="unread", estimated=True),
             [
-                "At least 2.0 h of audio to transcribe every 28 days; this namespace "
+                "About 2.0 h of audio to transcribe every 28 days; this namespace "
                 "transcribes up to 1.0 h a day.",
-                "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+                "First sync: about 2.0 h of audio, about 2 days at the daily quota.",
                 "The transcriber could not be read just now, so its cost is not known.",
             ],
         ),
@@ -3922,6 +3922,24 @@ NO_ROUTE = (
                 MEETING_TRANSCRIPTS,
             ],
         ),
+        (
+            _projection(cut=True, estimated=True),
+            [
+                "At least 2.0 h of audio to transcribe every 28 days; this namespace "
+                "transcribes up to 1.0 h a day.",
+                "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+            ],
+        ),
+        (
+            _projection(window_days=30, backfill_days=30, meeting_transcripts=True, estimated=True),
+            [
+                "About 2.0 h of audio to transcribe every 30 days; this namespace "
+                "transcribes up to 1.0 h a day.",
+                "First backfill: about 2.0 h of audio over the last 30 days, about 2 days "
+                "at the daily quota.",
+                MEETING_TRANSCRIPTS,
+            ],
+        ),
         (None, []),
     ],
     ids=[
@@ -3936,6 +3954,8 @@ NO_ROUTE = (
         "once",
         "meeting-transcripts",
         "meeting-transcripts-cut",
+        "cut-estimated",
+        "meeting-transcripts-estimated",
         "absent",
     ],
 )
