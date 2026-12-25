@@ -399,6 +399,7 @@ def test_the_journal_files() -> None:
         "400_person_erasure_per_item_rows.sql",
         "408_person_decision_versions_gate.sql",
         "409_run_read_items.sql",
+        "410_namespace_decision_categories.sql",
     ]
 
 

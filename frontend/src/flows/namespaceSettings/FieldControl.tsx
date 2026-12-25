@@ -4,12 +4,14 @@ import { Label } from "@clickhouse/click-ui/Label";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { NamespaceInfo } from "../../api";
-import { Alert } from "../../components/ui";
+import { Alert, Unavailable } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
 import { DryRunConfirm, RefusalLine } from "./DryRunConfirm";
 import {
+  DEFAULT_DECISION_CATEGORIES,
   type Hold,
   holdsEvery,
+  MAX_DECISION_CATEGORIES,
   MAX_OPT_OUT_CHANGES,
   MAX_PREFERRED_NAMESPACES,
   type Preview,
@@ -57,6 +59,8 @@ export function FieldControl(props: FieldControlProps) {
     case "date":
     case "namespaces":
       return <TextControl {...props} />;
+    case "words":
+      return <WordsControl {...props} />;
     case "emails":
       return <OptOutControl {...props} />;
     case "labels":
@@ -99,6 +103,51 @@ function TextControl({ field, text, edit, disabled }: FieldControlProps) {
           {hint}
         </p>
       )}
+    </div>
+  );
+}
+
+const CATEGORIES_HINT =
+  `Comma-separated, at most ${MAX_DECISION_CATEGORIES}: lower-case letters, digits, spaces, _ and -. ` +
+  "Applies to decisions mined from now on; those already mined keep theirs.";
+const DEFAULTS_LINE = `Empty, so decisions take the defaults: ${DEFAULT_DECISION_CATEGORIES.join(", ")}.`;
+
+/**
+ * The categories decisions mined from a meeting, a chat, an email or an issue are sorted
+ * into, edited in place and sent by the tab's Save. An empty list reads as the defaults,
+ * and the row says so; Use the defaults empties it. Only an admin changes the list: anyone
+ * else reads it locked, and the button says why.
+ */
+function WordsControl({ field, subject, admin, text, edit, disabled }: FieldControlProps) {
+  const id = useId();
+  const empty = !text.trim();
+  const reason = admin ? null : `Only an admin of the ${subject.kind} changes its decision categories.`;
+  return (
+    <div>
+      <TextField
+        id={id}
+        label={field.label}
+        value={text}
+        placeholder={DEFAULT_DECISION_CATEGORIES.join(", ")}
+        disabled={disabled || !admin}
+        aria-describedby={`${id}-hint`}
+        onChange={edit}
+      />
+      <p id={`${id}-hint`} className="m-0 mt-1 text-xs text-text-muted">
+        {empty ? `${DEFAULTS_LINE} ${CATEGORIES_HINT}` : CATEGORIES_HINT}
+      </p>
+      <Unavailable reason={reason}>
+        <Button
+          className="mt-2"
+          type="secondary"
+          htmlType="button"
+          // A reason keeps the button focusable, so it is never natively disabled with one.
+          disabled={admin && (disabled || empty)}
+          onClick={() => edit("")}
+        >
+          Use the defaults
+        </Button>
+      </Unavailable>
     </div>
   );
 }

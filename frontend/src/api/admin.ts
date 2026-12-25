@@ -333,6 +333,9 @@ export interface NamespaceInfo {
   archived_down_rank_factor?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
+  /** The categories its mined decisions take; [] while it holds none, so the defaults
+   *  apply. Absent from a server a release behind. */
+  decision_categories?: string[] | null;
   /** Its label settings; null while each holds its default, absent from a server a release
    *  behind. */
   label_settings?: LabelSettings | null;
@@ -395,6 +398,8 @@ export interface SharedSettingsFields {
   preferred_namespaces?: string[];
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
+  /** The whole list; [] clears it, so the defaults apply. */
+  decision_categories?: string[];
   /** The whole list; [] clears it. An org admin's, previewed. */
   default_label?: string[];
   /** The whole list; [] clears it. An org admin's, previewed. */
@@ -412,6 +417,7 @@ const SHARED_SETTINGS = Object.keys({
   preferred_namespaces: 1,
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
+  decision_categories: 1,
   default_label: 1,
   working_for: 1,
   declassify_role: 1,

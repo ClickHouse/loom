@@ -32,6 +32,7 @@ const INFO = {
   conflict_threshold: null,
   visibility: "private",
   attribution_opt_out: [],
+  decision_categories: [],
   label_settings: null,
   created_at: "",
   updated_at: "",

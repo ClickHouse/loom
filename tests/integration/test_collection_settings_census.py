@@ -156,6 +156,27 @@ def test_each_archive_setting_is_set_and_cleared_on_a_namespace_and_a_collection
             assert {k: read[k] for k in cleared} == cleared, (subject.op, read)
 
 
+def test_decision_categories_are_set_and_reset_on_a_namespace_and_a_collection(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    _admin, _replacement, subjects = _subjects(
+        control_plane_url, mint_test_token, "settings-categories"
+    )
+    for subject in subjects:
+        r = subject.set({"decision_categories": ["billing", "data  platform", "billing"]})
+        assert r.status_code == 200, f"{subject.op}: {r.status_code} {r.text[:500]}"
+        for read in subject.reads():
+            assert read["decision_categories"] == ["billing", "data platform"], (subject.op, read)
+
+        refused = subject.set({"decision_categories": ["Billing"]})
+        assert refused.status_code == 422, (subject.op, refused.text[:500])
+
+        # An emptied list stores none, so mining takes the defaults again.
+        assert subject.set({"decision_categories": []}).status_code == 200
+        for read in subject.reads():
+            assert read["decision_categories"] == [], (subject.op, read)
+
+
 def test_an_opt_out_is_dry_run_confirmed_and_read_back_on_a_namespace_and_a_collection(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:

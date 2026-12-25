@@ -545,11 +545,17 @@ def _resting_detail(key: str, resting: RestingDocuments) -> tuple[str, dict[str,
 
 
 async def handle_decision_record(
-    input: DecisionRecordInput, *, provenance: DecisionProvenance | None = None
+    input: DecisionRecordInput,
+    *,
+    provenance: DecisionProvenance | None = None,
+    people: People | None = None,
 ) -> DecisionRecordOutput:
     """Record a decision. The transport passes `input` alone, and the server works out how
-    the answer came from the call (`record_provenance`); a handler that answers a
-    question in process passes the `provenance` it proved."""
+    the answer came from the call (`record_provenance`) and how each people field it
+    sends is known (`_people`); a handler that answers a question in process passes the
+    `provenance` it proved. The decision extractor passes the `people` it checked
+    against its quotes, stored as given once every live server keeps them (none before):
+    its decision maker is the one a quote names, never the extractor itself."""
     if input.supersedes and input.stage == "proposed":
         # An undecided row retires nothing (`key_supersession.same_key_victims`).
         raise ValidationError(_SUPERSEDES_PROPOSED, reason="supersedes_proposed")
@@ -570,8 +576,15 @@ async def handle_decision_record(
         provenance, not_applied = await record_provenance(
             input.org, input.namespace, input.run_id, input.answered_via
         )
-    maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
-    people, unread = await _people(input, maker)
+    unread = False
+    if people is None:
+        maker = provenance.decision_maker or input.decision_maker.strip() or input.agent
+        people, unread = await _people(input, maker)
+    elif await decision_gates.people_ready():
+        maker = people.decision_maker.name if people.decision_maker is not None else ""
+    else:
+        # A live server would drop the people keys: none is stored, and no maker either.
+        people, maker = None, ""
     ch = get_client()
     # superseded_prior needs only whether an active record exists; a revision of its claims
     # names the documents resting on it.

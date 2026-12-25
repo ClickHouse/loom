@@ -6118,7 +6118,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `archived_on` Nullable(Date),
     `preferred_namespaces` Array(String) DEFAULT [],
     `archived_down_rank_factor` Nullable(Float32),
-    `attribution_opt_out` String DEFAULT '[]'
+    `attribution_opt_out` String DEFAULT '[]',
+    `decision_categories` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org

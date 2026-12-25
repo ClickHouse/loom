@@ -9,6 +9,7 @@ import { NotAppliedError } from "../../lib/notApplied";
 import {
   countWords,
   holdsEvery,
+  isTextRow,
   previewChanged,
   previewCounts,
   saveFields,
@@ -156,6 +157,17 @@ describe("text rows", () => {
     const held = { ...info, created_at: "", updated_at: "", preferred_namespaces: ["docs", "wiki"] };
     expect(storedText(preferred!, held)).toBe("docs, wiki");
     expect(storedText(archived!, held)).toBe("");
+  });
+
+  // Fails when a category is sent in a form the server refuses (upper case, runs of
+  // spaces) or twice, or an emptied list is not sent as [], which restores the defaults.
+  it("send a list of words as the server stores it", () => {
+    const words = SETTING_FIELDS.find((f) => f.name === "decision_categories")!;
+    expect(isTextRow(words)).toBe(true);
+    expect(sentValue(words, " Billing,  data   platform, billing ,")).toEqual({
+      decision_categories: ["billing", "data platform"],
+    });
+    expect(sentValue(words, "")).toEqual({ decision_categories: [] });
   });
 });
 

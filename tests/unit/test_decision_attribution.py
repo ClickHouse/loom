@@ -1,0 +1,176 @@
+"""The quote checks a mined decision's people pass before they are stored: who a
+statement says decided, who it commits, the date it is due, and an issue's assignee."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from server.memory.domain.decision_attribution import (
+    Commitment,
+    commitment,
+    explicit_maker,
+    issue_assignee,
+    resolve_due,
+)
+
+
+@pytest.mark.parametrize(
+    ("quote", "speaker", "maker"),
+    [
+        ("Dana decided we ship the cache behind a flag", "Ben", "Dana"),
+        ("So Dana Smith made the call to drop the old exporter", "Ben", "Dana Smith"),
+        ("Dana made the final call on the retry budget", "Ben", "Dana"),
+        ("Priya signed off on moving the queue to the new cluster", "Ben", "Priya"),
+        ("Priya has already approved the rollout plan", "Ben", "Priya"),
+        ("we agreed with Dana's call on the schema", "Ben", "Dana"),
+        ("we went with Dana Smith's final call", "Ben", "Dana Smith"),
+        # A decision not to do something is still that person's decision.
+        ("Dana decided not to ship the exporter this quarter", "Ben", "Dana"),
+    ],
+)
+def test_an_attribution_names_its_subject(quote: str, speaker: str, maker: str) -> None:
+    assert explicit_maker(quote, speaker) == maker
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "I decided we keep the old endpoint for now",
+        "I have decided to keep the old endpoint",
+        "I've approved the migration plan",
+    ],
+)
+def test_i_is_the_speaker(quote: str) -> None:
+    assert explicit_maker(quote, "Ben Okafor") == "Ben Okafor"
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        # Announced, summarised or proposed: no one is said to have decided.
+        "Dana announced that we ship on Monday",
+        "Dana summarised the plan: ship on Monday",
+        "Dana proposed shipping on Monday",
+        # Hedged, conditional or questioned.
+        "If Dana approved it we can ship",
+        "Maybe Dana decided already",
+        "Dana probably made the call",
+        "Did Dana sign off? Dana approved it?",
+        # A group or a pronoun is no one person.
+        "We decided to ship on Monday",
+        "The team decided to ship on Monday",
+        "They made the call yesterday",
+        "Someone signed off on it",
+    ],
+)
+def test_no_attribution(quote: str) -> None:
+    assert explicit_maker(quote, "Ben") is None
+
+
+@pytest.mark.parametrize(
+    ("quote", "speaker", "expected"),
+    [
+        ("I will ship the migration by Friday", "Quinn", Commitment("Quinn", True)),
+        ("I'll write the runbook", "Quinn", Commitment("Quinn", True)),
+        ("I own the rollout from here", "Quinn", Commitment("Quinn", True)),
+        ("Dana will update the dashboards", "Quinn", Commitment("Dana", False)),
+        ("Dana Smith owns the cutover", "Quinn", Commitment("Dana Smith", False)),
+        ("the cleanup is assigned to Priya", "Quinn", Commitment("Priya", False)),
+        ("ok, assigned to me then", "Quinn", Commitment("Quinn", True)),
+    ],
+)
+def test_a_commitment_names_its_owner(quote: str, speaker: str, expected: Commitment) -> None:
+    assert commitment(quote, speaker) == expected
+
+
+@pytest.mark.parametrize(
+    "quote",
+    [
+        "Maybe Dana will look at it",
+        "Someone should ship the migration",
+        "Dana should update the dashboards",
+        "I could try to write the runbook",
+        "If I have time I will look",
+        "Will Dana take the cutover?",
+        "I will not take the cutover",
+        "Dana will never get to it",
+        "We will ship it in May",
+        "They will sort it out",
+        "it will be done by Friday",
+    ],
+)
+def test_no_commitment(quote: str) -> None:
+    assert commitment(quote, "Quinn") is None
+
+
+# Statements that commit no one: suggestions, questions, hopes, plans of a group, negations,
+# conditions and past ownership.
+_NO_COMMITMENT = Path(__file__).parents[1] / "fixtures" / "decision_commitments.json"
+
+
+def test_fifty_statements_with_no_commitment_name_no_owner() -> None:
+    statements = json.loads(_NO_COMMITMENT.read_text())["statements"]
+    assert len(statements) == 50
+    owned = [s["text"] for s in statements if commitment(s["text"], s["speaker"]) is not None]
+    assert owned == []
+
+
+# A Wednesday, 23:30 in UTC: already Thursday in Tokyo.
+_LATE: datetime = datetime(2026, 11, 4, 23, 30, tzinfo=UTC)
+_TOKYO = ZoneInfo("Asia/Tokyo")
+
+
+@pytest.mark.parametrize(
+    ("text", "tz", "due"),
+    [
+        ("by Friday", UTC, date(2026, 11, 6)),
+        ("by Friday", _TOKYO, date(2026, 11, 6)),
+        # The day it was said is never its own next such day.
+        ("on Wednesday", UTC, date(2026, 11, 11)),
+        ("on Thursday", UTC, date(2026, 11, 5)),
+        ("on Thursday", _TOKYO, date(2026, 11, 12)),
+        ("tomorrow", UTC, date(2026, 11, 5)),
+        ("tomorrow", _TOKYO, date(2026, 11, 6)),
+        ("today", _TOKYO, date(2026, 11, 5)),
+        ("by end of week", UTC, date(2026, 11, 6)),
+        ("by the end of the week", UTC, date(2026, 11, 6)),
+        ("next week", UTC, date(2026, 11, 9)),
+        ("by end of month", UTC, date(2026, 11, 30)),
+        ("by 2026-12-01", _TOKYO, date(2026, 12, 1)),
+    ],
+)
+def test_a_due_date_is_read_on_the_day_it_was_said(text: str, tz: ZoneInfo, due: date) -> None:
+    assert resolve_due(text, _LATE, tz) == due
+
+
+def test_a_said_time_with_no_zone_is_utc() -> None:
+    assert resolve_due("tomorrow", _LATE.replace(tzinfo=None), _TOKYO) == date(2026, 11, 6)
+
+
+@pytest.mark.parametrize("text", ["soon", "in May", "after the launch", "2026-02-30"])
+def test_other_wording_names_no_date(text: str) -> None:
+    assert resolve_due(text, _LATE, UTC) is None
+
+
+def test_a_relative_date_needs_a_said_time() -> None:
+    assert resolve_due("by Friday", None, UTC) is None
+    assert resolve_due("by 2026-12-01", None, UTC) == date(2026, 12, 1)
+
+
+@pytest.mark.parametrize(
+    ("text", "assignee"),
+    [
+        ("Issue: Cache misses\nAssignee: Dana Smith\nState: open\n\nDana: on it", "Dana Smith"),
+        ("Issue: Cache misses\nState: open\n\nAssignee: Dana Smith", None),
+        ("Issue: Cache misses\nAssignee: Dana\nAssignee: Priya\n\nbody", None),
+        ("Issue: Cache misses\nAssignee: Dana\nAssignee: Dana\n\nbody", "Dana"),
+        ("Issue: Cache misses\nAssignee: \n\nbody", None),
+    ],
+)
+def test_an_issue_names_one_assignee_in_its_head(text: str, assignee: str | None) -> None:
+    assert issue_assignee(text) == assignee

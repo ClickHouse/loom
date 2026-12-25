@@ -18,10 +18,10 @@ import { isOpAbsent } from "../../lib/opAbsent";
 import { preferredEntries } from "../../lib/sourceArchive";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
-/** How a row is set: a date or a list of names edited in place and sent by the tab's
- *  Save, a list of people changed through its own dry run and confirm, or the label
- *  settings, whose own panel saves them. */
-export type ControlKind = "date" | "namespaces" | "emails" | "labels";
+/** How a row is set: a date, a list of names or a list of words edited in place and sent
+ *  by the tab's Save, a list of people changed through its own dry run and confirm, or the
+ *  label settings, whose own panel saves them. */
+export type ControlKind = "date" | "namespaces" | "words" | "emails" | "labels";
 
 export interface SettingField {
   /** The field the subject's read-back (`namespace.get`) carries. */
@@ -55,6 +55,14 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     governance: true,
     label: "Attribution opt-out",
     control: "emails",
+  },
+  {
+    name: "decision_categories",
+    tab: "governance",
+    // A category sorts what is mined; it widens or narrows no one's reads.
+    governance: false,
+    label: "Decision categories",
+    control: "words",
   },
   {
     name: "label_settings",
@@ -196,22 +204,31 @@ export function refusalWords(e: unknown, subject: SettingsSubject): string {
   return subject.kind === "collection" && isOpAbsent(e) ? COLLECTION_SETTINGS_ABSENT : errorLine(e);
 }
 
-/** A text row's stored value as its control holds it: a date, or names separated by commas. */
+/** A text row's stored value as its control holds it: a date, or names or words separated
+ *  by commas. */
 export function storedText(field: SettingField, info: NamespaceInfo | null): string {
   const value: unknown = info?.[field.name];
   if (field.control === "date") return typeof value === "string" ? value : "";
   return Array.isArray(value) ? value.join(", ") : "";
 }
 
-/** What a text row's control sends for `text`: an emptied date clears it, and a list is
- *  its names as typed, each once. */
+/** A list of words as the server stores it: each comma-separated entry in lower case with
+ *  its runs of spaces collapsed, each once. */
+export const wordEntries = (typed: string): string[] => preferredEntries(typed.toLowerCase().replace(/\s+/g, " "));
+
+/** What a text row's control sends for `text`: an emptied date clears it, a list of names
+ *  is its names as typed, each once, and a list of words its words (`wordEntries`); an
+ *  emptied list clears it. */
 export function sentValue(field: SettingField, text: string): SettingValues {
-  return { [field.name]: field.control === "date" ? text || null : preferredEntries(text) } as SettingValues;
+  const value =
+    field.control === "date" ? text || null : field.control === "words" ? wordEntries(text) : preferredEntries(text);
+  return { [field.name]: value } as SettingValues;
 }
 
-/** Whether a row's control holds a value a tab's Save sends: a date or a list of names.
- *  The other rows change through their own dry run and confirm. */
-export const isTextRow = (field: SettingField): boolean => field.control === "date" || field.control === "namespaces";
+/** Whether a row's control holds a value a tab's Save sends: a date or a list. The other
+ *  rows change through their own dry run and confirm. */
+export const isTextRow = (field: SettingField): boolean =>
+  field.control === "date" || field.control === "namespaces" || field.control === "words";
 
 /** Whether `list` still holds every entry of `before`, a repeated one as often: a removal
  *  that took no one off leaves it so, whatever was added since. An entry is its hint and
@@ -234,3 +251,16 @@ export const MAX_OPT_OUT_CHANGES = 50;
 /** The most namespaces a replacement list names, as the server takes them
  *  (`PREFERRED_MAX`, which `tests/unit/test_collection_settings_census.py` holds this to). */
 export const MAX_PREFERRED_NAMESPACES = 8;
+
+/** The most decision categories a list holds, and the categories decisions take while it
+ *  holds none, as the server has them (`CATEGORIES_MAX` and `DEFAULT_CATEGORIES`, which
+ *  `tests/unit/test_collection_settings_census.py` holds these to). */
+export const MAX_DECISION_CATEGORIES = 24;
+export const DEFAULT_DECISION_CATEGORIES: readonly string[] = [
+  "product",
+  "engineering",
+  "operations",
+  "commercial",
+  "people",
+  "policy",
+];

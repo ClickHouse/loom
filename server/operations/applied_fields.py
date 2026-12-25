@@ -56,10 +56,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `ignored_args` and writes the call's other settings. `ignored_args` alone tells: a
     # current server answers no `attribution_preview` for empty lists, which change nothing.
     # The label settings likewise: a current server answers no `label_settings` for a
-    # change back to the defaults.
+    # change back to the defaults. A server that does not keep decision categories names
+    # `decision_categories` there too.
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
         "default_label": "",
@@ -93,12 +95,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
     # A server that stores `label_person_writes` echoes it; one a release behind names the
-    # other label settings in `ignored_args`.
+    # other label settings in `ignored_args`, and `decision_categories` likewise.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "decision_categories": "",
         "declassify_review": "",
         "declassify_role": "",
         "default_label": "",
