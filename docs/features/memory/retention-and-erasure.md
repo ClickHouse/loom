@@ -1677,10 +1677,10 @@ answers, per namespace:
   name them, each with its basis and path, 500 of each kind listed. Those the erasure
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
-  its reach in `derived_outside_scope`. A row stored in a mirror, whose label carries
-  per-item entries, or also built from one of the person's copies behind a mirror line (a
-  document's `derived_from` link, or a shadow row whose label carries the copy), is
-  listed only when every item's permission list admits the caller;
+  its reach in `derived_outside_scope`. A row stored in a mirror, a row whose label
+  carries per-item entries, or a row also built from one of the person's copies behind a
+  mirror line (a document's `derived_from` link, or a shadow row whose label carries the
+  copy) is listed only when every item's permission list admits the caller;
   otherwise it is in none of these figures and counts only on its mirror line's
   `derived`, which a platform admin alone sees. A row built only from the person's
   copies behind a mirror line is in none of them: the erasure keeps it

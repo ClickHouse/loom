@@ -1183,8 +1183,8 @@ async def _copies_found(
     copies: set[tuple[str, str]] = set()
     for code, of_mirror in groupby(found, key=lambda doc: doc[0]):
         person = ctx.ids.person(ctx.person, block_of[code])
-        async for hashes in _copy_runs(ctx, person, code, [uri for _c, uri in of_mirror]):
-            copies.update((code, uri) for uri in hashes)
+        async for page in _copies_naming(ctx, person, code, [uri for _c, uri in of_mirror]):
+            copies.update((code, uri) for uri, _d, _m in page)
     return copies
 
 
@@ -1938,20 +1938,32 @@ async def _mirrored(
             await finder.mirrored_shadows(code, hashes)
 
 
+async def _copies_naming(
+    ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
+) -> AsyncIterator[list[tuple[str, docs.LoadedDoc, sm.DocMatch]]]:
+    """A page (PAGE) of `uris` in `mirror` at a time: each live copy whose turn map names
+    the person, with its head and the person's match there."""
+    for start in range(0, len(uris), PAGE):
+        loaded = await docs.load_current(ctx.input.org, mirror, uris[start : start + PAGE])
+        yield [
+            (uri, d, m)
+            for uri, d in loaded.items()
+            if (m := sm.match_turn_map(person, d.turn_map, d.text, selected=None)).basis
+        ]
+
+
 async def _copy_runs(
     ctx: _Ctx, person: sm.ClearPerson, mirror: str, uris: Sequence[str]
 ) -> AsyncIterator[dict[str, frozenset[str]]]:
     """A page (PAGE) of `uris` in `mirror` at a time: each live copy whose turn map names
-    the person, with the keyed run hashes of their words there."""
+    the person (`_copies_naming`), with the keyed run hashes of their words there."""
     org = ctx.input.org
-    for start in range(0, len(uris), PAGE):
+    async for page in _copies_naming(ctx, person, mirror, uris):
         hashes: dict[str, frozenset[str]] = {}
-        for uri, d in (await docs.load_current(org, mirror, uris[start : start + PAGE])).items():
-            m = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
-            if m.basis:
-                mine = set(m.turn_ids)
-                said = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
-                hashes[uri] = sm.text_run_hashes(org, said)
+        for uri, d, m in page:
+            mine = set(m.turn_ids)
+            said = [sm.turn_body(d.text, t) for t in d.turn_map.turns if t.turn_id in mine]
+            hashes[uri] = sm.text_run_hashes(org, said)
         yield hashes
 
 

@@ -11,19 +11,20 @@ mirror lines: the documents whose `derived_from` names one
 (`PreviewFinder.mirrored_documents`), and the shadow rows whose label set carries one,
 found once a block (`PreviewFinder.mirrored_items`, then `mirrored_shadows`). A row's basis
 is judged against its listed items alone, as the confirmation judges it; what it quotes of
-a copy only decides whether the row is the person's (`_Found.held`). Once every block has
-ended, `finish_blocks` drops the person's own listed documents, their copies behind a
-mirror line in reach and the decisions wherever found, merges a row several blocks found,
-and writes every row found to the preview record (`preview_derived`) with the items it
-records as its sources, whatever its state: `listed`, `past_cap`, `hidden` (in the
-erasure's reach, where the caller may not read it: a namespace it does not administer, or a
-shadow row whose label it cannot read), `outside` the erasure's reach, `per_item` (stored
-in a mirror, with a label that carries items, or built from one of the person's copies
-behind a mirror line, and not admitted by the request's per-item check: in no figure but
-its mirror line's), `mirrored` (built only from the person's copies behind a mirror line,
-which every confirmation keeps: in no figure, and no added row of the same key is covered
-by it) or `kept` (it quotes and names nobody now). The extractor's decisions are their own
-kind and never a derived row here.
+a copy only decides whether the row is the person's (`_Found.basis_with_copies`). Once
+every block has ended, `finish_blocks` drops the person's own listed documents, their
+copies behind a mirror line in reach and the decisions wherever found, merges a row
+several blocks found, and writes every row found to the preview record (`preview_derived`)
+with the items it records as its sources, whatever its state: `listed`, `past_cap`,
+`hidden` (in the erasure's reach, where the caller may not read it: a namespace it does
+not administer, or a shadow row whose label it cannot read), `outside` the erasure's
+reach, `per_item` (stored in a mirror, with a label that carries items, or built from one
+of the person's copies behind a mirror line, and not admitted by the request's per-item
+check: in no figure but its mirror line's), `mirrored` (built only from the person's
+copies behind a mirror line, which every confirmation keeps: in no figure) or `kept` (it
+quotes and names nobody now). Neither a `per_item` nor a `mirrored` row covers an added
+row of its key (`speaker_added`). The extractor's decisions are their own kind and never
+a derived row here.
 
 **Confirmation** (`speaker.derived`, after `speaker.decisions`). Each recorded row is
 judged against the person's words in those of its sources the confirmation erases, under
@@ -101,9 +102,16 @@ ITEM: Final = "derived"  # the saga's item kind of each judged row
 # mirror line (`LINE`, '' for none).
 PER_ITEM: Final = "per_item"
 LINE: Final = "line"
+# The state of a recorded row the request's per-item check hides, in no figure but its
+# mirror line's.
+HIDDEN_PER_ITEM: Final = "per_item"
 # The state of a recorded row built only from the person's copies behind a mirror line,
-# which every confirmation keeps: no added row it shares a key with is covered by it.
+# which every confirmation keeps.
 MIRRORED: Final = "mirrored"
+# The states of a recorded row that covers no added row of its key, which reads then as a
+# key the preview never recorded: the requester learns nothing of a row hidden from them,
+# and a row every confirmation keeps leaves the requester's added row to be erased.
+NOT_COVERING: Final = (HIDDEN_PER_ITEM, MIRRORED)
 WAIT_ERASE, WAIT_SCRUB = waits_store.DERIVED_SCOPES
 # A wait row's revisions, in its `decision_keys`: the judged head of an erase, or the
 # revisions a scrub deletes.
@@ -209,9 +217,9 @@ class _Found:
         return "quotes" if self.quoting else "names" if self.naming else None
 
     @property
-    def held(self) -> Basis | None:
-        """What it holds of the person, their copies included: the basis the record keeps,
-        and the export serves, for a row with no listed basis."""
+    def basis_with_copies(self) -> Basis | None:
+        """What it quotes or names of the person, their copies included: the basis the
+        record keeps, and the export serves, for a row with no listed basis."""
         if self.quoting or self.quoting_copies:
             return "quotes"
         return "names" if self.naming else None
@@ -540,9 +548,9 @@ async def finish_blocks(
     a shadow row's target, is outside the erasure's reach (`in_reach`, the widest the
     request may carry, as `_in_reach` reads the request's), `hidden` (counted in `more`)
     where the caller may not read it, and listed up to LISTED_MAX of each kind a block,
-    the rest `past_cap`. Every row is recorded with its
-    basis, or with no basis what it holds of the person through their copies (`held`),
-    which the export serves, and every per-item row with its line."""
+    the rest `past_cap`. Every row is recorded with its basis, or with no basis what it
+    quotes or names of the person in their copies (`basis_with_copies`), which the export
+    serves, and every per-item row with its line."""
     decisions = set().union(*(f.decisions for f in finders))
     own = set(own).union(*(f.mirrored for f in finders))
     merged: dict[str, _Found] = {}
@@ -573,7 +581,7 @@ async def finish_blocks(
         if basis is None:
             state = MIRRORED if f.from_copies else "kept"
         elif f.per_item and not per_item_rows.admitted(f.per_item, checked):
-            state = "per_item"
+            state = HIDDEN_PER_ITEM
             if line:
                 first.lines[line] = first.lines.get(line, 0) + 1
         elif not reach:
@@ -600,7 +608,7 @@ async def finish_blocks(
             state, first.more = "past_cap", first.more + 1
         recorded: dict[str, Any] = {
             "kind": f.kind,
-            "basis": basis or f.held or "",
+            "basis": basis or f.basis_with_copies or "",
             "state": state,
             "reach": reach,
             "namespace": f.namespace,

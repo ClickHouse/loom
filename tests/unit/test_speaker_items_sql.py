@@ -1,9 +1,9 @@
 """The preview record's key read (`speaker_items.preview_keys`), run as real SQL on
-clickhouse-local: the keys a record holds as a kind in any namespace, and with a state
-left out, none recorded in that state.
+clickhouse-local: the keys a record holds as a kind in any namespace, and with states
+left out, none recorded in one of them.
 
 A defect these fail on: a key of another kind or another record answered, or a key
-recorded in the state left out answered."""
+recorded in a state left out answered."""
 
 from __future__ import annotations
 
@@ -37,21 +37,31 @@ async def test_the_keys_a_record_holds_leave_out_a_state(tmp_path: Path) -> None
             [
                 _row(PREVIEW, derived, "eng", "kept", "kept"),
                 _row(PREVIEW, derived, "eng", "copies", "mirrored"),
+                _row(PREVIEW, derived, "eng", "hidden", "per_item"),
                 _row(PREVIEW, derived, "ops", "listed", "listed"),
                 _row(PREVIEW, speaker_items.PREVIEW_DOC, "eng", "item", "listed"),
                 _row(OTHER, derived, "eng", "elsewhere", "kept"),
             ]
         ),
     )
-    keys = ["kept", "copies", "listed", "item", "elsewhere", "absent"]
+    keys = ["kept", "copies", "hidden", "listed", "item", "elsewhere", "absent"]
     found = await speaker_items.preview_keys(ORG, PREVIEW, derived, keys, ch=ch)  # type: ignore[arg-type]
-    assert found == {"kept", "copies", "listed"}
+    assert found == {"kept", "copies", "hidden", "listed"}
     left = await speaker_items.preview_keys(
         ORG,
         PREVIEW,
         derived,
         keys,
-        except_state="mirrored",
+        except_states=("per_item", "mirrored"),
         ch=ch,  # type: ignore[arg-type]
     )
     assert left == {"kept", "listed"}
+    one = await speaker_items.preview_keys(
+        ORG,
+        PREVIEW,
+        derived,
+        keys,
+        except_states=("mirrored",),
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert one == {"kept", "hidden", "listed"}

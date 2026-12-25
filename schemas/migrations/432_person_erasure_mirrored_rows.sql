@@ -8,9 +8,7 @@
 -- Both tables are partitioned by month and an old month's parts rarely merge again, so
 -- they may never gain the index. No MATERIALIZE INDEX builds it for them: that is a
 -- mutation over every part of both tables, and the read it would speed is bounded by the
--- shadows' (org, namespace) range and runs at most once per preview block. A shadow of
--- 2,000,000 heads and 6,000,000 versions reads in 144 ms over that range, 93 ms with the
--- index.
+-- shadows' (org, namespace) range and runs at most once per preview block.
 --
 -- This file is also the build's schema version past the first build whose person erasure
 -- checks a row built from one of the person's copies by that copy's list, in its preview
