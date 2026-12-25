@@ -1704,7 +1704,8 @@ class CommitRef:
 
 
 # The time last: a name may hold the separator. A reader takes only the newline off the
-# line, as `str.strip` takes the separator too and an empty time would read as the name.
+# line, as `str.strip` takes the separator too, and the name of a line with no time would
+# then be read as its time.
 _COMMIT_FORMAT = "%H%x1f%P%x1f%an%x1f%ct"
 # not a setting: paths one `git log` names, well under any argument limit
 _LOG_PATHS = 500
@@ -1713,7 +1714,7 @@ _LOG_PATHS = 500
 def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
     parents, _, rest = rest.partition("\x1f")
-    author, _, when = rest.rpartition("\x1f")  # the time is last: a name may hold the separator
+    author, _, when = rest.rpartition("\x1f")
     seconds = unix_time(when)  # a commit may hold a time that is no Unix time
     if not sha or seconds is None:
         return None

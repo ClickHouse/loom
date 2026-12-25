@@ -613,9 +613,12 @@ def test_only_a_full_sha_is_a_merge_commit() -> None:
     git = _Odd()
     out = _run(_repo(), "SSHPtyHandler.cpp:104", git=git, pr_number=74989, merge_facts=None)
     assert out.pr_diff["merge_sha"] == MERGE and out.pr_diff["source"] == "mirror_log"
-    assert not [a for a in git.args if other in a and not a.startswith(MERGE)]
+    assert not [a for a in git.args if other in a]
     out = _run(_repo(), "SSHPtyHandler.cpp:104", pr_number=74989, merge_facts={"merge_sha": other})
     assert out.pr_diff["merge_sha"] == MERGE and out.pr_diff["source"] == "mirror_log"
+    # a log line whose first word is no full sha names no merge commit
+    out = _run(_repo(), "SSHPtyHandler.cpp:104", pr_number=80000, merge_facts=None)
+    assert out.pr_diff["merge_sha"] == "" and out.pr_diff["error"] == "pr_unknown"
 
 
 def test_explicit_at_commit_wins_over_the_merge_commit() -> None:
