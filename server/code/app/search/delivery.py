@@ -18,6 +18,7 @@ from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core import ch
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
+from server.observability import degradations
 
 _RECHECK = re.compile(
     r"\b(?:verify|check|inspect|read|review|re-?(?:read|check|visit|verify)|again|repeat|"
@@ -106,11 +107,12 @@ async def overlap(
         if not kept or time.monotonic() - started >= seconds:
             raise TimeoutError
     except Exception as exc:
-        # Only a failed optional metadata read can be ignored. Refusals must reach the caller.
+        # A failed optional check keeps the order and is named. Refusals must reach the caller.
         if isinstance(exc, (PermissionError, HTTPException, LoomServerError)) and not isinstance(
             exc, (BackendUnavailableError, OverloadedError)
         ):
             raise
+        degradations.partial("code_index", "overlap_unavailable", exc)
         st.work["overlap_unavailable"] = 1
         return None
     st.work["delivered_ranges"] = count

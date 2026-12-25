@@ -17,6 +17,7 @@ from server.code.app.search.window import _order_window
 from server.code.domain.deadline import Budget
 from server.code.domain.focus import covered_fraction
 from server.code.domain.units import CodeUnit
+from server.observability import degradations
 from server.settings import settings
 
 _HEAD, _BLOB = "a" * 40, "b" * 40
@@ -191,21 +192,29 @@ async def test_expired_or_unverifiable_hints(case: str) -> None:
         repo.row["indexed_commit"] = ""
     if case == "missing":
         repo.row.clear()
-    result = await _run(repo, _HINT)
+    with degradations.scoped():
+        result = await _run(repo, _HINT)
+        notes = degradations.current()
     assert result.pool[0].unit_id == "a"
     assert not result.retrieval_work.get("delivered_ranges")
     if case == "head":
         assert not repo.reads
-    if case in ("partial", "moving"):
-        assert result.retrieval_work["overlap_unavailable"] == 1
+    unavailable = case in ("partial", "moving")
+    assert result.retrieval_work.get("overlap_unavailable") == (1 if unavailable else None)
+    assert [n.split(" (")[0] for n in notes] == (
+        ["code_index: overlap_unavailable"] if unavailable else []
+    )
 
 
 @pytest.mark.asyncio
 async def test_no_deadline_room_and_permission_refusal() -> None:
     repo = _Repo()
-    result = await _run(repo, _HINT, budget=Budget(1))
+    with degradations.scoped():
+        result = await _run(repo, _HINT, budget=Budget(1))
+        notes = degradations.current()
     assert result.pool[0].unit_id == "a" and not repo.reads
     assert result.retrieval_work["overlap_unavailable"] == 1
+    assert notes == ["code_index: overlap_unavailable (TimeoutError)"]
     repo.error = PermissionError()
     with pytest.raises(PermissionError):
         await _run(repo, _HINT)

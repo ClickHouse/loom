@@ -760,11 +760,12 @@ blob ID in `blob_sha`. Both IDs take 40 lowercase hexadecimal characters.
   skip this preference.
 - `retrieval_work.delivered_ranges`, `overlap_units` and `overlap_swaps` count
   distinct verified ranges, candidates with covered lines and moves. If
-  verification runs out of time or fails, `overlap_unavailable` is 1 and
-  search skips the preference. A request with ranges skips the shared
-  response memo. The event ledger excludes the ranges from its argument
-  digest. Repeat the same set with the same caller for a cursor.
-  Start a new search if visibility or the head changes.
+  verification runs out of time or fails, `overlap_unavailable` is 1,
+  `degraded` lists `code_index: overlap_unavailable` and search skips the
+  preference. A request with ranges skips the shared response memo. The
+  event ledger excludes the ranges from its argument digest. Repeat the same
+  set with the same caller for a cursor. Start a new search if visibility or
+  the head changes.
 
 Pass `focus_paths: ["src/cart/submit.py"]` to `code.search` or `code.grep`
 through HTTP or the SDK to favor files active in the current task. Send up to

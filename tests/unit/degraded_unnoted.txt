@@ -126,7 +126,6 @@ server/code/app/risk.py::RiskPrefetch._run::1                                   
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
 server/code/app/search/connectivity.py::_bounded_ranking::timeout::1                   deadline  # cut at the walk's time bound; the search keeps its baseline ranking and connectivity_gap names the deadline
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
-server/code/app/search/delivery.py::overlap::1                                         answer  # the visible-range check only moves near ties; without it search keeps its ranking, skips the preference as documented and counts `overlap_unavailable`
 server/code/app/search/handler.py::_embedding_model_name::1                            full_answer_fallback
 server/code/app/search/rerank.py::_cause_stage::timeout::1                             deadline  # cut at what the search's deadline left; partial_reason names the cause
 server/code/app/search/rerank.py::_rerank_stage::timeout::1                            deadline  # cut at what the search's deadline left; partial_reason names the rerank
