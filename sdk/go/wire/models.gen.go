@@ -3020,6 +3020,7 @@ type CodeEditContextInput struct {
 	FlowTo               *string          `json:"flow_to,omitempty"`
 	Clues                *[]string        `json:"clues,omitempty"`
 	Names                *[]string        `json:"names,omitempty"`
+	SourceMode           *string          `json:"source_mode,omitempty"`
 	IncludeRelatedSource *bool            `json:"include_related_source,omitempty"`
 	AtCommit             *string          `json:"at_commit,omitempty"`
 	Diff                 *string          `json:"diff,omitempty"`
@@ -28017,6 +28018,8 @@ type SnapshotMemoryRow struct {
 	ExpireReason               *string          `json:"expire_reason,omitempty"`
 	Files                      *[]string        `json:"files,omitempty"`
 	Concepts                   *[]string        `json:"concepts,omitempty"`
+	InputNamespaces            *[]string        `json:"input_namespaces,omitempty"`
+	ReachRemoved               *[]string        `json:"reach_removed,omitempty"`
 }
 
 // SnapshotTypeRow is a model used by Loom operations.

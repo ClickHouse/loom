@@ -8,10 +8,11 @@ from typing import Any
 from server.code.app.index.packs import _envelope_line
 from server.code.app.symbol.coverage import MARKS_UNREAD
 from server.code.app.symbol.graph import _stale_note
+from tests.unit.code_fixtures import RepairState
 
 
-class _Repo:
-    """The three store reads the pack line makes."""
+class _Repo(RepairState):
+    """The store reads the pack line makes."""
 
     def __init__(self, marks: set[str] | Exception) -> None:
         self._marks = marks

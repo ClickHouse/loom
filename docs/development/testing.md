@@ -375,6 +375,29 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   (`connected_accounts._next_connection`): the reconcile's connected-account cleanup stops
   on any other.
 
+### Code index upgrade and rollback
+
+The code upgrade drill needs Docker, the code extra and local Git history through the
+parent of the migration that adds invocation ranges. From a trusted checkout run
+
+```bash
+migration=$(git log -1 --format=%H --diff-filter=A HEAD -- schemas/migrations/417_code_invocation_ranges.sql)
+LOOM_ENV_FILE= .venv/bin/python -m scripts.gates.code_upgrade --base "${migration}^" --samples 20
+```
+
+The drill starts a private ClickHouse container and two authenticated servers on free
+ports. Each indexing process uses its own build's code and fake providers. The base
+writes line-only calls and misses before the schema changes. Both servers then answer
+`code.callers` on the upgraded schema. The drill checks byte ranges, shipment format
+refusals, a revoked reader, an interrupted compiler write, a full repair queue and a
+restart on the base build. It removes the container and temporary files on exit.
+
+Omit `--samples` to skip concurrent reads. With it, three readers in one organization and
+one in another request the same symbol at the same path. Their callers differ. Each
+reader checks the answer and times up to 100 requests after a warm-up. The reported p50,
+p95 and p99 measure local HTTP round trips on a small fixture. Fleet sizing needs a
+representative index and load, and replica lag needs a separate replicated stack.
+
 ### Against Loom Lite
 
 `make test-integration-lite` runs the suite against [Loom Lite](../architecture/loom-lite.md)

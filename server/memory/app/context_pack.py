@@ -2092,8 +2092,8 @@ def _any_copied(items: list[EvidenceItem]) -> bool:
 
 def _fence_reserve(name: str, items: list[EvidenceItem]) -> int:
     """The room a list of section `name` keeps for the section's fence
-    (`context_layout.fence_room`), when one of `items` it may print prints copied text
-    (`_any_copied`), a check line the cut leaves out too; 0 otherwise."""
+    (`context_layout.fence_room`) when a line of `items` prints copied text
+    (`_any_copied`), whether or not the cut keeps that line; 0 otherwise."""
     return fence_room(name) if _any_copied(items) else 0
 
 

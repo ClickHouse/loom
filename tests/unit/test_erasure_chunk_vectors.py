@@ -482,7 +482,7 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     monkeypatch.setattr(saga_steps.memory_steps, "delete_document_centroids", delete_centroids)
     monkeypatch.setattr(index_state, "org_build_states", org_build_states)
     monkeypatch.setattr(index_state, "request_reset", request_reset)
-    monkeypatch.setattr(saga_steps, "_wait_out_fill", wait_out)
+    monkeypatch.setattr(saga_steps, "wait_out_fill", wait_out)
     monkeypatch.setattr(saga_steps.memory_steps, "delete_chunk_ivf", deleted)
     monkeypatch.setattr(saga_steps.memory_steps, "delete_chunk_ivf_by_namespace", deleted)
     monkeypatch.setattr(copy_repo, "erased_namespaces", erased_namespaces)

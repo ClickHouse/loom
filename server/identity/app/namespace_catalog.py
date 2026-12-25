@@ -57,10 +57,14 @@ def reset_taxonomy_cache() -> None:
 async def handle_namespace_taxonomy(
     input: NamespaceTaxonomyInput,
 ) -> NamespaceTaxonomyOutput:
-    """Aggregate tag / entity / type frequencies for one namespace."""
+    """Aggregate tag / entity / type frequencies for one namespace. The answer is kept for
+    other readers only under the plain label condition (`LabelScope.plain`): a reader the
+    condition narrows is served what it may read, and no community of a graph withheld
+    from it (`graph_support.withheld`)."""
 
     ch = get_client()
-    versions = await identity.memo_versions(input.org, input.namespace, ch=ch)
+    plain = (await label_scope.scope(input.org, [input.namespace])).plain
+    versions = await identity.memo_versions(input.org, input.namespace, ch=ch) if plain else None
     memo_key = (
         input.org,
         input.namespace,

@@ -16,8 +16,9 @@ from pydantic import Field, StrictBool
 
 from bench.bootstrap import bootstrap_statistic
 from bench.code_billing import Statement, attempts, join
-from bench.code_clients import Frozen
+from bench.code_clients import Frozen, Method, Ranking, check_ranking
 from bench.code_cost import Row, _loom_code, report
+from bench.code_retrieval import ranking_work
 from bench.sdk_issue_resolution import digest
 
 Pair = tuple[Row, Row]
@@ -56,6 +57,7 @@ def _check(plan: Row, design: Design, rows: list[Row]) -> dict[tuple[str, int], 
     for r in rows:
         key, arm = (r["task"], r["repetition"]), r["arm"]
         assignment = expected[r["attempt"]]
+        check_ranking(assignment, r)
         if (
             r.get("protocol") != plan["protocol"]
             or not r["protocol"]
@@ -207,12 +209,71 @@ def _contrast(pairs: Sample, design: Design, draws: int, scored: bool, shipped: 
     }
 
 
+class Search(Frozen):
+    connectivity: Method
+    work: dict[str, Annotated[int, Field(strict=True, ge=0)]]
+
+
+class Capture(Frozen):
+    attempt: str
+    complete: StrictBool
+    searches: list[Search]
+
+
+def _ranking(plan: Row, captures: list[Capture], gaps: Counter[str]) -> Row:
+    expected = {
+        cell["attempt"]: Ranking.model_validate(cell.get("candidate_search", {}))
+        for cell in plan["cells"]
+        if cell["arm"] == "F"
+    }
+    selected = next(iter(expected.values()))
+    if any(policy != selected for policy in expected.values()):
+        raise ValueError("mixed candidate ranking policies")
+    if not selected.selected:
+        if captures:
+            raise ValueError("unexpected candidate search evidence")
+        return {}
+    seen: set[str] = set()
+    graphs: Counter[str] = Counter()
+    unused = 0
+    for capture in captures:
+        if capture.attempt not in expected or capture.attempt in seen:
+            raise ValueError("foreign or duplicate candidate search capture")
+        seen.add(capture.attempt)
+        if not capture.complete:
+            gaps["incomplete candidate search capture"] += 1
+        elif not capture.searches:
+            unused += 1
+        for search in capture.searches:
+            if search.connectivity not in ("off", selected.connectivity):
+                raise ValueError("search differs from candidate policy")
+            proof = ranking_work(search.connectivity, 0, search.work)
+            graphs[proof["graph"]] += 1
+    if missing := len(expected) - len(seen):
+        gaps["missing candidate search capture"] += missing
+    if selected.connectivity != "off" and not graphs["ran"]:
+        gaps["no observed graph ranking with candidates"] += 1
+    return dict(
+        policy=selected.model_dump(),
+        attempts=len(expected),
+        unused=unused,
+        graph_states=dict(graphs),
+    )
+
+
 def verdict(
-    plan: Row, design: Design, rows: list[Row], cards: list[Card], *, draws: int = 10000
+    plan: Row,
+    design: Design,
+    rows: list[Row],
+    cards: list[Card],
+    *,
+    draws: int = 10000,
+    captures: list[Capture] | None = None,
 ) -> Row:
     groups = _check(plan, design, rows)
     scores = _card_scores(rows, cards, design)
     gaps = _eligible(rows)
+    ranking = _ranking(plan, captures or [], gaps)
     reports = {a: report(rows, a, "F") for a in "ADE"}
     for arm, data in reports.items():
         if not data["treatment"]["verified"]:
@@ -220,6 +281,7 @@ def verdict(
     result: Row = {
         "protocol": plan["protocol"],
         "paired_reports": reports,
+        "candidate_search": ranking,
         "blocked": dict(gaps),
         "interval_alpha": _ALPHA,
         "draws": draws,
@@ -265,6 +327,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("run", "design", "ledger", "cards"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--searches", type=Path)
     args = parser.parse_args()
     plan = json.loads((args.run / "plan.json").read_bytes())
     design = Design.model_validate_json(args.design.read_bytes())
@@ -272,7 +335,12 @@ def main() -> None:
         raise ValueError("assignment plan differs from preregistration")
     bills = [Statement.model_validate_json(s) for s in args.ledger.read_bytes().splitlines()]
     scores = [Card.model_validate_json(s) for s in args.cards.read_bytes().splitlines()]
-    decision = verdict(plan, design, join(attempts(args.run), bills), scores)
+    captures = (
+        [Capture.model_validate_json(line) for line in args.searches.read_bytes().splitlines()]
+        if args.searches
+        else []
+    )
+    decision = verdict(plan, design, join(attempts(args.run), bills), scores, captures=captures)
     print(json.dumps(decision, allow_nan=False, indent=2, sort_keys=True))
 
 

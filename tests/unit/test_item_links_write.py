@@ -1018,6 +1018,142 @@ async def test_writer_identity_lands_on_every_row(links: Store, contributing: No
     assert {(r["state"], r["user_id"]) for r in links.records} >= {("retracted", "ada@example.com")}
 
 
+# ---- the owner head's label ----
+
+REMOVAL = "ops#5:public"
+
+
+def labelled(row: DocumentRow, label_set_id: int = 0, *removals: str) -> DocumentRow:
+    """`row` with the label columns of a head a label or removals reached."""
+    return row.model_copy(update={"label_set_id": label_set_id, "reach_removed": list(removals)})
+
+
+def label_of(row: dict[str, Any]) -> tuple[int, tuple[str, ...]]:
+    return int(row["label_set_id"]), tuple(row["reach_removed"])
+
+
+@pytest.fixture
+def gate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Whether every live build copies an owner's label columns (open by default), how
+    often a derive read it, and the owners each held-back count named."""
+    state: dict[str, Any] = {"open": True, "reads": 0, "skipped": []}
+
+    async def gated() -> bool:
+        state["reads"] += 1
+        return bool(state["open"])
+
+    monkeypatch.setattr(item_links_write.labels, "derivation_gated", gated)
+    monkeypatch.setattr(
+        item_links_write,
+        "count_labels_derivation_skipped",
+        lambda worker, n: state["skipped"].append((worker, n)),
+    )
+    return state
+
+
+async def test_every_row_of_a_labelled_owner_copies_its_heads_label(
+    links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """Links, their tombstones and the record copy the owner head's label columns, a
+    deleted owner's those of the row before it, and a shadow owner's rows stay under its
+    namespace."""
+    uri, shadow = "kb://docs/d.md", f"{NS}~derived"
+    refs = ["kb://docs/b.md", "kb://docs/c.md"]
+    await on_wave([stored(labelled(doc(uri, refs=refs), 0, REMOVAL))])
+    await on_wave([stored(labelled(doc(uri, refs=refs[:1], revision=2), 0, REMOVAL))])
+    await on_wave([deleted(labelled(doc(uri, revision=2), 0, REMOVAL))])
+    await on_wave([stored(labelled(doc(uri, namespace=shadow, refs=refs[:1]), 9))])
+    assert {(r["namespace"], label_of(r)) for r in [*links.links, *links.records]} == {
+        (NS, (0, (REMOVAL,))),
+        (shadow, (9, ())),
+    }
+    assert {r["removed"] for r in links.links if r["namespace"] == NS} == {0, 1}
+    assert links.record(uri)["state"] == "retracted"
+
+
+async def test_a_relabelled_owner_writes_its_rows_again_with_the_new_label(
+    links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """An owner whose head took other label columns at the same text writes every row it
+    holds again, so none keeps the label it no longer has."""
+    row = doc("kb://docs/d.md", refs=["kb://docs/b.md"])
+    await on_wave([stored(row)])
+    assert gate["reads"] == 0  # a plain owner never needs the gate
+    mark = links.mark()
+    await on_wave([stored(labelled(row, 0, REMOVAL))])
+    assert links.since(mark) == ["records", "links", "records"]
+    assert [label_of(r) for r in links.live(row.source_uri).values()] == [(0, (REMOVAL,))]
+    assert label_of(links.record(row.source_uri)) == (0, (REMOVAL,))
+    mark = links.mark()
+    await on_wave([stored(labelled(row, 0, REMOVAL))])
+    assert links.since(mark) == []
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        labelled(doc("kb://docs/d.md", refs=["kb://docs/b.md"]), 0, REMOVAL),
+        labelled(doc("kb://docs/d.md", refs=["kb://docs/b.md"]), 9),
+        doc("kb://docs/d.md", namespace=f"{NS}~derived", refs=["kb://docs/b.md"]),
+    ],
+    ids=["removals", "label_set", "shadow"],
+)
+async def test_before_the_gate_a_labelled_owner_derives_nothing_and_waits(
+    held: DocumentRow, links: Store, contributing: None, gate: dict[str, Any]
+) -> None:
+    """Until every live build copies an owner's label columns, an owner that is a shadow
+    row or carries a label set or removals derives no link: what its source wrote before
+    is tombstoned, its record reads pending for the catch-up, and it is counted. A plain
+    owner of the same wave derives."""
+    plain = doc("kb://docs/p.md", refs=["kb://docs/b.md"])
+    before = doc(held.source_uri, namespace=held.namespace, refs=["kb://docs/c.md"])
+    await on_wave([stored(before)])
+    gate["open"] = False
+    await on_wave([stored(held), stored(plain)])
+    assert links.live(held.source_uri, held.namespace) == {}
+    gone = [r for r in links.links if r["owner_uri"] == held.source_uri and r["removed"]]
+    assert [r["to_address"] for r in gone] == ["kb://docs/c.md"]
+    assert links.record(held.source_uri, held.namespace)["state"] == "pending"
+    assert gate["skipped"] == [("item_links", 1)]
+    assert list(links.live(plain.source_uri)) == [("field:refs", "references", "kb://docs/b.md")]
+
+
+def test_a_facet_tombstone_carries_its_owner_heads_label() -> None:
+    """The item-keyed facet read holds no label column: a tombstone takes the owner's."""
+    item = ItemRef(ORG, NS, "kb://docs/d.md", 2, label_set_id=9, reach_removed=(REMOVAL,))
+    live = LiveFacet(
+        field="team",
+        value="billing",
+        value_type="keyword",
+        value_number=0.0,
+        value_time=NOW,
+        value_version=(),
+        source_name="docs",
+        rule_id="r1",
+        revision=1,
+        explain="{}",
+        removed=0,
+        removed_at=NOW,
+        agent="-",
+        user_id="-",
+        session_id="-",
+        actor=SYNC_WORKER_ACTOR,
+        source_class="derived",
+        version=1,
+    )
+    owned = item_links_write.Owned(
+        item_links_write.Entry(item, PERSON),
+        item_links_write.LinkDiff(),
+        item_links_write.AliasDiff(),
+        item_links_write.WriteCounts(),
+        None,
+        facets=item_links_write.FacetDiff(tombstones=(live,)),
+    )
+    plan = item_links_write.Plan(ORG, NS, (owned,), NOW, 2)
+    _, (tombstone,) = item_links_write._facet_rows(plan, owned)
+    assert label_of(tombstone) == (9, (REMOVAL,))
+
+
 async def test_contributors_run_off_the_loop_past_the_threshold(
     links: Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:

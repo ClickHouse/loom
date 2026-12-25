@@ -560,11 +560,21 @@ reading the bytes. A generated input needs its own map to the original source.
 The array is empty for a line without measured ranges, including inferred calls.
 An empty array gives no evidence that a line contains only one call.
 
-The C++ compiler converter checks the original UTF-8 source for an explicit
-invocation at the referenced name. It normalizes the producer's column units
-and preserves line endings. Repeated calls, nested calls and direct recursion
-keep their expression ranges. A reference to an implicit operator, an inferred
-factory construction or a call without source can still have only a line.
+Compiler converters check the original UTF-8 source for an explicit
+invocation at the referenced name. They normalize the producer's column units
+and preserve line endings. Repeated calls, nested calls and direct recursion
+keep their expression ranges. A C++ reference to an implicit operator, an
+inferred factory construction or a call without source can still have only a line.
+
+For Python, Go, JavaScript, TypeScript, Java, Kotlin and Scala,
+`scripts/scip_harness/scip_sites.py` maps compiler definitions onto syntax
+nodes. The innermost callable must have a compiler identity and the invocation
+must be in its body and inside any compiler bounds. This separates adjacent
+methods on one line and prevents a callback body from leaking into its caller.
+In `register(handler)`, only `register` is invoked. Missing source, unmappable
+positions and conflicting targets leave gaps in call coverage. When embedded
+source disagrees with checkout bytes the converter skips the document.
+
 An older compiler delta without ranges replaces the evidence with an empty
 array. A skipped document keeps the existing stale mark rules.
 
@@ -651,6 +661,13 @@ the step owed. After a drain, a retry with the same revision and targets
 resumes at the first batch that did not fit. `code.index_status` warns
 while repairs remain. The value of `dependents_scans` counts pending lookups
 and retry batches. Its `since` records when the backlog began in Unix seconds.
+
+A graph read checks the counts in `dependents_owed`, `dependents_pending` and
+`dependents_scans` together. Any outstanding work makes caller and callee lists
+and impact counts lower bounds across the namespace (`repair_pending`). A failed
+read also gives a lower bound (`repair_state_unread`). A test gate keeps measured
+coverage and names the gap in its static links. The graph cache stamp includes
+all three rows because a repair can finish at the same indexed commit.
 
 A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under

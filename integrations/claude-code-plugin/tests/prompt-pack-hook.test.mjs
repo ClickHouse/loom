@@ -1390,3 +1390,262 @@ test("compact search keeps the confidence gate and skips the model pick", async 
   assert.equal((await ask(prompt)).out, "");
   assert.equal(seen.length, 2);
 });
+
+const structural = "Which functions connect checkout to order dispatch?";
+for (const method of ["support", "pagerank", "weighted"]) {
+  test(`compact search requests ${method} only for structural questions`, async (t) => {
+    const { ask, seen } = await contractFixture(t, REPLIES, { ...compactEnv, LOOM_PROMPT_CONNECTIVITY: method });
+    await ask(structural);
+    assert.equal(seen[0].body.connectivity, method);
+    assert.ok(seen[0].body.deadline_ms > 0);
+    assert.equal(seen[0].body.rerank, "none");
+    assert.equal(seen[0].body.top_k, 1);
+    for (const prompt of ["Who calls my_function?", "Which functions call src/parser.py?", "Explain the parser bug"]) {
+      await ask(prompt);
+      assert.ok(!("connectivity" in seen.at(-1).body));
+    }
+  });
+}
+
+const focusEnv = { ...compactEnv, LOOM_PROMPT_FOCUS: "on", LOOM_PROMPT_PACK_TIMEOUT_MS: "6000", LOOM_MODE: "code" };
+const readCall = {
+  tool_name: "Read",
+  tool_input: { file_path: "a.cpp" },
+  tool_use_id: "example-call",
+  tool_response: { type: "text", file: { content: "int f() { return 1; }", startLine: 1, numLines: 1 } },
+};
+
+async function focused(t, options = {}) {
+  const fixture = await contractFixture(t, REPLIES, { ...focusEnv, ...options });
+  const { env, dir } = fixture;
+  const index = (values = {}) => {
+    const asOf = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    fs.writeFileSync(
+      cachePathFor(dir, env.TMPDIR, { serverUrl: env.LOOM_BASE_URL, token: env.LOOM_API_KEY }),
+      JSON.stringify({ ...INDEXED, ts: Date.now(), asOf, status: { git_head: asOf }, ...values }),
+    );
+  };
+  index();
+  const base = { session_id: "contract", cwd: dir, transcript_path: path.join(env.TMPDIR, "session.jsonl") };
+  const post = (call = readCall, event = "PostToolUse") =>
+    run(
+      { ...base, hook_event_name: event, ...call },
+      env,
+      path.join(path.dirname(HOOK), env.LOOM_CLIENT === "codex" ? "loom-capture.mjs" : "loom-record.mjs"),
+      event,
+    );
+  return { ...fixture, post, index, base };
+}
+
+test("active paths leave the checkout only for compact searches in the same scope", async (t) => {
+  const { post, ask, seen, env, dir, index } = await focused(t);
+  assert.deepEqual(await post(), SILENT);
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+  const state = fs.readdirSync(env.TMPDIR).find((file) => file.startsWith("loom-prompt-focus-"));
+  const local = fs.readFileSync(path.join(env.TMPDIR, state), "utf8");
+  assert.doesNotMatch(local, /example-call|int f|test-token/);
+  assert.ok(!local.includes(dir));
+  await ask(structural, "another");
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+  await ask("Where is call_entry defined?");
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+  for (const change of [{ own: false }, { namespace: "code-other" }, { prefixes: ["src/"] }]) {
+    index(change);
+    await ask(structural);
+    assert.ok(!("focus_paths" in seen.at(-1).body));
+  }
+  index();
+  env.LOOM_API_KEY = "other-token";
+  index();
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+  env.LOOM_API_KEY = "test-token";
+  execFileSync("git", ["remote", "set-url", "origin", "git@github.com:another/team.git"], { cwd: dir });
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+test("active paths need index status for the same commit on both recording and reuse", async (t) => {
+  const { post, ask, seen, index } = await focused(t);
+  // code.repos may still supply asOf when code.index_status failed and the
+  // checkout's indexed prefixes are unknown.
+  index({ status: null });
+  await post();
+  index();
+  await ask(structural);
+  assert.equal(seen.at(-1).body.focus_paths, undefined);
+  await post();
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+  for (const status of [null, { git_head: "" }, { git_head: "a".repeat(40) }]) {
+    index({ status });
+    await ask(structural);
+    assert.equal(seen.at(-1).body.focus_paths, undefined);
+  }
+});
+
+test("off-record activity leaves earlier on-record active paths alone", async (t) => {
+  const { post, ask, seen } = await focused(t);
+  await post();
+  await post({ ...readCall, loom_off_record: true });
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+});
+
+test("the shell result on a client without an exit status must contain source", async (t) => {
+  const { post, ask, seen } = await focused(t, { LOOM_CLIENT: "codex" });
+  const call = { tool_name: "exec_command", tool_input: { cmd: "cat a.cpp" } };
+  await post({ ...call, tool_response: "permission denied" });
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+  await post({ ...call, tool_response: "int f() { return 1; }\n" });
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, ["a.cpp"]);
+  await post({}, "PreCompact");
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+test("no hints from off-record, failed, subagent, untracked or outside reads", async (t) => {
+  const { post, ask, seen, dir, env } = await focused(t);
+  fs.writeFileSync(path.join(dir, "new.py"), "pass");
+  for (const override of [
+    { tool_input: { file_path: "new.py" } },
+    { tool_input: { file_path: "../a.cpp" } },
+    { tool_response: { is_error: true } },
+    { agent_id: "child" },
+    { loom_off_record: true },
+  ])
+    await post({ ...readCall, ...override });
+  for (const key of ["LOOM_PROMPT_FOCUS", "LOOM_PROMPT_PLAN", "LOOM_PROMPT_PACK", "LOOM_PROMPT_CONTEXT"]) {
+    const saved = env[key];
+    env[key] = "off";
+    await post();
+    if (saved === undefined) delete env[key];
+    else env[key] = saved;
+  }
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
+
+test("a bare edit can skip its automatic pointer only for the last delivered and unchanged range", async (t) => {
+  const { post, seen, dir, base, env } = await focused(t);
+  const transcript = path.join(env.TMPDIR, "session.jsonl");
+  const ask = async (prompt = "Fix a.cpp:1.") => {
+    const before = seen.length;
+    const result = await run(
+      { ...base, prompt, hook_event_name: "UserPromptSubmit", transcript_path: transcript },
+      env,
+    );
+    assert.equal(result.err, "");
+    return seen.length - before;
+  };
+  const delivered = (content = "1\tint f() { return 1; }", changes = {}, stop = "end_turn") => {
+    const rows = [
+      {
+        sessionId: "contract",
+        type: "user",
+        uuid: "r",
+        message: { content: [{ type: "tool_result", tool_use_id: readCall.tool_use_id, content }] },
+        ...changes,
+      },
+      { sessionId: "contract", type: "attachment", uuid: "snapshot", parentUuid: "r" },
+      {
+        sessionId: "contract",
+        type: "assistant",
+        uuid: "reply",
+        parentUuid: "snapshot",
+        message: { stop_reason: stop },
+      },
+    ];
+    fs.writeFileSync(transcript, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  };
+  await post();
+  assert.equal(await ask(), 1, "the tool event alone proves no delivery");
+  delivered("<persisted-output>...");
+  assert.equal(await ask(), 1);
+  delivered("     1→int f() ...");
+  assert.equal(await ask(), 1);
+  delivered(undefined, {}, "max_tokens");
+  assert.equal(await ask(), 1);
+  delivered(undefined, { isSidechain: true });
+  assert.equal(await ask(), 1);
+  delivered();
+  assert.equal(await ask(), 0);
+  for (const prompt of ["Read a.cpp:1", "Edit a.cpp:1 after checking it again", "Update a.cpp:2"]) {
+    assert.equal(await ask(prompt), 1, prompt);
+  }
+  await post({}, "PreCompact");
+  assert.equal(await ask(), 1);
+  await post();
+  assert.equal(await ask(), 0);
+  fs.appendFileSync(path.join(dir, "a.cpp"), "\n");
+  assert.equal(await ask(), 1);
+});
+
+test("partial graph evidence keeps its label and the ranker is opt-in", async (t) => {
+  const replies = structuredClone(REPLIES);
+  replies["code.search"].partial = true;
+  const { ask, seen, env } = await focused(t);
+  await ask(structural);
+  assert.equal(seen.at(-1).body.connectivity, undefined);
+  env.LOOM_PROMPT_CONNECTIVITY = "unsupported";
+  await ask(structural);
+  assert.equal(seen.at(-1).body.connectivity, undefined);
+  const graph = await contractFixture(t, replies, { ...compactEnv, LOOM_PROMPT_CONNECTIVITY: "support" });
+  assert.match(context(await graph.ask(structural)), /^Partial search\./);
+  delete graph.env.LOOM_PROMPT_PLAN;
+  await graph.ask(structural);
+  assert.equal(graph.seen.at(-1).body.connectivity, undefined);
+});
+
+const patchCall = (
+  files,
+  response = "Success. Updated the following files:\n" + files.map((p) => `M ${p}\n`).join(""),
+) => ({
+  tool_name: "apply_patch",
+  tool_input: { input: files.map((p) => `*** Update File: ${p}`).join("\n") },
+  tool_response: response,
+});
+
+test("active paths require a successful patch receipt naming the file", async (t) => {
+  const { post, ask, seen } = await focused(t, { LOOM_CLIENT: "codex" });
+  const files = ["a.cpp"];
+  await post(patchCall(files, "apply_patch verification failed: Failed to find expected lines in a.cpp"));
+  await post(patchCall(files, "ok"));
+  await post(patchCall(files, "Success. Updated the following files:\nM other.py\nD a.cpp\n"));
+  await ask(structural);
+  assert.equal(seen.at(-1).body.focus_paths, undefined);
+  await post(patchCall(files));
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, files);
+});
+
+test("focus keeps eight recent source paths at most, skips redacted names and expires", async (t) => {
+  const { post, dir, ask, seen, env, index } = await focused(t, { LOOM_CLIENT: "codex" });
+  const paths = [...Array.from({ length: 9 }, (_, i) => `file-${i}.py`), "private-test-token.py"];
+  for (const p of paths) fs.writeFileSync(path.join(dir, p), "def f(): pass\n");
+  execFileSync("git", ["add", "."], { cwd: dir });
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "files"], { cwd: dir });
+  index();
+  const patch = (files) => post(patchCall(files));
+  const skipped = [...Array.from({ length: 16 }, (_, i) => `note-${i}.md`), "untracked.py", paths[9]];
+  await patch([...skipped, paths[0]]);
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, [paths[0]]);
+  await patch(paths.slice(0, 8));
+  await patch(paths.slice(8));
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, [paths[8], ...paths.slice(0, 7)]);
+  const file = path.join(
+    env.TMPDIR,
+    fs.readdirSync(env.TMPDIR).find((name) => name.startsWith("loom-prompt-focus-")),
+  );
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(saved.entries.length, 8);
+  for (const e of saved.entries) e.at -= 11 * 60 * 1000;
+  fs.writeFileSync(file, JSON.stringify(saved));
+  await ask(structural);
+  assert.ok(!("focus_paths" in seen.at(-1).body));
+});
