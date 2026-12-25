@@ -187,6 +187,16 @@ def test_a_standard_header_that_differs_from_the_body_is_refused(
     assert error["message"].startswith(f"Header mismatch: {what}")
 
 
+@pytest.mark.parametrize("method", [["tools/list"], {"name": "tools/list"}])
+def test_a_method_that_is_no_string_is_a_header_mismatch(client: Any, method: Any) -> None:
+    body = {"jsonrpc": "2.0", "id": "h-2", "method": method, "params": {"_meta": _meta()}}
+    answer = client.post("/mcp", json=body, headers=_headers("tools/list"))
+    assert answer.status_code == 400
+    error = answer.json()["error"]
+    assert error["code"] == HEADER_MISMATCH
+    assert error["message"].startswith("Header mismatch: Mcp-Method does not match")
+
+
 def test_a_header_outside_visible_ascii_is_malformed() -> None:
     request = _rpc("prompts/get", {"name": "acme", "_meta": _meta()})
     headers = {**_headers("prompts/get", {"name": "acme"})}

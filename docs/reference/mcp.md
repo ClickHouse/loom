@@ -228,8 +228,10 @@ and the instructions; the [server card](#endpoint) lists the same revisions.
   revision when it is served, else the newest served one, and opens a session
   ([Sessions and identity](#sessions-and-identity)). With none served, `initialize` is
   HTTP 400 with error `-32022`. An `MCP-Protocol-Version` header that names a revision
-  outside the served session revisions is HTTP 400 with error `-32022`; with no header,
-  the request is read as `2025-03-26`.
+  outside the served session revisions is HTTP 400 with error `-32022`. A request other
+  than `initialize` with no header speaks a revision from before the header: it is read
+  as `2025-03-26`, and refused the same way when neither `2025-03-26` nor `2024-11-05` is
+  served.
 - **The stateless revision** (`2026-07-28`). Every request stands alone, with no
   `initialize` and no session: no `Mcp-Session-Id` is assigned or echoed, and one a
   client sends is ignored. See [the stateless revision](#the-stateless-revision).
@@ -291,9 +293,10 @@ error `-32602`. The answer is a `text/event-stream`:
    and `_meta["io.modelcontextprotocol/subscriptionId"]`, the listen request's id, and
    nothing else: the client lists again with its own token.
 3. A `: keepalive` comment after 15 seconds without a frame.
-4. The final result, `{"resultType": "complete"}` with the subscription id, after 600
-   seconds, or once the token has expired, is revoked, or cannot be judged because the
-   revocation list is not loaded or is stale.
+4. The final result, `{"resultType": "complete"}` with the subscription id and the
+   server identity in its `_meta` as every stateless result, after 600 seconds, or once
+   the token has expired, is revoked, or cannot be judged because the revocation list is
+   not loaded or is stale.
 
 A stream holds one of the process's held slots and one of its org's until its last
 frame; with either pool full the request is HTTP 429 with `Retry-After` and error
@@ -313,7 +316,7 @@ whether it got it: the SDKs' toolset helper refuses a connection whose echo diff
 | Mode                 | Bearer required on                                                                                                                                                                                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                                                                                                                   |
-| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                                                                                                                 |
+| `discovery_only`     | `tools/call` and `subscriptions/listen`, whose stream holds a slot for minutes; every other method is open                                                                                                                                                    |
 | `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, a bearer the server cannot check yet and a bot's token whose flags the server does not enforce, which are refused |
 
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
