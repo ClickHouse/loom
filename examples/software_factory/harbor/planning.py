@@ -58,7 +58,7 @@ def freeze_plan(
     public_metadata_factory,
     inference: dict,
     budget_usd: str | None,
-    attempt_budget_usd: str | None = None,
+    attempt_budget_usd: str | None,
     reporting: dict | None = None,
 ) -> Path:
     validate_schedule(prepared["schedule"])

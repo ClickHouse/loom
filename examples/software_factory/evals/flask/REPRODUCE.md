@@ -13,11 +13,13 @@ ANTHROPIC_API_KEY=... python3 -m examples.software_factory run --eval flask --ou
 Use a fresh output directory. Model changes define separate cohorts; compare arms within
 one cohort, and retain results from earlier models. The solver and blind judge use
 `claude-opus-5-5`. Loom model-backed operations use its separately recorded default
-`claude-sonnet-5-5`. `--attempt-budget-usd` ends each coding session once Claude Code
-reports that spend, and the stopped attempt stays in the results; without it native
-coding runs have no dollar cap. A gateway allowance is refused, and the corrections
-study's `--max-spend-usd` is a controller stop between attempts. An interrupted phase
-refuses automatic replay; inspect retained receipts before explicit resume or cleanup:
+`claude-sonnet-5-5`. `--attempt-budget-usd` on `plan` and `run` ends each coding session
+once Claude Code reports that spend. Claude Code checks between requests, so a session
+can end above the amount; the stopped attempt is still graded and kept as an agent
+error. Without it the coding runs have no dollar cap. The corrections study refuses it
+and stops between attempts with `--max-spend-usd`. A gateway allowance is refused. An
+interrupted phase refuses automatic replay; inspect retained receipts before explicit
+resume or cleanup:
 
 ```bash
 ANTHROPIC_API_KEY=... python3 -m examples.software_factory resume --output ./factory-run

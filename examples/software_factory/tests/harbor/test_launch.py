@@ -260,7 +260,7 @@ class PublicLauncher(unittest.TestCase):
         for invalid in ("0", "-1", "NaN", "Infinity"):
             with self.assertRaises(launch.argparse.ArgumentTypeError):
                 launch.budget(invalid)
-        with self.assertRaisesRegex(launch.LaunchError, "not a gateway allowance"):
+        with self.assertRaisesRegex(launch.LaunchError, "refuse a gateway allowance"):
             launch.execute("run", self.output, "10", root=self.root, docker=docker)
         self.output.mkdir()
         docker.key = "fixture-key"
@@ -278,7 +278,11 @@ class PublicLauncher(unittest.TestCase):
         self.assertNotIn("--budget-usd", create)
 
     def test_attempt_budget_is_frozen_for_every_coding_session(self):
-        described = launch.plan(pilot_task="pallets__flask-4230", attempt_budget_usd="0.6")
+        stdout = io.StringIO()
+        argv = ["plan", "--pilot-task", "pallets__flask-4230", "--attempt-budget-usd", "0.60"]
+        with contextlib.redirect_stdout(stdout):
+            self.assertEqual(launch.main([*argv, "--json"]), 0)
+        described = json.loads(stdout.getvalue())
         self.assertEqual(described["native_solver"]["options"]["max_budget_usd"], "0.6")
         self.assertNotIn("max_budget_usd", launch.plan()["native_solver"]["options"])
         docker = FakeDocker()

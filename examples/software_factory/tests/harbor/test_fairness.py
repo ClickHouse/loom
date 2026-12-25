@@ -17,7 +17,7 @@ from examples.software_factory.harbor.index import TABLES
 from examples.software_factory.harbor.mcp_qualification import qualified_catalog, qualify
 from examples.software_factory.harbor.native_environment import agent_settings, mcp_settings
 from examples.software_factory.harbor.project_guidance import guidance, stage, task_instruction
-from examples.software_factory.harbor.runtime import write
+from examples.software_factory.harbor.runtime import read, write
 
 
 class NativeTreatment(TestCase):
@@ -298,3 +298,10 @@ class PublicPromptBytes(TestCase):
                     for name, value in receipt["attempts"][0].items():
                         if name not in {"order", "public_prompt", "passed"}:
                             self.assertIs(value, True, name)
+            # A trial that ran without the frozen cap is not the same solver.
+            uncapped = read(trial / "result.json")
+            uncapped["config"]["agent"]["kwargs"].pop("max_budget_usd")
+            write(trial / "result.json", uncapped)
+            receipt = audit_fairness(protocol, entries, billing=billing)
+            self.assertIs(receipt["attempts"][0]["same_solver_options"], False)
+            self.assertIs(receipt["passed"], False)

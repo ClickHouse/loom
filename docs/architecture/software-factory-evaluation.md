@@ -15,11 +15,14 @@ implemented profile is a Python E2E evaluation of Flask. Language and source-roo
 lists allow a future profile to describe a repository with several languages.
 
 The public command builds pinned dependencies and isolated services, prepares the
-indexes and historical memory, qualifies the grading contract and starts Harbor.
-It records exact owned resources for cleanup. Native coding runs are uncapped: a
-gateway allowance is refused, and the corrections study's `--max-spend-usd` is a
-controller stop between attempts. Provider credentials and raw sessions stay outside
-public result bundles.
+indexes and historical memory, qualifies the grading contract and starts Harbor. It
+records exact owned resources for cleanup. `--attempt-budget-usd` on `plan` and
+`run` ends each coding session once Claude Code reports that spend. Claude Code
+checks between requests, so a session can end above the amount; the stopped attempt
+is still graded and kept as an agent error. Without it the coding runs have no
+dollar cap. The corrections study refuses it and stops between attempts with
+`--max-spend-usd`. A gateway allowance is refused. Provider credentials and raw
+sessions stay outside public result bundles.
 
 ## Treatments
 
