@@ -155,7 +155,7 @@ def test_a_summary_reads_back_as_it_was_stored_and_anything_else_as_none() -> No
 
 
 def test_every_reason_is_one_the_table_comment_names() -> None:
-    ddl = (ROOT / "schemas/migrations/407_knowledge_source_unread.sql").read_text()
+    ddl = (ROOT / "schemas/migrations/410_knowledge_source_unread.sql").read_text()
     named = re.findall(r"--.*", ddl.split("`reason`")[0].split("`session_id`")[1])
     assert set(REASONS) == {w for line in named for w in re.findall(r"[a-z_]+", line)}
     assert REASONS[0] == "excluded" and len(REASONS) == len(set(REASONS))

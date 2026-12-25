@@ -14,7 +14,7 @@ from server.knowledge.domain.source_unread import UNREAD_SAMPLE_MAX, Entry
 from server.knowledge.domain.sources import KnowledgeSource
 
 TABLE: Final = "loom.knowledge_source_unread"
-UNREAD_MIGRATION: Final = 407  # the migration that creates the table
+UNREAD_MIGRATION: Final = 410  # the migration that creates the table
 
 
 def unread_row(

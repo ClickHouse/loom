@@ -259,7 +259,7 @@ read time of their own, their evidence being the source's listing time, and a re
 listing has just completed. A worker reads each list apart from its listing and counts the
 documents whose list is past the source's lag itself. A failed date read of the keep-out
 entries keeps their lines with no date. The rows are inserted only once every live replica
-runs migration 407, since an older build's namespace erasure has no step for the table; a
+runs migration 410, since an older build's namespace erasure has no step for the table; a
 failed insert keeps the summary the source had and never fails the turn. The namespace
 erasure deletes the rows of the namespace and of its mirrors (`knowledge_sources.retire`).
 The metric `loom.source.unread_items` counts the items each record did not read, by

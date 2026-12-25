@@ -3876,7 +3876,7 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
     full = {"on": True, "insert_fails": False, "fleet": True, "removed": False}
 
     async def fleet_at_cached(migration: int) -> bool:
-        assert migration == 407
+        assert migration == 410
         return full["fleet"]
 
     async def insert(rows: list[dict[str, Any]]) -> None:

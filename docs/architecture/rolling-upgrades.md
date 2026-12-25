@@ -13010,10 +13010,10 @@ in ClickHouse as before.
      mixed-version gate does not check this rule.
 
 596. **A full listing's unread sample is stored once every replica runs the table**
-     (`loom.knowledge_source_unread`, migration `407_knowledge_source_unread.sql`): N
+     (`loom.knowledge_source_unread`, migration `410_knowledge_source_unread.sql`): N
      records the summary of what a complete full listing did not read in the sync
      state's `unread` at every such listing, and inserts its sample of addresses only
-     once every live replica runs migration 407 (`source_unread.flush`,
+     once every live replica runs migration 410 (`source_unread.flush`,
      `machines.fleet_at_cached`), since N-1's namespace erasure has no statement for the
      table. Before the mark inspect answers the summary's counts and keep-out lines with
      no sampled row. N-1 copies the `unread` key it does not know when it rewrites a state
