@@ -300,14 +300,13 @@ def _mail_server(raw: str) -> str:
 class AuthSettings(BaseModel):
     """Authentication, tokens and identity providers."""
 
-    # Comma-separated login handles and emails promoted to platform_admin: a
-    # person listed reads, writes and administers every standard namespace of
-    # every org (not restricted namespaces, nor repository writes) with no grant
-    # there, and passes the platform-admin routes (the cell automation routes take
-    # only a cell's key-proof bot). A handle matches a password account's subject; an
-    # email matches only an IdP-verified (OIDC) email, never the unverified
-    # self-signup address. Empty names nobody here; `oidc_platform_admin_group`
-    # also confers the role.
+    # Comma-separated login handles and emails whose sign-in also carries platform_admin,
+    # the deployment's operations role, beside the person's own role: it runs the org ops
+    # and the platform-admin routes (the cell automation routes take only a cell's key-proof
+    # bot), and reaches a namespace of another org only through a platform grant there. A
+    # handle matches a password account's subject; an email matches only an IdP-verified
+    # (OIDC) email, never the unverified self-signup address. Empty names nobody here;
+    # `oidc_platform_admin_group` also confers the role.
     platform_admins: str = ""
 
     @property
@@ -454,7 +453,7 @@ class AuthSettings(BaseModel):
     # that stopped at its budget with orgs of the round left (1 to 3600).
     identity_index_reconcile_behind_interval_seconds: int = Field(default=60, ge=1, le=3600)
     # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when the
-    # token has none) whose members sign in as platform_admin, with the reach
+    # token has none) whose members' sign-in also carries platform_admin, as
     # `platform_admins` describes; a refresh keeps the role while listed, never adds it.
     # Empty = none.
     oidc_platform_admin_group: str = ""
@@ -980,10 +979,8 @@ class AuthSettings(BaseModel):
             return {}
         return dict(json_map_items(raw, "jwt_public_keys_json"))
 
-    # Kill switch for restricted namespaces. True requires a token naming the
-    # namespace and a live direct grant, except registered-repository viewer reads
-    # by a token that wields platform_admin (docs/architecture/security.md, who
-    # wields platform_admin). False refuses every restricted read while ingest continues.
+    # Kill switch for restricted namespaces. True requires a token naming the namespace and
+    # a live direct grant. False refuses every restricted read while ingest continues.
     restricted_serve: bool = True
     # Wait for the `namespace.restricted_access` audit row of each admitted restricted read,
     # and the `namespace.platform_access` row of each namespace a platform grant admitted,
@@ -9285,6 +9282,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # over the deployed qualification).
     "assistant.ask": 30000,
     "audit.list": 200,
+    # The purge rows of one namespace's mirrors: an audit.list page of one action.
+    "audit.mirror_purges": 200,
     # A page of read receipts: the narrow columns of the months its window touches, and
     # the wide columns of the rows it returns.
     "audit.reads": 2000,

@@ -100,11 +100,11 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     When the request carries a valid bearer token, returns the verified
     claims (sub, org, namespaces, roles, kid, exp) and `wielded_roles`, the
     flat roles the checks count (`AuthorizationClaims.wielded_roles`).
-    `wielded_roles` describes the call this request's headers make: a
-    `platform_admin` that call does not wield (on any call acting for a subject)
-    counts as `writer`. A token with `ns_roles` acts by those instead, and the
-    answer lists them (namespace -> role; the gate caps each at a grant the
-    subject holds there).
+    `wielded_roles` describes the call this request's headers make: a `platform_admin` that
+    call does not wield (on any call acting for a subject) is not listed, and where it is
+    listed it counts only at a platform check: a sign-in carries the member role beside it.
+    A token with `ns_roles` acts by those instead, and the answer lists them (namespace ->
+    role; the gate caps each at a grant the subject holds there).
     `roles` and `ns_roles` are listed as minted, but at viewer for a token whose
     `bot_flags` claim sets `read_only` (`AuthorizationClaims.bot_flags`). `saves_to`:
     where a call that names no namespace saves, when the token records one.

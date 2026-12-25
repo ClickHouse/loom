@@ -1,12 +1,12 @@
-"""Who reaches `/v1/admin/*`. Deployment-wide endpoints need PLATFORM_ADMIN;
-the org-scoped ones (token.mint, namespace.adopt, claim_release) need ORG_ADMIN
-pinned to the caller's own org. A per-namespace admin, flat or scoped, never
-passes, and neither does a scoped token or a third-party client's session holding
-PLATFORM_ADMIN, which counts it as writer, as `/v1/whoami`'s `wielded_roles` says, nor
-a trusted caller's call acting for another subject; Loom's own sign-in session passes.
-Every route of the two admin routers and of the model-setup router (`/v1/admin/models`)
-is iterated, so a new one there cannot be missed; `/v1/admin/claim_release` checks
-inside its handler and has its own tests below."""
+"""Who reaches `/v1/admin/*`. Deployment-wide endpoints need PLATFORM_ADMIN; the org-scoped
+ones (token.mint, namespace.adopt, claim_release) need ORG_ADMIN pinned to the caller's own
+org, which PLATFORM_ADMIN is not. A per-namespace admin, flat or scoped, never passes, and
+neither does a scoped token or a third-party client's session holding PLATFORM_ADMIN, which
+does not wield it, as `/v1/whoami`'s `wielded_roles` says, nor a trusted caller's call
+acting for another subject; Loom's own sign-in session passes. Every route of the two admin
+routers and of the model-setup router (`/v1/admin/models`) is iterated, so a new one there
+cannot be missed; `/v1/admin/claim_release` checks inside its handler and has its own tests
+below."""
 
 from __future__ import annotations
 
@@ -81,7 +81,10 @@ async def test_every_admin_route_admits_only_its_authority(
         expected = admin.require_admin
     assert gates == [expected]
     request: Any = SimpleNamespace(headers={"Authorization": f"Bearer {_token(caller)}"})
-    allowed = caller in WIELDS_PLATFORM_ADMIN or (caller == "org-admin" and path in ORG_SCOPED)
+    if path in ORG_SCOPED:
+        allowed = caller == "org-admin"
+    else:
+        allowed = caller in WIELDS_PLATFORM_ADMIN
     if allowed:
         admitted = await gates[0](request)
         # require_model_operator answers None once it admits
@@ -90,9 +93,10 @@ async def test_every_admin_route_admits_only_its_authority(
     with pytest.raises(HTTPException) as err:
         await gates[0](request)
     assert err.value.status_code == 403
-    # The role as minted shows in /v1/whoami, so the refusal says why it does not count.
-    held_only = "counts as WRITER" in str(err.value.detail)
-    assert held_only == (caller in HOLDS_IT_UNWIELDED)
+    # The role as minted shows in /v1/whoami, so a platform check's refusal says why it does
+    # not count; an org admin's check is not one.
+    held_only = authz.UNWIELDED_NOTE in str(err.value.detail)
+    assert held_only == (caller in HOLDS_IT_UNWIELDED and path not in ORG_SCOPED)
 
 
 @pytest.mark.parametrize(
@@ -104,9 +108,12 @@ async def test_every_admin_route_admits_only_its_authority(
         ("/v1/admin/claim_release", {"org": "globex", "namespace": "n"}),
     ],
 )
+@pytest.mark.parametrize("roles", [["org_admin"], ["org_admin", "platform_admin"]])
 def test_an_org_admin_of_another_org_is_refused(
-    monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, Any], roles: list[str]
 ) -> None:
+    """An org admin's route acts in its own org, and platform_admin beside org_admin crosses
+    into no other org there (`admit_org` with `platform` false)."""
     from server.identity.app import claim_release
 
     def no_client() -> object:
@@ -117,19 +124,19 @@ def test_an_org_admin_of_another_org_is_refused(
     app = FastAPI()
     app.include_router(admin.org_admin_router)
     app.include_router(claim_release.router)
-    r = TestClient(app).post(
-        path, json=body, headers={"Authorization": f"Bearer {_token('org-admin')}"}
-    )
+    token = mint_token(subject="ann@x", org="acme", namespaces=["n"], ttl_seconds=60, roles=roles)
+    r = TestClient(app).post(path, json=body, headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 403, r.text
     assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+    assert authz.UNWIELDED_NOTE not in r.text
 
 
 def test_an_org_admins_third_party_session_adopts_no_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Adoption makes a namespace's admin, so it takes an org admin's own token
-    (`authz.org_wide_admin`): its third-party client's session passes the router's role
-    gate and is refused before any read or write."""
+    (`authz.org_reach`): its third-party client's session passes the router's role gate and
+    is refused before any read or write."""
 
     def no_client() -> object:
         raise AssertionError("refused before any read or write")

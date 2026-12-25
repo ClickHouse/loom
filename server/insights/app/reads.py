@@ -1,10 +1,10 @@
 """`audit.reads`: read receipts, newest first, to whoever administers the namespace read.
 
-A namespace's admin reads its ordinary receipts; an org-wide admin those of every
-namespace its org-wide view administers; a platform admin also the org's private receipts,
-as codes and ids. Filters narrow that view and never widen it. Reading receipts writes no
-audit row, as reading the audit log writes none: a call admitted to a restricted namespace
-leaves the access row the transport writes for every such call.
+A namespace's admin reads its ordinary receipts; an org-wide admin those of every namespace
+its org-wide view administers; with auth off, also the org's private receipts, as codes and
+ids. Filters narrow that view and never widen it. Reading receipts writes no audit row, as
+reading the audit log writes none: a call admitted to a restricted namespace leaves the
+access row the transport writes for every such call.
 
 `reads_scope` is the one rule for which receipts a caller sees, and `receipt_filters` the
 call's filters as bound terms; the store reads the rows they admit newest first a page at
@@ -169,15 +169,15 @@ async def _administered_collections(auth: AuthInfo, org: str, readable: list[str
 
 
 async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | None:
-    """The receipts the request's caller reads in `org`. A named namespace the caller
-    cannot read answers None (an empty page, which confirms nothing), one it reads without
-    being its admin a 403. With none named: a platform admin's view of every namespace
-    `audit.list` shows it, with the org's private store; the view of a caller the gate
-    admits at admin on the org whole by an org admin's reach or a `*` claim
-    (`_admin_on_the_org`) less the restricted namespaces, repositories, claimed namespaces
-    and collections it does not administer; anyone else's view of the namespaces it
-    administers among its own and those its write claim names, a 403 when there are none.
-    A write claim keeps a platform or org admin's token to that view too (`_write_claim`)."""
+    """The receipts the request's caller reads in `org`. A named namespace the caller cannot
+    read answers None (an empty page, which confirms nothing), one it reads without being
+    its admin a 403. With none named: with auth off, every namespace `audit.list` shows,
+    with the org's private store; the view of a caller the gate admits at admin on the org
+    whole by an org admin's reach or a `*` claim (`_admin_on_the_org`) less the restricted
+    namespaces, repositories, claimed namespaces and collections it does not administer;
+    anyone else's view of the namespaces it administers among its own and those its write
+    claim names, a 403 when there are none. A write claim keeps an org admin's token to that
+    view too (`_write_claim`)."""
     if namespace is not None:
         # The check notes the namespace it admits the caller on, and the transport writes
         # its restricted-access row once the handler has answered (`gates.handled`).
@@ -189,7 +189,7 @@ async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | 
         return receipts.ReadsScope(" AND namespace = {ns:String}", {"ns": namespace})
     auth = context.current_auth()
     claim = None if auth is None else _write_claim(auth, org)
-    if auth is None or (claim is None and auth.has_role(Role.PLATFORM_ADMIN)):
+    if auth is None:
         view = await context.every_namespace_scope(org)
         if not view.accessible:
             return None

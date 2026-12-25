@@ -22,9 +22,6 @@ AccessCode = Literal[
     # No grant, but the person is an org admin: viewer on a namespace that is not
     # restricted, a repository or a shared collection.
     "org_admin",
-    # No grant, but the deployment names the person a platform admin: viewer on a namespace
-    # that is not restricted, or is a configured repository.
-    "platform_admin",
     # Neither a grant nor an admin role gives the person viewer on the namespace.
     "no_namespace_grant",
     # A bot, an agent or a group: an access list admits people, so only `anyone` admits it.

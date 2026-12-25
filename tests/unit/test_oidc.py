@@ -1007,7 +1007,7 @@ async def test_signing_in_finishes_a_jit_account_whose_owner_grant_never_landed(
 @pytest.mark.parametrize(
     ("groups", "carried", "want"),
     [
-        (["eng", "loom-admins"], False, ["platform_admin"]),
+        (["eng", "loom-admins"], False, ["writer", "platform_admin"]),
         (["eng"], False, ["writer"]),
         ("loom-admins", False, ["writer"]),  # a groups claim that is no list lists nothing
         (["loom-admins-old"], False, ["writer"]),  # an exact entry, never a prefix

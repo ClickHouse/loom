@@ -119,7 +119,7 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
         "answer_mirrors",
         "bot_answer",
         "unwielded_platform_admin",
-        "own_reach",
+        "org_reach",
     ],
 )
 def test_tokens_that_read_different_rows_hash_apart(one: AuthInfo, other: AuthInfo) -> None:

@@ -221,8 +221,8 @@ def names_reserved(scope_type: str, scope_value: str) -> bool:
 
 
 def only_reserved(scope_type: str, scope_value: str) -> bool:
-    """Whether a namespace scope names reserved names and nothing else: such a saga is a
-    platform admin's to see."""
+    """Whether a namespace scope names reserved names and nothing else: such a saga is
+    Loom's own (a repository's retirement registers it), which no caller lists or reads."""
     names = _scope_namespaces(scope_type, scope_value)
     return bool(names) and all(is_reserved_name(ns) for ns in names)
 

@@ -543,13 +543,15 @@ def test_refresh_carries_the_re_derived_roles(monkeypatch: pytest.MonkeyPatch) -
         return ["writer"]
 
     c = _client()
-    rt = _refresh_token(c, roles=["platform_admin"])
+    rt = _refresh_token(c, roles=["writer", "platform_admin"])
     monkeypatch.setattr(login, "refreshed_roles", demoted)
     tok = _refresh(c, rt).json()
     assert [r.name for r in verify_token(tok["access_token"]).roles] == ["WRITER"]
 
 
-@pytest.mark.parametrize(("in_group", "want"), [(True, ["PLATFORM_ADMIN"]), (False, ["WRITER"])])
+@pytest.mark.parametrize(
+    ("in_group", "want"), [(True, ["WRITER", "PLATFORM_ADMIN"]), (False, ["WRITER"])]
+)
 def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_group(
     monkeypatch: pytest.MonkeyPatch, in_group: bool, want: list[str]
 ) -> None:
@@ -568,7 +570,7 @@ def test_a_platform_admin_keeps_the_role_while_the_refreshed_id_token_lists_the_
         return in_group
 
     c = _client()
-    rt = _refresh_token(c, roles=["platform_admin"])
+    rt = _refresh_token(c, roles=["writer", "platform_admin"])
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     monkeypatch.setattr(login, "refreshed_roles", demoted)
     monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
@@ -616,7 +618,7 @@ def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_
     from server.settings import settings
 
     async def re_derived(subject: str, org: str, roles: list[str]) -> list[str]:
-        return ["platform_admin"] if listed else ["writer"]
+        return ["writer", "platform_admin"] if listed else ["writer"]
 
     async def upstream(grant: dict[str, Any], refresh_token: str, provider: Any) -> oidc.Refreshed:
         return oidc.Refreshed("idp-next", "idp-id-token", "")
@@ -625,7 +627,7 @@ def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_
         raise issuer_keys.KeysUnavailable("keys")
 
     c = _client()
-    rt = _refresh_token(c, roles=["platform_admin"], verified_email="alice@example.com")
+    rt = _refresh_token(c, roles=["writer", "platform_admin"], verified_email="alice@example.com")
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     monkeypatch.setattr(settings, "oidc_platform_admin_group", "admins")
     monkeypatch.setattr(login, "refreshed_roles", re_derived)
@@ -635,7 +637,7 @@ def test_while_the_providers_keys_are_away_a_listed_admin_refreshes_and_a_group_
     assert r.status_code == status, r.text
     if listed:
         roles = verify_token(r.json()["access_token"]).roles
-        assert [x.name for x in roles] == ["PLATFORM_ADMIN"]
+        assert [x.name for x in roles] == ["WRITER", "PLATFORM_ADMIN"]
 
 
 def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
@@ -661,7 +663,7 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
         return True
 
     c = _client()
-    rt = _refresh_token(c, roles=["platform_admin"])
+    rt = _refresh_token(c, roles=["writer", "platform_admin"])
     monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
     monkeypatch.setattr(login, "refreshed_roles", demoted)
     monkeypatch.setattr(oauth, "_ask_identity_provider", upstream)
@@ -671,7 +673,7 @@ def test_a_key_outage_at_the_group_check_answers_503_and_keeps_the_token(
     assert again.status_code == 200, again.text
     assert sent[1] == "idp-1"  # with the IdP token the first refresh rotated
     roles = verify_token(again.json()["access_token"]).roles
-    assert [r.name for r in roles] == ["PLATFORM_ADMIN"]
+    assert [r.name for r in roles] == ["WRITER", "PLATFORM_ADMIN"]
 
 
 def test_an_sso_refresh_that_cannot_seal_the_idps_next_token_spends_nothing(
@@ -960,7 +962,7 @@ def test_with_clickhouse_alone_a_refresh_reads_no_connection(
 
 
 def _admin_grant(email: str = "ada@example.com") -> dict[str, Any]:
-    return {"roles": ["platform_admin"], "verified_email": email}
+    return {"roles": ["writer", "platform_admin"], "verified_email": email}
 
 
 @pytest.mark.parametrize(
@@ -1081,14 +1083,18 @@ class _RowCH:
         ({"accounts": 1, "verified_email": "a@example.com"}, ["writer"], ["writer"]),
         (
             {"accounts": 1, "verified_email": "host@example.com"},
-            ["platform_admin"],
-            ["platform_admin"],
+            ["writer", "platform_admin"],
+            ["writer", "platform_admin"],
         ),
-        ({"accounts": 1, "verified_email": "gone@example.com"}, ["platform_admin"], ["writer"]),
+        (
+            {"accounts": 1, "verified_email": "gone@example.com"},
+            ["writer", "platform_admin"],
+            ["writer"],
+        ),
         # never promotes
         ({"accounts": 1, "verified_email": "host@example.com"}, ["writer"], ["writer"]),
         # an unverified email (none read back) keeps no role
-        ({"accounts": 1, "verified_email": ""}, ["platform_admin"], ["writer"]),
+        ({"accounts": 1, "verified_email": ""}, ["writer", "platform_admin"], ["writer"]),
     ],
 )
 async def test_refreshed_roles(

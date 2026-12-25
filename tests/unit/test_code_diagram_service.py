@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from server.code.api.models_diagram import CodeDiagramInput, CodeDiagramOutput
-from server.code.app import groups, repos
+from server.code.app import repos
 from server.code.app.diagram import handler as h
 from server.code.app.diagram import service
 from server.code.domain.contracts import ContractEdge
@@ -243,9 +243,6 @@ def env(monkeypatch):
     async def listing_gates(auth: Any, org: str, namespaces: Any = None) -> dict[str, Any]:
         return {ns: gates[ns] for ns in namespaces or () if ns in gates}
 
-    async def scope_refusal(message: str, *a: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     async def contract_edges(org: str, members: list[str], *, limit: int) -> list[ContractEdge]:
         reads.append({"org": org, "members": members, "limit": limit})
         if built["during"] is not None:
@@ -255,7 +252,6 @@ def env(monkeypatch):
     monkeypatch.setattr(settings, "code_intel_enabled", True)
     monkeypatch.setattr(group_store, "groups_of_org", groups_of_org)
     monkeypatch.setattr(repos, "listing_gates", listing_gates)
-    monkeypatch.setattr(groups, "scope_refusal", scope_refusal)
     monkeypatch.setattr(service, "contract_edges", contract_edges)
     monkeypatch.setattr(h, "CodeRepo", lambda: repo)
     monkeypatch.setattr(h, "DIAGRAM_CACHE", None)  # a service diagram never reaches it

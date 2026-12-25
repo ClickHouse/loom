@@ -1563,6 +1563,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("memory.demonstrate", true, true, &["namespace", "org"], &[]),
     ("audit.list", true, true, &["org"], &[]),
     ("audit.reads", true, true, &["org"], &[]),
+    (
+        "audit.mirror_purges",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("compliance.export", true, false, &["org"], &[]),
     ("namespace.register", true, false, &["org"], &["namespace"]),
     ("namespace.list", true, false, &["org"], &[]),
@@ -2943,7 +2950,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("document", ""),
             ("document_day", ""),
             ("document_source", ""),
-            ("mirror_purges", ""),
             ("term_kind", ""),
             ("term_name", ""),
             ("reply_offset", ""),
@@ -3477,6 +3483,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ),
     ("agents.connected", &[("reply_offset", "")]),
     ("assistant.ask", &[("audience", "audience")]),
+    ("audit.mirror_purges", &[("reply_offset", "")]),
     (
         "blacklist.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -4261,6 +4268,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
 ];
 
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
+    "audit.mirror_purges",
     "code.agent_sessions",
     "code.agent_use",
     "code.catch_up",
@@ -15687,12 +15695,6 @@ pub struct AuditListInput {
         deserialize_with = "present_nullable"
     )]
     pub term_name: Option<Option<String>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_value"
-    )]
-    pub mirror_purges: Option<bool>,
 }
 impl Default for AuditListInput {
     fn default() -> Self {
@@ -15720,7 +15722,6 @@ impl AuditListInput {
             document_day: None,
             term_kind: None,
             term_name: None,
-            mirror_purges: None,
         }
     }
     pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
@@ -15859,8 +15860,180 @@ impl AuditListInput {
         self.term_name = Some(None);
         self
     }
-    pub fn mirror_purges(mut self, mirror_purges: bool) -> Self {
-        self.mirror_purges = Some(mirror_purges);
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AuditListOutput>, crate::CallFailure> {
+        client.call("audit.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AuditMirrorPurgesInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_item_offset: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_set: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub fields: Option<Option<Vec<String>>>,
+}
+impl Default for AuditMirrorPurgesInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AuditMirrorPurgesInput {
+    pub fn new() -> Self {
+        Self {
+            reply_chars: None,
+            reply_offset: None,
+            reply_item_offset: None,
+            reply_set: None,
+            org: None,
+            namespace: None,
+            since: None,
+            until: None,
+            limit: None,
+            cursor: None,
+            fields: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn reply_offset(mut self, reply_offset: impl Into<Integer>) -> Self {
+        self.reply_offset = Some(Some(reply_offset.into()));
+        self
+    }
+    pub fn reply_offset_null(mut self) -> Self {
+        self.reply_offset = Some(None);
+        self
+    }
+    pub fn reply_item_offset(mut self, reply_item_offset: impl Into<Integer>) -> Self {
+        self.reply_item_offset = Some(Some(reply_item_offset.into()));
+        self
+    }
+    pub fn reply_item_offset_null(mut self) -> Self {
+        self.reply_item_offset = Some(None);
+        self
+    }
+    pub fn reply_set(mut self, reply_set: impl Into<String>) -> Self {
+        self.reply_set = Some(Some(reply_set.into()));
+        self
+    }
+    pub fn reply_set_null(mut self) -> Self {
+        self.reply_set = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn fields_null(mut self) -> Self {
+        self.fields = Some(None);
         self
     }
     pub async fn send(
@@ -15868,7 +16041,7 @@ impl AuditListInput {
         client: &crate::Client,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AuditListOutput>, crate::CallFailure> {
-        client.call("audit.list", &self, options).await
+        client.call("audit.mirror_purges", &self, options).await
     }
 }
 
@@ -54350,8 +54523,6 @@ pub enum KnowledgeAccessExplainOutputCodesItem {
     NamespaceGrant,
     #[serde(rename = "org_admin")]
     OrgAdmin,
-    #[serde(rename = "platform_admin")]
-    PlatformAdmin,
     #[serde(rename = "no_namespace_grant")]
     NoNamespaceGrant,
     #[serde(rename = "not_a_person")]
@@ -121280,12 +121451,6 @@ pub struct OrgSetModelCallsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub locked: Option<Option<bool>>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_nullable"
-    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl OrgSetModelCallsInput {
@@ -121295,7 +121460,6 @@ impl OrgSetModelCallsInput {
             org: None,
             enabled,
             reason: None,
-            locked: None,
             include_per_item: None,
         }
     }
@@ -121313,14 +121477,6 @@ impl OrgSetModelCallsInput {
     }
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
         self.reason = Some(reason.into());
-        self
-    }
-    pub fn locked(mut self, locked: bool) -> Self {
-        self.locked = Some(Some(locked));
-        self
-    }
-    pub fn locked_null(mut self) -> Self {
-        self.locked = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

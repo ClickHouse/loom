@@ -171,7 +171,7 @@ async def _write(org: str, namespace: str, policy: str) -> None:
             "org": org,
             "namespace": namespace,
             "policy": policy,
-            "updated_by": caller()[0],
+            "updated_by": caller(),
             "updated_at": naive_utc_now(),
             "deleted": int(not policy),
             "version": time.time_ns(),

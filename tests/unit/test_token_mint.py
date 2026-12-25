@@ -156,7 +156,7 @@ def _caller(**kw: Any) -> AuthInfo:
         "subject": "alice",
         "org": "o",
         "namespaces": ("home",),
-        "roles": (Role.PLATFORM_ADMIN,),
+        "roles": (Role.ORG_ADMIN,),
         "is_service_account": False,
         "token_id": "login-1",
         "issued_at": int(time.time()),

@@ -79,7 +79,7 @@ async def test_a_named_add_and_a_later_branch_sit_beside_a_repository_of_the_sam
             subject="ops@x",
             org=org,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.ADMIN, Role.PLATFORM_ADMIN),
             is_service_account=True,
         )
     )
@@ -117,12 +117,13 @@ def as_platform_admin(world: str) -> Any:
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
+    # The platform role counts only in the platform checks; the member role adds and reads.
     set_current_auth(
         AuthInfo(
             subject="ops@x",
             org=world,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.ADMIN, Role.PLATFORM_ADMIN),
             is_service_account=True,
         )
     )

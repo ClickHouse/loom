@@ -72,8 +72,8 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * the one list of what it excludes, with each exclusion rule and the opt-out reaction a
  * Slack source has, then how its documents were retired when the server answers it. Where
  * the source keeps an exclusion list, an excluded document is let back in through
- * `letInButton`. The place's administrator, and a platform administrator, ask there why a
- * person can or cannot read an item (`ExplainAccess`). The place's administrator sets there
+ * `letInButton`. The place's administrator asks there why a person can or cannot read an
+ * item (`ExplainAccess`). The place's administrator sets there
  * the age past which a per-item source's copies are rechecked with the source before they
  * are shown (`RecheckAge`).
  */

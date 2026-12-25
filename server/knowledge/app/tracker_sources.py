@@ -3,9 +3,8 @@ teams (`linear` with team or workspace items), from the state its sync turns lef
 (`source_sync_linear_teams`).
 
 A public team is shown to every caller shown the source's items. A private team, whose
-issues the source withholds, is shown in full to a platform admin, by its name and the
-count of what it withholds to a namespace admin, and to no one else, whose `items` leave
-out its team item too.
+issues the source withholds, is shown by its name and the count of what it withholds to a
+namespace admin, and to no one else, whose `items` leave out its team item too.
 """
 
 from __future__ import annotations
@@ -60,7 +59,7 @@ def _count(value: Any) -> int | None:
 def _shown(
     team: KnowledgeSourceTeam, view: source_controls.PrivateView
 ) -> KnowledgeSourceTeam | None:
-    if not team.private or view == "full":
+    if not team.private:
         return team
     if view == "none":
         return None

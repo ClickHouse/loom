@@ -274,7 +274,7 @@ async def insert_request_checkpoint(
 # `SPEAKER_SCOPE_NAMESPACES`.
 LIST_NAMESPACES = "JSONExtract(scope_value, 'namespaces', 'Array(String)')"
 # Leaves out the sagas whose scope names mirrors and code stores only (`scopes.only_reserved`),
-# which only a platform admin's list shows.
+# Loom's own, which no caller's list shows.
 NOT_ONLY_RESERVED = (
     f" AND NOT (scope_type = 'namespace' AND {reserved_name_sql('scope_value')})"
     f" AND NOT (scope_type = 'namespace_list' AND notEmpty({LIST_NAMESPACES})"

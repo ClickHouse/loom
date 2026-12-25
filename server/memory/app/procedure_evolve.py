@@ -8,7 +8,12 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.listed_names import quoted_name, quoted_scope
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_procedure import (
@@ -762,7 +767,7 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
     unscoped token needs the namespace in its claim plus a role, else a grant,
     with the service-account creator fallback). Returns the caller subject: the
     token's, or the single user of a single-user server only this machine reaches."""
-    from server.auth.authz import row_in_scope, scope_refusal
+    from server.auth.authz import row_in_scope
     from server.auth.single_user import acting_subject
     from server.operations.base import Role
 
@@ -772,12 +777,9 @@ async def _assert_can_read_namespace(org: str, namespace: str) -> str:
             "procedure.fork requires an authenticated caller; enable LOOM_AUTH_REQUIRED=true"
         )
     if not await row_in_scope(org, namespace, Role.VIEWER):
-        raise await scope_refusal(
+        raise AuthInsufficientError(
             f"{quoted_name(subject)} cannot read {quoted_scope(org, namespace)}; "
-            "cannot fork from it",
-            Role.VIEWER,
-            org,
-            namespace,
+            "cannot fork from it"
         )
     return subject
 

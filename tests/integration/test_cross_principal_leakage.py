@@ -277,6 +277,8 @@ _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "code.repo.remote_branches": "the read that prepares code.repo.add",
     "erasure.export": "names a scope, not a namespace, so the gate has none to check",
     "erasure.speaker_preview": "names a list of namespaces, which its handler checks one by one",
+    "knowledge.source.list_org": "an org admin's list of the org's sources: it names no namespace",
+    "audit.mirror_purges": "a platform op: its namespace is its handler's, which no gate checks",
 }
 # blacklist / erasure / grants: each is seeded with a canary and probed as
 # tenant B. The id-addressed ops (blacklist.remove / sweep, erasure.status)
@@ -2526,105 +2528,74 @@ def test_a_blank_or_dash_namespace_is_a_missing_one_for_every_token(
         assert [e["loc"] for e in detail["errors"]] == [["namespace"]], r.text[:300]
 
 
-def test_a_platform_admin_of_another_org_reads_and_writes_its_standard_namespaces(
+def test_a_platform_admin_of_another_org_reaches_none_of_its_namespaces(
     control_plane_url, seed, mint_test_token
 ) -> None:
-    """Own platform authority reaches a standard namespace of every org with no claim
-    or grant there (security.md, the gate, step 8); the same claims with the admin and
-    writer roles reach nothing in that org."""
+    """platform_admin reaches no tenant (security.md, operators and tenant content): with no
+    platform grant in the org, a platform admin of another org reads, writes and registers
+    nothing there, as the same claims with the admin and writer roles do not. A platform
+    grant's reach is tests/integration/test_platform_grants.py's."""
     claims = {"org": f"{seed.org}-ops", "namespaces": ["ops-home"], "subject": "leak-platform"}
     admin = mint_test_token(roles=["platform_admin"], **claims)
     member = mint_test_token(roles=["admin", "writer"], **claims)
     read = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]}
-    r = _post(control_plane_url, member, "memory.get", read)
-    assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
-    r = _post(control_plane_url, admin, "memory.get", read)
-    assert r.status_code == 200, r.text[:200]
-    assert r.json()["found"] is True and seed.leaked(r.text), r.text[:200]
     nonce = _canary()
     write = {
         "org": seed.org,
         "namespace": f"tenant-p-{uuid.uuid4().hex[:6]}",
         "agent": "a",
         "memory_key": f"platform_{uuid.uuid4().hex[:6]}",
+        "value": nonce,
     }
-    r = _post(control_plane_url, member, "memory.set", {**write, "value": nonce})
-    assert r.status_code == 403, r.text[:200]
-    assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
-    r = _post(control_plane_url, admin, "memory.set", {**write, "value": nonce})
-    assert r.status_code == 200, r.text[:200]
-    memory_id = r.json()["memory_id"]
-    r = _post(control_plane_url, admin, "memory.get", write)
-    assert r.status_code == 200, r.text
-    row = r.json()
-    assert row["found"] is True, r.text[:200]
-    assert (row["memory_id"], row["agent"], row["value"], row["user_id"], row["session_id"]) == (
-        memory_id,
-        "a",
-        nonce,
-        "-",
-        "-",
-    )
-    assert (row["actor"], row["source_class"], row["memory_type"]) == (
-        "platform:leak-platform",
-        "asserted",
-        "semantic",
-    )
-    # The first write registered the name with no owner: it is the other org's to own.
+    for token in (member, admin):
+        r = _post(control_plane_url, token, "memory.get", read)
+        assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
+        r = _post(control_plane_url, token, "memory.set", write)
+        assert r.status_code == 403, r.text[:200]
+        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
+        assert nonce not in r.text
+    # No write registered the name in the other org.
+    boss = mint_test_token(org=seed.org, namespaces=["*"], roles=["org_admin"], subject="boss")
     where = {"org": seed.org, "namespace": write["namespace"]}
-    r = _post(control_plane_url, admin, "namespace.get", where)
-    assert r.status_code == 200, r.text[:200]
-    got = r.json()
-    assert (got["found"], got["owner_email"], got["active"]) == (True, "", True), r.text[:300]
-    assert "auto-registered" in got["tags"], r.text[:300]
+    r = _post(control_plane_url, boss, "namespace.get", where)
+    assert r.status_code in _OK_STATUSES, r.text[:200]
+    assert r.status_code != 200 or r.json()["found"] is False, r.text[:300]
 
 
-def test_a_third_party_clients_session_holding_platform_admin_reaches_no_other_org(
+def test_no_session_holding_platform_admin_reaches_another_org(
     control_plane_url, seed, mint_test_token
 ) -> None:
-    """A third-party client's sign-in session (`first_party` false) counts `platform_admin`
-    as writer (security.md, who wields platform_admin): it reads no namespace of another
-    org, no org-wide rollup of it, and adopts no namespace there. The same person's
-    first-party session reads both."""
+    """A sign-in session holding `platform_admin`, a third-party client's (`first_party`
+    false, which does not wield it) or Loom's own (which does), reads no namespace of
+    another org and no org-wide rollup of it, and adopts no namespace there: the role
+    reaches no tenant (security.md, operators and tenant content)."""
     claims: dict[str, Any] = {
         "subject": "leak-platform-person",
         "org": f"{seed.org}-ops",
         "namespaces": ["ops-home"],
-        "roles": ["platform_admin"],
+        "roles": ["writer", "platform_admin"],
         "is_service_account": False,
         "session_id": f"leak-family-{uuid.uuid4().hex[:8]}",
     }
     third_party = mint_test_token(**claims)
     first_party = mint_test_token(**claims, first_party=True)
-    # The org-wide rollup scopes by `context.resolve_org_scope`, which reads every
-    # namespace of the org for a token that counts the role; the first-party session
-    # shows the canary agent is there to see.
     rollup = {"org": seed.org}
-    wait_until(
-        lambda: seed.leaked(
-            _past_own_pace(control_plane_url, first_party, "agents.connected", rollup).text
-        ),
-        max_wait=60,
-        interval=1,
-        description="the first-party session to see the canary agent org-wide",
-    )
-    r = _past_own_pace(control_plane_url, third_party, "agents.connected", rollup)
-    assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
     read = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.keys[0]}
-    r = _post(control_plane_url, third_party, "memory.get", read)
-    assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
     # A server that does not require auth leaves the admin routes open to every caller.
-    if (
+    auth_on = (
         httpx.post(f"{control_plane_url}/v1/insights.catalog", json={}, timeout=30).status_code
         == 401
-    ):
-        adopt = {"org": seed.org, "namespace": seed.ns_a, "new_admin": "leak-platform-person"}
-        r = _post(control_plane_url, third_party, "admin/namespace.adopt", adopt)
-        assert r.status_code == 403, r.text[:200]
-        assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
-    r = _post(control_plane_url, first_party, "memory.get", read)
-    assert r.status_code == 200, r.text[:200]
-    assert r.json()["found"] is True and seed.leaked(r.text), r.text[:200]
+    )
+    for session in (third_party, first_party):
+        r = _past_own_pace(control_plane_url, session, "agents.connected", rollup)
+        assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
+        r = _post(control_plane_url, session, "memory.get", read)
+        assert r.status_code in _OK_STATUSES and not seed.leaked(r.text), r.text[:200]
+        if auth_on:
+            adopt = {"org": seed.org, "namespace": seed.ns_a, "new_admin": "leak-platform-person"}
+            r = _post(control_plane_url, session, "admin/namespace.adopt", adopt)
+            assert r.status_code == 403, r.text[:200]
+            assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:200]
 
 
 def test_error_bodies_do_not_echo_canaries(control_plane_url, seed, tokens) -> None:
@@ -13059,9 +13030,9 @@ class _PrivateThread:
     """A mirrored chat source's private channel, whose one thread, at `uri`, holds `secret`
     under an access list naming the member alone, counted into the catalogue, and a token
     per caller: `m` the member, `n` a viewer of the namespace, `a` its admin and `p` a
-    platform admin (neither a member), `s` a service account, `o` a caller acting for the
-    member (`X-Loom-On-Behalf-Of`, from the caller the integration servers trust), and `b`
-    a writer of another namespace of the org."""
+    platform admin with no role in the namespace (neither a member), `s` a service account,
+    `o` a caller acting for the member (`X-Loom-On-Behalf-Of`, from the caller the
+    integration servers trust), and `b` a writer of another namespace of the org."""
 
     base: str
     org: str
@@ -13170,11 +13141,11 @@ async def test_private_channel_thread_reaches_only_its_members(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
     """Fails when any search, list, get or answer path, over HTTP or MCP, serves the thread
-    of a private channel to a caller outside the channel's list: a viewer of its
-    namespace, its admin, a platform admin (admitted to listings, never to content), a
-    service account, a caller acting for the member through a trusted caller, or a writer
-    of another namespace. A read by the thread's address answers each of them as for an
-    address never written. The control: the member finds the thread on search and get."""
+    of a private channel to a caller outside the channel's list: a viewer of its namespace,
+    its admin, a platform admin (an operations role, which reaches no tenant), a service
+    account, a caller acting for the member through a trusted caller, or a writer of another
+    namespace. A read by the thread's address answers each of them as for an address never
+    written. The control: the member finds the thread on search and get."""
     t = await _private_thread(control_plane_url, mint_test_token, ch_client)
     found = t.call("m", "knowledge.search", _THREAD_ASKED)
     assert found.status_code == 200 and t.secret in found.text, found.text[:300]
@@ -13246,11 +13217,12 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
 ) -> None:
     """Fails when a source's answer, its catalogue card or the card `loom_fetch` reads at
     its `catalog://` address shows a private channel, or a count of its copies, beyond the
-    per-viewer rule: the member sees the channel with the copy its list admits, a platform
-    admin with every copy, the namespace's admin its name and state alone with no count,
-    and a viewer neither the channel nor its id. No caller's `loom_search` for the
-    channel's name has a catalogue hit that names it. A caller of another namespace is
-    answered list and inspect as for a namespace that does not exist."""
+    per-viewer rule: the member sees the channel with the copy its list admits, the
+    namespace's admin its name and state alone with no count, and a viewer neither the
+    channel nor its id. No caller's `loom_search` for the channel's name has a catalogue hit
+    that names it. A platform admin, who holds no role in the namespace, is refused list,
+    inspect and the catalogue, and a caller of another namespace is answered list and
+    inspect as for a namespace that does not exist."""
     from server.auth import machines
     from server.knowledge.app import catalog_section
     from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
@@ -13258,17 +13230,16 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
 
     t = await _private_thread(control_plane_url, mint_test_token, ch_client)
     channel = f"channel:{_THREAD_CHANNEL}"
-    for who in ("m", "p"):
-        for answer in _source_answers(t, who):
-            [shown] = answer["channels"]
-            assert (shown["id"], shown["name"], shown["documents"]) == (
-                _THREAD_CHANNEL,
-                _THREAD_CHANNEL_NAME,
-                1,
-            ), (who, shown)
-            assert [i["id"] for i in answer["items"]] == [_THREAD_CHANNEL], who
-        [item] = _card_of(t, who)["items"]
-        assert (item["key"], item["visibility"], item["documents"]) == (channel, "full", 1), who
+    for answer in _source_answers(t, "m"):
+        [shown] = answer["channels"]
+        assert (shown["id"], shown["name"], shown["documents"]) == (
+            _THREAD_CHANNEL,
+            _THREAD_CHANNEL_NAME,
+            1,
+        ), shown
+        assert [i["id"] for i in answer["items"]] == [_THREAD_CHANNEL]
+    [item] = _card_of(t, "m")["items"]
+    assert (item["key"], item["visibility"], item["documents"]) == (channel, "full", 1)
     for answer in _source_answers(t, "a"):
         [named] = answer["channels"]
         assert {k for k, v in named.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
@@ -13286,10 +13257,18 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
     card = _card_of(t, "n")
     assert card["items"] == [] and card["documents"] == 0
     assert not _names_the_channel(card), card
+    for op, body in (
+        ("knowledge.source.list", {}),
+        ("knowledge.source.inspect", {"name": _THREAD_SOURCE}),
+        ("knowledge.catalog", {}),
+    ):
+        refused = t.call("p", op, body)
+        assert refused.status_code == 403, (op, refused.text[:300])
+        assert _THREAD_CHANNEL_NAME not in refused.text, (op, refused.text[:300])
 
     # The card a catalogue hit's address reads shows each viewer the channel as above.
     line = f"- {_THREAD_CHANNEL_NAME} (`{channel}`)"
-    for who, counted in (("m", True), ("p", True), ("a", False)):
+    for who, counted in (("m", True), ("a", False)):
         [shown] = [s for s in _fetched_card(t, who)["content"].splitlines() if f"`{channel}`" in s]
         assert shown.startswith(line) and ("1 documents" in shown) is counted, (who, shown)
     fetched = _fetched_card(t, "n")
@@ -13305,7 +13284,7 @@ async def test_private_channel_listing_and_catalogue_per_viewer(
     # while a search for the source's name finds the source's card.
     named = _hits(_searched(t, "n", _THREAD_SOURCE), "catalog")
     assert any(h["type"] == "source" and h["name"] == _THREAD_SOURCE for h in named), named
-    for who in ("m", "a", "p", "n"):
+    for who in ("m", "a", "n"):
         hits = _hits(_searched(t, who, _THREAD_CHANNEL_NAME), "catalog")
         assert not any(h["type"] == "item" or _names_the_channel(h) for h in hits), (who, hits)
     # The answer echoes the query, so the viewer's is read through its hits, and for the id.
@@ -13334,7 +13313,8 @@ async def test_an_overlap_channel_of_a_namespace_read_source_shows_to_admins_alo
     shows them a followed channel it does not read: here the seeded channel, which an
     older source reads for its members alone and which the newer source's patterns match
     too (`overlap`). A viewer sees neither its id nor its name on list or inspect, the
-    namespace's admin sees it by name alone, and a platform admin in full."""
+    namespace's admin sees it by name alone, and a platform admin, who holds no role there,
+    is refused both."""
     from server.knowledge.domain.listing_visibility import NAME_ONLY_FIELDS
     from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
     from server.knowledge.store import sources
@@ -13383,8 +13363,10 @@ async def test_an_overlap_channel_of_a_namespace_read_source_shows_to_admins_alo
     [named] = answers("a")[1]["channels"]
     assert (named["id"], named["follow"], named["documents"]) == (_THREAD_CHANNEL, "overlap", None)
     assert {k for k, v in named.items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
-    [shown] = answers("p")[1]["channels"]
-    assert (shown["id"], shown["name"]) == (_THREAD_CHANNEL, _THREAD_CHANNEL_NAME)
+    for op, body in (("knowledge.source.list", {}), ("knowledge.source.inspect", {"name": name})):
+        refused = t.call("p", op, body)
+        assert refused.status_code == 403, (op, refused.text[:300])
+        assert _THREAD_CHANNEL_NAME not in refused.text, (op, refused.text[:300])
 
 
 def _without_request(answer: Any, query: str) -> Any:
@@ -16963,9 +16945,9 @@ def test_an_org_admins_org_wide_audit_leaves_out_a_repository_it_cannot_read(
     control_plane_url: str, ch_client: Any, mint_test_token: Any
 ) -> None:
     """An org admin's own reach admits no repository, so `audit.list` over the whole org
-    answers an org admin signed in as itself the rows of a standard namespace of its org
-    and none of a repository that members join by approval. A platform admin, who reads
-    every repository, is answered both (the positive control)."""
+    answers an org admin signed in as itself the rows of a standard namespace of its org and
+    none of a repository that members join by approval. A platform admin holds no tenant
+    role, so the org's audit refuses it."""
     from server.code.app.index import repo_registry
     from server.code.store.index import CodeRepo
 
@@ -17000,7 +16982,7 @@ def test_an_org_admins_org_wide_audit_leaves_out_a_repository_it_cannot_read(
         )
         dashboard = {"session_id": f"dash-{tag}", "first_party": True}
 
-        def listed(role: str, name: str) -> str:
+        def listed(role: str, name: str) -> httpx.Response:
             token = mint_test_token(
                 org=org,
                 namespaces=[f"{name}-{tag}"],
@@ -17009,13 +16991,13 @@ def test_an_org_admins_org_wide_audit_leaves_out_a_repository_it_cannot_read(
                 is_service_account=False,
                 **dashboard,
             )
-            r = _post(control_plane_url, token, "audit.list", {"org": org, "limit": 100})
-            assert r.status_code == 200, r.text[:300]
-            return r.text
+            return _post(control_plane_url, token, "audit.list", {"org": org, "limit": 100})
 
-        everything = listed("platform_admin", "pat")
-        assert standard in everything and closed in everything, everything[:300]
-        org_admin = listed("org_admin", "ann")
+        refused = listed("platform_admin", "pat")
+        assert refused.status_code == 403, refused.text[:300]
+        answered = listed("org_admin", "ann")
+        assert answered.status_code == 200, answered.text[:300]
+        org_admin = answered.text
         assert standard in org_admin, org_admin[:300]
         assert closed not in org_admin and code_ns not in org_admin, org_admin[:300]
     finally:

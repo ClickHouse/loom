@@ -519,8 +519,13 @@ def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
     from server.auth.jwt import mint_token
 
     org = unique_org("governance-check")
+    # The op is an org admin's; the platform role adds the deployment's own checks to it.
     token = mint_token(
-        subject="test-suite", org=org, namespaces=["*"], roles=["platform_admin"], ttl_seconds=60
+        subject="test-suite",
+        org=org,
+        namespaces=["*"],
+        roles=["org_admin", "platform_admin"],
+        ttl_seconds=60,
     )
     with httpx.Client(base_url=_server_used[0], timeout=60.0) as c:
         response = c.post(

@@ -490,7 +490,7 @@ one agent's or user's memories in one namespace only
 | `namespace_list` | A JSON array of 1–500 namespaces, or `{"namespaces": [...], "external": bool}` | The org-wide view                                |
 | `session`        | `{"namespace": "...", "session_id": "..."}`: one session of one namespace      | An admin of that namespace, or the org-wide view |
 
-The org-wide view is an org admin signed in itself, or a platform admin. The op is
+The org-wide view is an org admin signed in itself; a platform admin holds none. The op is
 callable with a writer token, but the handler refuses anyone else with 403
 `AUTH_INSUFFICIENT`. An org admin's `namespace`, `session` or `namespace_list` erasure
 that names a namespace an org-wide read hides from it, a restricted namespace without its
@@ -1073,9 +1073,9 @@ days.
 
 #### Sources left without a reader
 
-A user erasure revokes the person's grants and retires no source. When that person was
-the last reader of a collection, its sources keep syncing documents nobody can read, and
-only a platform admin opens a collection that holds no grant. The status of a `user_id`
+A user erasure revokes the person's grants and retires no source. When that person was the
+last reader of a collection, its sources keep syncing documents nobody can read, and only an
+org admin of the org opens a collection that holds no grant. The status of a `user_id`
 erasure therefore carries two fields that are no part of the receipt:
 
 - `sources_without_reader`: the `namespace`, `name` and `kind` of each active source in a
@@ -1091,9 +1091,8 @@ erasure therefore carries two fields that are no part of the receipt:
 The list is the org's state at the read, not a record of what one erasure removed: every
 user erasure's status in the org shows the same list, whatever the saga's state, and a
 source leaves it when a reader is granted or the source is removed. Loom retires nothing
-here. An org admin erases the collection with a `namespace` erasure, or a platform admin
-grants a reader. Other scopes answer `[]` and `false`, and a withheld mirror receipt keeps
-both fields.
+here. An org admin erases the collection with a `namespace` erasure, or grants a reader.
+Other scopes answer `[]` and `false`, and a withheld mirror receipt keeps both fields.
 
 #### Memories a person wrote under their own account
 
@@ -1186,8 +1185,8 @@ left. An original a legal hold keeps stays: the script reads the scope's holds a
 census does, with the server's ClickHouse settings (and `LOOM_PG_DSN` under the Postgres
 authority), counts each held original as `held_left` and fails none of its versions. It
 exits 0 when none is left at or after the bound, 1 when one is, and 2 when it runs before
-the bound or the receipt names none (a mirror's receipt read without a platform admin
-token, or one whose saga a run of an older build ended):
+the bound or the receipt names none (a mirror's receipt, which withholds them from every
+caller, or one whose saga a run of an older build ended):
 
 ```bash
 LOOM_API_KEY=<admin token> python dev/check_erasure_bucket.py --org <org> --erasure-id <id>
@@ -1358,7 +1357,7 @@ reaches, so the extra cancellation stays.
 | Op                            | Role                             | Does                                                                                                                                                                                                                                                                                                                                                        |
 | ----------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `erasure.request`             | writer (admin on the target)     | Run the saga for one scope. `urgency` `normal` or `urgent`; `external`; `reference`, the request's ticket id. A `speaker` scope also takes the preview's `preview_sha256` and the removal request it answers, `report_id` ([below](#erasing-a-persons-words)). A `purge` field is accepted, unused and named in `ignored_args`.                             |
-| `erasure.status`              | viewer                           | One request's state, current step, failure reason and census. A user's erasure answers only an org admin or platform admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                 |
+| `erasure.status`              | viewer                           | One request's state, current step, failure reason and census. A user's erasure answers only an org admin of its org, and names the org's [sources left without a reader](#sources-left-without-a-reader). Not listed in the MCP toolsets.                                                                                                                   |
 | `erasure.list`                | viewer                           | Recent requests (filter by `status`), with `steps_completed_count`, `reversals_count`, `residue_count`, `reference` and a speaker erasure's counts. `person_email` finds the speaker erasures of one person (admins; Loom matches the email's hash).                                                                                                        |
 | `erasure.export`              | admin                            | A subject's data as JSON: `memory`, `knowledge`, `conversations` (transcript turns and saved messages), `conversation_threads`, `agent_events`, `audit_log`, each capped by `section_limit` (default 10,000; `truncated` when over), and `conversations` also by `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` of text. Includes tombstoned rows by default. |
 | `erasure.speaker_preview`     | writer (admin on each namespace) | Where one person's words and items are across sources, the accounts matched and what could not be checked ([above](#a-persons-words-and-items-across-sources)). Changes nothing in the sources; writes its record, hashes only.                                                                                                                             |
@@ -1374,15 +1373,14 @@ or namespaces, never one session. Field lists:
 
 No call can name a namespace whose name is longer than 128 characters in `namespace`,
 `from_namespace`, `to_namespace` or `target_namespace`
-([limits](../namespaces-and-sharing.md#limits)); an erasure names it in `scope_value`.
-The table says who each erasure call answers for such a namespace. The org-wide view is
-a platform admin's, or that of an org admin of the erasure's org
-([who may request an erasure](#erasure)).
+([limits](../namespaces-and-sharing.md#limits)); an erasure names it in `scope_value`. The
+table says who each erasure call answers for such a namespace. The org-wide view is that of
+an org admin of the erasure's org ([who may request an erasure](#erasure)).
 
 | Call                                                         | Who it answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `erasure.request`, scope `namespace` or `session`            | Any caller with auth off, a platform admin, and an org admin of that org from whom an org-wide read does not hide the namespace. One it hides from that admin (a restricted namespace it holds no grant and claim for, a repository its reach does not cover) answers 404. An admin of that namespace alone is refused.                                                                                                                                                             |
-| `erasure.status` of a `namespace` or `session` erasure       | Any caller with auth off, a platform admin, and an org admin of that org from whom an org-wide read does not hide the namespace.                                                                                                                                                                                                                                                                                                                                                    |
+| `erasure.request`, scope `namespace` or `session`            | Any caller with auth off, and an org admin of that org from whom an org-wide read does not hide the namespace. One it hides from that admin (a restricted namespace it holds no grant and claim for, a repository its reach does not cover) answers 404. An admin of that namespace alone is refused.                                                                                                                                                                               |
+| `erasure.status` of a `namespace` or `session` erasure       | Any caller with auth off, and an org admin of that org from whom an org-wide read does not hide the namespace.                                                                                                                                                                                                                                                                                                                                                                      |
 | `erasure.status` of a `namespace_list` erasure that names it | As any list erasure ([what an org admin reaches](../../architecture/security.md#what-an-org-admin-reaches)): any caller with auth off, and a token of the erasure's org or of every org that carries no per-namespace roles and holds the org-wide view or a `*` namespaces claim that is not delegated, where an org-wide read hides no namespace of the list from it. A token that reads a list by the gate admitting it to each name is admitted to no namespace of that length. |
 | `erasure.list`, a `namespace` erasure                        | Listed with its name to any caller with auth off, and to the org-wide view or a token with no per-namespace roles whose `*` namespaces claim is not delegated, where an org-wide read does not hide the namespace from that caller.                                                                                                                                                                                                                                                 |
 | `erasure.list`, a `session` erasure                          | As the `namespace` erasure above, except that outside the org-wide view a token with the `*` claim sees only the session erasures it requested.                                                                                                                                                                                                                                                                                                                                     |
@@ -1577,7 +1575,7 @@ version purged), those no stored version held any more (`already_removed`) and t
 request left out (`left_out`); the change-history rows written without their text
 (`code_rows_stripped`); each account matched, as its hash with its kind and step
 (`matched_ids`); one line per mirror, `include` or `leave`, with the person's documents
-erased there for a platform admin only (`mirror_lines`: each rewritten, removed, or
+erased there with auth off only (`mirror_lines`: each rewritten, removed, or
 purged of every version that named the person below a head that no longer does); the
 source kinds whose upstream system keeps its own original (`upstream_holders`); the copies
 Loom holds no record of, which no erasure reaches (`held_outside`: a table source owner's
@@ -1620,14 +1618,13 @@ are not held: those that quote the person go at once, even from a held document.
 
 Backups and snapshots kept outside Loom still hold the documents the erasure purged. Each
 purge leaves a `knowledge.document.purged` audit row naming the document by
-`address_sha256`, the sha256 of its address, with `purge_cause` and `pass_id`, the
-erasure id; a row with `older_versions: true` purged the versions below a head that
-stays. Read them with `audit.list` naming each namespace, `event_type` set to
-`knowledge.document.purged`, and match the addresses you hold by their sha256. The
-documents of an included mirror line live only in the mirror, so the namespace's rows do
-not name them: a platform admin adds `mirror_purges: true`, which answers the mirror's
-purge rows under the namespace with `mirror: true`
-([reading the trail](../observability/audit.md#reading-the-trail)).
+`address_sha256`, the sha256 of its address, with `purge_cause` and `pass_id`, the erasure
+id; a row with `older_versions: true` purged the versions below a head that stays. Read them
+with `audit.list` naming each namespace, `event_type` set to `knowledge.document.purged`,
+and match the addresses you hold by their sha256. The documents of an included mirror line
+live only in the mirror, so the namespace's rows do not name them: a platform admin reads
+the mirror's purge rows with `audit.mirror_purges`, which answers them under the namespace
+with `mirror: true` ([reading the trail](../observability/audit.md#reading-the-trail)).
 
 In the dashboard, the message that the erasure started offers an org admin **Also erase
 what is filed under this email…**, which opens the user erasure with the first email

@@ -633,29 +633,27 @@ that user wrote in any namespace of the org (an end-user token, or a token minte
 one of theirs replaced, so none reads as live again. It deletes their uploaded originals
 that no other writer's live document shares (each upload by an end user is recorded in
 `loom.blob_uploads`, because the document version that named it may have been replaced and
-merged away since), revokes and then deletes every grant naming `user:<id>`, blanks their
-id as the issuer of the grants they gave others (those grants stay) and as the maker of
-their invitations, closing the open ones, removes them from every group, blanks their id
-as the creator of the collections they made (the collections stay), and retires their
-personal collection's directory row (`namespace.delete` and `collection.delete` refuse a
-personal collection: it goes only with its user's erasure). An accept or an invitation
-already past its maker check as that step runs can still write their id, as a grant's
-issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
-nobody, since the step revokes the user's grants first. The request ledger keeps the
-user's calls for cost with their `user:<id>` subject scrubbed. A call answered to the user
-has its audience scrubbed when it names them under any spelling the directory ties to
-them (a read records a person audience by login handle), and keeps its caller's
-identity. The user's newest-call
+merged away since), revokes and then deletes every grant naming `user:<id>`, blanks their id
+as the issuer of the grants they gave others (those grants stay) and as the maker of their
+invitations, closing the open ones, removes them from every group, blanks their id as the
+creator of the collections they made (the collections stay), and retires their personal
+collection's directory row (`namespace.delete` and `collection.delete` refuse a personal
+collection: it goes only with its user's erasure). An accept or an invitation already past
+its maker check as that step runs can still write their id, as a grant's issuer or an
+invitation's maker, as a `grants.create` in flight can; such a link admits nobody, since the
+step revokes the user's grants first. The request ledger keeps the user's calls for cost
+with their `user:<id>` subject scrubbed. A call answered to the user has its audience
+scrubbed when it names them under any spelling the directory ties to them (a read records a
+person audience by login handle), and keeps its caller's identity. The user's newest-call
 row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
 later under the same id starts with none. Collections that hold other writers' documents
-stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what
-its collection held (a namespace erasure that takes the rows off disk) before the
-collection leaves the tree. A user-scope `erasure.export` returns the chunks and the
-conversation rows (transcript turns, saved messages and threads) that user owns in the
-collections its caller may read, and in the user's own personal collection. An org admin
-may erase a collection's rows without reading them; a platform admin sees every
-collection. Each section's read leaves out what the caller may not see before its limit,
-so a hidden row never takes a visible row's place on the page.
+stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what its
+collection held (a namespace erasure that takes the rows off disk) before the collection
+leaves the tree. A user-scope `erasure.export` returns the chunks and the conversation rows
+(transcript turns, saved messages and threads) that user owns in the collections its caller
+may read, and in the user's own personal collection. An org admin may erase a collection's
+rows without reading them. Each section's read leaves out what the caller may not see before
+its limit, so a hidden row never takes a visible row's place on the page.
 
 ## Namespace guides
 

@@ -1,11 +1,11 @@
 """`compliance.export` and `POST /v1/compliance/pack` against a live server: the default
 plan, a pack that verifies offline, the export's row and audit row naming the manifest's
 digest, the audit file against the `audit.list` pages of the window, the read files of an
-org admin who reads a collection only through a viewer grant and of a platform admin, whose
-summary names a private receipt as `audit.reads` does, and the refusals of a window too
-wide, of another org's admin (as for an org nobody registered) and of a namespace's admin
-or viewer. The role cases need a server that enforces auth: with auth off the pack route
-plans for any caller as for a platform admin. CI runs the file in its auth-on step."""
+org admin who reads a collection only through a viewer grant, the same with the platform
+role beside it, and the refusals of a window too wide, of another org's admin (as for an org
+nobody registered) and of a namespace's admin or viewer. The role cases need a server that
+enforces auth: with auth off the pack route plans for any caller as for a platform admin. CI
+runs the file in its auth-on step."""
 
 from __future__ import annotations
 
@@ -83,7 +83,12 @@ def tokens(mint_test_token: Mint) -> dict[str, str]:
 
     return {
         "org_admin": mint(ORG, ["*"], "org_admin", "evidence-admin@example.com"),
-        "platform": mint(ORG, ["*"], "platform_admin", "evidence-platform@example.com"),
+        "platform": mint_test_token(
+            org=ORG,
+            namespaces=["*"],
+            roles=["org_admin", "platform_admin"],
+            subject="evidence-platform@example.com",
+        ),
         "other_org": mint(OTHER_ORG, ["*"], "org_admin", "other-admin@example.com"),
         "ns_admin": mint(ORG, ["team"], "admin", "ns-admin@example.com"),
         "viewer": mint(ORG, ["team"], "viewer", "viewer@example.com"),
@@ -292,7 +297,7 @@ def org_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> 
         "team": f"team-{tag}",
         "org_admin": mint_test_token(org=SHAPE_ORG, roles=["org_admin"], subject=admin),
         "platform": mint_test_token(
-            org=SHAPE_ORG, roles=["platform_admin"], subject=f"shape-platform-{tag}"
+            org=SHAPE_ORG, roles=["org_admin", "platform_admin"], subject=f"shape-platform-{tag}"
         ),
     }
     owner = mint_test_token(
@@ -324,11 +329,11 @@ def org_shape(control_plane_url: str, ch_client: Any, mint_test_token: Mint) -> 
 def test_the_read_files_hold_the_namespaces_the_callers_receipts_scope_holds(
     control_plane_url: str, org_shape: dict[str, str], tmp_path: Path, who: str
 ) -> None:
-    """For either admin, the summary and the receipts name the same namespaces and the
-    summary counts the receipts by day, namespace, operation, bot, leg and person. The org
-    admin reads c1 only through a viewer grant, so neither file holds a receipt of it. The
-    platform admin also reads the private receipts, which the summary names as the
-    `audit.reads` page does: a mirror's as `mirror`, a code store's as `private`."""
+    """For an org admin, with or without the platform role, the summary and the receipts
+    name the same namespaces and the summary counts the receipts by day, namespace,
+    operation, bot, leg and person. The org admin reads c1 only through a viewer grant, so
+    neither file holds a receipt of it, and neither file nor the `audit.reads` page holds
+    the private receipts of the mirror and the code store."""
     body = {"org": SHAPE_ORG, "sections": ["reads_summary"], "read_rows": True, **_window(1)}
     _, files = _export(control_plane_url, org_shape[who], body, tmp_path)
     summary, reads = _rows(files["reads_summary.jsonl"]), _rows(files["reads.jsonl"])
@@ -338,11 +343,11 @@ def test_the_read_files_hold_the_namespaces_the_callers_receipts_scope_holds(
     counted = Counter((r["ts"][:10], *(r[k] for k in group)) for r in reads)
     assert {(g["day"], *(g[k] for k in group)): g["receipts"] for g in summary} == counted
     assert org_shape["team"] in namespaces
-    assert (org_shape["c1"] in namespaces) is (who == "platform")
+    assert org_shape["c1"] not in namespaces
     page = _post(control_plane_url, org_shape[who], "/v1/audit.reads", {"org": SHAPE_ORG})
     assert page.status_code == 200, page.text
     shown = sorted(r["namespace"] for r in page.json()["rows"] if r["store"] == "private")
-    assert shown == (["mirror", "private"] if who == "platform" else [])
+    assert shown == []
     labels = {"mirror", "private"}
     assert sorted(g["namespace"] for g in summary if g["namespace"] in labels) == shown
 

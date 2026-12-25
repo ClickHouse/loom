@@ -1600,11 +1600,11 @@ describe("sourceActions", () => {
     sync: sync(),
   };
   const assigned = { ...registered, worker: null, worker_subject: "sa:fleet:scout", managed_by: "sa:host-control" };
-  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
   const writer = { ...reader, writer: true };
   const admin = { ...writer, admin: true };
   const registrant = { ...writer, subject: "sa:host-control" };
-  const platformAdmin = { ...reader, platformAdmin: true };
+  const orgAdmin = { ...reader, orgAdmin: true };
   const names = (...args: Parameters<typeof sourceActions>) => sourceActions(...args).map((item) => item.action);
 
   // Fails when a caller is offered an item the server refuses them, or loses one it serves.
@@ -1620,7 +1620,7 @@ describe("sourceActions", () => {
     expect(names(owned, reader)).toEqual([]);
     expect(names(registered, writer)).toEqual([]);
     expect(names(registered, registrant)).toEqual([]);
-    expect(names(registered, platformAdmin)).toEqual([]);
+    expect(names(registered, orgAdmin)).toEqual([]);
     expect(names(registered, reader)).toEqual([]);
     // A worker row the server reads as neither kind carries no `worker` block: the server
     // refuses its pause and its refresh, and removes it.
@@ -1639,7 +1639,7 @@ describe("sourceActions", () => {
     expect(names(assigned, { ...registrant, writer: false })).toEqual(["retire"]);
     expect(names(assigned, admin)).toEqual(["sync"]);
     expect(names(assigned, writer)).toEqual(["sync"]);
-    expect(names(assigned, platformAdmin)).toEqual(["retire"]);
+    expect(names(assigned, orgAdmin)).toEqual(["retire"]);
     expect(names(assigned, reader)).toEqual([]);
     // The server's flag decides the owner: an assigned source has none.
     expect(names({ ...assigned, owned_by_caller: true }, writer)).toEqual(["sync"]);
@@ -1653,7 +1653,7 @@ describe("sourceActions", () => {
     expect(names({ ...registered, owned_by_caller: true }, { ...writer, ...closed })).toEqual(["retire"]);
     expect(names(registered, { ...admin, ...closed })).toEqual(["retire"]);
     expect(names(assigned, { ...registrant, ...closed })).toEqual(["retire"]);
-    expect(names(assigned, { ...platformAdmin, ...closed })).toEqual(["retire"]);
+    expect(names(assigned, { ...orgAdmin, ...closed })).toEqual(["retire"]);
     expect(names(assigned, { ...writer, ...closed })).toEqual([]);
     expect(names(registered, { ...writer, ...closed })).toEqual([]);
   });
@@ -1714,7 +1714,7 @@ describe("sourceActions", () => {
     // A writer, the place's administrator and a platform admin who did not assign it.
     expect(names(assigned, writer)).toEqual(["sync"]);
     expect(names(assigned, admin)).toEqual(["sync"]);
-    expect(names(assigned, { ...admin, platformAdmin: true })).toEqual(["sync", "retire"]);
+    expect(names(assigned, { ...admin, orgAdmin: true })).toEqual(["sync", "retire"]);
     // The assignment asks the admin role of the subject that assigned it too.
     expect(names(assigned, registrant)).not.toContain("edit-assignment");
     // A caller with no subject matches no entry.
@@ -1746,7 +1746,7 @@ describe("sourceActions", () => {
   // the server refuses, hides it from a reader, or lists it for a source that holds nothing.
   it("accept the loss is listed only while a retirement is held, with a reason for everyone but the registrant and a platform admin", () => {
     const held = { ...assigned, sync: sync({ status: "ok", absent_held: 12, copies: 40 }) };
-    const only = "Only sa:host-control, who assigned this source, or a platform administrator can accept the loss.";
+    const only = "Only sa:host-control, who assigned this source, or an org admin can accept the loss.";
     expect(acceptAbsentOnly("sa:host-control")).toBe(only);
     expect(sourceActions(held, registrant)).toEqual([
       { action: "pause" },
@@ -1754,14 +1754,14 @@ describe("sourceActions", () => {
       { action: "accept-absent" },
       { action: "retire" },
     ]);
-    expect(sourceActions(held, platformAdmin)).toEqual([{ action: "accept-absent" }, { action: "retire" }]);
+    expect(sourceActions(held, orgAdmin)).toEqual([{ action: "accept-absent" }, { action: "retire" }]);
     expect(sourceActions(held, writer)).toEqual([{ action: "sync" }, { action: "accept-absent", reason: only }]);
     expect(sourceActions(held, admin)).toEqual([{ action: "sync" }, { action: "accept-absent", reason: only }]);
     expect(sourceActions(held, reader)).toEqual([{ action: "accept-absent", reason: only }]);
     // Not held, and a server that sends no field: no item for any of them.
     const settled = { ...assigned, sync: sync({ status: "ok", absent_held: 0, copies: 0 }) };
     for (const source of [settled, assigned])
-      for (const caller of [registrant, platformAdmin, writer, reader])
+      for (const caller of [registrant, orgAdmin, writer, reader])
         expect(names(source, caller)).not.toContain("accept-absent");
     // A source worker's registration holds no retirement, whatever its entry carries.
     const registration = { ...registered, owned_by_caller: true, sync: held.sync };
@@ -1778,7 +1778,7 @@ describe("sourceActions", () => {
       action: "accept-absent",
       reason: "Paused by sa:host-control",
     });
-    expect(accept({ ...held, paused: true }, platformAdmin)?.reason).toBe("Paused by sa:host-control");
+    expect(accept({ ...held, paused: true }, orgAdmin)?.reason).toBe("Paused by sa:host-control");
     expect(accept({ ...held, sync: { ...held.sync, status: "revoked" } }, registrant)?.reason).toBe(
       "Access was withdrawn at the provider. Assign the source again to sync it.",
     );
@@ -1862,7 +1862,7 @@ describe("a source's exclusion list", () => {
     worker_subject: "sa:docs-sync",
     managed_by: "sa:host-control",
   };
-  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
 
   // Fails when a source the server refuses the op for is offered a list (a mirrored
   // source, another person's connected one, a source worker's registration), or when one
@@ -1879,13 +1879,12 @@ describe("a source's exclusion list", () => {
   });
 
   // Fails when a caller the server refuses is offered the buttons with no reason, when
-  // the subject that assigned the source or a platform admin is told they cannot, or when
+  // the subject that assigned the source or an org admin is told they cannot, or when
   // a namespace's administrator is taken for an assigned source's manager.
   it("only the source's manager changes its list, and everyone else is told who can", () => {
-    const only =
-      "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+    const only = "Only sa:host-control, who assigned this source, or an org admin can change what it excludes.";
     expect(exclusionRefusal(assigned, { ...reader, subject: "sa:host-control" }, "namespace")).toBeNull();
-    expect(exclusionRefusal(assigned, { ...reader, platformAdmin: true }, "namespace")).toBeNull();
+    expect(exclusionRefusal(assigned, { ...reader, orgAdmin: true }, "namespace")).toBeNull();
     expect(exclusionRefusal(assigned, { ...reader, admin: true, writer: true }, "namespace")).toBe(only);
     expect(exclusionRefusal(assigned, reader, "namespace")).toBe(only);
     // A caller with no subject is never the one an empty `managed_by` would name.

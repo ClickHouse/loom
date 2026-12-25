@@ -214,7 +214,7 @@ async def admin_namespaces(org: str, namespaces: Sequence[str]) -> set[str] | No
     auth = auth_context.current_auth()
     if auth is None:
         return set(names)
-    if authz.org_wide_admin(auth, org):
+    if authz.org_reach(auth, org):
         scope = await auth_context.every_namespace_scope(org)
         if not scope.accessible:
             return None
@@ -242,7 +242,7 @@ async def holds_partial(
         return any(ns not in admitted for ns in _scope_namespaces(scope_type, scope_value))
     if scope_type != "user_id":
         return False
-    if not authz.org_wide_admin(auth, org):
+    if not authz.org_reach(auth, org):
         return True  # a user's erasure reaches every namespace of the org
     return org_view if org_view is not None else await legal_holds.org_view_partial(org)
 
@@ -340,7 +340,7 @@ async def hold_fields(org: str, erasures: Sequence[tuple[str, str, str]]) -> dic
     for _, scope_type, scope_value in erasures:
         namespaces.update(_scope_namespaces(scope_type, scope_value))
     auth = auth_context.current_auth()
-    org_wide = auth is None or authz.org_wide_admin(auth, org)
+    org_wide = auth is None or authz.org_reach(auth, org)
     admitted = await admin_namespaces(org, sorted(namespaces))
     if admitted is None or (not org_wide and not admitted):
         return {}

@@ -20,7 +20,8 @@ import type { NamespaceRole, NamespaceRoleRead } from "../lib/namespaceRole";
 import { ALL_VIEWS, viewHref, type AdminBadges } from "../lib/state";
 import { must } from "../test/must";
 
-const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["PLATFORM_ADMIN"] };
+// An org admin of the org who is also the deployment's platform admin: every entry.
+const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["ORG_ADMIN", "PLATFORM_ADMIN"] };
 const writer = { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] };
 const NS = "team-a";
 const row = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({

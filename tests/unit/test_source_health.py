@@ -796,7 +796,7 @@ async def test_each_page_names_the_sync_turns_a_pod_runs_at_once(
     assert (await _list(rows=rows)).sync_concurrency == 8
 
 
-async def test_only_an_org_wide_admin_lists_the_org(world: World) -> None:
+async def test_only_an_org_reach_lists_the_org(world: World) -> None:
     world.sources = [_source("a", "x")]
     scoped = AuthInfo(
         subject="ana",
@@ -816,7 +816,7 @@ async def test_only_an_org_wide_admin_lists_the_org(world: World) -> None:
         roles=(Role.ORG_ADMIN,),
         is_service_account=False,
     )
-    assert authz.org_wide_admin(world.auth, ORG)
+    assert authz.org_reach(world.auth, ORG)
     assert [r.name for r in (await _list()).sources] == ["x"]
 
 

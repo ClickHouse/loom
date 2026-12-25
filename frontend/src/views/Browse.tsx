@@ -545,7 +545,7 @@ export function Browse() {
               level={2}
               label="Namespaces you manage"
               count={managedMatches.length}
-              // An org or platform admin's reach is why the org's namespaces are here.
+              // An org admin's reach is why the org's namespaces are here.
               caption={orgManaged.size > 0 ? `you administer ${identity.org}` : undefined}
             />
             <div ref={managedList} className="mt-2 space-y-2">

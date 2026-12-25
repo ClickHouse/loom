@@ -672,7 +672,6 @@ type AuditListInput struct {
 	DocumentDay     Optional[string]   `json:"document_day,omitempty"`
 	TermKind        Optional[string]   `json:"term_kind,omitempty"`
 	TermName        Optional[string]   `json:"term_name,omitempty"`
-	MirrorPurges    *bool              `json:"mirror_purges,omitempty"`
 }
 
 // AuditListOutput is the response from audit.list.
@@ -698,6 +697,24 @@ type AuditListRow struct {
 	RowHash   *string `json:"row_hash,omitempty"`
 	Mirror    *bool   `json:"mirror,omitempty"`
 }
+
+// AuditMirrorPurgesInput is the request to audit.mirror_purges.
+type AuditMirrorPurgesInput struct {
+	ReplyChars      Optional[int64]    `json:"reply_chars,omitempty"`
+	ReplyOffset     Optional[int64]    `json:"reply_offset,omitempty"`
+	ReplyItemOffset Optional[int64]    `json:"reply_item_offset,omitempty"`
+	ReplySet        Optional[string]   `json:"reply_set,omitempty"`
+	Org             string             `json:"org"`
+	Namespace       string             `json:"namespace"`
+	Since           Optional[string]   `json:"since,omitempty"`
+	Until           Optional[string]   `json:"until,omitempty"`
+	Limit           *int64             `json:"limit,omitempty"`
+	Cursor          Optional[string]   `json:"cursor,omitempty"`
+	Fields          Optional[[]string] `json:"fields,omitempty"`
+}
+
+// AuditMirrorPurgesOutput is the response from audit.mirror_purges.
+type AuditMirrorPurgesOutput = AuditListOutput
 
 // AuditReadsInput is the request to audit.reads.
 type AuditReadsInput struct {
@@ -21626,7 +21643,6 @@ type OrgSetModelCallsInput struct {
 	Org            string           `json:"org"`
 	Enabled        bool             `json:"enabled"`
 	Reason         *string          `json:"reason,omitempty"`
-	Locked         Optional[bool]   `json:"locked,omitempty"`
 	IncludePerItem json.RawMessage  `json:"include_per_item,omitempty"`
 }
 

@@ -405,10 +405,10 @@ async def compliance_pack(
     info: Annotated[AuthInfo | None, Depends(require_org_admin)],
 ) -> Response:
     """Stream one org's evidence pack, the zip `compliance.export` plans: an org admin of
-    the org, or a platform admin. The body is the plan's `stream.body`."""
+    the org. The body is the plan's `stream.body`."""
     started = time.monotonic()
     request_id = request_id_from(request.headers.get("X-Request-Id"))
-    await admit_org(info, input.org, "export the evidence pack of")
+    await admit_org(info, input.org, "export the evidence pack of", platform=False)
     set_current_auth(info)
     bind_request("compliance.pack", request_id)
     try:

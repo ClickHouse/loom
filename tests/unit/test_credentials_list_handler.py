@@ -110,7 +110,7 @@ CONSENTS = [_consent("ana", "c9", "n"), _consent("bo", "c10", "r"), _consent("cy
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    state: dict[str, Any] = {"auth": None, "admin_of": set(), "org_wide": False, "platform": False}
+    state: dict[str, Any] = {"auth": None, "admin_of": set(), "org_wide": False}
     state["hidden"] = {"r"}
 
     async def entry_page(
@@ -191,7 +191,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return None
         if state["untold"] == "cut":
             fail_closed.note_unreadable()  # `sharing.readable` failed: no shared collection
-        return SimpleNamespace(hidden=frozenset(state["hidden"]), readable=None)
+        return SimpleNamespace(hidden=frozenset(state["hidden"]), readable=frozenset())
 
     async def row_in_scope(org: str, ns: str, role: Any, **_: Any) -> bool:
         state["asked"].append(ns)
@@ -235,8 +235,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(handler.org_view, "org_wide_view", org_wide_view)
     monkeypatch.setattr(handler.org_view, "admits_org_wide", lambda ns, v: ns not in v.hidden)
     monkeypatch.setattr(handler.authz, "row_in_scope", row_in_scope)
-    monkeypatch.setattr(handler.authz, "org_wide_admin", lambda auth, org: state["org_wide"])
-    monkeypatch.setattr(handler.authz, "is_platform_admin", lambda auth: state["platform"])
+    monkeypatch.setattr(handler.authz, "org_reach", lambda auth, org: state["org_wide"])
     monkeypatch.setattr(handler, "current_auth", lambda: state["auth"])
     monkeypatch.setattr(handler, "caller_org", lambda auth: "acme")
     monkeypatch.setattr(handler, "utc_now", lambda: NOW)
@@ -248,12 +247,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
 def _as(world: dict[str, Any], who: str) -> None:
     world["auth"] = SimpleNamespace(org="acme", subject=f"{who}@example.com")
-    world["org_wide"] = who in ("org_admin", "platform")
-    world["platform"] = who == "platform"
+    # platform_admin is an operations role: no org-wide view of any org.
+    world["org_wide"] = who == "org_admin"
 
 
-async def _list(**kw: Any) -> Any:
-    return await handler.handle_credentials_list(CredentialsListInput(**kw))
+async def _list(*, platform: bool = False, **kw: Any) -> Any:
+    """The op's answer; with `platform`, as `/v1/admin/credentials.list` asks it."""
+    return await handler.handle_credentials_list(CredentialsListInput(**kw), platform=platform)
 
 
 def _kinds(out: Any) -> list[tuple[str, str]]:
@@ -322,13 +322,17 @@ async def test_a_namespace_admin_sees_its_namespaces_rows_and_no_bot_key(
     assert len(world["asked"]) == len(set(world["asked"]))  # each namespace asked once
 
 
-async def test_a_platform_admin_sees_a_bot_keys_every_role(world: dict[str, Any]) -> None:
+async def test_the_deployment_list_reads_the_deployments_own_rows_alone(
+    world: dict[str, Any],
+) -> None:
+    """Fails when the platform admin's route reads an org's rows, which it is shown none of:
+    every org's sources, bots and consents, and a view asked of each namespace they name."""
     _as(world, "platform")
-    out = await _list()
-    bot = next(c for c in out.credentials if c.kind == "bot_key")
-    assert [(u.namespace, u.role) for u in bot.uses] == [("r", "writer"), ("n", "viewer")]
-    deployment = await _list(scope="deployment")
-    assert ("signing_key", "") in _kinds(deployment)
+    deployment = await _list(scope="deployment", platform=True)
+    assert _kinds(deployment) == [("signing_key", "")]
+    assert list(world["named"]) == [SIGNING]
+    assert not world["bots_read"] and world["refs_named"] == []
+    assert world["consent_views"] == [] and world["asked"] == []
 
 
 @pytest.mark.parametrize(
@@ -349,7 +353,7 @@ async def test_a_value_no_held_root_opens_while_the_key_manager_is_down_has_no_r
     """While the key manager has not unwrapped the sealing root, a value no other root opens
     may be under it: it is listed with no root, never as one that does not open, which would
     ask an admin to enter it again during an outage."""
-    _as(world, "platform")
+    _as(world, "org_admin")
     monkeypatch.setattr(handler, "sealed_root", lambda purpose, enc, keys=None: opens)
     monkeypatch.setattr(handler, "sealing_state", lambda: state)
     out = await _list()
@@ -358,15 +362,19 @@ async def test_a_value_no_held_root_opens_while_the_key_manager_is_down_has_no_r
     ]
     assert {c.kind for c in sealed} == {"source", "tracker_source"}
     assert {c.root for c in sealed} == {root}
-    (signing,) = [
-        c for c in (await _list(scope="deployment")).credentials if c.kind == "signing_key"
-    ]
+    deployment = await _list(scope="deployment", platform=True)
+    (signing,) = [c for c in deployment.credentials if c.kind == "signing_key"]
     assert signing.root == root
 
 
-async def test_the_deployment_and_another_org_need_a_platform_admin(world: dict[str, Any]) -> None:
-    _as(world, "org_admin")
-    with pytest.raises(AuthInsufficientError, match="platform admin"):
+@pytest.mark.parametrize("who", ["org_admin", "platform"])
+async def test_the_op_lists_neither_the_deployment_nor_another_org(
+    world: dict[str, Any], who: str
+) -> None:
+    """The deployment's rows are listed by the admin route alone, so a platform admin's op
+    call is refused as an org admin's is."""
+    _as(world, who)
+    with pytest.raises(AuthInsufficientError, match="/v1/admin/credentials.list"):
         await _list(scope="deployment")
     with pytest.raises(AuthInsufficientError):
         await _list(org="globex")
@@ -651,7 +659,7 @@ async def test_an_org_postgres_cannot_hold_is_refused_by_its_field(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(handler.store, "sources", SOURCES)
     with pytest.raises(ValidationError) as bad:
-        await _list(org="a\x00b", scope=scope)
+        await _list(org="a\x00b", scope=scope, platform=True)
     assert bad.value.extra["field"] == "org" and world["limits"] == []
 
 
@@ -673,7 +681,7 @@ async def test_a_name_read_on_clickhouse_reaches_its_statement(
     _as(world, "platform")
     monkeypatch.setattr(handler.store, "sources", SOURCES)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    await _list(org="a\x00b")
+    await _list(org="a\x00b", platform=True)
     assert world["limits"] != []
     _as(world, "org_admin")
     world["named"] = {}

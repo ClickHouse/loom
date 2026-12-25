@@ -262,7 +262,15 @@ def test_the_host_issues_an_owner_claim_for_a_configured_org(
     found = asyncio.run(local_orgs.claimable("acme"))
     assert found is not None and found.admits(claim)
     assert found.expires_at is not None and found.expires_at > datetime.now(UTC)
-    reissued = host.audited[-1]
+    # It opens the org whatever the org holds, as the host's `--subject` adds in any org; a
+    # reissue through `org.update` opens none.
+    assert found.opens_at is not None
+    row = asyncio.run(local_orgs.get("acme"))
+    reissue = (b"\x00" * 32, row["owner_claim_version"] + 1, 3600)
+    asyncio.run(local_orgs.update("acme", row["version"], "admin", claim=reissue))
+    again = asyncio.run(local_orgs.claimable("acme"))
+    assert again is not None and again.opens_at is None
+    reissued = host.audited[-2]
     assert reissued[0] == "org.update" and reissued[1]["actor"] == "operator:ops"
     assert reissued[1]["subject"]["reissued"] is True
 

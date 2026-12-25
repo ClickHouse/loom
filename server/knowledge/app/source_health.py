@@ -86,7 +86,7 @@ async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceL
     # The op skips the namespace gate: this check is its one org-wide guard, and it refuses a
     # token of org `*` or of another org, one with per-namespace roles and a delegated one,
     # whatever its flat roles.
-    if auth is not None and not authz.org_wide_admin(auth, input.org):
+    if auth is not None and not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             "an org admin lists every source of the org; a namespace admin lists one "
             "namespace's sources"

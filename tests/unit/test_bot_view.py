@@ -60,8 +60,7 @@ def test_the_statements_take_the_view_in_one_form() -> None:
     assert hidden == ["archive", "vault"]
     assert "startsWith(namespace, {col_prefix:String})" in scope
     assert scope_params == {"col_prefix": COLLECTION_PREFIX, "col_readable": ["c:a", "c:b"]}
-    every = OrgWideView(hidden=frozenset(), readable=None)
-    assert bot_view.cut_of(every) == bot_view.cut_of(None) == ([], "", {})
+    assert bot_view.cut_of(None) == ([], "", {})
 
 
 async def test_the_view_is_the_org_wide_view_of_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:

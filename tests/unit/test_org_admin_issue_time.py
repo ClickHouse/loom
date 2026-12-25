@@ -69,8 +69,11 @@ def clock(
 
 
 async def _remove(subject: str = "ann") -> None:
+    """A platform admin removes `subject`, one of two org admins of acme: it never removes
+    the last one."""
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
+        await org_admins.grant("acme", "keeper")
         await handlers.handle_update(
             OrgUpdateInput(name="acme", version=1, remove_org_admin=subject)
         )

@@ -26,7 +26,7 @@ from typing import Any, Literal, TypedDict, cast
 from server.core import ch_params
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.hashing import sha256_text
-from server.core.naming import MIRROR_PREFIX, not_reserved_sql
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
@@ -1152,10 +1152,10 @@ async def source_costs(
 ) -> SourceCosts:
     """{source id: (embedding, extraction) dollars} of `source_ids` over the last `days`,
     from the rows of `namespace`, the sources' own; a source with no spend is absent. A
-    mirrored source's mirror rows are `mirror_costs_of`'s. The ledger's sort key `(org,
-    namespace, agent, ts)` holds no source, so the read scans up to every row of the
-    namespace in the window's monthly partitions, narrow columns first: its cost follows
-    the namespace's traffic, not the number of sources asked for."""
+    mirrored source's mirror rows are no card's. The ledger's sort key
+    `(org, namespace, agent, ts)` holds no source, so the read scans up to every row of the
+    namespace in the window's monthly partitions, narrow columns first: its cost follows the
+    namespace's traffic, not the number of sources asked for."""
     return await _costs(
         "loom.agent_events",
         "namespace = {ns:String}",
@@ -1163,22 +1163,6 @@ async def source_costs(
         source_ids,
         ch,
         days,
-    )
-
-
-async def mirror_costs_of(
-    org: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
-) -> SourceCosts:
-    """`source_costs` of the org's mirror rows in loom.agent_events_private: the spend of
-    mirrored sources' copies, which shows to platform admins alone. The `source_id` filter
-    leaves out the table's marked requests, whose args carry no source id; the mirror
-    prefix bounds the read to the mirror namespaces' range of the sort key."""
-    return await _costs(
-        "loom.agent_events_private",
-        "startsWith(namespace, {mirror:String})",
-        {"org": org, "mirror": MIRROR_PREFIX},
-        source_ids,
-        ch,
     )
 
 

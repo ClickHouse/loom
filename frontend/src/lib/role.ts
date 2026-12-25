@@ -10,8 +10,8 @@ import type { MineRows, MyNamespaceEntry, WhoAmI } from "../api";
  *   registry op's gate counts (`server/auth/authz.py::check_authorized`). It opens
  *   no `/v1/admin/*` route: those want ORG_ADMIN or PLATFORM_ADMIN.
  * - `hasOrgAdminClaim`: the flat roles the server counts reach ORG_ADMIN. The org-wide ops gate
- *   here: `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN
- *   (hierarchical, so PLATFORM_ADMIN too), as does `org_admin_router` in
+ *   here: `admin.users`, `ops.health` and `claim_release` require ORG_ADMIN (a PLATFORM_ADMIN
+ *   claim counts for nothing there), as does `org_admin_router` in
  *   `server/insights/app/admin_routes.py`, and `resolve_org_scope` widens
  *   `audit.list` / `cost.summary` to the whole org only at ORG_ADMIN. An ADMIN
  *   claim does not reach it.
@@ -57,15 +57,17 @@ import type { MineRows, MyNamespaceEntry, WhoAmI } from "../api";
  * delegated token's own role on its rows (`tokenRolesUnread`).
  */
 
-const ADMIN_CLAIMS = new Set(["admin", "org_admin", "platform_admin"]);
-const ORG_ADMIN_CLAIMS = new Set(["org_admin", "platform_admin"]);
+// platform_admin is the deployment's operations role: it counts at no tenant check
+// (`AuthorizationClaims.has_role`), so it is in neither admin set.
+const ADMIN_CLAIMS = new Set(["admin", "org_admin"]);
+const ORG_ADMIN_CLAIMS = new Set(["org_admin"]);
 const PLATFORM_ADMIN_CLAIMS = new Set(["platform_admin"]);
 
-/** The roles every server check counts: whoami's `wielded_roles`, the minted `roles` with a
- *  `platform_admin` the token does not wield counted as `writer`
- *  (`AuthorizationClaims.wielded_roles`). An older replica answers without the field, and
- *  then the minted `roles` decide, as that replica's own dashboard reads them: the server
- *  still checks every call, so this only chooses what is offered. */
+/** The roles every server check counts: whoami's `wielded_roles`, the minted `roles` less a
+ *  `platform_admin` the token does not wield (`AuthorizationClaims.wielded_roles`). An older
+ *  replica answers without the field, and then the minted `roles` decide, as that replica's
+ *  own dashboard reads them: the server still checks every call, so this only chooses what
+ *  is offered. */
 export function wieldedRoles(whoami: Pick<WhoAmI, "roles" | "wielded_roles">): string[] {
   return whoami.wielded_roles ?? whoami.roles ?? [];
 }
@@ -117,24 +119,23 @@ export function hasPlatformAdminClaim(whoami: WhoAmI | null): boolean {
 }
 
 /** The server admits the token in its own org past what its claim names and its grants
- *  (whoami's `reads_org`): an org or platform admin's own reach, or a `*` claim. A link to a
- *  namespace no claim or grant names then asks `namespace.get` (`lib/ownReach.ts`) rather
- *  than opening the no-access page. An older replica answers without the field, and then
- *  the platform admin role decides, as that replica's own dashboard does. */
+ *  (whoami's `reads_org`): an org admin's own reach, or a `*` claim. A link to a namespace
+ *  no claim or grant names then asks `namespace.get` (`lib/ownReach.ts`) rather than
+ *  opening the no-access page. */
 export function readsOrg(whoami: WhoAmI | null): boolean {
   if (!whoami?.authenticated) return false;
-  return whoami.reads_org ?? hasPlatformAdminClaim(whoami);
+  return !!whoami.reads_org;
 }
 
-/** An org admin of the token's own org, or a platform admin (`authz.org_admin_of`): a token
- *  of `*` that holds org_admin administers no org. */
+/** An org admin of the token's own org (`authz.org_admin_of`): a token of `*` that holds
+ *  org_admin administers no org. */
 export function administersOrg(whoami: WhoAmI | null): boolean {
-  return hasPlatformAdminClaim(whoami) || (hasOrgAdminClaim(whoami) && whoami?.org !== "*");
+  return hasOrgAdminClaim(whoami) && whoami?.org !== "*";
 }
 
-/** An org or platform admin's own reach (`authz.own_reach`), not a `*` claim's: the org's
- *  namespaces are listed for it (`namespace.list`), and its reach decides no step of the
- *  server-side default (`savePick`). */
+/** An org admin's own reach (`authz.org_reach`), not a `*` claim's: the org's namespaces
+ *  are listed for it (`namespace.list`), and its reach decides no step of the server-side
+ *  default (`savePick`). */
 export function hasOwnReach(whoami: WhoAmI | null): boolean {
   return readsOrg(whoami) && hasOrgAdminClaim(whoami);
 }

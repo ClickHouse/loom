@@ -259,21 +259,20 @@ async def _reads_org_whole(org: str) -> OrgRead:
 
 async def org_whole_read(org: str) -> tuple[OrgRead, str]:
     """`read` when the caller may read `org`'s call counts and failing sources. The rollup
-    keeps no namespace or user, and the sources span every namespace, so only a caller
-    that reads the org whole does (`reads_every_namespace`, the org-wide rollups' rule),
-    reading whole namespaces, with no restricted namespace or repository hidden from it
+    keeps no namespace or user, and the sources span every namespace, so only a caller that
+    reads the org whole does (`reads_every_namespace`, the org-wide rollups' rule), reading
+    whole namespaces, with no restricted namespace or repository hidden from it
     (`repositories_hidden`); with auth off, the install's caller. The counts include calls
     to collections it cannot read, which they do not name. Fails closed: a member, a
-    narrowed or pinned token, a delegated one, whatever its roles, or no token where one
-    is required, is `not_permitted`; an unknown restricted set, an unread repository
-    registry, a restricted namespace whose grant could not be read, or an org whose
-    tenancy a platform administrator's repository read could not check
-    (`tenancy.ensure_held`: a cell that cannot tell, or another cell's org), is `unread`.
-    With the answer comes the error kind of an unknown restricted set or repository
-    registry or a refused tenancy check, for the caller to name in its `degraded`, else
-    ''; an unread grant is named there by `restricted_hidden`. `ops.health` counts the org
-    under the same rule: a caller that reads part of it could subtract the namespaces it
-    reads from the org's counts."""
+    narrowed or pinned token, a delegated one, whatever its roles, or no token where one is
+    required, is `not_permitted`; an unknown restricted set, an unread repository registry,
+    a restricted namespace whose grant could not be read, or an org whose tenancy an org
+    admin's repository check could not tell (`tenancy.acted_for_and_held`: a cell that
+    cannot tell, or another cell's org), is `unread`. With the answer comes the error kind
+    of an unknown restricted set or repository registry or a refused tenancy check, for the
+    caller to name in its `degraded`, else ''; an unread grant is named there by
+    `restricted_hidden`. `ops.health` counts the org under the same rule: a caller that
+    reads part of it could subtract the namespaces it reads from the org's counts."""
     from server.auth.context import (
         current_auth,
         reads_every_namespace,
@@ -452,13 +451,13 @@ def _sources_unread(kind: str) -> _SourceReads:
 async def _sources_read(org: str) -> _SourceReads:
     """The org's failing sources and its sources with a channel waiting too long for its
     notice, those the caller may read, and those that break their contract. A collection
-    shows only to whom its grants reach, org admins included; a platform admin reads every
-    one. The reach is resolved first and keys the cache, so callers that read the same
-    collections share a read and none is served a wider one. A reach that could not be
-    read is `unread`: `sharing.readable` answers an unread tree or grant as no shared
-    collection, which would be a narrower count passed off as the whole. The two reads run
-    side by side, each cached and bounded on its own, so a slow contract read leaves only
-    `source_contract_unread` and the failing sources still answer."""
+    shows only to whom its grants reach, org admins included. The reach is resolved first
+    and keys the cache, so callers that read the same collections share a read and none is
+    served a wider one. A reach that could not be read is `unread`: `sharing.readable`
+    answers an unread tree or grant as no shared collection, which would be a narrower count
+    passed off as the whole. The two reads run side by side, each cached and bounded on its
+    own, so a slow contract read leaves only `source_contract_unread` and the failing
+    sources still answer."""
     from server.auth import fail_closed, sharing
     from server.auth.context import collection_clause
 

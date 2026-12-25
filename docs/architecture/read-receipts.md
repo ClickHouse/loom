@@ -160,7 +160,7 @@ Outside [private work](live-broker.md#private-work), the leg's `live.leg` audit 
 No row holds a parameter or a returned value. The digest of a short parameter set can
 be matched by guessing the parameters, so `audit.reads` answers a row's `op_digest` and
 `content_sha256` only to a caller that administers the row's namespace, and a private
-row only to a platform admin ([the op that lists receipts](#the-op-that-lists-receipts)).
+row only with auth off ([the op that lists receipts](#the-op-that-lists-receipts)).
 A connected source's search marks its request as reading a mirror, so those rows go to
 the private store ([the private store](#the-private-store)).
 
@@ -339,8 +339,7 @@ The private table has the same columns as the ordinary one. It is sorted by
 bloom filters on `run_id`, `request_id` and `item_key`, and the same reader indexes as
 the ordinary table ([the receipt row](#the-receipt-row)). It has no projection, and its
 erasure deletes are lightweight, as the ordinary table's are. `audit.reads` reads it
-for a platform admin alone, and not for one whose token's write claim (`ns_write`) names
-namespaces ([the op that lists receipts](#the-op-that-lists-receipts)).
+with auth off alone ([the op that lists receipts](#the-op-that-lists-receipts)).
 
 ## What gets none
 
@@ -977,8 +976,8 @@ slices touch, and the wide columns of at most `limit + 1` rows per store. A walk
 reads a month's narrow columns once per page positioned in it.
 
 A file of receipts reads the same rows in each table's key order instead
-(`read_export_page`): the ordinary table by `(namespace, kind, item_key, ts)`, then, for a
-platform admin, the private table by `(namespace, ts, item_key)`. A page ends at a key, with
+(`read_export_page`): the ordinary table by `(namespace, kind, item_key, ts)`, then, with
+auth off, the private table by `(namespace, ts, item_key)`. A page ends at a key, with
 every receipt that ties on it, and the next page starts past that key through a keyset of
 nested `OR`s over it (`namespace > x OR (namespace = x AND (kind > y OR ...))`), so the
 primary index starts the read at the position. A statement reads in blocks of one granule

@@ -885,7 +885,7 @@ describe("editing a slack source's channels", () => {
 });
 
 describe("a slack source's details", () => {
-  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
 
   it("lists its channels with when reading started, its window and its notice", async () => {
     const detail: KnowledgeSourceDetail = { ...SOURCE, documents: [] };
@@ -982,7 +982,7 @@ describe("a slack source's details", () => {
 });
 
 describe("a slack source's stopped channels", () => {
-  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, orgAdmin: false, closed: false };
   const OLD = "C0000OLD1";
   const GONE = "C0000GON1";
   const STOPPED: KnowledgeSourceDetail = {

@@ -310,26 +310,35 @@ class AuthorizationClaims:
     signing_authority: SigningAuthority | None = field(default=None, repr=False)
 
     def has_role(self, required: Role) -> bool:
-        return any(r.value >= required.value for r in self.wielded_roles)
+        """Whether the token holds `required` or a role above it. `platform_admin` is an
+        operations role: it counts only where `required` is platform_admin itself, so a
+        tenant check (a namespace, a collection, a repository, an org-level role) counts the
+        token as it would without it."""
+        if required is Role.PLATFORM_ADMIN:
+            return Role.PLATFORM_ADMIN in self.wielded_roles
+        return any(r.value >= required.value for r in self.tenant_roles)
 
     @property
     def wielded_roles(self) -> tuple[Role, ...]:
-        """`roles` as every check counts them. `platform_admin` spans every org, so it
-        counts only on a token whose principal wields it itself: an unscoped token (no
-        `ns_roles`) that acts for no other subject and was made from no other token (no
-        `creator` or `parents`), minted outside a sign-in session or in one of Loom's own
-        (`first_party`: the dashboard, `loom login`). On any other token, a third-party
-        client's session included, it counts as `writer`, the role a sign-in carries
-        without it (`login.platform_roles`): an admin reach over every org would let such
-        a token grant lasting access anywhere. On an org host (`server.auth.org_host`) it
-        counts as `org_admin`, and the token acts in the host's org alone: one of that org is
-        its org admin there, one of `*` the org admin of no org (`authz.org_admin_of`)."""
+        """`roles` as the checks count them, as `/v1/whoami` lists them. `platform_admin`
+        spans every org, so it is listed only on a token whose principal wields it itself:
+        an unscoped token (no `ns_roles`) that acts for no other subject and was made from
+        no other token (no `creator` or `parents`), minted outside a sign-in session or in
+        one of Loom's own (`first_party`: the dashboard, `loom login`), and never on an org
+        host (`server.auth.org_host`), where calls across orgs do not run. Anywhere else the
+        role counts as nothing: a sign-in carries the person's own member role beside it
+        (`login.platform_roles`)."""
         if Role.PLATFORM_ADMIN not in self.roles:
             return self.roles
         if self.wields_platform_admin and not org_host.current():
             return self.roles
-        lowered = Role.ORG_ADMIN if self.wields_platform_admin else Role.WRITER
-        return tuple(lowered if r is Role.PLATFORM_ADMIN else r for r in self.roles)
+        return tuple(r for r in self.roles if r is not Role.PLATFORM_ADMIN)
+
+    @property
+    def tenant_roles(self) -> tuple[Role, ...]:
+        """The roles a tenant check counts: `wielded_roles` without `platform_admin`, which
+        reaches no namespace, collection, repository or org-level role (`has_role`)."""
+        return tuple(r for r in self.wielded_roles if r is not Role.PLATFORM_ADMIN)
 
     @property
     def wields_platform_admin(self) -> bool:
@@ -339,11 +348,11 @@ class AuthorizationClaims:
 
     @property
     def principal_own(self) -> bool:
-        """Whether its principal uses this token itself, the condition for an authority
-        over other people's namespaces (platform reach, an org admin's reach): no
-        `ns_roles`, acting for no other subject, made from no other token (no `creator`
-        or `parents`), and minted outside a sign-in session or in one of Loom's own
-        (`first_party`: the dashboard, `loom login`)."""
+        """Whether its principal uses this token itself, the condition for the operations
+        role (`wielded_roles`) and for an org admin's reach over its org
+        (`authz.org_reach`): no `ns_roles`, acting for no other subject, made from no other
+        token (no `creator` or `parents`), and minted outside a sign-in session or in one of
+        Loom's own (`first_party`: the dashboard, `loom login`)."""
         return not (self.ns_roles or self.impersonated_by or self.creator or self.parents) and (
             not self.session_id or self.first_party
         )
@@ -356,8 +365,8 @@ class AuthorizationClaims:
         subject and made from no other token. The restricted gate counts it as naming every
         restricted namespace of its org, so the person's live grant decides there
         (`authz._check_restricted`). A third-party client's session counts too: it reads
-        with the person's grants, and only the reach over other people's namespaces
-        (`principal_own`) stays out of it."""
+        with the person's grants, and only an org admin's reach and the operations role
+        (`principal_own`) stay out of it."""
         derived = self.impersonated_by or self.creator or self.parents
         return not (derived or self.ns_roles or self.write_namespaces) and (
             self.sign_in_client == DASHBOARD_SIGN_IN or bool(self.session_id)

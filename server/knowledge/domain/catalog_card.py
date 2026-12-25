@@ -719,12 +719,11 @@ Visibility = Literal[ShownVisibility, "hidden"]
 @dataclass(frozen=True, slots=True)
 class Viewer:
     namespace_admin: bool  # a verified admin grant on the namespace; an unverified one is none
-    platform_admin: bool
 
     @property
     def admin(self) -> bool:
-        """Whether the viewer administers the namespace: a platform admin does too."""
-        return self.namespace_admin or self.platform_admin
+        """Whether the viewer administers the namespace."""
+        return self.namespace_admin
 
 
 def private_item(*, mirrored: bool, private_source: bool, held: bool) -> bool:
@@ -740,20 +739,19 @@ def private_item(*, mirrored: bool, private_source: bool, held: bool) -> bool:
 def visible_item(
     item_private: bool, mirrored: bool, admitted: bool, viewer: Viewer, *, pending: bool = False
 ) -> Visibility:
-    """What a viewer sees of a catalogue item, the one function that decides it. An item
-    of a source shown to every reader of its namespace: full. A mirrored item: full to a
-    reader its copies' access lists admit (counted from the rows that admit it) and to a
-    platform admin (every row counted); name_only to a namespace admin otherwise (its
-    name, confirmation, follow state and listing state); hidden to anyone else. A private
-    item with no copies, or none counted under it (`counted_per_item`), is admitted to no
-    one. A channel waiting for its notice (`pending`) has no copies yet: a public one is
-    full to every reader, a private one full to a namespace or platform admin and hidden
-    to anyone else."""
+    """What a viewer sees of a catalogue item, the one function that decides it. An item of
+    a source shown to every reader of its namespace: full. A mirrored item: full to a reader
+    its copies' access lists admit (counted from the rows that admit it); name_only to a
+    namespace admin otherwise (its name, confirmation, follow state and listing state);
+    hidden to anyone else. A private item with no copies, or none counted under it
+    (`counted_per_item`), is admitted to no one. A channel waiting for its notice
+    (`pending`) has no copies yet: a public one is full to every reader, a private one full
+    to a namespace admin and hidden to anyone else."""
     if pending:
         return "full" if not item_private or viewer.admin else "hidden"
     if not mirrored and not item_private:
         return "full"
-    if (mirrored and admitted) or viewer.platform_admin:
+    if mirrored and admitted:
         return "full"
     return "name_only" if viewer.namespace_admin else "hidden"
 

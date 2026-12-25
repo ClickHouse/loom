@@ -4,7 +4,7 @@ import { axeViolations } from "../../test/axe";
 import { render, screen, within } from "../../test/rtl";
 import { Coverage } from "./Coverage";
 
-const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+const READER: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
 const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
 
 const DETAIL: KnowledgeSourceDetail = {

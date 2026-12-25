@@ -50,6 +50,28 @@ _TITLE = "Claim your Loom org"
 _failed_by_address = Attempts("org.claim", 30, 900)
 
 
+async def administered(org: str) -> bool:
+    """Whether `org` is administered: it holds a live org admin row, or an org sign-in
+    connection naming an admin group, enabled or not, whose members sign in as org admin
+    with no row (`org_connections.Connection.roles`). Turning a connection off never opens
+    the org."""
+    from server.auth import org_connections
+
+    if await org_admins.admins(org):
+        return True
+    return pg.enabled() and any(c.admin_group for c in await org_connections.rows(org))
+
+
+async def open_to(org: str, subject: str) -> bool:
+    """Whether `org` is open to `subject`: not administered, and holding no namespace row
+    and no live grant but `subject`'s (`org_admins.holds_others`), so a fresh org or one
+    whose only account is `subject`'s. Only there does a platform admin add an org admin,
+    and does an owner claim redeem (docs/architecture/security.md, "An org's identity")."""
+    if await administered(org):
+        return False
+    return not await org_admins.holds_others(org, subject)
+
+
 def _ttl_s() -> int:
     return settings.org_owner_claim_ttl_hours * 3600
 
@@ -319,13 +341,16 @@ async def reissue(
 
 async def reissue_random(name: str, actor: str) -> tuple[dict[str, Any], str]:
     """A new claim for org `name`, as `reissue` makes one but random, for the host's
-    `loom org admin add --claim`: a CLI's process may not hold the root secret, and a claim
-    derived under the development default would redeem too, since a redeem compares only
-    its hash. Nothing derives it again: an org.create replay answers no claim for it."""
-    row = await directory_row(name)
+    `loom org admin add --claim` with no router: a CLI's process may not hold the root
+    secret, and a claim derived under the development default would redeem too, since a
+    redeem compares only its hash. Nothing derives it again: an org.create replay answers no
+    claim for it. It opens the org whatever the org holds, as the host's `--subject` adds an
+    org admin in any org (`owner_claim_opens_at`)."""
+    row = await local_orgs.get(name)
     claim = secrets.token_hex(32)
-    reissued = (org_admins.stored_hash(claim, name), row["owner_claim_version"] + 1)
-    return await update_row(name, row["version"], actor, claim=reissued), claim
+    reissued = (org_admins.stored_hash(claim, name), row["owner_claim_version"] + 1, _ttl_s())
+    changed = await local_orgs.update(name, row["version"], actor, claim=reissued, opens=True)
+    return changed, claim
 
 
 # -- the landing and the redeem ------------------------------------------------------------
@@ -357,7 +382,7 @@ def _entry_form(error: str = "", status: int = 200) -> Response:
 def _not_live() -> Response:
     return _entry_form(
         "This claim does not match an org here: it may be mistyped, spent, expired or "
-        "reissued, or made for an email that was not entered with it. A platform admin can "
+        "reissued, or made for an email that was not entered with it. The operator can "
         "reissue it.",
         404,
     )
@@ -616,7 +641,7 @@ async def _redeem(
     except LoomServerError as e:
         log.warning("org claim of %r: the index did not take the owner's row: %s", org, e)
         return _try_again(nothing_spent=True)
-    refused = await _spend(found, claim, email)
+    refused = await _spend(found, claim, email, namespace)
     if refused is not None:
         return refused
     try:
@@ -642,7 +667,7 @@ async def _redeem(
             await _ungrant(org, namespace)
         return _page(
             "<h2>The claim is spent, but your account was not made</h2>"
-            "<p>Ask a platform admin to reissue the org's claim.</p>",
+            "<p>Ask the operator to reissue the org's claim.</p>",
             503,
         )
     return await _claimed_by(org, namespace, password=bool(password_hash))
@@ -658,7 +683,7 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
     from server.observability import audit
 
     org = found.org
-    refused = await _spend(found, claim, email)
+    refused = await _spend(found, claim, email, subject)
     if refused is not None:
         return refused
     try:
@@ -678,13 +703,15 @@ async def _bind(found: org_admins.Claimable, claim: str, email: str, subject: st
             return _page(
                 "<h2>The claim is spent, and you may be the org's admin</h2>"
                 '<p><a href="/me?sign_in=sso">Sign in</a> with your identity provider to see. '
-                "If you are not its admin, ask a platform admin to reissue the org's claim.</p>",
+                "If you are not its admin, ask its org admins to make you one, or the operator "
+                "to reissue the org's claim.</p>",
                 503,
             )
         log.error("org claim of %r: spent, but %r was not made an org admin: %s", org, subject, e)
         return _page(
             "<h2>The claim is spent, but you were not made the org's admin</h2>"
-            "<p>Ask a platform admin to reissue the org's claim.</p>",
+            "<p>Ask its org admins, if it has any, to make you one, or the operator to "
+            "reissue the org's claim.</p>",
             503,
         )
     return await _claimed_by(org, subject, password=False)
@@ -702,14 +729,27 @@ def _may_be_in_force(e: Exception) -> bool:
     )
 
 
-async def _spend(found: org_admins.Claimable, claim: str, email: str) -> Response | None:
-    """Spend the claim in the directory: None once spent, else the page that answers."""
+async def _spend(
+    found: org_admins.Claimable, claim: str, email: str, subject: str
+) -> Response | None:
+    """Spend the claim in the directory for `subject`, the account it makes org admin:
+    None once spent, else the page that answers. Nothing is spent in an org that is not open
+    to `subject` (`open_to`): an administered org, or one people use already, whose claim
+    from before would make its holder admin over them. The host's claim
+    (`Claimable.opens_at`) is spent in any org, as the host adds an org admin in any."""
     org = found.org
     claim_hash = org_admins.stored_hash(claim, org, email)
     # Checked again: an IdP redeem reaches here from its callback, not through `_checked`.
     refused = await _not_held(org)
     if refused is not None:
         return refused
+    if found.opens_at is None and not await open_to(org, subject):
+        return _page(
+            "<h2>This claim no longer opens the org</h2><p>The org has an admin, or people "
+            "use it already. Ask its org admins, or the operator, who adds an org admin on "
+            "the host.</p>",
+            409,
+        )
     try:
         await org_directory().claimed(org, found.claim_version, claim_hash)
     except LoomServerError as e:

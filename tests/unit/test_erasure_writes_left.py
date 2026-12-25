@@ -348,7 +348,7 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
     monkeypatch.setattr(handlers, "saga_session", session)
     monkeypatch.setattr(handlers.hold_waits, "require_holds_rollout", nothing)
     monkeypatch.setattr(handlers, "_admin_of_scope_namespace", nothing)
-    monkeypatch.setattr(handlers.authz, "org_wide_admin", lambda *_a: True)
+    monkeypatch.setattr(handlers.authz, "org_reach", lambda *_a: True)
     out = await handlers.handle_erasure_request(
         ErasureRequestInput(org=ORG, scope_type="user_id", scope_value=USER, requester="a")
     )

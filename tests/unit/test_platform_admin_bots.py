@@ -201,7 +201,7 @@ def minting(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         recorded.append({"subject": args.subject, "jti": summary["jti"]})
         return True
 
-    monkeypatch.setattr(access, "_audit_platform_admin_mint", audited)
+    monkeypatch.setattr(access, "_audit_host_mint", audited)
     return recorded
 
 
@@ -246,7 +246,7 @@ def test_a_platform_admin_mint_the_audit_log_misses_is_not_handed_out(
 ) -> None:
     from server.cli import access
 
-    monkeypatch.setattr(access, "_audit_platform_admin_mint", AsyncMock(return_value=False))
+    monkeypatch.setattr(access, "_audit_host_mint", AsyncMock(return_value=False))
     assert cli.main([*_MINT, "--subject", "sa:cp", "--ttl-days", "7"]) == 1
     out, err = capsys.readouterr()
     assert out == "" and "no token" in err
@@ -266,8 +266,8 @@ def test_the_mint_is_recorded_as_its_own_audit_event(monkeypatch) -> None:
 
     monkeypatch.setattr(audit, "emit", emit)
     monkeypatch.setattr(access, "run_connected", lambda run, **_declared: asyncio.run(run(None)))
-    args = SimpleNamespace(subject="sa:cp", org="acme", ttl_days=7)
-    assert asyncio.run(access._audit_platform_admin_mint(args, {"jti": "j1", "namespaces": ["*"]}))
+    args = SimpleNamespace(subject="sa:cp", org="acme", ttl_days=7, platform_admin=True)
+    assert asyncio.run(access._audit_host_mint(args, {"jti": "j1", "namespaces": ["*"]}))
     [(event, kw)] = rows
     assert event == "auth.platform_admin_minted" and kw["org"] == "acme"
     assert kw["subject"] == {"subject": "sa:cp", "jti": "j1", "namespaces": ["*"], "ttl_days": 7}
@@ -276,9 +276,7 @@ def test_the_mint_is_recorded_as_its_own_audit_event(monkeypatch) -> None:
         return ""  # audit.emit's answer when its insert failed
 
     monkeypatch.setattr(audit, "emit", lost)
-    assert not asyncio.run(
-        access._audit_platform_admin_mint(args, {"jti": "j2", "namespaces": ["*"]})
-    )
+    assert not asyncio.run(access._audit_host_mint(args, {"jti": "j2", "namespaces": ["*"]}))
 
 
 _CP_BODY = {

@@ -351,7 +351,7 @@ async def handle_admin_users(input: AdminUsersInput) -> AdminUsersOutput:
         # subject, an email entry a verified address only. A password sign-in carries no
         # verified email, so a linked account listed by email is admin over SSO only.
         verified = str(info.get("verified_email", ""))
-        is_admin = platform_roles(subj, verified_email=verified) == ["platform_admin"]
+        is_admin = "platform_admin" in platform_roles(subj, verified_email=verified)
         users.append(
             UserSummary(
                 subject=subj,

@@ -148,10 +148,6 @@ async def test_an_id_addressed_check_opens_no_store_with_auth_off() -> None:
     assert await authz.row_in_scope("o", STORE) is False
 
 
-async def test_a_platform_admin_reads_no_store_as_a_repository() -> None:
-    assert not authz._platform_repository_read(_platform_admin(), Role.VIEWER, "o", STORE)
-
-
 async def test_a_call_naming_a_store_is_refused_before_the_auth_off_return() -> None:
     op = OPERATIONS_BY_NAME["knowledge.search"]
     target = gates.authz_target(op, org="o", namespace=STORE, auth=None)
@@ -194,14 +190,14 @@ async def test_an_org_wide_scope_with_auth_off_leaves_out_the_stores() -> None:
     assert scope.accessible and scope.where == f" AND {naming.not_reserved_sql()}"
 
 
-async def test_a_platform_admin_s_org_wide_scope_leaves_out_the_stores(
+async def test_an_org_admin_s_org_wide_scope_leaves_out_the_stores(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _none(org: str) -> list[str]:
         return []
 
     monkeypatch.setattr(auth_context, "restricted_namespaces_hidden_from", _none)
-    set_current_auth(_platform_admin())
+    set_current_auth(dataclasses.replace(_org_admin(), namespaces=("*",)))
     assert naming.not_reserved_sql() in (await resolve_org_scope("o")).where
 
 
@@ -521,15 +517,15 @@ def test_the_statement_builders_leave_out_both_forms() -> None:
     ("scope_type", "scope_value"),
     [("namespace", STORE), ("namespace_list", json.dumps(["A", STORE]))],
 )
-@pytest.mark.parametrize("auth", [None, _org_admin()])
-async def test_only_a_platform_admin_names_a_store_in_an_erasure(
+@pytest.mark.parametrize("auth", [None, _org_admin(), _platform_admin()])
+async def test_no_erasure_names_a_store(
     scope_type: str, scope_value: str, auth: AuthInfo | None
 ) -> None:
     set_current_auth(auth)
     request = ErasureRequestInput(
         org="o", scope_type=scope_type, scope_value=scope_value, requester="r"
     )
-    with pytest.raises(AuthInsufficientError, match="only a platform admin"):
+    with pytest.raises(AuthInsufficientError, match="reserved for mirrors, code stores"):
         await erasure_handlers.handle_erasure_request(request)
 
 

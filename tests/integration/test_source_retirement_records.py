@@ -1,9 +1,8 @@
 """A source's retirement against a running server, under either memory authority: each
-retired document leaves a restorable removal record naming the listing that decided it
-(its item count and digest), the retirement's audit row names the same, and
-`knowledge.source.inspect` answers a namespace admin the counts and the newest listing,
-a reader none of it, another org's admin no source, and a mirrored source's counts a
-platform admin alone.
+retired document leaves a restorable removal record naming the listing that decided it (its
+item count and digest), the retirement's audit row names the same, and
+`knowledge.source.inspect` answers a namespace admin the counts and the newest listing, a
+reader none of it, another org's admin no source, and a mirrored source's counts nobody.
 
 Documents are written in this process as the sync worker writes them, and the page is
 retired in this process as a full turn retires what its listing lacks, on this test's
@@ -157,11 +156,11 @@ def test_another_orgs_admin_is_answered_no_source(
     assert missing.json()["detail"]["code"] == "SOURCE_NOT_FOUND"
 
 
-def test_a_mirrored_sources_retirements_are_a_platform_admins_alone(
+def test_a_mirrored_sources_retirements_are_shown_to_nobody(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
-    """Fails when an org admin is shown how a mirrored source's copies were retired, or a
-    platform admin is not, or they are read outside the namespace's mirror."""
+    """Fails when an org admin, with or without the platform role, is shown how a mirrored
+    source's copies were retired: they follow items no list shown here admits."""
     if not auth_on_sync(control_plane_url):
         pytest.skip("with sign-in off every caller is the one local identity")
     org, tag = unique_org("retrec"), uuid.uuid4().hex[:6]
@@ -197,11 +196,6 @@ def test_a_mirrored_sources_retirements_are_a_platform_admins_alone(
         await document_removals.settle_retiring(rows, [gone])
 
     run(retired_in_the_mirror)
-    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject="ana")
-    assert "retirements" not in _inspect(control_plane_url, admin, org, ns)
-    platform = mint_test_token(org="*", roles=["platform_admin"], subject="operator")
-    shown = _inspect(control_plane_url, platform, org, ns)["retirements"]
-    assert [(c["mechanism"], c["cause"], c["count"]) for c in shown["counts"]] == [
-        ("lookup", "store_retired", 1)
-    ]
-    assert shown.get("last_listing") is None
+    for roles in (["org_admin"], ["org_admin", "platform_admin"]):
+        admin = mint_test_token(org=org, namespaces=["*"], roles=roles, subject="ana")
+        assert "retirements" not in _inspect(control_plane_url, admin, org, ns)

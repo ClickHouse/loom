@@ -70,7 +70,7 @@ async def claim_release(
     from server.insights.app.admin_routes import admit_org, require_org_admin
 
     info = await require_org_admin(request)
-    await admit_org(info, input.org, "release a claim in")
+    await admit_org(info, input.org, "release a claim in", platform=False)
     actor_subject = info.subject if info is not None else "local"
     not_found = NamespaceNotFoundError(
         f"{quoted_name(input.namespace)} is not claimed in org {quoted_name(input.org)}"

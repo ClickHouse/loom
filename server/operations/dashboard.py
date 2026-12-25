@@ -219,6 +219,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
+    dict.fromkeys(
+        ("audit.mirror_purges",),
+        "an operator reads a namespace's mirror purges from the API or an SDK, to purge the "
+        "deployment's backups of the documents they name",
+    ),
     # ---- an org's default retention
     dict.fromkeys(
         ("org.retention", "org.set_retention"),

@@ -9,6 +9,7 @@ from typing import Any
 from server.core.errors import AuthInsufficientError
 from server.core.listed_names import quoted_name
 from server.identity.api.models_model_calls import (
+    ModelCallsLockInput,
     OrgModelCallsInput,
     OrgModelCallsOutput,
     OrgSetModelCallsInput,
@@ -18,16 +19,23 @@ from server.identity.store import model_calls as repo
 
 
 async def handle_org_set_model_calls(input: OrgSetModelCallsInput) -> OrgModelCallsOutput:
-    """Switch the org's model calls off or on. A platform admin may also lock
-    or unlock the setting; while it is locked, the org's own admins may still
-    switch it off but not back on. A platform admin's change keeps the lock
-    unless it sends `locked`.
-    Every process sees a change within `LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS`."""
+    """An org admin switches the org's model calls off or on; while a platform admin's lock
+    holds, off but not back on. With auth off there is no caller: "admin", and nothing to
+    lock against. Every process sees a change within
+    `LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS`."""
+    from server.auth.context import current_auth
+
     one_org(input.org)
-    by, platform = caller()
-    if input.locked is not None and not platform:
-        raise AuthInsufficientError("only a platform admin locks or unlocks model calls")
-    return await _set(input.org, input.enabled, input.reason, by, input.locked, platform)
+    unlocked = current_auth() is None
+    return await _set(input.org, input.enabled, input.reason, caller(), None, platform=unlocked)
+
+
+async def set_locked(input: ModelCallsLockInput, by: str) -> OrgModelCallsOutput:
+    """`/v1/admin/model_calls.set`, for the platform admin `by` its route admitted: it may
+    also switch a locked org back on, and its change keeps the lock unless it sends
+    `locked`."""
+    one_org(input.org)
+    return await _set(input.org, input.enabled, input.reason, by, input.locked, platform=True)
 
 
 async def _set(

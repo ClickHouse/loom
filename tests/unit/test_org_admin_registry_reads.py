@@ -1,11 +1,11 @@
 """An org-wide rollup reads the repository registry once per org, not once per namespace.
 
-A platform admin's check at writer or above on a namespace no claim or grant covers is
-covered unless the namespace is a repository, read from the registry at the check
-(`authz._platform_covers`). A rollup that asks that check over many namespaces
-(`learnings.quality` with no namespace, `skills.reach`) reads the org's repositories in
-one statement (`directory.repositories_read_once`). These tests count the registry
-statements, compare every caller's answers with the checks made one namespace at a
+An org admin's check on a namespace of its org that its claim does not cover, as a dashboard
+sign-in's does not, is covered unless the namespace is a repository, read from the registry
+at the check (`authz._reach_covers_registry`). A rollup that asks that check over many
+namespaces (`learnings.quality` with no namespace, `skills.reach`) reads the org's
+repositories in one statement (`directory.repositories_read_once`). These tests count the
+registry statements, compare every caller's answers with the checks made one namespace at a
 time, and run the point read and the org read on clickhouse-local.
 """
 
@@ -63,8 +63,8 @@ def outage() -> _Outage:
 
 @pytest.fixture
 def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
-    """A client answering the point read and the org read from `REGISTRY`, and any
-    other statement with no rows."""
+    """A client answering the point read and the org read from `REGISTRY`, and any other
+    statement with no rows."""
     entry = repo_config(org=ORG, namespace=CONFIGURED, repo="acme/configured")
     monkeypatch.setattr(
         repos, "config_entry", lambda org, ns: entry if (org, ns) == (ORG, CONFIGURED) else None
@@ -96,16 +96,16 @@ def registry(monkeypatch: pytest.MonkeyPatch, outage: _Outage) -> RecordingCH:
     return ch.install(monkeypatch)
 
 
-def _platform_admin() -> AuthInfo:
+def _signed_in_org_admin() -> AuthInfo:
     # A dashboard session's claim names only the person's own namespace.
-    return principal(Role.PLATFORM_ADMIN, org=ORG, namespaces=("personal",), service_account=False)
+    return principal(Role.ORG_ADMIN, org=ORG, namespaces=("personal",), service_account=False)
 
 
-# Not a repository to platform authority: no row, an access row, a removed row.
-PLATFORM_ADMIN_SEES = ["team-a", "team-b", "repo-access", "repo-removed"]
+# Not a repository to an org admin's reach: no row, an access row, a removed row.
+REACH_SEES = ["team-a", "team-b", "repo-access", "repo-removed"]
 
 
-async def test_a_platform_admins_quality_rollup_reads_the_registry_once(
+async def test_a_signed_in_org_admins_quality_rollup_reads_the_registry_once(
     registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.auth import context
@@ -125,13 +125,13 @@ async def test_a_platform_admins_quality_rollup_reads_the_registry_once(
         learnings_repo, "private_candidate_namespaces", AsyncMock(return_value=NAMES)
     )
     monkeypatch.setattr(learnings_repo, "quality_by_namespace", quality)
-    with acting_as(_platform_admin()):
+    with acting_as(_signed_in_org_admin()):
         await handle_learnings_quality(LearningsQualityInput(org=ORG, source_kind=None))
-    assert kept == [PLATFORM_ADMIN_SEES]
+    assert kept == [REACH_SEES]
     assert len(registry.statements(REGISTRY_READS)) == 1
 
 
-async def test_a_platform_admins_skill_list_reads_the_registry_once(
+async def test_a_signed_in_org_admins_skill_list_reads_the_registry_once(
     registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.auth.fanout import Split
@@ -139,30 +139,32 @@ async def test_a_platform_admins_skill_list_reads_the_registry_once(
     from server.identity.app import skills
 
     monkeypatch.setattr(skills, "namespaces_to_search", AsyncMock(return_value=Split(NAMES, [])))
-    with acting_as(_platform_admin()):
+    with acting_as(_signed_in_org_admin()):
         await skills.handle_skill_list(SkillListInput(org=ORG, namespace="team-a", kind="team"))
     assert _reads(registry) == ["org"]
 
 
-async def test_a_platform_admins_skill_reach_reads_the_registry_once(registry: RecordingCH) -> None:
+async def test_a_signed_in_org_admins_skill_reach_reads_the_registry_once(
+    registry: RecordingCH,
+) -> None:
     from server.identity.app import skills
 
-    with acting_as(_platform_admin()):
+    with acting_as(_signed_in_org_admin()):
         readable, writable, administered = await skills.reach(ORG, NAMES, admin=True)
-    assert readable == NAMES  # platform authority reads every repository
-    assert writable == administered == set(PLATFORM_ADMIN_SEES)
+    # Its reach opens no repository, to read or to write.
+    assert readable == REACH_SEES
+    assert writable == administered == set(REACH_SEES)
     assert len(registry.statements(REGISTRY_READS)) == 1
 
 
 @pytest.mark.claim_cap
-async def test_a_platform_admins_approvals_bell_reads_the_registry_and_grants_once(
+async def test_a_signed_in_org_admins_approvals_bell_keeps_every_request_and_reads_grants_once(
     registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The bell asks the gate at admin about each namespace with no admin that a window
-    holds: one registry read for all of them and, with the gate refusing two of them (a
-    repository from the page and an operator's), one read of the caller's grants (the
-    cached grant map), not one per refused namespace. It keeps the requests the checks
-    one namespace at a time keep."""
+    holds, as `grants.approve` does. An org admin administers access on every namespace of
+    its org (`authz._administers_access`), a repository included, so it keeps every request
+    with no registry read and one read of the caller's grants (the cached grant map)."""
     from datetime import datetime
 
     from server.auth import aliases, service_accounts
@@ -191,10 +193,10 @@ async def test_a_platform_admins_approvals_bell_reads_the_registry_and_grants_on
     monkeypatch.setattr(grants_repo, "pending_to_decide", AsyncMock(return_value=(requests, None)))
     monkeypatch.setattr(aliases, "subject_aliases", AsyncMock(return_value=["ops"]))
     monkeypatch.setattr(service_accounts, "inheriting_creator", AsyncMock(return_value=None))
-    with acting_as(_platform_admin()):
+    with acting_as(_signed_in_org_admin()):
         out = await handle_grants_pending_for_me(GrantsPendingForMeInput(org=ORG))
-    assert [r.namespace for r in out.rows] == PLATFORM_ADMIN_SEES
-    assert _reads(registry) == ["org"]
+    assert [r.namespace for r in out.rows] == NAMES
+    assert _reads(registry) == []
     assert len(registry.statements("loom.namespace_grants")) == 1
 
 
@@ -222,17 +224,17 @@ ADMIN_GRANTS = {"team-b": grant_rank("admin"), "repo-page": grant_rank("admin")}
 @pytest.mark.parametrize(
     ("caller", "grants", "sees", "reads"),
     [
-        (_platform_admin, {}, PLATFORM_ADMIN_SEES, 1),
-        # A grant admits a platform admin before the registry is asked.
+        (_signed_in_org_admin, {}, REACH_SEES, 1),
+        # A grant admits the org admin before the registry is asked.
         (
-            _platform_admin,
+            _signed_in_org_admin,
             ADMIN_GRANTS,
             ["team-a", "repo-page", "team-b", "repo-access", "repo-removed"],
             1,
         ),
-        # A member's admin grants decide, a repository's included; the scoped token's
-        # own roles; an org admin's `*` claim covers every namespace. None reads the
-        # registry: platform authority is never asked for them.
+        # A member's admin grants decide, a repository's included; the scoped token's own
+        # roles; an org admin's `*` claim covers every namespace. None reads the registry:
+        # the org admin's reach is never asked for them.
         (_member, ADMIN_GRANTS, ["repo-page", "team-b"], 0),
         (_scoped, {}, ["team-a"], 0),
         (_org_admin, {}, NAMES, 0),
@@ -267,7 +269,7 @@ async def test_an_unreadable_registry_answers_the_rollup_a_retry(
     from server.memory.app.learning_access import private_candidates_visible_in
 
     outage.down = True
-    with acting_as(_platform_admin()), pytest.raises(BackendUnavailableError):
+    with acting_as(_signed_in_org_admin()), pytest.raises(BackendUnavailableError):
         await private_candidates_visible_in(ORG, NAMES)
 
 
@@ -280,7 +282,7 @@ async def test_no_check_outside_the_rollup_answers_from_its_read(registry: Recor
         private_candidates_visible_in,
     )
 
-    with acting_as(_platform_admin()):
+    with acting_as(_signed_in_org_admin()):
         await private_candidates_visible_in(ORG, NAMES)
         assert repositories_read() is None
         assert await private_candidates_visible(ORG, "team-a")
@@ -299,10 +301,11 @@ def _reads(registry: RecordingCH) -> list[str]:
 @pytest.mark.parametrize(
     ("call", "reads"),
     [
-        # One namespace: each check's key read, as on `main`.
-        ("skill.get", ["point"]),
-        ("skill.usage", ["point"]),
-        ("skill.usage by_subject", ["point", "point"]),  # a writer and an admin check
+        # One namespace: each check reads its key, the viewer check's included, since an org
+        # admin's reach opens no repository: a viewer and a writer check.
+        ("skill.get", ["point", "point"]),
+        ("skill.usage", ["point", "point"]),
+        ("skill.usage by_subject", ["point", "point", "point"]),  # and an admin check
     ],
 )
 async def test_a_skill_read_of_one_namespace_keeps_its_point_reads(
@@ -312,7 +315,7 @@ async def test_a_skill_read_of_one_namespace_keeps_its_point_reads(
     from server.identity.app.skill_usage import handle_skill_usage
     from server.identity.app.skills import handle_skill_get
 
-    with acting_as(_platform_admin()):
+    with acting_as(_signed_in_org_admin()):
         if call == "skill.get":
             await handle_skill_get(SkillGetInput(org=ORG, namespace="team-a", name="deploy"))
         else:
@@ -351,8 +354,8 @@ def _row(org: str, ns: str, kind: str, active: bool, version: int) -> str:
 
 @needs_clickhouse
 async def test_the_org_read_agrees_with_the_point_read_on_clickhouse() -> None:
-    """Merges are stopped, so each insert stays its own part and only `FINAL` decides
-    which version counts."""
+    """Merges are stopped, so each insert stays its own part and only `FINAL` decides which
+    version counts."""
     ch = LocalCH(
         ddl("code_repos"),
         "SYSTEM STOP MERGES loom.code_repos",

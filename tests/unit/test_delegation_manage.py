@@ -80,7 +80,9 @@ class World:
 
     def __init__(self) -> None:
         self.consents = [_consent()]
-        self.view: OrgWideView | None = OrgWideView(hidden=frozenset({"secret"}), readable=None)
+        self.view: OrgWideView | None = OrgWideView(
+            hidden=frozenset({"secret"}), readable=frozenset()
+        )
         self.listed: list[dict[str, Any]] = []
         self.used: dict[str, datetime] | None = {CID: datetime(2026, 12, 20, tzinfo=UTC)}
         self.used_asked: list[list[str]] = []
@@ -169,7 +171,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(org_view, "org_wide_view", view)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(aliases, "aliases_of", tied)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.org_admin)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(
         fail_closed, "note_answered_unverified", lambda: setattr(w, "unverified", w.unverified + 1)
@@ -232,7 +234,7 @@ async def test_a_person_lists_their_consents_cut_to_their_view(world: World) -> 
 async def test_an_uncut_row_answers_its_last_use_and_whether_renewal_is_due(
     world: World,
 ) -> None:
-    world.view = OrgWideView(hidden=frozenset(), readable=None)
+    world.view = OrgWideView(hidden=frozenset(), readable=frozenset())
     world.consents = [_consent(expires_at=datetime.now(UTC) + timedelta(days=2))]
     [row] = (await _list(_person())).delegations
     assert row.last_used_at == datetime(2026, 12, 20, tzinfo=UTC)

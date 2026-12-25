@@ -179,12 +179,12 @@ async def test_cleanup_after_dispute_leaves_nothing(
     assert (code, record["cleanup"]) == (0, "completed")
     assert [entry["namespace"] for entry in record["erasures"]] == [TEAM, OWN]
 
-    # A platform administrator reads each erasure: completed, with no residue.
-    made.keys["platform"] = token(
-        made.org, "kf-platform-admin", [TEAM, OWN], "platform_admin", human=True
-    )
+    # An admin of both namespaces reads each erasure: completed, with no residue.
+    made.keys["namespace_admin"] = token(made.org, "kf-ns-admin", [TEAM, OWN], "admin", human=True)
     for entry in record["erasures"]:
-        status = await made.call("platform", "erasure.status", erasure_id=entry["erasure_id"])
+        status = await made.call(
+            "namespace_admin", "erasure.status", erasure_id=entry["erasure_id"]
+        )
         assert (status["found"], status["status"], status["residue_count"]) == (
             True,
             "completed",

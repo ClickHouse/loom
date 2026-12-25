@@ -972,7 +972,7 @@ def test_a_link_page_sign_in_gets_the_group_role_only_while_the_group_is_set(
     _approve(c, grant["user_code"], r.text)
     tokens = _poll(c, grant["device_code"]).json()
     claims = pyjwt.decode(tokens["access_token"], options={"verify_signature": False})
-    want = ["platform_admin"] if named_later == "loom-admins" else ["writer"]
+    want = ["writer", "platform_admin"] if named_later == "loom-admins" else ["writer"]
     assert claims["roles"] == want
     approved = [kw for name, kw in _world["events"] if name == "auth.device_approved"]
     assert approved[-1]["subject"]["roles"] == want  # the log names the admin
@@ -1686,7 +1686,7 @@ def test_a_group_admins_connect_approval_names_the_role(sso, _world, monkeypatch
     )
     assert r.status_code == 302 and "code=" in r.headers["location"]
     approved = [kw for name, kw in _world["events"] if name == "auth.connect_approved"]
-    assert approved[-1]["subject"]["roles"] == ["platform_admin"]
+    assert approved[-1]["subject"]["roles"] == ["writer", "platform_admin"]
 
 
 def test_a_connect_approved_after_a_minute_still_gives_a_live_code(

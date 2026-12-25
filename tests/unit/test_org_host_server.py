@@ -360,7 +360,7 @@ def test_an_org_wide_token_on_an_org_host_draws_the_host_orgs_bucket_whatever_th
     assert draw() == ["beta", "beta"]
 
 
-def test_a_platform_admin_wields_org_admin_on_an_org_host() -> None:
+def test_a_platform_admin_wields_nothing_on_an_org_host() -> None:
     info = AuthInfo(
         subject="root",
         org="acme",
@@ -371,8 +371,8 @@ def test_a_platform_admin_wields_org_admin_on_an_org_host() -> None:
     assert info.has_role(Role.PLATFORM_ADMIN)
     bound = org_host.bind("acme")
     try:
-        assert info.wielded_roles == (Role.ORG_ADMIN,)
-        assert not info.has_role(Role.PLATFORM_ADMIN) and info.has_role(Role.ORG_ADMIN)
+        assert info.wielded_roles == ()
+        assert not info.has_role(Role.PLATFORM_ADMIN) and not info.has_role(Role.VIEWER)
     finally:
         org_host.unbind(bound)
 
@@ -395,9 +395,9 @@ def test_org_ops_and_instance_transfers_refuse_on_an_org_host(
     )
     bound = org_host.bind("acme")
     try:
-        with pytest.raises(AuthInsufficientError, match="ORG_ADMIN of that org at most"):
+        with pytest.raises(AuthInsufficientError, match="counts as nothing"):
             orgs._admin()
-        with pytest.raises(AuthInsufficientError, match="ORG_ADMIN of that org at most"):
+        with pytest.raises(AuthInsufficientError, match="counts as nothing"):
             instance_transfers._admin()
     finally:
         org_host.unbind(bound)
@@ -405,8 +405,8 @@ def test_org_ops_and_instance_transfers_refuse_on_an_org_host(
 
 
 def test_an_org_host_refusal_keeps_the_reason_a_token_never_wields_the_role() -> None:
-    """A third-party client's session counts as writer on every host: its refusal says so,
-    not that the own host would run the call."""
+    """A third-party client's session holds a platform_admin it never wields, on every host:
+    its refusal says so, not that the own host would run the call."""
     wields = AuthInfo(
         subject="root",
         org="acme",
@@ -424,7 +424,7 @@ def test_an_org_host_refusal_keeps_the_reason_a_token_never_wields_the_role() ->
     )
     bound = org_host.bind("acme")
     try:
-        assert session.wielded_roles == (Role.WRITER,)
+        assert session.wielded_roles == ()
         assert authz.unwielded_note("no", True, session) == f"no. {authz.UNWIELDED_NOTE}"
         assert authz.unwielded_note("no", True, wields) == f"no. {authz.ORG_HOST_NOTE}"
     finally:

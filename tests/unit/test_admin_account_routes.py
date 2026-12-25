@@ -203,6 +203,7 @@ def test_a_bot_dry_run_answers_what_its_labels_read_as_and_saves_nothing(
     """Fails when `bots.create` with `dry_run` saves a bot, checks the fields a save
     needs, or answers its labels other than as the dry run counts them in the caller's
     view."""
+    from server.auth.context import collections_where
     from server.auth.org_view import OrgWideView
     from server.knowledge.app import source_reads_as
 
@@ -210,7 +211,7 @@ def test_a_bot_dry_run_answers_what_its_labels_read_as_and_saves_nothing(
     rows = [{"label": "support-desk", "sources": []}]
 
     async def view_for(info: Any, org: str) -> OrgWideView:
-        return OrgWideView(hidden=frozenset({"vault"}), readable=None)
+        return OrgWideView(hidden=frozenset({"vault"}), readable=frozenset())
 
     async def preview(org: str, labels: list[str], **cut: Any) -> tuple[list[Any], bool]:
         asked.append((org, list(labels), cut))
@@ -234,9 +235,9 @@ def test_a_bot_dry_run_answers_what_its_labels_read_as_and_saves_nothing(
         "reads_as": rows,
         "reads_as_complete": False,
     }
-    assert asked == [
-        ("acme", ["support-desk"], {"hidden": ["vault"], "scope": "", "scope_params": {}})
-    ]
+    scope, scope_params = collections_where([])
+    cut = {"hidden": ["vault"], "scope": scope, "scope_params": scope_params}
+    assert asked == [("acme", ["support-desk"], cut)]
     r = c.post("/v1/admin/bots.create", json={**body, "reads_as": ["Support"]})
     assert r.status_code == 422 and len(asked) == 1
     assert not calls
@@ -737,7 +738,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return org in state["refused"]
 
     async def org_wide_view(auth: Any, org: str, **_: Any) -> OrgWideView:
-        return OrgWideView(hidden=frozenset({"r"}), readable=None)
+        return OrgWideView(hidden=frozenset({"r"}), readable=frozenset())
 
     async def use_in_view(org: str, bots: Any, **cut: Any) -> dict[str, Any]:
         state["use"].append(
@@ -829,9 +830,9 @@ def test_the_use_is_counted_in_the_view_of_every_reader(listing) -> None:
     _bots(_list_bots("platform_admin"))
     # The org admin's read and the platform admin's two: each hides `r`.
     assert sorted((org, hidden, readable) for org, _, hidden, readable in listing["use"]) == [
-        ("o1", ["r"], None),
-        ("o1", ["r"], None),
-        ("o2", ["r"], None),
+        ("o1", ["r"], []),
+        ("o1", ["r"], []),
+        ("o2", ["r"], []),
     ]
     assert org_admin["aud"]["use"] == {"requests": 2, "cost_usd": 0.5}
     assert org_admin["b1"]["use"] == {"requests": 0, "cost_usd": 0.0}
@@ -854,7 +855,7 @@ def test_a_view_a_failed_read_cut_answers_503_never_a_partial_list(
     async def cut_in_o2(auth: Any, org: str, **_: Any) -> OrgWideView:
         if org == "o2":
             fail_closed.note_unreadable()  # a read the view needs failed
-        return OrgWideView(hidden=frozenset({"r"}), readable=None)
+        return OrgWideView(hidden=frozenset({"r"}), readable=frozenset())
 
     monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
     monkeypatch.setattr(org_view, "org_wide_view", cut_in_o2)
@@ -909,6 +910,7 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
 ) -> None:
     import asyncio
 
+    from server.auth.context import collections_where
     from server.auth.org_view import OrgWideView
     from server.knowledge.app import source_reads_as
 
@@ -919,7 +921,7 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
         flying["now"] += 1
         flying["most"] = max(flying["most"], flying["now"])
         await asyncio.sleep(0.001)
-        return OrgWideView(hidden=frozenset({f"hidden-{org}"}), readable=None)
+        return OrgWideView(hidden=frozenset({f"hidden-{org}"}), readable=frozenset())
 
     async def mapped_sources(org: str, labels: Any, **cut: Any) -> Any:
         seen.append(("mapped", org, cut))
@@ -955,8 +957,9 @@ async def test_at_most_eight_orgs_are_read_at_once_each_with_its_own_view(
         (kind, f"org-{i:02d}") for kind in ("mapped", "use") for i in range(20)
     }
     # Both reads of an org keep to its one view, in the same words.
+    scope, scope_params = collections_where([])
     assert all(
-        cut == {"hidden": [f"hidden-{org}"], "scope": "", "scope_params": {}}
+        cut == {"hidden": [f"hidden-{org}"], "scope": scope, "scope_params": scope_params}
         for _, org, cut in seen
     )
     monkeypatch.setattr(admin_account_routes, "_ORG_READS_AT_ONCE", 1)

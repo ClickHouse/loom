@@ -495,8 +495,8 @@ async def test_an_org_admin_of_every_org_previews_no_speaker_across_namespaces(
     world: World,
 ) -> None:
     """An org admin administers its own org: a token of `*` that holds org_admin has no
-    org-wide view (`authz.org_wide_admin`), so a preview across its claim's namespaces, or
-    under `["*"]`, is refused, though it administers each of them by its claim."""
+    org-wide view (`authz.org_reach`), so a preview across its claim's namespaces, or under
+    `["*"]`, is refused, though it administers each of them by its claim."""
     world.admin_of = {"eng", "ops"}
     wide = replace(ORG_ADMIN, org="*")
     for named in (["eng", "ops"], ["*"]):
@@ -564,11 +564,15 @@ async def test_an_org_admin_is_refused_a_collection_it_may_not_read(world: World
     assert out.namespaces[0].namespace == collection
 
 
-async def test_a_platform_admin_previews_any_collection(world: World) -> None:
+async def test_a_platform_admin_previews_no_collection_without_an_admin_grant(
+    world: World,
+) -> None:
+    """Fails when a platform admin, which holds no role in the org, previews an erasure of a
+    collection it holds no admin grant on."""
     collection = f"{COLLECTION_PREFIX}team"
     world.admin_of = set()
-    out = await _preview(world, caller=PLATFORM_ADMIN, namespaces=[collection])
-    assert out.namespaces[0].namespace == collection
+    with pytest.raises(AuthInsufficientError, match=f"needs admin on '{collection}'"):
+        await _preview(world, caller=PLATFORM_ADMIN, namespaces=[collection])
 
 
 async def test_unknown_restricted_namespaces_refuse_the_org_wide_view(world: World) -> None:
@@ -719,8 +723,9 @@ async def test_nothing_matched_and_transcripts_without_emails_lead_with_the_gap(
 
 async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world: World) -> None:
     """Fails when a mirror's line is left out where the person has no items there, differs
-    with the count of their items, counts them for anyone but a platform admin, or does
-    not name the source whose copies its switch off `mirrored` is retiring."""
+    with the count of their items, counts them for any caller with auth on (a platform
+    admin included), or does not name the source whose copies its switch off `mirrored` is
+    retiring."""
     world.admin_of = {"eng"}
     world.sources = docs.SpeakerSources(
         ORG,
@@ -746,6 +751,8 @@ async def test_a_mirror_line_is_the_same_with_or_without_the_persons_items(world
     }
     world.admin_of = {"eng"}
     out = await _preview(world, caller=PLATFORM_ADMIN)
+    assert out.namespaces[0].mirrors[0].count is None
+    out = await _preview(world, caller=None)  # auth off: the server's one user
     assert out.namespaces[0].mirrors[0].count == 37
 
 
@@ -760,7 +767,7 @@ async def test_a_mirror_whose_count_is_hidden_leads_with_what_could_not_be_check
     )
     out = await _preview(world)
     assert (out.namespaces[0].unchecked, out.leads_with_unchecked) == ([], True)
-    out = await _preview(world, caller=PLATFORM_ADMIN)
+    out = await _preview(world, caller=None)
     assert (out.namespaces[0].mirrors[0].count, out.leads_with_unchecked) == (0, False)
 
 

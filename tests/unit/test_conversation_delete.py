@@ -47,9 +47,6 @@ def _world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def row_reach(org: str, namespace: str, role: Any) -> bool | None:
         return world["admin"]
 
-    async def scope_refusal(message: str, *_: Any) -> AuthInsufficientError:
-        return AuthInsufficientError(message)
-
     async def tokens_of(org: str, person: str, **_: Any) -> frozenset[str]:
         if world.get("registry_down"):
             raise RegistryUnreadable("down")
@@ -74,7 +71,6 @@ def _world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(session_lexical, "session_writers", session_writers)
     monkeypatch.setattr(authz, "row_reach", row_reach)
-    monkeypatch.setattr(authz, "scope_refusal", scope_refusal)
     monkeypatch.setattr(reach_app, "inheriting_tokens_of", tokens_of)
     monkeypatch.setattr(ledger_reads, "open_session_sagas", open_session_sagas)
     monkeypatch.setattr(erasure_handlers, "erase_session", erase_session)

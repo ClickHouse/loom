@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import authz, local_orgs, org_claims
-from server.auth.context import current_caller
+from server.auth.context import current_auth, current_caller
 from server.auth.self_signup import valid_signup_email
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
@@ -30,6 +30,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name
+from server.core.principals import subject_in
 from server.identity.api.models_org import (
     Org,
     OrgClaimed,
@@ -195,9 +196,11 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
                 reason="version",
             )
         if inp.add_org_admin:
+            await _refuse_unless_open(inp.name)
             await org_admin_changes.add(inp.name, inp.add_org_admin, actor)
         else:
-            await org_admin_changes.remove(inp.name, inp.remove_org_admin, actor, keep_one=False)
+            # Never the last row: emptied of admins, the org would open to the steps above.
+            await org_admin_changes.remove(inp.name, inp.remove_org_admin, actor, keep_one=True)
         return _with_claim(row, "")
     if inp.reissue_owner_claim:
         email = _owner_email(inp.owner_email)
@@ -212,6 +215,22 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
         raise ValidationError(reason)
     answer = await org_claims.update_row(inp.name, inp.version, actor, display_name=shown)
     return _with_claim(answer, "")
+
+
+async def _refuse_unless_open(org: str) -> None:
+    """Refuse a platform admin's org admin in an org that is not open to the caller
+    (`org_claims.open_to`): making oneself org admin is a path to content. The caller's rows
+    and grants are read under who it is in the org (`principals.subject_in`), so a token of
+    another org passes none off as its own that a member of the same handle holds. Such an
+    org gets its first admin from the host (`loom org admin add`)."""
+    auth = current_auth()
+    subject = subject_in(auth, org) if auth is not None else ""
+    if not await org_claims.open_to(org, subject):
+        raise PreconditionFailedError(
+            f"org {quoted_name(org)} has an admin, or holds rows or grants of others: its "
+            "org admins add one (org.admin.add), or the host does (`loom org admin add`)",
+            reason="org_not_open",
+        )
 
 
 def audit_subject(inp: OrgCreateInput | OrgUpdateInput, response: Any) -> dict[str, Any]:

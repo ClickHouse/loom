@@ -350,9 +350,9 @@ def test_agent_signup_cannot_pick_another_org(ch: _CH) -> None:
     ("subject", "verified", "want"),
     [
         ("eve", "", ["writer"]),
-        ("opshost", "", ["platform_admin"]),  # an account that existed before it was listed
+        ("opshost", "", ["writer", "platform_admin"]),  # an account made before it was listed
         ("alice@example.com", "", ["writer"]),  # an email-shaped legacy subject
-        ("u-alice-1a2b3c4d", "alice@example.com", ["platform_admin"]),  # OIDC-verified
+        ("u-alice-1a2b3c4d", "alice@example.com", ["writer", "platform_admin"]),  # OIDC-verified
         ("u-bob-1a2b3c4d", "bob@example.com", ["writer"]),
     ],
 )

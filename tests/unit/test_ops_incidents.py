@@ -632,8 +632,8 @@ async def test_an_org_admin_with_a_restricted_namespace_hidden_reads_no_counts(
     out = await _incidents()
     assert (out.incidents, out.requests, out.sources.read) == ([], "unread", "unread")
 
-    # A platform administrator's repository read checks the org's tenancy: a cell that
-    # cannot tell, or another cell's org, reads no counts and the other sources answer.
+    # An org admin's repository check checks the org's tenancy: a cell that cannot tell, or
+    # another cell's org, reads no counts and the other sources answer.
     for refused, kind in (
         (BackendUnavailableError("tenancy unread"), "BACKEND_UNAVAILABLE"),
         (WrongCellError("acme", cell="b"), "WRONG_CELL"),
@@ -1012,25 +1012,20 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
 
 @pytest.mark.asyncio
 async def test_a_collection_the_caller_holds_no_grant_for_is_left_out(monkeypatch) -> None:
-    """An org admin reaches a collection only through a grant, so the sources of the
-    others are neither counted nor named; a platform admin reads every collection. A
-    caller is never served the read of a wider reach: one with the same reach shares it."""
+    """An org admin reaches a collection only through a grant, so the sources of the others
+    are neither counted nor named. A caller with the same reach shares the read."""
     monkeypatch.setattr("server.auth.sharing.readable", AsyncMock(return_value=["col-board"]))
     ch = _ch(monkeypatch, sources=_FAILING)
 
     await _incidents()
-    # The same subject as a platform admin reaches every collection: its own read.
-    await _incidents(auth=_token(roles=(Role.PLATFORM_ADMIN,)))
     # Another org admin with the same reach shares the first read.
     await _incidents(auth=_token(roles=(Role.ORG_ADMIN,), subject="other-admin"))
 
-    admin, platform = ch.statements(FAILING_READ)
-    notice_admin, notice_platform = ch.statements(NOTICE_READ)
+    (admin,) = ch.statements(FAILING_READ)
+    (notice_admin,) = ch.statements(NOTICE_READ)
     assert notice_admin.params["col_readable"] == ["col-board"]
-    assert "col_prefix" not in notice_platform.params
     assert (admin.params["col_prefix"], admin.params["col_readable"]) == ("col-", ["col-board"])
     assert "startsWith(namespace, {col_prefix:String})" in admin.sql
-    assert "col_prefix" not in platform.params and "col_prefix" not in platform.sql
 
 
 @pytest.mark.asyncio

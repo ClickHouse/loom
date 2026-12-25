@@ -59,6 +59,9 @@ const USERS_TABS = {
 } as const;
 type UsersTab = keyof typeof USERS_TABS;
 const USERS_TAB_IDS = Object.keys(USERS_TABS) as UsersTab[];
+// A platform admin who administers no org keeps the deployment's tabs alone: the registered
+// bots and the deployment's credentials (`/v1/admin/bots.list`, `/v1/admin/credentials.list`).
+const PLATFORM_TAB_IDS: UsersTab[] = ["credentials", "bots"];
 const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
   people:
     "See the accounts with a grant or a namespace of their own in the organization, outside the restricted namespaces you cannot read, what they can reach, and when they were last active.",
@@ -70,7 +73,8 @@ const USERS_DESCRIPTIONS: Record<UsersTab, string> = {
 };
 
 /**
- * Users — org-admin view. People aggregates every subject with a grant or an owned
+ * Users — org-admin view; a platform admin who administers no org sees its Credentials and
+ * Bots tabs alone. People aggregates every subject with a grant or an owned
  * namespace outside the restricted namespaces the caller cannot read, with those
  * namespaces, the role on each and the last activity. Service accounts hidden by
  * default; toggle to surface. Credentials lists the stored credentials (`Credentials`)
@@ -85,7 +89,10 @@ export function Users() {
   const identity = useStore((s) => s.identity);
   const whoami = useStore((s) => s.whoami);
   const phone = useMedia(PHONE_QUERY);
-  const [tab, pickTab] = usePageTab(USERS_TAB_IDS, "people");
+  // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
+  const operator = administersOrg(whoami);
+  const platformOnly = !operator && hasPlatformAdminClaim(whoami);
+  const [tab, pickTab] = usePageTab(operator ? USERS_TAB_IDS : PLATFORM_TAB_IDS, operator ? "people" : "credentials");
   const [data, setData] = useState<AdminUsersResult | null>(null);
   // Whether those accounts were read with service accounts: under the other setting they
   // are not the list's to page. Null before the first read, and after an answer that could
@@ -101,8 +108,6 @@ export function Users() {
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  // admin.users requires ORG_ADMIN of the org: without it the page says so and reads nothing.
-  const operator = administersOrg(whoami);
   // People reads its accounts once its tab first opens: a return from another tab keeps the
   // accounts loaded, and the page shown, as they were.
   const [peopleOpened, setPeopleOpened] = useState(tab === "people");
@@ -171,16 +176,16 @@ export function Users() {
 
   if (!identity) return null;
 
-  if (!operator) {
+  if (!operator && !platformOnly) {
     return (
       <PageContainer>
         <EmptyState
           icon="secure"
-          title="Operators only"
+          title="Org admins only"
           description={
             hasOrgAdminClaim(whoami)
               ? "A token of org * administers no org: sign in, or use a token, of the org you administer."
-              : "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to platform / org admins — the operators running this Loom. Your token doesn't carry that role."
+              : "The Users view lists the accounts with a grant or a namespace of their own in the org, outside the restricted namespaces an admin cannot read. It's gated to the org's admins, and your token doesn't carry that role."
           }
         />
       </PageContainer>
@@ -260,18 +265,22 @@ export function Users() {
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Users">
-          <TabTrigger value="people" icon="users">
-            {USERS_TABS.people}
-          </TabTrigger>
+          {operator && (
+            <TabTrigger value="people" icon="users">
+              {USERS_TABS.people}
+            </TabTrigger>
+          )}
           <TabTrigger value="credentials" icon="secure">
             {USERS_TABS.credentials}
           </TabTrigger>
           <TabTrigger value="bots" icon="services">
             {USERS_TABS.bots}
           </TabTrigger>
-          <TabTrigger value="operators" icon="key">
-            {USERS_TABS.operators}
-          </TabTrigger>
+          {operator && (
+            <TabTrigger value="operators" icon="key">
+              {USERS_TABS.operators}
+            </TabTrigger>
+          )}
         </Tabs.TriggersList>
         <Tabs.Content value="operators">
           {/* org.platform_grants answers the org's own tokens alone, and org.owner.set takes them alone. */}

@@ -113,12 +113,14 @@ describe("OrgGuardrails", () => {
     expect(await screen.findByText("Off")).toBeInTheDocument();
   });
 
-  it("lets a platform admin switch calls back on under the lock", async () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "root", org: "*", roles: ["platform_admin"] } });
+  it("holds the switch under the lock for an org admin who is also a platform admin", async () => {
+    // The page's op is the org admin's; the platform admin's switch is an admin route.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "root", org: "acme", roles: ["org_admin", "platform_admin"] },
+    });
     vi.mocked(api.getOrgModelCalls).mockResolvedValue({ ...CALLS, enabled: false, locked: true, locked_by: "root" });
     render(<OrgGuardrails />);
-    expect(await screen.findByRole("switch", { name: "Model calls" })).toBeEnabled();
-    expect(screen.queryByText(/only they can switch them on/)).toBeNull();
+    expect(await screen.findByRole("switch", { name: "Model calls" })).toBeDisabled();
   });
 
   it("says a failed read failed, with Retry", async () => {

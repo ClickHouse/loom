@@ -550,7 +550,7 @@ def test_whoami_reports_read_requirements_without_the_user_id(
         pytest.param(
             {"session_id": "s1", "first_party": True}, ["PLATFORM_ADMIN"], id="first-party session"
         ),
-        pytest.param({"ns_roles": {"n": "admin"}}, ["WRITER"], id="scoped token"),
+        pytest.param({"ns_roles": {"n": "admin"}}, [], id="scoped token"),
         pytest.param(
             {
                 "creator": "alice",
@@ -558,17 +558,18 @@ def test_whoami_reports_read_requirements_without_the_user_id(
                 "parent_subjects": ["alice"],
                 "parent_iats": [1],
             },
-            ["WRITER"],
+            [],
             id="delegated token",
         ),
-        pytest.param({"session_id": "s1"}, ["WRITER"], id="third-party session"),
+        pytest.param({"session_id": "s1"}, [], id="third-party session"),
     ],
 )
 def test_whoami_lists_the_roles_the_checks_count_beside_the_minted_ones(
     monkeypatch: pytest.MonkeyPatch, claims: dict[str, object], wielded: list[str]
 ) -> None:
-    """A `platform_admin` the token does not wield counts as `writer` (`wielded_roles`), the
-    role `require_admin` and every other check read; `roles` stays the claim as minted."""
+    """A `platform_admin` the token does not wield counts as nothing (`wielded_roles`), what
+    `require_admin` and every other platform check read; `roles` stays the claim as
+    minted."""
     monkeypatch.setattr(rev, "_loaded", True)
     token = mint_token(
         subject="alice",
@@ -589,9 +590,10 @@ def test_whoami_lists_the_roles_the_checks_count_beside_the_minted_ones(
 def test_whoami_counts_a_call_acting_for_a_subject_as_the_checks_do(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when whoami reads the bearer's own token for `wielded_roles` and `reads_org`
-    rather than the identity a call sent with the header runs as: acting for a subject, a
-    platform admin's token counts as writer and has no reach past its claim."""
+    """Fails when whoami reads the bearer's own token for `wielded_roles` rather than the
+    identity a call sent with the header runs as: acting for a subject, a platform admin's
+    token wields no platform role. Neither reaches past its claim: platform_admin reads no
+    namespace."""
     from server.auth import sharing
 
     monkeypatch.setattr(rev, "_loaded", True)
@@ -599,12 +601,12 @@ def test_whoami_counts_a_call_acting_for_a_subject_as_the_checks_do(
     monkeypatch.setattr(sharing, "holds_own_grant", AsyncMock(return_value=False))
     token = mint_token(subject="sa:ops", org="o", namespaces=["n"], roles=["platform_admin"])
     own = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"}).json()
-    assert own["wielded_roles"] == ["PLATFORM_ADMIN"] and own["reads_org"] is True
+    assert own["wielded_roles"] == ["PLATFORM_ADMIN"] and own["reads_org"] is False
     headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "alice"}
     body = _client().get("/v1/whoami", headers=headers).json()
     assert (body["effective_subject"], body["impersonated_by"]) == ("alice", "sa:ops")
     assert body["roles"] == ["PLATFORM_ADMIN"]
-    assert body["wielded_roles"] == ["WRITER"]
+    assert body["wielded_roles"] == []
     assert body["reads_org"] is False
 
 
@@ -649,7 +651,7 @@ _DELEGATED = {
             True,
             id="org admin's dashboard session",
         ),
-        pytest.param("o", ["n"], ["platform_admin"], {}, True, id="platform admin"),
+        pytest.param("o", ["n"], ["platform_admin"], {}, False, id="platform admin"),
         pytest.param("o", ["*"], ["admin"], {}, True, id="star claim"),
         pytest.param("o", ["*"], ["viewer"], {}, True, id="star claim viewer"),
         pytest.param("o", ["n"], ["admin"], {}, False, id="named claim"),

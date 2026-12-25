@@ -445,11 +445,11 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
         return "org"
     view_needed = False
     if len(named) > 1:
-        if not authz.org_wide_admin(auth, org):
+        if not authz.org_reach(auth, org):
             raise AuthInsufficientError(across_namespaces(org))
         view_needed = True
     elif not await authz.row_in_scope(org, named[0], Role.ADMIN):
-        if not authz.org_wide_admin(auth, org):
+        if not authz.org_reach(auth, org):
             raise _needs_admin(named[0])
         view_needed = True
     if view_needed:
@@ -459,7 +459,7 @@ async def authorize(input: ErasureRequestInput, auth: AuthInfo | None) -> Decisi
                 if cut:
                     note_answered_unverified()
                 raise _needs_admin(ns)
-    return "org" if authz.org_wide_admin(auth, org) else "scope"
+    return "org" if authz.org_reach(auth, org) else "scope"
 
 
 def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
@@ -467,9 +467,7 @@ def registered_detail(auth: AuthInfo | None, reach: DecisionReach) -> str:
     confirms from, which the receipt's scope sentence follows whoever reads it
     (`scope_sentences.requester_view`). A detail key an older build keeps as it reads it,
     where a key of the stored scope would make it unreadable there."""
-    view = requester_view(
-        reach, "platform_admin" if auth is None or authz.is_platform_admin(auth) else "org_admin"
-    )
+    view = requester_view(reach, "platform_admin" if auth is None else "org_admin")
     return json.dumps({**_fresh_detail(), "view": view}, sort_keys=True, separators=(",", ":"))
 
 

@@ -195,6 +195,7 @@ async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> N
     signed_in = mint_token("john", org, ["john"], ["org_admin"], issued_at=before)
     elsewhere = mint_token("john", other, ["john"], ["org_admin"], issued_at=before)
     as_writer = mint_token("john", org, ["john"], ["writer"], issued_at=before)
+    await org_admins.grant(org, "cat")  # so john is not the org's last org admin
     with acting_as(ADMIN):
         await handlers.handle_update(OrgUpdateInput(name=org, version=2, remove_org_admin="john"))
     assert not await org_admins.is_admin(org, "john")
@@ -538,8 +539,9 @@ async def test_jit_and_an_idp_redeem_walk_past_a_live_admin_row_with_no_account(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A redeem whose account write and revoke both failed leaves an admin row with no
-    account: JIT gives the email the next name, as a writer, and a reissued claim's IdP
-    redeem makes that account the org admin."""
+    account: JIT gives the email the next name, as a writer. The row administers the org, so
+    the create's claim no longer opens it and the host's does: its IdP redeem makes that
+    account the org admin."""
     org = unique_org("stray")
     email = f"ann-{uuid.uuid4().hex[:8]}@example.test"
     base = jit.account_name(email)
@@ -552,7 +554,9 @@ async def test_jit_and_an_idp_redeem_walk_past_a_live_admin_row_with_no_account(
     assert identity[3] == ["writer"]
     made = await _created(org)
     pending = {"org": org, "claim": made.owner_claim, "claim_email": ""}
-    page = await org_claims.finish_oidc(pending, email, "")
+    assert (await org_claims.finish_oidc(pending, email, "")).status_code == 409
+    _, claim = await org_claims.reissue_random(org, "host")
+    page = await org_claims.finish_oidc({**pending, "claim": claim}, email, "")
     assert page.status_code == 200, page.body
     assert await org_admins.is_admin(org, f"{base}-2")
     assert await jit.registry_row(org, base) is None  # bound: no account was made
@@ -566,7 +570,8 @@ async def test_jit_and_an_idp_redeem_walk_past_a_name_holding_a_grant_with_no_ac
 ) -> None:
     """A live grant on the email's first name, with no account there: an account under it
     would let the grant's holder read the person's rows. JIT and the redeem both give the
-    email the next name, whichever runs first, and the redeem makes it the org admin."""
+    email the next name, whichever runs first, and the redeem makes it the org admin. The
+    grant is another's, so only the host's claim opens the org."""
     org = unique_org("held")
     email = f"ann-{uuid.uuid4().hex[:8]}@example.test"
     base = jit.account_name(email)
@@ -584,7 +589,9 @@ async def test_jit_and_an_idp_redeem_walk_past_a_name_holding_a_grant_with_no_ac
         assert identity is not None and identity[:2] == (f"{base}-2", org)
     made = await _created(org)
     pending = {"org": org, "claim": made.owner_claim, "claim_email": ""}
-    page = await org_claims.finish_oidc(pending, email, "")
+    assert (await org_claims.finish_oidc(pending, email, "")).status_code == 409
+    _, claim = await org_claims.reissue_random(org, "host")
+    page = await org_claims.finish_oidc({**pending, "claim": claim}, email, "")
     assert page.status_code == 200, page.body
     if first == "redeem":
         identity = await jit.jit_provision_for_email(email)
@@ -660,6 +667,7 @@ async def test_a_role_read_after_a_removal_mints_a_writer_issued_before_its_cuto
     assert (await _redeem(org, made.owner_claim, "john")).status_code == 200
     roles, issued_at = await login.roles_at_issue("john", org, ["org_admin"])
     assert roles == ["org_admin"]
+    await org_admins.grant(org, "cat")  # so john is not the org's last org admin
     with acting_as(ADMIN):
         await handlers.handle_update(OrgUpdateInput(name=org, version=2, remove_org_admin="john"))
     roles, issued_at = await login.roles_at_issue("john", org, ["org_admin"])

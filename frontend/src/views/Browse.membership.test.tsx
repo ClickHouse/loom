@@ -268,7 +268,10 @@ describe("Namespaces in your org: a join that waits says what the caller holds m
   });
 
   it.each([
-    ["a platform admin", { roles: ["platform_admin"] }],
+    [
+      "a service account, which may read through its creator's grant",
+      { subject: "sa:bot", roles: ["writer"], is_service_account: true },
+    ],
     ["a token whose `*` claim does not name the namespace", { roles: ["writer"], namespaces: ["*"] }],
   ])("tells %s who holds a grant that they keep their current access, which may exceed it", async (_, claims) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
@@ -361,24 +364,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
     },
   );
 
-  it("says nothing of a platform admin's access, which no grant caps, and shows no cap notice", async () => {
-    useStore.setState({
-      whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["platform_admin"], namespaces: ["alpha"] },
-    });
-    listMine.mockResolvedValue([{ ...entry("active"), role: "jwt" }]);
-    const user = userEvent.setup();
-    render(<Browse />);
-    await user.click(await screen.findByRole("button", { name: "Join" }));
-    const dialog = screen.getByRole("dialog");
-    await user.click(await screen.findByRole("radio", { name: "Writer" }));
-    expect(dialog).toHaveTextContent("Your writer request waits in the admin queue");
-    expect(dialog).not.toHaveTextContent("You keep your current access meanwhile.");
-    expect(dialog).not.toHaveTextContent("The request itself gives no access");
-    expect(dialog).not.toHaveTextContent("a grant here caps it");
-  });
-
   it.each([
-    ["a platform admin", { roles: ["platform_admin"] }],
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }],
     [
       "a service account, which may read through its creator's grant",
@@ -495,7 +481,6 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
   it.each([
     ["a token whose claim names it, capped at an ended request", { namespaces: ["secret-ops"] }, true],
     ["a caller with no claim there", {}, true],
-    // A platform admin is offered no card: their reach admins every namespace.
     ["a token whose `*` claim no grant caps", { roles: ["writer"], namespaces: ["*"] }, false],
   ])("tells %s, with no row on a typed name, whether a request that waits gives access", async (_, claims, told) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", ...claims } });
@@ -519,7 +504,7 @@ describe("Namespaces in your org: a token's claim and a request are no grant", (
       { whoami: { namespaces: ["alpha"] }, rows: [{ role: "jwt" }] },
       false,
     ],
-    ["a platform admin", { whoami: { roles: ["platform_admin"] }, rows: [] }, false],
+    ["a platform admin, whose role counts for nothing here", { whoami: { roles: ["platform_admin"] }, rows: [] }, true],
   ])(
     "tells %s asking for viewer where every join needs approval whether the request gives access",
     async (_, at, told) => {
@@ -616,10 +601,10 @@ describe("Namespaces in your org: a row shows the standing a change leaves", () 
       "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
     ],
     [
-      "a platform admin whose token names the namespace",
+      "a platform admin whose token names the namespace, capped as any token",
       [entry("pending")],
       ["alpha"],
-      "The admins stop seeing it. You can ask again any time.",
+      "The admins stop seeing it. Your token's access here does not come back: the withdrawn request still caps it. You can ask again any time.",
       ["platform_admin"],
     ],
   ])("tells %s what withdrawing leaves", async (_, rows, named, said, roles = []) => {

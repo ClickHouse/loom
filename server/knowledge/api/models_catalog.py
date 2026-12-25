@@ -296,18 +296,15 @@ class ClockView(BaseModel):
 
 class ClocksView(BaseModel):
     # How current the copies' content is: the last complete turn. Of a mirrored source,
-    # only a platform admin reads that clock; every other caller reads one from the last
-    # sync.
+    # every caller reads one from the last sync.
     content: ClockView | None = None
     # How current a mirrored source's access lists are: its last complete listing. Of a
-    # mirrored source, only its admins read this clock, and its time is shown to platform
-    # admins only; every other admin reads a null time.
+    # mirrored source, only its admins read this clock, with a null time.
     permissions: ClockView | None = None
     # How current the reach of shared links is; no source reads it yet.
     discoverability: ClockView | None = None
     # How soon an upstream deletion leaves the copies: the last complete listing. Of a
-    # mirrored source, only its admins read this clock, and its time is shown to platform
-    # admins only; every other admin reads a null time.
+    # mirrored source, only its admins read this clock, with a null time.
     deletion: ClockView | None = None
 
 
@@ -536,8 +533,8 @@ class CostView(BaseModel):
     embedding_usd: float = Field(..., ge=0)
     # Dollars its model calls cost: extracting decisions and other records.
     extraction_usd: float = Field(..., ge=0)
-    # Whether the spend on its mirrored copies is counted: true for a source shown to every
-    # reader of its namespace and to a platform admin, false otherwise.
+    # Whether the spend counts every copy: true for a source shown to every reader of its
+    # namespace, false for a mirrored source, whose copies' spend no card reads.
     includes_mirrors: bool
     # The days summed.
     window_days: int = COST_WINDOW_DAYS
@@ -612,7 +609,7 @@ class ModeMove(BaseModel):
     # cost_high, and capped_by_terms or capped_by_capability when a ceiling cut the move.
     reasons: list[str] = Field(default_factory=list)
     # The figures the advice read, by name, such as live_calls_per_day or sync_cost_usd;
-    # null for anyone but a namespace or platform admin.
+    # null for anyone but a namespace admin.
     signals: dict[str, float] | None = None
     # Whether the caller holds the namespace's admin grant, the check knowledge.source.update
     # makes.

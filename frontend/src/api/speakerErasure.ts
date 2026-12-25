@@ -117,7 +117,7 @@ export interface SpeakerMirrorLine {
   /** Of `sources`, those no longer at `mirrored` access, whose copies the switch is
    *  retiring; absent from an older server's answer. */
   retiring?: string[];
-  /** The person's live documents there: for a platform admin only. */
+  /** The person's live documents there: with auth off only. */
   count: number | null;
 }
 

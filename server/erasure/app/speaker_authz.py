@@ -1,11 +1,11 @@
 """Who may reach a speaker erasure's namespaces through the org-wide view
 (`server/auth/org_view.py`).
 
-An org admin admitted by the org-wide view alone (`authz.org_wide_admin`) never reaches a
+An org admin admitted by the org-wide view alone (`authz.org_reach`) never reaches a
 restricted namespace hidden from it, nor a collection it may not read, and its reads never
 reach a repository its reach does not cover: a speaker preview answers titles, addresses,
-turns and decisions, so it is refused such a namespace by name and never searches one
-under `["*"]`, as `handle_erasure_export` does. A speaker erasure's own check keeps the
+turns and decisions, so it is refused such a namespace by name and never searches one under
+`["*"]`, as `handle_erasure_export` does. A speaker erasure's own check keeps the
 repositories: it deletes what the person wrote there, and reads none of it.
 """
 
@@ -26,8 +26,7 @@ def across_namespaces(org: str) -> str:
     """The refusal of a speaker erasure or preview across namespaces of `org` without the
     org-wide view."""
     return (
-        f"Erasing across namespaces needs an org admin of org {quoted_name(org)} signed in "
-        "itself, or a platform admin."
+        f"Erasing across namespaces needs an org admin of org {quoted_name(org)} signed in itself."
     )
 
 
@@ -62,10 +61,9 @@ async def visible_scopes(auth: AuthInfo, org: str, scopes: Collection[SagaScope]
     shows no scope, as a view that cannot be told does, and marks the answer the server's:
     what it leaves out may be a namespace the caller reads. A scope the parser refuses goes
     to an org-wide admin alone, whose view reaches every namespace the scope holds; when
-    those cannot be read, there is nothing to check against the view, so only a view that
-    hides nothing shows it. `erasure.list` lists a speaker saga exactly where this serves
-    it."""
-    org_wide = authz.org_wide_admin(auth, org)
+    those cannot be read, there is nothing to check against the view, so it is shown to no
+    one. `erasure.list` lists a speaker saga exactly where this serves it."""
+    org_wide = authz.org_reach(auth, org)
     admin_of: dict[str, bool] = {}
 
     async def administers(scope: tuple[str, ...]) -> bool:
@@ -90,10 +88,11 @@ async def visible_scopes(auth: AuthInfo, org: str, scopes: Collection[SagaScope]
 
 
 def _shown(scope: SagaScope, view: OrgWideView) -> bool:
-    """Whether a whole view shows an admitted scope: it reaches each of its namespaces, or,
-    for a refused scope whose namespaces cannot be read, it hides nothing."""
+    """Whether a whole view shows an admitted scope: it reaches each of its namespaces. A
+    refused scope whose namespaces cannot be read is shown to no one: every view leaves out
+    the collections its caller may not read."""
     if scope.refused and not scope.namespaces:
-        return not view.hidden and view.readable is None
+        return False
     return all(admits_org_wide(ns, view) for ns in scope.namespaces)
 
 

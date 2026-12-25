@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
-from server.auth.authz import may_act_in_org, row_in_scope, scope_refusal
+from server.auth.authz import may_act_in_org, row_in_scope
 from server.auth.context import current_auth
 from server.code.api.models_repo_groups import (
     CodeRepoGroupDeleteInput,
@@ -120,9 +120,7 @@ async def _require_admin(
     gates = await listing_gates(current_auth(), org, refused)
     named = [m for m in refused if gates.get(m) is not None or m in typed]
     hidden = len(refused) - len(named)
-    err = await scope_refusal(
-        refusal_text(op, "maintain", name, named, hidden), Role.ADMIN, org, *refused
-    )
+    err = AuthInsufficientError(refusal_text(op, "maintain", name, named, hidden))
     err.extra.update(repo_group=name, not_maintained=named, hidden_members=hidden)
     raise err
 

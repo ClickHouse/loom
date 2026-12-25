@@ -31,7 +31,6 @@ import { PLACE_PICKER_LABEL } from "../lib/useTreeFocusHandoff";
 import { invalidateSharedCollections, onCollectionsChanged } from "../lib/collectionPlaces";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
 import { needsRole, NO_NAMESPACE_PICKED } from "../lib/namespaceRole";
-import { hasPlatformAdminClaim } from "../lib/role";
 import { docsText } from "../lib/docsText";
 import { useStore } from "../lib/state";
 import { REGRESSION_SUITES } from "../lib/suiteCaseWords";
@@ -389,14 +388,12 @@ export function LibraryCollections({
     if (onTakeUp && collection.in_sessions === false && !takenUp?.has(collection.namespace)) {
       items.push({ label: docsText("ui.sessions.take_up"), icon: "check", onSelect: () => onTakeUp(collection) });
     }
-    // Its settings' tabs: for its admin, or a platform admin.
+    // Its settings' tabs: for its admin.
     items.push({
       label: "Settings…",
       icon: "gear",
       reason:
-        collection.role === "admin" || hasPlatformAdminClaim(whoami)
-          ? null
-          : needsRole("admin", collectionTitle(collection), whoami, collection.role),
+        collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection), whoami, collection.role),
       onSelect: () => setSetting(collection),
     });
     items.push({

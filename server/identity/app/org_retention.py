@@ -46,7 +46,7 @@ async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionO
     from server.storage.retention_overrides import org_lengthens_retention, org_lowers_retention
 
     one_org(input.org)
-    by, _ = caller()
+    by = caller()
     ch = get_client()
     try:
         await _refuse_unsupported(ch)

@@ -24,7 +24,7 @@ import { SourceDetailsDialog } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD } from "./sourceDetail/Contract";
 
 /** A reader of the place: no standing on any source. */
-const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+const READER: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
 /** An administrator of the place: the manager of a source added with a shared credential. */
 const ADMIN: SourceCaller = { ...READER, subject: "ada", admin: true, writer: true };
 
@@ -1460,8 +1460,7 @@ describe("a source's exclusion list", () => {
     sync: { ...DETAIL.sync, status: "ok", error: "", last_synced_at: "2026-03-01T12:30:00+00:00" },
     exclusions: [entry(1)],
   };
-  const ONLY =
-    "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+  const ONLY = "Only sa:host-control, who assigned this source, or an org admin can change what it excludes.";
 
   function open(
     detail: KnowledgeSourceDetail,
@@ -1678,11 +1677,11 @@ describe("a source's exclusion list", () => {
   });
 
   // Fails when a caller the server lets change an assigned source's list without
-  // administering the place (a platform admin with a viewer's role, the subject that
-  // assigned it) loses the Excluded list or its Let back in.
+  // administering the place (an org admin with a viewer's role, the subject that assigned
+  // it) loses the Excluded list or its Let back in.
   it("an assigned source's list is shown to whoever may change it", async () => {
     const callers: SourceCaller[] = [
-      { ...READER, platformAdmin: true },
+      { ...READER, orgAdmin: true },
       { ...READER, subject: "sa:host-control" },
     ];
     for (const caller of callers) {

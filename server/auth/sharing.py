@@ -344,7 +344,7 @@ def _claim_limits(
             )
         )
     else:
-        own = max(auth.wielded_roles, key=lambda r: r.value, default=None)
+        own = max(auth.tenant_roles, key=lambda r: r.value, default=None)
         limits.append((own, "this token's claim must carry at least {role}"))
     return limits
 
@@ -390,12 +390,9 @@ async def role(auth: AuthorizationClaims, org: str, namespace: str) -> Role | No
 async def roles(
     auth: AuthorizationClaims, org: str, namespaces: list[str]
 ) -> dict[str, Role | None]:
-    """The request's role on each collection of `namespaces`, reading the tree,
-    the principals and their grant maps once. A personal collection needs no
-    read: its name says whose it is. A platform admin holds admin on every one
-    (`check` admits it)."""
-    if auth.has_role(Role.PLATFORM_ADMIN):
-        return dict.fromkeys(namespaces, Role.ADMIN)
+    """The request's role on each collection of `namespaces`, reading the tree, the
+    principals and their grant maps once. A personal collection needs no read: its name says
+    whose it is."""
     out = {
         ns: (Role.ADMIN if owns_personal(auth, org, ns) else None)
         for ns in namespaces
@@ -412,7 +409,7 @@ async def roles(
     )
     for ns in shared:
         if ns not in collections.parent:
-            out[ns] = None  # a `col-` name not in the tree admits only a platform admin
+            out[ns] = None  # a `col-` name not in the tree admits no one
             continue
         lineage = collections.lineage(ns)
         out[ns] = _capped(
@@ -447,29 +444,30 @@ async def audience_collections(org: str, principals: Sequence[str]) -> set[str]:
 
 
 async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
-    """Every collection of `org` the request may read, sorted; none (but the
-    user's own) when the tree or a grant cannot be read. Under a request's narrowed
-    audience (`reach`) only those the audience reads too, and never a personal one: the
-    rest are noted as withheld."""
+    """Every collection of `org` the request may read, sorted; none (but the user's own)
+    when the tree or a grant cannot be read, and none for an operator in another org. Under
+    a request's narrowed audience (`reach`) only those the audience reads too, and never a
+    personal one: the rest are noted as withheld."""
     from server.auth import reach
     from server.auth.authz import may_act_in_org
     from server.auth.fail_closed import note_unreadable
 
     if auth is None or not may_act_in_org(auth, org):
         return []
+    # A platform grant opens no collection (`authz._check_other_org`), not even the personal
+    # one the operator's subject names.
+    if is_platform(subject_in(auth, org)):
+        return []
     found: set[str] = set()
     if principal_id(auth.subject, USER):
         found.add(personal_name(org, auth.subject))
     try:
         collections = await tree(org)
-        if auth.has_role(Role.PLATFORM_ADMIN):
-            shared = set(collections.parent)
-        else:
-            maps, public = await _subject_maps(org, await principals(auth, org))
-            shared = _shared(collections, maps, public)
-            if auth.has_ns_roles() or auth.creator:
-                capped = await roles(auth, org, sorted(shared))
-                shared = {ns for ns, r in capped.items() if r is not None}
+        maps, public = await _subject_maps(org, await principals(auth, org))
+        shared = _shared(collections, maps, public)
+        if auth.has_ns_roles() or auth.creator:
+            capped = await roles(auth, org, sorted(shared))
+            shared = {ns for ns, r in capped.items() if r is not None}
     except BACKEND_NOT_NOW:
         raise  # an outage answers 503, as for any namespace: never "every share is gone"
     except Exception as e:  # noqa: BLE001 — what cannot be read is not readable
@@ -516,14 +514,11 @@ def claim_cap(
 
 
 async def check(auth: AuthorizationClaims, required_role: Role, org: str, namespace: str) -> None:
-    """The gate for a collection: PermissionError unless the request holds
-    `required_role` there. A platform admin (an operator's erasure or export)
-    passes."""
+    """The gate for a collection: PermissionError unless the request holds `required_role`
+    there, by a grant or as its owner."""
     from server.auth import authz
     from server.auth.fail_closed import note_unreadable
 
-    if auth.has_role(Role.PLATFORM_ADMIN):
-        return
     # Another org's caller gets the short refusal: the advice could not work for it.
     if not authz.may_act_in_org(auth, org):
         raise missing(auth, required_role, org, namespace)
@@ -535,10 +530,7 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
         note_unreadable()
         # Unverified, not refused for a missing grant: the short words, so a caller that holds
         # one retries rather than asking for it.
-        noted = authz.wielding_admits(auth)
-        raise PermissionError(
-            authz.unwielded_note(_words(auth, org, namespace), noted, auth)
-        ) from e
+        raise PermissionError(_words(auth, org, namespace)) from e
     if have is not None and have.value >= required_role.value:
         return
     raise missing(auth, required_role, org, namespace)
@@ -561,9 +553,8 @@ def missing(
     advice could not work for them."""
     from server.auth import authz
 
-    noted = authz.wielding_admits(auth)  # it passes any collection wielded
     if not authz.may_act_in_org(auth, org) or is_personal(namespace):
-        return PermissionError(authz.unwielded_note(_words(auth, org, namespace), noted, auth))
+        return PermissionError(_words(auth, org, namespace))
     role_name = required_role.name.lower()
     # Read from the token alone, never from the grants: what the caller's grants reach on a
     # collection it cannot see would confirm the collection exists. A token its claim caps is
@@ -579,13 +570,8 @@ def missing(
     )
     if auth.creator:
         notes.append(f"its creator must hold at least {role_name} there too")
+    # The gate knows no transport: the MCP screen says how its connection reaches the op.
     return PermissionError(
-        authz.unwielded_note(
-            # The gate knows no transport: the MCP screen says how its connection reaches
-            # the op.
-            f"{_words(auth, org, namespace)}: {', and '.join(notes)}; collection.list (or the "
-            "dashboard's Documents page) lists the ones you can read",
-            noted,
-            auth,
-        )
+        f"{_words(auth, org, namespace)}: {', and '.join(notes)}; collection.list (or the "
+        "dashboard's Documents page) lists the ones you can read"
     )

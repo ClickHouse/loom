@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import context, reach
+from server.auth import context, reach, sharing
 from server.auth.context import OrgScopeFilter
 from server.auth.jwt import AuthInfo
 from server.core.naming import NOT_RESERVED_PG, not_reserved_sql
@@ -24,11 +24,15 @@ GROUP = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="gr
 # Every org-wide view leaves out the mirrors.
 _NO_MIRROR = f" AND {not_reserved_sql()}"
 _AUDIENCE_TERM = " AND namespace IN {aud_ns:Array(String)}"
+# An org admin's own scope leaves out the collections it cannot read; it reads col-x.
+_COLLECTIONS, _COLLECTION_PARAMS = context.collections_where(["col-x"])
+_COLLECTIONS_PG = "(NOT starts_with(namespace, $1::text) OR namespace = ANY($2::text[]))"
 
 
 @pytest.fixture(autouse=True)
 def audience(monkeypatch: pytest.MonkeyPatch) -> Iterator[set[str]]:
-    """What the group audience reads; the read fails for any other audience."""
+    """What the group audience reads; the read fails for any other audience. The caller
+    reads the collection col-x."""
     reads: set[str] = set()
 
     async def hidden(org: str) -> list[str]:
@@ -38,29 +42,33 @@ def audience(monkeypatch: pytest.MonkeyPatch) -> Iterator[set[str]]:
         assert (org, of) == (ORG, GROUP.audience)
         return frozenset(reads)
 
+    async def readable(auth: Any, org: str) -> list[str]:
+        return ["col-x"]
+
     monkeypatch.setattr(context, "restricted_namespaces_hidden_from", hidden)
     monkeypatch.setattr(reach, "audience_namespaces", audience_namespaces)
+    monkeypatch.setattr(sharing, "readable", readable)
     yield reads
     context.set_current_auth(None)
 
 
-def _platform_admin() -> None:
+def _org_admin() -> None:
     context.set_current_auth(
         AuthInfo(
             subject="op",
             org=ORG,
             namespaces=("*",),
-            roles=(Role.PLATFORM_ADMIN,),
+            roles=(Role.ORG_ADMIN,),
             is_service_account=False,
         )
     )
 
 
 def _scope(bound: reach.Reach | None, *, admin: bool) -> tuple[OrgScopeFilter, bool]:
-    """The org-wide scope under `bound` (auth off, or a platform admin's own scope), and
-    whether the request noted a cut."""
+    """The org-wide scope under `bound` (auth off, or an org admin's own scope), and whether
+    the request noted a cut."""
     if admin:
-        _platform_admin()
+        _org_admin()
     read = context.every_namespace_scope if admin else context.resolve_org_scope
 
     async def run() -> tuple[OrgScopeFilter, bool]:
@@ -70,17 +78,18 @@ def _scope(bound: reach.Reach | None, *, admin: bool) -> tuple[OrgScopeFilter, b
     return asyncio.run(run())
 
 
-@pytest.mark.parametrize("admin", [False, True], ids=["auth off", "platform admin"])
+@pytest.mark.parametrize("admin", [False, True], ids=["auth off", "org admin"])
 def test_an_org_wide_read_keeps_to_what_the_audience_reads(audience: set[str], admin: bool) -> None:
     audience.update({"team", "col-x"})
     scope, cut = _scope(GROUP, admin=admin)
     assert scope.accessible and cut
-    assert scope.where == _NO_MIRROR + _AUDIENCE_TERM
-    assert scope.params == {"aud_ns": ["col-x", "team"]}
+    head, params = (_COLLECTIONS, _COLLECTION_PARAMS) if admin else ("", {})
+    assert scope.where == head + _NO_MIRROR + _AUDIENCE_TERM
+    assert scope.params == {**params, "aud_ns": ["col-x", "team"]}
     assert scope.audience == ("col-x", "team")
 
 
-@pytest.mark.parametrize("admin", [False, True], ids=["auth off", "platform admin"])
+@pytest.mark.parametrize("admin", [False, True], ids=["auth off", "org admin"])
 def test_an_audience_that_reads_nothing_leaves_the_read_nothing_and_notes_the_cut(
     admin: bool,
 ) -> None:
@@ -105,7 +114,8 @@ def test_a_reach_that_narrows_nothing_leaves_the_scope_as_it_is(
     """The fixture refuses any audience but the group's: none is read here."""
     scope, cut = _scope(bound, admin=True)
     assert scope.accessible and not cut
-    assert scope.where == _NO_MIRROR and scope.params == {} and scope.audience is None
+    assert scope.where == _COLLECTIONS + _NO_MIRROR and scope.params == _COLLECTION_PARAMS
+    assert scope.audience is None
 
 
 def test_the_audience_term_reads_the_same_in_postgres(audience: set[str]) -> None:
@@ -117,8 +127,12 @@ def test_the_audience_term_reads_the_same_in_postgres(audience: set[str]) -> Non
         args.append(value)
         return f"${len(args)}"
 
-    assert scope.pg_terms(bind) == [NOT_RESERVED_PG, "namespace = ANY($1::text[])"]
-    assert args == [["col-x", "team"]]
+    assert scope.pg_terms(bind) == [
+        _COLLECTIONS_PG,
+        NOT_RESERVED_PG,
+        "namespace = ANY($3::text[])",
+    ]
+    assert args == [*_COLLECTION_PARAMS.values(), ["col-x", "team"]]
 
 
 def test_an_audience_past_one_parameter_is_bound_in_parts(audience: set[str]) -> None:
@@ -127,16 +141,23 @@ def test_an_audience_past_one_parameter_is_bound_in_parts(audience: set[str]) ->
     names = [f"col-{n:03}-" + "x" * 1000 for n in range(100)]
     audience.update(names)
     scope, _ = _scope(GROUP, admin=True)
-    parts = sorted(scope.params, key=lambda name: (len(name), name))
+    parts = sorted(
+        (name for name in scope.params if name.startswith("aud_ns")),
+        key=lambda name: (len(name), name),
+    )
     assert parts[:2] == ["aud_ns", "aud_ns_1"]
     assert [ns for part in parts for ns in scope.params[part]] == names
     terms = " OR ".join(f"namespace IN {{{part}:Array(String)}}" for part in parts)
-    assert scope.where == f"{_NO_MIRROR} AND ({terms})"
+    assert scope.where == f"{_COLLECTIONS}{_NO_MIRROR} AND ({terms})"
     args: list[Any] = []
 
     def bind(value: Any) -> str:
         args.append(value)
         return f"${len(args)}"
 
-    assert scope.pg_terms(bind) == [NOT_RESERVED_PG, "namespace = ANY($1::text[])"]
-    assert args == [names]
+    assert scope.pg_terms(bind) == [
+        _COLLECTIONS_PG,
+        NOT_RESERVED_PG,
+        "namespace = ANY($3::text[])",
+    ]
+    assert args == [*_COLLECTION_PARAMS.values(), names]

@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import HTTPException
 
-from server.auth.authz import row_in_scope, unwielded_note, wielding_admits_read
+from server.auth.authz import row_in_scope
 from server.auth.context import current_auth
 from server.auth.single_user import single_user_person, single_user_subject
 from server.core import request_work
@@ -212,13 +212,7 @@ async def handle_memory_verify(input: MemoryVerifyInput) -> MemoryVerifyOutput:
                 status_code=403,
                 detail={
                     "code": "FORBIDDEN",
-                    "message": unwielded_note(
-                        f"no access to namespace {quoted_name(input.namespace)}",
-                        await wielding_admits_read(
-                            current_auth(), Role.WRITER, input.org, input.namespace
-                        ),
-                        current_auth(),
-                    ),
+                    "message": f"no access to namespace {quoted_name(input.namespace)}",
                 },
             )
         # Asked before the lookup: a rule's refusal does not tell whether the key exists.

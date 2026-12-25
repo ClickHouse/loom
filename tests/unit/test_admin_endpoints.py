@@ -583,24 +583,20 @@ def test_an_org_admin_adopts_an_orphaned_restricted_namespace(
 
 
 @pytest.mark.parametrize("platform_admin_of", ["ops", "acme"])
-def test_namespace_adopt_answers_a_restricted_namespace_as_a_missing_one(
+def test_a_platform_admin_adopts_no_namespace(
     monkeypatch: pytest.MonkeyPatch, platform_admin_of: str
 ) -> None:
-    """A platform admin, of another org or of this one, is no admin of an orphaned
-    restricted namespace: adopting it would install one past the restricted gate. It gets
-    the very answer a name with no directory row gets, before any write, so the answer
-    tells neither apart."""
-    from server.core.errors import NamespaceNotFoundError
+    """Adopting makes a namespace's admin, which is the org's to make: a platform admin, of
+    another org or of this one, is refused before any write, with one answer whatever the
+    name, a restricted one included."""
+    from fastapi import HTTPException
 
     answers = []
     for namespace in ("repo-secret", "never-registered", "col-u-alice", "just-restricted"):
-        with pytest.raises(NamespaceNotFoundError) as err:
+        with pytest.raises(HTTPException) as err:
             _adopt(monkeypatch, namespace, platform_admin_of=platform_admin_of)
-        detail = err.value.to_detail()
-        detail["message"] = detail["message"].replace(namespace, "<ns>")
-        answers.append((err.value.status_code, detail))
-    assert answers[0] == answers[1] == answers[2] == answers[3]
-    assert answers[0][0] == 404 and answers[0][1]["code"] == "NAMESPACE_NOT_FOUND"
+        answers.append((err.value.status_code, err.value.detail))
+    assert answers[0][0] == 403 and answers.count(answers[0]) == len(answers)
 
 
 def test_namespace_adopt_with_an_unreadable_classification_answers_not_found(
@@ -632,7 +628,6 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
 ) -> None:
     from fastapi import HTTPException
 
-    from server.core.errors import NamespaceNotFoundError
     from server.identity.app import namespace_classification as nc
     from server.settings import settings
 
@@ -645,7 +640,7 @@ def test_an_admitted_adoption_of_a_restricted_namespace_writes_the_access_audit_
     monkeypatch.setattr("server.observability.audit.emit", emit)
     monkeypatch.setattr(settings, "restricted_audit_inline", True)
     monkeypatch.setattr(nc, "is_restricted_cached", lambda org, ns: ns == "repo-secret")
-    with pytest.raises(NamespaceNotFoundError):  # refused: nothing was reached
+    with pytest.raises(HTTPException):  # refused: nothing was reached
         _adopt(monkeypatch, "repo-secret", platform_admin_of="ops")
     assert rows == []
     with pytest.raises(HTTPException):  # admitted; the caller's own grant answers 409

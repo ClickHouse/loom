@@ -247,12 +247,25 @@ async def _check_credentials(ident: str, password: str, org: str) -> Identity | 
 
 
 async def _with_org_admin(identity: Identity) -> Identity:
-    """A resolved identity with `org_admin` for the holder of a live org admin row
-    (password and OIDC share it so the two never drift on the role)."""
+    """A resolved identity with `org_admin` in place of `writer` for the holder of a live
+    org admin row, beside any `platform_admin` (password and OIDC share it so the two never
+    drift on the role)."""
     subject, org, namespaces, roles = identity
-    if roles == ["writer"] and await _org_admin(subject, org):
-        roles = ["org_admin"]
+    if "writer" in roles and await _org_admin(subject, org):
+        roles = _with_member_role(roles, "org_admin")
     return subject, org, namespaces, roles
+
+
+def with_platform_admin(roles: list[str]) -> list[str]:
+    """`roles` with `platform_admin` beside the member role they carry."""
+    return roles if "platform_admin" in roles else [*roles, "platform_admin"]
+
+
+def _with_member_role(roles: list[str], member: str) -> list[str]:
+    """`roles` with the person's member role (`writer` or `org_admin`) set to `member`,
+    `platform_admin` kept beside it: the operations role reaches no namespace, so a sign-in
+    always carries the member role too (`AuthorizationClaims.has_role`)."""
+    return [member, *(["platform_admin"] if "platform_admin" in roles else [])]
 
 
 async def roles_at_issue(
@@ -273,7 +286,8 @@ async def roles_at_issue(
     issued_at = int(time.time())
     if "org_admin" in roles and not from_connection:
         read = _holds_org_admin if read_must_answer else _org_admin
-        roles = ["org_admin"] if await read(subject, org) else ["writer"]
+        member = "org_admin" if await read(subject, org) else "writer"
+        roles = _with_member_role(roles, member)
     return roles, issued_at
 
 
@@ -317,8 +331,9 @@ def _identity_from_rows(rows: list[dict[str, Any]], *, verified_email: str = "")
 
 
 def platform_roles(subject: str, *, verified_email: str = "") -> list[str]:
-    """`["platform_admin"]` when LOOM_PLATFORM_ADMINS names this principal,
-    else `["writer"]`.
+    """`["writer", "platform_admin"]` when LOOM_PLATFORM_ADMINS names this principal, else
+    `["writer"]`: the operations role sits beside the person's member role, which is what
+    reaches their namespaces (`AuthorizationClaims.has_role`).
 
     An email entry matches only an email an identity provider verified:
     self-signup never verifies `contact_email`, so matching it would let anyone
@@ -332,17 +347,17 @@ def platform_roles(subject: str, *, verified_email: str = "") -> list[str]:
     handle = subject.strip().lower()
     email = verified_email.strip().lower()
     if ("@" not in handle and handle in admins) or (email and email in admins):
-        return ["platform_admin"]
+        return ["writer", "platform_admin"]
     return ["writer"]
 
 
 async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str] | None:
-    """The roles an OAuth refresh may carry now, or None when the subject has
-    no active account left in `org` (deactivated, claim-released) — the refresh
-    chain ends there. Re-derived from LOOM_PLATFORM_ADMINS, so removing a host demotes
-    their next refresh; org_admin is kept as the grant carried it, and the mint reads
-    its row (`roles_at_issue`). A refresh never promotes. An account's stored
-    email counts only when it is verified (`VERIFIED_EMAIL_SQL`), as at sign-in
+    """The roles an OAuth refresh may carry now, or None when the subject has no active
+    account left in `org` (deactivated, claim-released) — the refresh chain ends there. Both
+    roles are worked out again: platform_admin from LOOM_PLATFORM_ADMINS, so removing a host
+    demotes their next refresh, and org_admin is kept as the grant carried it, and the mint
+    reads its row (`roles_at_issue`). A refresh never promotes. An account's stored email
+    counts only when it is verified (`VERIFIED_EMAIL_SQL`), as at sign-in
     (`platform_roles`)."""
     if pg.enabled():
         row = await _refreshed_account(org, subject)
@@ -362,9 +377,10 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
     row = row or {}  # typed optional; the aggregate answers one row, a count of 0 for none
     if not int(row.get("accounts") or 0):
         return None
-    if "platform_admin" not in roles:
-        return ["org_admin"] if "org_admin" in roles else ["writer"]
-    return platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
+    member = "org_admin" if "org_admin" in roles else "writer"
+    if "platform_admin" in roles:
+        roles = platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
+    return _with_member_role(roles, member)
 
 
 async def _refreshed_account(org: str, subject: str) -> dict[str, Any] | None:

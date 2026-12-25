@@ -2697,7 +2697,6 @@
   "tests/unit/test_plane_precision.py": 0.01,
   "tests/unit/test_platform_admin_bots.py": 1.2,
   "tests/unit/test_platform_admin_registry_reads.py": 1.52,
-  "tests/unit/test_platform_admin_repository_read.py": 3.11,
   "tests/unit/test_platform_admin_rollout.py": 1.06,
   "tests/unit/test_platform_authority.py": 20.36,
   "tests/unit/test_plugin_agrees_with_server.py": 0.15,

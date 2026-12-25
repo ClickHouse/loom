@@ -6633,7 +6633,8 @@ CREATE TABLE IF NOT EXISTS loom.org_directory
     `suspended_at` Nullable(DateTime64(3)),
     `deleting_at` Nullable(DateTime64(3)),
     `deleted_at` Nullable(DateTime64(3)),
-    `owner_email` String DEFAULT ''
+    `owner_email` String DEFAULT '',
+    `owner_claim_opens_at` Nullable(DateTime64(3))
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org

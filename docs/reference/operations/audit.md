@@ -34,7 +34,32 @@ Query the audit log (tamper-evident per-row hashes).
 | `document_day` | `date \| None` | `None` | The UTC day document_source's documents started on, YYYY-MM-DD; default none. |
 | `term_kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only ontology audit rows of terms of this kind; default every row. |
 | `term_name` | `str \| None` | `None` | Only ontology audit rows of the term with this exact name; needs term_kind; default every term of term_kind. |
-| `mirror_purges` | `bool` | `False` | Also the `knowledge.document.purged` rows of the namespace's mirrors, under it with `mirror: true`; needs `namespace` and a platform admin; default false. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rows` | `list[AuditListRow]` | The page of audit rows, newest first (ties broken by `request_id`). |
+| `next_cursor` | `str \| None` | Pass back as `cursor` for the next, older page; None when this page is the last. |
+| `document_sha256s` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the sha256 of each address the rows were matched on, so a client tells which list of an exclusion row (`address_sha256s` or `released_sha256s`) names the document; null otherwise. |
+
+## `audit.mirror_purges`
+
+The `knowledge.document.purged` rows of every mirror `input.namespace` has had, each under the namespace with `mirror: true`: a platform admin's alone, with auth on, as the op's role says…
+
+`POST /v1/audit.mirror_purges` · not served over MCP · role `platform_admin` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace whose mirrors' `knowledge.document.purged` rows to list. |
+| `since` | `datetime \| None` | `None` | only rows ts >= since |
+| `until` | `datetime \| None` | `None` | only rows ts < until |
+| `limit` | `int` | `50` | At most this many rows per page, newest first; 1 to 500. |
+| `cursor` | `str \| None` | `None` | opaque token from prior page |
+| `fields` | `list[str] \| None` | `None` | The output fields the caller reads, as audit.list's; unset, every field. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

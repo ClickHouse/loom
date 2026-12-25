@@ -630,13 +630,13 @@ export interface AppState {
   /** Bumped after a task changes on the Tasks page: the counts it changed are read again. */
   taskCountsSeq: number;
   /** Namespaces no claim or active grant names that the server admits the token to past
-   *  them (`readsOrg`: an org or platform admin's reach, a `*` claim), opened by link, saved
+   *  them (`readsOrg`: an org admin's reach, a `*` claim), opened by link, saved
    *  pick or a pick from `orgNamespaces` (`lib/ownReach.ts`). Every view and the picker read
    *  a namespace's kind from its row, so each is a token row with the kind the server gave:
    *  merged into `myNamespaces` where its rows do not name them (a pending request's row
    *  stays), and removed from it when whoami loses that reach. */
   reachedNamespaces: MyNamespaceEntry[];
-  /** An org or platform admin's org namespaces (`namespace.list`, `reachOrg`), which the
+  /** An org admin's org namespaces (`namespace.list`, `reachOrg`), which the
    *  picker lists in a group of their own. Never merged into `myNamespaces`, which every
    *  surface of the person's own reads: a pick moves the one picked to `reachedNamespaces`. */
   orgNamespaces: MyNamespaceEntry[];
@@ -1080,7 +1080,7 @@ export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promi
 }
 
 /** Save a namespace pick: in this browser, and as the server-side default, which steers the
- *  person's agent calls that name no namespace. An org or platform admin's pick becomes that
+ *  person's agent calls that name no namespace. An org admin's pick becomes that
  *  default only once a fresh list_mine has an active row for it, while it is still the pick,
  *  so their own reach (`hasOwnReach`) never moves those calls. list_mine lists each live claim as a token
  *  row, so a claim that outlived its grant does not count. A namespace the person has just

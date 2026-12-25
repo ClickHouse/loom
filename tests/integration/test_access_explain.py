@@ -2,7 +2,7 @@
 admin is told, as reason codes, why a person can or cannot read a mirrored copy, and the
 same answer comes over HTTP, MCP and `loom call`; nobody below a namespace admin may ask;
 a copy of a person's own source answers a namespace admin as an item that does not exist,
-and a platform admin explains it.
+and a platform admin, who holds no role in the org, is refused.
 
 The copy is `leak_probe`'s (`tests/integration/fixtures/access.py`): a source assigned to
 a worker uploads one document whose list names only `READER`. The personal source is
@@ -141,8 +141,8 @@ def test_a_personal_copy_answers_a_namespace_admin_as_a_missing_item(
     probe: Probe, mint_test_token: Any
 ) -> None:
     """Fails when a namespace admin's answer for a copy of a person's own connected source
-    differs by a byte from the one for an address nothing holds, or when a platform admin
-    is not told why the reader its list names reads it."""
+    differs by a byte from the one for an address nothing holds, or when a platform admin is
+    told anything of it."""
     item = f"personal/{probe.word}.md"
     _in_process.run(lambda: _personal_copy(probe, item))
     admin = probe.bearer(ADMIN)
@@ -156,9 +156,9 @@ def test_a_personal_copy_answers_a_namespace_admin_as_a_missing_item(
     operator = mint_test_token(
         org="*", namespaces=["*"], roles=["platform_admin"], subject="operator"
     )
-    seen = _http(probe.base, operator, _body(probe, item, READER.email))
-    assert seen.status_code == 200, seen.text[:300]
-    assert seen.json() == {"reads": True, "codes": ["namespace_grant", "listed_email"]}
+    refused = _http(probe.base, operator, _body(probe, item, READER.email))
+    assert refused.status_code == 403, refused.text[:300]
+    assert probe.word not in refused.text
 
 
 async def _personal_copy(probe: Probe, item: str) -> None:

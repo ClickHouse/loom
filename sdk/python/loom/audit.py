@@ -46,13 +46,10 @@ class AuditClient:
         document_day: date | None = None,
         term_kind: TermKind | None = None,
         term_name: str | None = None,
-        mirror_purges: bool = False,
     ) -> dict[str, Any]:
-        """One page of audit rows, newest first. `term_kind` (`entity_type`,
-        `relation_verb` or `attribute`) keeps only the rows of ontology terms of that kind,
-        and `term_name` with it only those of the term with that exact name.
-        `mirror_purges` (a platform admin's) adds the `knowledge.document.purged` rows of
-        the namespace's mirrors, each under the namespace with `mirror: true`."""
+        """One page of audit rows, newest first. `term_kind` (`entity_type`, `relation_verb`
+        or `attribute`) keeps only the rows of ontology terms of that kind, and `term_name`
+        with it only those of the term with that exact name."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -85,8 +82,6 @@ class AuditClient:
             payload["term_kind"] = term_kind
         if term_name is not None:
             payload["term_name"] = term_name
-        if mirror_purges:
-            payload["mirror_purges"] = True
         return await self._agent.transport.post("/v1/audit.list", payload)
 
     async def reads(

@@ -365,8 +365,19 @@ def test_admit_org_refuses_a_foreign_org_before_the_tenancy_check(
 
     monkeypatch.setattr(tenancy, "ensure_held", _held)
     with pytest.raises(HTTPException):
-        asyncio.run(admit_org(_auth("acme", Role.ORG_ADMIN), "other", "mint a token for"))
-    asyncio.run(admit_org(_auth("acme", Role.ORG_ADMIN), "acme", "mint a token for"))
+        asyncio.run(
+            admit_org(_auth("acme", Role.ORG_ADMIN), "other", "mint a token for", platform=False)
+        )
+    # platform_admin crosses orgs on a platform route alone.
+    with pytest.raises(HTTPException):
+        asyncio.run(
+            admit_org(
+                _auth("acme", Role.PLATFORM_ADMIN), "other", "mint a token for", platform=False
+            )
+        )
+    asyncio.run(
+        admit_org(_auth("acme", Role.ORG_ADMIN), "acme", "mint a token for", platform=False)
+    )
     assert checked == ["acme"]
 
 
@@ -397,7 +408,7 @@ def test_admit_org_refuses_a_subject_the_gate_refuses_before_the_cells_check(
     monkeypatch.setattr(authz, "check_acted_for", _acted_for_refused)
     admin = _auth("ops", Role.PLATFORM_ADMIN)
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(admit_org(admin, org, "mint a token for"))
+        asyncio.run(admit_org(admin, org, "set a quota for", platform=True))
     assert refused.value.status_code == 403
     assert refused.value.detail["code"] == "AUTH_INSUFFICIENT"
     assert "us-1" not in str(refused.value.detail)
@@ -420,7 +431,7 @@ def test_admit_org_checks_a_body_org_the_cell_does_not_check(
 
     monkeypatch.setattr(authz, "check_acted_for", _acted_for)
     calls = _router(monkeypatch, {"cell": "eu-1", "deployment_id": "dep-eu-1"})
-    asyncio.run(admit_org(_auth("ops", Role.PLATFORM_ADMIN), org, "mint a token for"))
+    asyncio.run(admit_org(_auth("ops", Role.PLATFORM_ADMIN), org, "set a quota for", platform=True))
     assert seen == [acted_in]
     assert calls == [] and cell_pg.writes == []
 
@@ -1463,6 +1474,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/cell.blacklist_global_list POST": "the cell's exact global policy rows",
     "/v1/admin/claim_release POST": "named",
     "/v1/admin/consumers POST": "named",
+    "/v1/admin/credentials.list POST": "every org: each org's entries its view holds",
     "/v1/admin/events.tail POST": "named",
     "/v1/admin/fleet.cost POST": "every org",
     "/v1/admin/models GET": "the cell's model configuration",
@@ -1471,6 +1483,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/models/retry POST": "the cell's model configuration",
     "/v1/admin/models/discard POST": "the cell's model configuration",
     "/v1/admin/models/validate POST": "the cell's model configuration",
+    "/v1/admin/model_calls.set POST": "named",
     "/v1/admin/namespace.adopt POST": "named",
     "/v1/admin/requests.alerts POST": "named",
     "/v1/admin/prompts.evaluate POST": "evaluates prompts: no org's data",
@@ -2720,8 +2733,9 @@ def test_the_mcp_pre_check_checks_the_caller_org_a_tracker_call_acts_in(
 def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch: pytest.MonkeyPatch, args: dict[str, Any]
 ) -> None:
-    """Over `_call_tool`, the org the pre-check resolves (and checks when it is the
-    caller's own) is the one the handler runs in: the caller's for a call naming none."""
+    """Over `_call_tool`, the org the pre-check resolves (and checks when it is the caller's
+    own) is the one the handler runs in: the caller's for a call naming none, the named one
+    otherwise."""
     import dataclasses
 
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -2751,10 +2765,12 @@ def test_the_mcp_pre_check_checks_the_org_the_tracker_handler_gets(
     monkeypatch.setitem(
         mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
     )
-    admin = _auth("o", Role.PLATFORM_ADMIN)
+    reader = dataclasses.replace(
+        _auth(args.get("org", "o"), Role.VIEWER), namespaces=("tracker-acme",)
+    )
     arguments = {"namespace": "tracker-acme", "numbers": [1], **args}
     params = {"name": op.mcp_tool_name, "arguments": arguments}
-    result = asyncio.run(mcp_call._call_tool(1, params, admin, None, "", "tracker"))["result"]
+    result = asyncio.run(mcp_call._call_tool(1, params, reader, None, "", "tracker"))["result"]
     assert result["isError"] is False, result
     assert ran == checked == [args.get("org", "o")]
 

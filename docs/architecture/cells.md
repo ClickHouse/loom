@@ -3162,15 +3162,14 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
 - `schemas/pg_migrations/008_cells.sql`, `schemas/pg_migrations/009_cell_probe.sql` and
   `schemas/pg_migrations/059_cell_heartbeats.sql`: the cell's tables
   (`schemas/migrations/094_cell_heartbeats.sql` is the ClickHouse table no build writes);
-- `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call,
-  run after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
+- `server/auth/tenancy.py` (`ensure_held`): the tenancy check and the placement call, run
+  after `check_acted_for` (`acted_for_and_held`, the gate's order) by the op gate
   (`server/transport/gates.py`), MCP's checks of a call in the token's own org and of a
   search's fan-out, `check_authorized`, `admit_org` and the task watch; alone only by the
-  callers with no verified principal (the sign-ups, the agent claim, JIT sign-in, the
-  CLI) and by `authz._check_restricted`, which runs after the gate's acted-for check;
+  callers with no verified principal (the sign-ups, the agent claim, JIT sign-in, the CLI);
   `server/transport/tenancy_gate.py` checks the token's own org on the routes outside the
-  registry that act in it, and `tests/unit/test_cell_tenancy.py` holds the census of
-  every route and fails if a transport calls `ensure_held` itself;
+  registry that act in it, and `tests/unit/test_cell_tenancy.py` holds the census of every
+  route and fails if a transport calls `ensure_held` itself;
 - `server/router/app.py` (`loom router serve`): the placement API, the first cell's state
   read (which `server/core/cell_router.py` makes on a first cell), routing by rules 1 to 4
   (`server/router/routing.py`, which decides, and the forward) and by org host

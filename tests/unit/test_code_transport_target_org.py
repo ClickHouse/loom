@@ -79,8 +79,21 @@ def token(org: str = "acme", namespaces: list[str] | None = None, role: str = "v
     )
 
 
-def operator() -> str:
-    """A token that may act in every org: a platform admin's of its own org `ops`."""
+def operator(monkeypatch: pytest.MonkeyPatch) -> str:
+    """A token that may act in every org: a platform admin's of its own org `ops`, which a
+    platform grant admits to `code-repo` in every other org."""
+    from types import SimpleNamespace
+
+    from server.core import grant_cache
+    from server.operations.base import grant_rank
+
+    async def _grant_map(org: str, subject: str) -> Any:
+        granted = org != "ops" and subject == "platform:reader"
+        return SimpleNamespace(
+            rank=lambda ns: grant_rank("viewer") if granted and ns == "code-repo" else 0
+        )
+
+    monkeypatch.setattr(grant_cache, "grant_map", _grant_map)
     return token(org="ops", namespaces=["*"], role="platform_admin")
 
 
@@ -119,7 +132,7 @@ def test_a_code_request_keeps_the_deployment_org_precedence(
         kind,
         "code.symbol",
         {"namespace": "code-repo", "name": "Parser.parse"},
-        operator(),
+        operator(monkeypatch),
     )
     assert seen == [("code.symbol", "deployment-org", "code-repo")], response
 
@@ -135,7 +148,7 @@ def test_an_explicit_authorized_org_wins_over_the_deployment_default(
         kind,
         "code.symbol",
         {"org": "chosen-org", "namespace": "code-repo", "name": "Parser.parse"},
-        operator(),
+        operator(monkeypatch),
     )
     assert seen == [("code.symbol", "chosen-org", "code-repo")], response
 

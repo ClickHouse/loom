@@ -13,7 +13,8 @@ import { mobileMoreItems } from "./MobileMore";
 // The phone's "More" sheet is generated from the sidebar's nav arrays, so every route the
 // sidebar offers is reachable on a phone under the same label.
 
-const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["PLATFORM_ADMIN"] };
+// An org admin of the org who is also the deployment's platform admin: every entry.
+const admin = { authenticated: true, subject: "op@example.com", org: "dev", roles: ["ORG_ADMIN", "PLATFORM_ADMIN"] };
 const writer = { authenticated: true, subject: "w@example.com", org: "dev", roles: ["WRITER"] };
 const NS = "team-a";
 const identity = { org: "dev", namespace: NS, agent: "loom-ui" };
@@ -59,17 +60,21 @@ describe("mobileMoreItems", () => {
     expect(labels.get("code")).toBe("Repositories");
   });
 
-  it("shows operator-only entries to platform admins only", () => {
+  it("shows Users to an org or platform admin and the Deployment pages to a platform admin", () => {
     const ids = (w: typeof writer) =>
       mobileMoreItems(w, [row("admin")], NS, null, "counted").flatMap((g) => g.items.map((i) => i.id));
     expect(ids(admin)).toContain("admin:users");
     expect(ids(writer)).toContain("admin:health");
     expect(ids(writer)).not.toContain("admin:users");
-    // A token of `*` administers no org, whatever role it holds; a platform admin's of `*` does.
+    // A token of `*` administers no org, whatever role it holds. The platform role
+    // administers none either, and keeps Users for its deployment tabs.
     const star = { ...writer, org: "*", roles: ["ORG_ADMIN"] };
     expect(ids(star)).not.toContain("admin:users");
     expect(ids(star)).not.toContain("admin:guardrails");
-    expect(ids({ ...admin, org: "*" })).toContain("admin:users");
+    const platform = { ...writer, roles: ["PLATFORM_ADMIN"] };
+    expect(ids(platform)).toContain("admin:users");
+    expect(ids(platform)).not.toContain("admin:guardrails");
+    expect(ids(platform)).toContain("admin:settings");
     expect(ids({ ...writer, roles: ["ORG_ADMIN"] })).toContain("admin:users");
   });
 

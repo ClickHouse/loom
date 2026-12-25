@@ -205,11 +205,11 @@ async def test_the_listing_shows_every_registered_role_in_every_org(registry) ->
     # classification is read for the caller's own view.
     assert _reads(registry)[1:] == ([], [])
     assert set(registry["asked"]) == {"acme", "globex"}
-    # The same caller reads neither restricted namespace, and reads the standard one.
+    # The same caller reads no namespace: the platform role is no role in an org.
     caller = verify_token(token)
     await _refused(caller, Role.VIEWER, "acme", "vault")
     await _refused(caller, Role.VIEWER, "globex", "crypt")
-    await authz.check_authorized(caller, Role.VIEWER, org="acme", namespace="triage")
+    await _refused(caller, Role.VIEWER, "acme", "triage")
     # The gate read the classification of each org it was asked about.
     assert set(registry["asked"]) == {"acme", "globex"}
 

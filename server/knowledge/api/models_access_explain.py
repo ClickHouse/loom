@@ -23,9 +23,8 @@ class KnowledgeAccessExplainInput(BaseModel):
 
     The codes name what gives the person viewer on the namespace, judge each copy's access
     list, and say when reads withhold a copy or search and listing leave an admitted one
-    out. A namespace admin explains the items of the namespace's shared sources, a platform
-    admin any item; a missing item and one the caller may not explain both answer
-    `item_not_found`."""
+    out. A namespace admin explains the items of the namespace's shared sources; a missing
+    item and one the caller may not explain both answer `item_not_found`."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 

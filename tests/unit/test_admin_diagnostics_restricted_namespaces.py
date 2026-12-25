@@ -32,7 +32,6 @@ from server.auth.jwt import mint_token, verify_token
 from server.core.ch_params import fits
 from server.core.errors import (
     BackendUnavailableError,
-    OrgSuspendedError,
     register_exception_handler,
 )
 from server.insights.app import admin_routes
@@ -159,9 +158,13 @@ def state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
 
 
 def _token(*namespaces: str) -> str:
-    """A platform admin of `acme` named `ops`, on a `*` claim unless it names namespaces."""
+    """A platform admin of `acme` named `ops`, on a `*` claim unless it names namespaces,
+    with the member role a sign-in carries beside the platform role."""
     return mint_token(
-        subject="ops", org="acme", namespaces=list(namespaces or ("*",)), roles=["platform_admin"]
+        subject="ops",
+        org="acme",
+        namespaces=list(namespaces or ("*",)),
+        roles=["writer", "platform_admin"],
     )
 
 
@@ -329,21 +332,16 @@ def test_a_restricted_set_unread_in_one_org_answers_503(
     assert not {"rows", "windows"} & set(answer.json())
 
 
-async def test_a_restricted_repository_is_read_while_the_cell_holds_its_org(state) -> None:
-    """A platform admin reads a registered repository. One whose org the cell check
-    refuses is hidden with nothing raised; a check that cannot tell is raised."""
+async def test_a_platform_admin_reads_no_restricted_repository_without_a_grant(state) -> None:
+    """Fails when a platform admin reads a registered restricted repository it holds no
+    grant on, or when the diagnostic asks the cell about the repository's org."""
     state["restricted"] = {"acme": frozenset({"vault"})}
     state["repositories"] = [
         SimpleNamespace(org="globex", namespace="crypt", classification="restricted")
     ]
-    caller = verify_token(_token())
-    orgs = ["acme", "globex"]
-    assert await admin_routes.hidden_namespaces(caller, orgs) == [("acme", "vault")]
-    state["held"]["globex"] = OrgSuspendedError("globex", "suspended")
-    assert await admin_routes.hidden_namespaces(caller, orgs) == sorted(_HIDDEN)
     state["held"]["globex"] = BackendUnavailableError("the cell cannot tell")
-    with pytest.raises(BackendUnavailableError):
-        await admin_routes.hidden_namespaces(caller, orgs)
+    caller = verify_token(_token())
+    assert await admin_routes.hidden_namespaces(caller, ["acme", "globex"]) == sorted(_HIDDEN)
 
 
 async def test_the_helper_asks_nothing_with_no_caller_or_no_org(state) -> None:

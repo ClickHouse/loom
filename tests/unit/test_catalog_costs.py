@@ -1,7 +1,8 @@
-"""The spend line of a catalogue card: who reads which ledger rows, a failed read noted
-and left null, and the two statements, every value bound and the key's prefix filtered,
-run as real SQL on clickhouse-local: which rows book to a source and how a row's spend
-splits into embedding and extraction."""
+"""The spend line of a catalogue card: who reads which ledger rows, a failed read noted and
+left null, and the statement, every value bound and the key's prefix filtered, run as real
+SQL on clickhouse-local: which rows book to a source and how a row's spend splits into
+embedding and extraction. A mirrored source's spend sits in its mirror's private rows, which
+no card reads."""
 
 from __future__ import annotations
 
@@ -25,38 +26,21 @@ SHARED = KnowledgeSource(org=ORG, namespace=NS, name="chat", kind="slack", sourc
 PRIVATE = KnowledgeSource(
     org=ORG, namespace=NS, name="dm", kind="slack", source_id="s-dm", access=MIRRORED_ACCESS
 )
-VIEWER = Viewer(namespace_admin=False, platform_admin=False)
-ADMIN = Viewer(namespace_admin=True, platform_admin=False)
-PLATFORM = Viewer(namespace_admin=False, platform_admin=True)
+VIEWER = Viewer(namespace_admin=False)
+ADMIN = Viewer(namespace_admin=True)
 
 
 class _Ledger:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.reads: list[tuple[str, list[str]]] = []
         self.fails = False
-        # The mirror read waits until cancelled, which it records.
-        self.mirror_hangs = False
-        self.mirror_cancelled = False
         monkeypatch.setattr(catalog_store, "source_costs", self._home)
-        monkeypatch.setattr(catalog_store, "mirror_costs_of", self._mirror)
 
     async def _home(self, org: str, namespace: str, ids: Any) -> Any:
         self.reads.append(("home", list(ids)))
         if self.fails:
-            await asyncio.sleep(0)  # the mirror read starts first
             raise RuntimeError("the ledger did not answer")
         return {"s-chat": (0.3, 0.05)}
-
-    async def _mirror(self, org: str, ids: Any) -> Any:
-        if ids:
-            self.reads.append(("mirror", list(ids)))
-        if self.mirror_hangs:
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                self.mirror_cancelled = True
-                raise
-        return {"s-dm": (0.2, 0.1)} if ids else {}
 
 
 def _views(viewer: Viewer) -> dict[str, CostView] | None:
@@ -71,8 +55,9 @@ def test_a_viewer_reads_no_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _views(VIEWER) == {} and ledger.reads == []
 
 
-# Fails when a namespace admin reads a mirror's rows, or a platform admin does not.
-def test_a_namespace_admin_reads_the_namespaces_rows_a_platform_admin_the_mirrors_too(
+# Fails when a namespace admin is shown a mirror's spend, or a mirrored source's figure
+# stops saying it leaves the mirror out.
+def test_a_namespace_admin_reads_the_namespaces_rows_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ledger = _Ledger(monkeypatch)
@@ -81,11 +66,6 @@ def test_a_namespace_admin_reads_the_namespaces_rows_a_platform_admin_the_mirror
         "s-dm": CostView(embedding_usd=0.0, extraction_usd=0.0, includes_mirrors=False),
     }
     assert ledger.reads == [("home", ["s-chat", "s-dm"])]
-    ledger.reads.clear()
-    views = _views(PLATFORM)
-    assert views is not None
-    assert views["s-dm"] == CostView(embedding_usd=0.2, extraction_usd=0.1, includes_mirrors=True)
-    assert ledger.reads == [("home", ["s-chat", "s-dm"]), ("mirror", ["s-dm"])]
 
 
 # Fails when a failed read raises, shows a figure, or is not noted.
@@ -97,21 +77,6 @@ def test_a_failed_read_is_noted_and_reads_null(monkeypatch: pytest.MonkeyPatch) 
     assert degradations.current() == ["knowledge.catalog: cost_unread (RuntimeError)"]
 
 
-# Fails when a failed home read leaves the mirror read running after the catalogue has
-# answered.
-def test_a_failed_read_cancels_the_other(monkeypatch: pytest.MonkeyPatch) -> None:
-    ledger = _Ledger(monkeypatch)
-    ledger.fails = ledger.mirror_hangs = True
-
-    async def views() -> tuple[dict[str, CostView] | None, bool]:
-        out = await catalog_costs.cost_views(
-            PLATFORM, ORG, NS, [SHARED, PRIVATE], op="knowledge.catalog"
-        )
-        return out, ledger.mirror_cancelled
-
-    assert asyncio.run(views()) == (None, True)
-
-
 class _Recorder:
     def __init__(self) -> None:
         self.sent: list[tuple[str, dict[str, Any]]] = []
@@ -121,20 +86,16 @@ class _Recorder:
         return [{"source_id": "s-chat", "embedding_usd": 0.3, "extraction_usd": 0.05}]
 
 
-# Fails when a statement formats a value into its text, leaves a placeholder unbound, or
+# Fails when the statement formats a value into its text, leaves a placeholder unbound, or
 # stops filtering on the ledger key's prefix and the window.
-def test_the_statements_bind_every_value_and_filter_the_keys_prefix() -> None:
+def test_the_statement_binds_every_value_and_filters_the_keys_prefix() -> None:
     recorder = _Recorder()
     assert asyncio.run(
         catalog_store.source_costs(ORG, NS, ["s-dm", "s-chat"], ch=recorder)  # type: ignore[arg-type]
     ) == {"s-chat": (0.3, 0.05)}
-    asyncio.run(catalog_store.mirror_costs_of(ORG, ["s-dm"], ch=recorder))  # type: ignore[arg-type]
-    assert asyncio.run(catalog_store.mirror_costs_of(ORG, [], ch=recorder)) == {}  # type: ignore[arg-type]
-    (home, home_params), (mirror, mirror_params) = recorder.sent
+    ((home, home_params),) = recorder.sent
     assert "WHERE org = {org:String} AND namespace = {ns:String} AND ts >=" in home
-    assert "WHERE org = {org:String} AND startsWith(namespace, {mirror:String})" in mirror
-    assert mirror_params["mirror"] == MIRROR_PREFIX
-    assert home_params["ids"] == ["s-chat", "s-dm"] and mirror_params["ids"] == ["s-dm"]
+    assert home_params["ids"] == ["s-chat", "s-dm"]
     for sql, params in recorder.sent:
         assert params["days"] == COST_WINDOW_DAYS and params["n"] == len(params["ids"])
         assert set(re.findall(r"\{(\w+):", sql)) == set(params)
@@ -174,10 +135,10 @@ def _insert(table: str, *rows: str) -> str:
     return f"INSERT INTO loom.{table} ({_COLUMNS}) VALUES " + ", ".join(rows)
 
 
-# Fails when the statements do not run, count a row its source's turns or operations did
-# not book, count one outside the window or the namespace, split a row's spend otherwise
-# than by its model entries (a row with none by whether it called a model), or read a
-# private row outside the mirror namespaces.
+# Fails when the statement does not run, counts a row its source's turns or operations did
+# not book, counts one outside the window or the namespace or a mirror's private row, or
+# splits a row's spend otherwise than by its model entries (a row with none by whether it
+# called a model).
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
     ch = LocalCH(
@@ -209,6 +170,3 @@ def test_the_statements_sum_the_rows_booked_to_each_source() -> None:
     home = asyncio.run(catalog_store.source_costs(ORG, NS, ["s-chat", "s-dm"], ch=ch))  # type: ignore[arg-type]
     assert home.keys() == {"s-chat"}
     assert home["s-chat"] == pytest.approx((0.4, 0.07))
-    mirror = asyncio.run(catalog_store.mirror_costs_of(ORG, ["s-chat", "s-dm"], ch=ch))  # type: ignore[arg-type]
-    assert mirror.keys() == {"s-dm"}
-    assert mirror["s-dm"] == pytest.approx((0.2, 0.1))

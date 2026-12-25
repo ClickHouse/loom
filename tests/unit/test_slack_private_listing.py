@@ -1,10 +1,9 @@
 """What list, inspect and update show of a `slack` source of private channels, per viewer:
-a member its channel in full, counted over the copies that admit it; a platform admin
-every channel, counted over every copy; a namespace admin the copies do not admit each
-channel's name and state alone; anyone else nothing, whose follow block names no channel
-and no pattern either. A source whose copies every reader of the namespace reads shows
-its channels to all of them, over the in-memory registry and the fake Slack of
-`test_knowledge_source_slack`."""
+a member its channel in full, counted over the copies that admit it; a namespace admin the
+copies do not admit each channel's name and state alone; anyone else nothing, whose follow
+block names no channel and no pattern either. A source whose copies every reader of the
+namespace reads shows its channels to all of them, over the in-memory registry and the fake
+Slack of `test_knowledge_source_slack`."""
 
 from __future__ import annotations
 
@@ -77,10 +76,10 @@ class _Plan:
 
 @pytest.fixture
 def seen(world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """Who the caller is (`platform`, `admin`, `lists` its access lists admit, `stale`)
-    and the catalogue's count rows of the source's one channel: two copies for the
-    member and three for another person in the mirror, four in the namespace."""
-    state: dict[str, Any] = {"platform": False, "admin": False, "lists": (), "stale": False}
+    """Who the caller is (`admin`, `lists` its access lists admit, `stale`) and the
+    catalogue's count rows of the source's one channel: two copies for the member and three
+    for another person in the mirror, four in the namespace."""
+    state: dict[str, Any] = {"admin": False, "lists": (), "stale": False}
     counted = {MIRROR: [(MEMBER, 2), (OTHER, 3)], NS: [("", 4)]}
 
     async def read_stats(
@@ -117,7 +116,6 @@ def seen(world: _World, private: dict[str, Any], monkeypatch: pytest.MonkeyPatch
     # Who reads as the namespace's admin: of a source's channels, and of its listing state.
     monkeypatch.setattr(app, "_channel_admin", admin)
     monkeypatch.setattr(app, "_admin_reads", admin)
-    monkeypatch.setattr(authz, "is_platform_admin", lambda auth: state["platform"])
     return state
 
 
@@ -196,28 +194,15 @@ def test_a_namespace_admin_who_is_not_a_member_sees_names_and_states_alone(
         assert answer.items == [{"type": "channel", "id": SECRET}]
 
 
-def test_a_platform_admin_sees_every_channel_counted_over_every_copy(
-    world: _World, seen: dict[str, Any]
-) -> None:
-    _added(world, MEMBERS)
-    seen["platform"] = True
-    for answer in _answers():
-        [channel] = answer.channels
-        assert (channel.id, channel.documents, bool(channel.read_from)) == (SECRET, 5, True)
-
-
 def test_a_channel_s_members_read_shows_only_to_a_caller_shown_the_channel_in_full(
     world: _World, seen: dict[str, Any]
 ) -> None:
     """Fails when a namespace admin the copies do not admit is told how the channel's
-    members were read, which the name-only entry leaves out, or when a member or a
-    platform admin is not told it."""
+    members were read, which the name-only entry leaves out, or when a member is not told
+    it."""
     _added(world, MEMBERS)
     _with_entry(world, acl_state="members_over_limit")
-    seen["platform"] = True
-    for answer in _answers():
-        assert [c.acl_state for c in answer.channels] == ["members_over_limit"]
-    seen.update(platform=False, admin=True)
+    seen["admin"] = True
     for answer in _answers():
         assert [c.acl_state for c in answer.channels] == [""]
     seen.update(admin=False, lists=(MEMBER,))
@@ -256,9 +241,9 @@ def test_a_channel_an_attested_source_does_not_read_shows_to_admins_alone(
     world: _World, seen: dict[str, Any]
 ) -> None:
     """Fails when every reader of the namespace is shown a followed channel the attested
-    source does not read: one an older source reads, maybe for its members alone, or one
-    the follow limit left out before it was read, whose members were never told. An
-    admin sees each by name alone, and a platform admin in full."""
+    source does not read: one an older source reads, maybe for its members alone, or one the
+    follow limit left out before it was read, whose members were never told. An admin sees
+    each by name alone."""
     follow = {"type": "follow", "include": ["secret-*"]}
     _added(world, NAMESPACE, items=[{"type": "channel", "id": SECRET}, follow])
     _with_unread_followed(world)
@@ -272,9 +257,6 @@ def test_a_channel_an_attested_source_does_not_read_shows_to_admins_alone(
     assert {c.follow for c in named.values()} == {"overlap", "follow_capped"}
     for c in named.values():
         assert {k for k, v in c.model_dump().items() if v not in ("", 0, None)} <= NAME_ONLY_FIELDS
-    seen.update(admin=False, platform=True)
-    _, inspected = _answers()
-    assert {c.id for c in inspected.channels} == {SECRET, OVERLAP, CAPPED}
 
 
 def test_with_sign_in_off_the_caller_reads_a_namespace_read_source_as_its_admin(

@@ -280,7 +280,7 @@ describe("Orgs", () => {
     await menuOf("acme");
     await userEvent.click(screen.getByRole("menuitem", { name: "Open in dashboard" }));
     expect(sessionStorage.getItem("loom_opened_org_v1")).toBe("acme");
-    expect(replacePage).toHaveBeenCalledWith("/admin/users");
+    expect(replacePage).toHaveBeenCalledWith("/");
     // From another org, the token's own org (`root`) is opened by forgetting the pick.
     cleanup();
     api.listOrgs.mockResolvedValue({ orgs: [...ROWS, org({ name: "root" })], next_cursor: "" });

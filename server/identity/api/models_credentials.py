@@ -123,8 +123,8 @@ class CredentialsListInput(BaseModel):
     org: str | None = Field(None, description="The org to list; default the caller's own.")
     scope: Literal["org", "deployment"] = Field(
         "org",
-        description="org: the org's credentials; deployment: every org's and the "
-        "deployment's own, for a platform admin.",
+        description="org: the org's credentials; deployment: the deployment's own credentials "
+        "alone, sent by /v1/admin/credentials.list alone, for a platform admin.",
     )
     kinds: list[CredentialKind] = Field(
         default_factory=list, max_length=15, description="Only these kinds; default every one."

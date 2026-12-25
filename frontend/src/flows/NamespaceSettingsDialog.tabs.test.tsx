@@ -77,11 +77,11 @@ beforeEach(() => {
 describe("NamespaceSettingsDialog tabs", () => {
   // Fails when a caller below admin sees a tab bar or a field they could change, or an
   // admin of the namespace, of its org or of the deployment misses a tab.
-  it("gives an admin four tabs and anyone else one locked pane", async () => {
+  it("gives an admin four tabs and anyone else, a platform admin included, one locked pane", async () => {
     const roles = ["viewer", "writer", "admin", "org_admin", "platform_admin"] as const;
     await renderAsRoles(dialog, roles, async (role, view) => {
       await settle();
-      if (role !== "viewer" && role !== "writer") {
+      if (role === "admin" || role === "org_admin") {
         expect(view.getByRole("tablist", { name: "Settings" })).toBeInTheDocument();
         expect(tabNames()).toEqual(["General", "Answers", "Governance", "Vector search"]);
         expect(view.getByRole("tab", { name: "General" })).toHaveAttribute("aria-selected", "true");

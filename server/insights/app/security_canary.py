@@ -49,6 +49,7 @@ from server.insights.app.admin_models import (
 from server.insights.domain import security_canary as canary
 from server.insights.domain.security_canary import Answer, Result
 from server.insights.store import security_canary as store
+from server.memory.app.provenance import acting_as
 from server.observability import metrics, metrics_gauges
 from server.observability.problems import CanaryHealth
 from server.settings import settings
@@ -778,14 +779,14 @@ async def results(round_id: str) -> CanaryResultsOutput:
 
 
 async def remove(org: str, by: str) -> CanaryRemoveOutput:
-    """Disable the canary principal, then erase, in one namespace-list erasure, each
-    active namespace of the pair that is the canary's own (`_holds_other`), in `org`
+    """Disable the canary principal, then erase, in one namespace-list erasure, each active
+    namespace of the pair that is the canary's own (`_holds_other`), in `org`
     (security_canary_org), and delete them once the erasure completed; a namespace that is
-    not the canary's, a principal of the canary's name in another org, and a bot of its
-    name that a round did not make, are never touched. The caller's auth is the request's
-    (the erasure checks it). It holds the round's lease throughout, so no round starts
-    meanwhile: `RoundRunning` while a round holds it. `OrgElsewhere` where this server does
-    not take the org's work."""
+    not the canary's, a principal of the canary's name in another org, and a bot of its name
+    that a round did not make, are never touched. The erasure is the canary's own act
+    (`canary.ACTOR`), not the caller's: a platform admin holds no role in the canary org. It
+    holds the round's lease throughout, so no round starts meanwhile: `RoundRunning` while a
+    round holds it. `OrgElsewhere` where this server does not take the org's work."""
     if not await takes_org(org):
         raise OrgElsewhere
     holder = f"{leases.default_holder()}#{_REMOVING}"
@@ -819,7 +820,8 @@ async def _remove(org: str, by: str) -> CanaryRemoveOutput:
                 own.append(ns)
     if not own:
         return out
-    erased = await erase_namespaces(org, own, requester=by, external=True)
+    with acting_as(canary.ACTOR):
+        erased = await erase_namespaces(org, own, requester=by, external=True)
     out.erasure_id, out.erasure_status = erased.erasure_id, erased.status
     if erased.status != "completed":
         # Left in place: `erasure.status` follows the erasure, and a removal again retries.

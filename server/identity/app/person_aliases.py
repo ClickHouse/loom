@@ -68,7 +68,7 @@ async def handle_add(input: AliasAddInput) -> AliasAddOutput:
     one_org(input.org)
     address = _address(input.address)
     person = await _person(input.org, input.person)
-    row, changed = await alias_rows.claim(input.org, person, address, entered_by=caller()[0])
+    row, changed = await alias_rows.claim(input.org, person, address, entered_by=caller())
     return AliasAddOutput(person=person, alias=entry(row), changed=changed)
 
 

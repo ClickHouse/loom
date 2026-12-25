@@ -1058,8 +1058,7 @@ function UnreadSourceList({ sources, truncated }: { sources: SourceWithoutReader
       </ul>
       {truncated && <p className="text-text-muted">More sources than are listed here.</p>}
       <p className="text-text-muted">
-        Nothing was retired: each source keeps syncing. Erase the collection, or ask a platform administrator to grant a
-        reader.
+        Nothing was retired: each source keeps syncing. Erase the collection, or grant it a reader as an org admin.
       </p>
     </>
   );

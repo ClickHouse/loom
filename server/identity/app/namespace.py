@@ -574,12 +574,7 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
     the namespace or their own sign-in. Answers the person's actor, which the change's
     audit row names. The caller has passed `require_admin_of_existing`. Nothing is written
     on a refusal."""
-    from server.auth.authz import (
-        UnwieldedRefusal,
-        note_admitted,
-        restricted_refusal,
-        unwielded_note,
-    )
+    from server.auth.authz import note_admitted, restricted_refusal
     from server.auth.context import current_auth
     from server.core.errors import AuthInsufficientError
     from server.settings import settings
@@ -615,11 +610,7 @@ async def admit_restrict(input: NamespaceRegisterInput, existing: dict[str, Any]
             "own there, and your sign-in or a token that names it; with this token you would "
             "lose access"
         )
-        # Where wielding a held platform_admin would pass, the gate says so.
-        noted = isinstance(refused, UnwieldedRefusal)
-        raise AuthInsufficientError(
-            unwielded_note(refusal, noted, person), reason="restrict_would_lock_out"
-        ) from refused
+        raise AuthInsufficientError(refusal, reason="restrict_would_lock_out") from refused
     # Decided here and not by the gate, which notes what it admits. An owner completing
     # the registration passed no admin check in `require_admin_of_existing`, so without
     # this note the call's stored answer would record none.
@@ -730,28 +721,26 @@ async def require_admin_of_existing(
     # A token with a role map that names no role here is refused first, in the words a
     # free or standard name gets: a restricted row's own refusal would tell it apart.
     if auth is not None and auth.has_ns_roles() and auth.effective_role(org, namespace) is None:
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
     # A restricted row is updated only by a principal who passes the two-factor ADMIN
     # check for it — a flat admin whose claim is `*`, the auto-registered owner and an
     # inherited grant do not qualify — and it never becomes public.
     if str(existing.get("classification") or "standard") == "restricted":
-        from server.auth.authz import UnwieldedRefusal, restricted_refusal, unwielded_note
+        from server.auth.authz import restricted_refusal
         from server.core.errors import AuthInsufficientError
 
         if auth is not None and (
             refused := await restricted_refusal(auth, Role.ADMIN, org, namespace)
         ):
-            # Where wielding a held platform_admin would pass, the gate says so.
-            noted = isinstance(refused, UnwieldedRefusal)
             refusal = f"{quoted_name(caller)} cannot update {quoted_scope(org, namespace)}"
-            raise AuthInsufficientError(unwielded_note(refusal, noted, auth)) from refused
+            raise AuthInsufficientError(refusal) from refused
         if visibility == "public":
             raise AuthInsufficientError(
                 f"{quoted_scope(org, namespace)} is restricted and cannot be made public"
             )
     completes = owner_may_complete and await owner_completes(existing, org, namespace, caller)
     if not completes and not await _is_admin(auth, org, namespace, caller):
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
 
 
 async def owner_completes(existing: dict[str, Any], org: str, namespace: str, caller: str) -> bool:
@@ -979,10 +968,10 @@ async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> N
     and gives the in-use answer, so it does not tell whether the name is in use, a
     reserved name included."""
     if not await scoped_token_reaches(org, namespace, Role.WRITER):
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
-        raise await registration.not_admin_error(org, namespace, caller)
+        raise registration.not_admin_error(org, namespace, caller)
     await refuse_new_name(org, namespace, ch=ch)
 
 
@@ -1384,19 +1373,18 @@ async def handle_namespace_list(input: NamespaceListInput) -> NamespaceListOutpu
     from server.auth.context import listing_hidden_from, readable_collections
     from server.code.domain.index.repos import derived_once
 
-    # A restricted namespace shows only to whom its gate admits at viewer, org and
-    # platform admins included, and one with a default label to nobody. Asked first, so
-    # with the restricted set unread nothing else is read.
+    # A restricted namespace shows only to whom its gate admits at viewer, org admins
+    # included, and one with a default label to nobody. Asked first, so with the restricted
+    # set unread nothing else is read.
     with derived_once():  # the gate is asked of each restricted namespace
         hidden = await listing_hidden_from(input.org)
     if hidden == ["*"]:
         # The answer lists no namespace; the note tells it from a filter nothing matches.
         degradations.partial("identity", "restricted_unread")
         return NamespaceListOutput(rows=[])
-    # A collection shows only to whom its grants reach, org admins included;
-    # a platform admin sees every one. A failed read leaves only the caller's own
-    # collection: the rest is listed, noted `collections_unread` and counted as the
-    # server's failure, as `restricted_unread` is.
+    # A collection shows only to whom its grants reach, org admins included. A failed read
+    # leaves only the caller's own collection: the rest is listed, noted
+    # `collections_unread` and counted as the server's failure, as `restricted_unread` is.
     readable, cut = await fail_closed.noting_failures(readable_collections(input.org))
     if cut:
         fail_closed.note_answered_unverified()

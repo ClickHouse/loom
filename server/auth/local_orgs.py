@@ -72,6 +72,7 @@ COLUMNS = (
     "deleting_at",
     "deleted_at",
     "owner_email",
+    "owner_claim_opens_at",
 )
 _SELECTED = ", ".join(COLUMNS)
 _ROW = f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}}"
@@ -124,6 +125,7 @@ def answer(row: dict[str, Any]) -> dict[str, Any]:
         "request_hash": row["request_hash"] or None,
         "owner_claim_sha256": row["owner_claim_sha256"] or None,
         "owner_email": row["owner_email"],
+        "owner_claim_opens_at": _iso(row["owner_claim_opens_at"]),
     }
 
 
@@ -157,6 +159,7 @@ async def claimable(org: str) -> org_admins.Claimable | None:
         claim_version=int(row["owner_claim_version"]),
         claimed_at=as_aware_utc(row["claimed_at"]),
         now=datetime.now(UTC),
+        opens_at=as_aware_utc(row["owner_claim_opens_at"]),
     )
 
 
@@ -281,6 +284,7 @@ def _first_row(
         "deleting_at": None,
         "deleted_at": None,
         "owner_email": owner_email,
+        "owner_claim_opens_at": None,
     }
 
 
@@ -335,14 +339,15 @@ async def update(
     display_name: str | None = None,
     claim: tuple[bytes, int, int] | None = None,
     state: org_names.OrgState | None = None,
+    opens: bool = False,
 ) -> dict[str, Any]:
     """Change org `name`'s row if it is at `version` (else 409 `PRECONDITION_FAILED`): its
     display name, with `claim` (hash, claim version, lifetime in seconds) a reissued owner
-    claim at the next claim version, which leaves the org unclaimed, or with `state` a
-    suspension or a reactivation, which sets or clears `suspended_at` (a repeated
-    suspension keeps the first time). A suspension waits (503) while a live replica runs
-    a build before STATE_MIGRATION, which would serve the org. The row at the next
-    version."""
+    claim at the next claim version, which leaves the org unclaimed and, with `opens`, opens
+    the org whatever it holds (`owner_claim_opens_at`, the host's claim), or with `state` a
+    suspension or a reactivation, which sets or clears `suspended_at` (a repeated suspension
+    keeps the first time). A suspension waits (503) while a live replica runs a build before
+    STATE_MIGRATION, which would serve the org. The row at the next version."""
     if state == "suspended" and not instances.every_live_replica_at(STATE_MIGRATION):
         raise BackendUnavailableError(
             "a live replica runs a build that does not refuse a suspended org: suspend the "
@@ -381,6 +386,7 @@ async def update(
             new["owner_claim_expires_at"] = now + timedelta(seconds=ttl_s)
             new["owner_claim_version"] = claim_version
             new["claimed_at"] = None
+            new["owner_claim_opens_at"] = now if opens else None
         detail: dict[str, Any] = {"version": version + 1, "reissued": claim is not None}
         if state is None:
             return await _write(new, actor, "update", **detail)
@@ -461,6 +467,7 @@ async def mark_deleted(name: str) -> dict[str, Any]:
             "request_hash": "",
             "owner_claim_sha256": "",
             "owner_claim_expires_at": None,
+            "owner_claim_opens_at": None,
             "owner_email": "",
             "version": row["version"] + 1,
             "updated_at": now,
@@ -516,6 +523,7 @@ async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str,
             **row,
             "owner_claim_sha256": "",
             "owner_claim_expires_at": None,
+            "owner_claim_opens_at": None,
             "claimed_at": now,
             "updated_at": now,
             "version": row["version"] + 1,

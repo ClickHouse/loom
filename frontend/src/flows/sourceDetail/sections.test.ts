@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SourceCaller } from "../../lib/knowledgeSources";
 import { coverageControlsShown, SECTION_ORDER, sectionShown } from "./sections";
 
-const VIEWER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+const VIEWER: SourceCaller = { subject: "rae", admin: false, writer: false, orgAdmin: false, closed: false };
 const WRITER: SourceCaller = { ...VIEWER, writer: true };
 const ADMIN: SourceCaller = { ...VIEWER, admin: true, writer: true };
 

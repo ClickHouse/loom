@@ -650,7 +650,7 @@ describe("the admin list on every width", () => {
 
   it("is the same on the phone's More sheet: the drawer's entries in its order, and the rail's Review queue with its count", async () => {
     vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ conflict: [3, "admin"] }));
-    seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, [row("team-a", "admin")]);
+    seed({ ...viewer, roles: ["ORG_ADMIN", "PLATFORM_ADMIN"] }, [row("team-a", "admin")]);
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
     await painted();
@@ -718,7 +718,7 @@ describe("the admin list on every width", () => {
 
   it("shows no badge from the other org after an org switch", async () => {
     vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ conflict: [3, "admin"] }));
-    seed({ ...viewer, roles: ["PLATFORM_ADMIN"] }, null);
+    seed({ ...viewer, roles: ["ADMIN"] }, null);
     useStore.setState({ view: "admin:health" });
     render(<Sidebar />);
     await painted();

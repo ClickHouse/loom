@@ -231,19 +231,18 @@ def _check_platform_subject(namespace: str, subject: str) -> None:
 
 async def _check_platform(input: GrantsCreateInput) -> None:
     """A grant to an operator (`platform:<subject>`, a platform grant) is the org's consent to
-    support access, so only an org admin of the org gives it, on its own token with
-    org_admin itself among its roles (`authz.holds_org_admin`: never a platform admin's
-    token of the org); at viewer or writer; never on a restricted namespace, which the org
-    keeps from support too; with a reason and an expiry at most `PLATFORM_GRANT_DAYS` out.
-    The subject's form and the namespace's kind are the grant target's rule
-    (`enforce_principal_target`)."""
+    support access, so only an org admin of the org gives it, on a token its principal uses
+    itself (`authz.org_reach`: platform_admin gives no one that reach); at viewer or writer;
+    never on a restricted namespace, which the org keeps from support too; with a reason and
+    an expiry at most `PLATFORM_GRANT_DAYS` out. The subject's form and the namespace's kind
+    are the grant target's rule (`enforce_principal_target`)."""
     from server.auth import authz
     from server.auth.directory import ClassificationUnavailable, directory
     from server.core.errors import AuthInsufficientError
     from server.core.grant_sql import PLATFORM_GRANT_DAYS, PLATFORM_GRANT_ROLES
 
     auth = current_auth()
-    if auth is None or not authz.holds_org_admin(auth, input.org):
+    if auth is None or not authz.org_reach(auth, input.org):
         raise AuthInsufficientError(
             f"only an org admin of {quoted_name(input.org)} gives a platform grant, on its own "
             "token"
@@ -632,18 +631,18 @@ def _pending_entry(r: PendingGrant) -> _PendingForMeEntry:
 def _claim_names(auth: AuthInfo, org: str) -> list[str] | None:
     """The namespaces of `org` with no admin a flat token's claim reaches at admin, as the
     gate's `can_write` reads it (`write_namespaces`, else `namespaces`): None (every one)
-    for a claim of `*` in the token's own org, and for a token whose platform or org admin
-    authority reaches past its claim (`authz.own_reach`) unless it names
-    `write_namespaces`, which hold even that authority; [] for a claim of no namespace, or
-    a token of another org that no such authority carries, which admit nothing. The
-    statement then reads no namespace the gate would refuse for the claim alone."""
+    for a claim of `*` in the token's own org, and for an org admin's own token whose reach
+    passes its claim (`authz.org_reach`) unless it names `write_namespaces`, which hold even
+    that reach; [] for a claim of no namespace, or a token of another org, which admit
+    nothing. The statement then reads no namespace the gate would refuse for the claim
+    alone."""
     from server.auth import authz
 
-    platform = not auth.write_namespaces and authz.own_reach(auth, org)
-    if not auth.claims_org(org) and not platform:
+    if not auth.claims_org(org):
         return []
+    reach = not auth.write_namespaces and authz.org_reach(auth, org)
     names = list(auth.write_namespaces or auth.namespaces)
-    return None if "*" in names or platform else names
+    return None if "*" in names or reach else names
 
 
 async def _decidable(
@@ -656,17 +655,17 @@ async def _decidable(
     limit: int,
 ) -> list[PendingGrant]:
     """The requests the caller decides, read in the namespaces of `within` alone (None:
-    every one): those in the namespaces they administer, and those on the namespaces with
-    no admin that `claim` reaches (`_claim_names`). One on a namespace with no admin waits
-    on whoever the gate admits as its admin (the org's admins, whom `namespace.adopt` also
+    every one): those in the namespaces they administer, and those on the namespaces with no
+    admin that `claim` reaches (`_claim_names`). One on a namespace with no admin waits on
+    whoever the gate admits as its admin (the org's admins, whom `namespace.adopt` also
     admits, and a flat admin token whose claim covers it): it is kept only where the gate
     admits the caller as the namespace's admin, the check `grants.approve` makes
     (`Operation.administers_access`), so one on a restricted namespace is listed to an org
     admin of the org alone. The gate runs after the read, so windows are read until `limit`
     rows pass, the rows run out or `_MAX_WINDOWS` were read; then one more read takes the
     requests in the caller's own namespaces, which need no gate. One `CachedGate` hands
-    every check the caller's grants from the cached grant map, and one registry read
-    answers a window's platform admin checks of whether a namespace is a repository."""
+    every check the caller's grants from the cached grant map, and one registry read answers
+    a window's org admin checks of whether a namespace is a repository."""
     from server.auth import authz, fail_closed
     from server.auth.directory import repositories_read_once
 

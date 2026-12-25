@@ -369,7 +369,7 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
             raise AuthInsufficientError(_OWN_ORG)
         persons = await _person(auth)
     else:
-        if auth is not None and not authz.org_wide_admin(auth, input.org):
+        if auth is not None and not authz.org_reach(auth, input.org):
             raise AuthInsufficientError("an org admin lists every person's consents")
         wanted = input.person.strip()
         wanted = wanted.lower() if "@" in wanted else wanted
@@ -472,7 +472,7 @@ async def _revoker(auth: AuthInfo | None, c: consent.Consent) -> str:
         pass  # no person: the other checks decide
     except BackendUnavailableError:
         unread = True
-    if authz.org_wide_admin(auth, c.org):
+    if authz.org_reach(auth, c.org):
         view, cut = await org_view.org_wide_view_read(auth, c.org)
         if view is not None and _seen(c.namespaces, view):
             return "org_admin"
@@ -541,7 +541,7 @@ async def _opt_out(auth: AuthInfo | None, found: consent.Consent) -> DelegationR
     try:
         person = await _held_person(auth, found)
     except BackendUnavailableError:
-        if auth is not None and authz.org_wide_admin(auth, found.org):
+        if auth is not None and authz.org_reach(auth, found.org):
             raise  # it may hold the admin, who opts out on a retry
         fail_closed.note_answered_unverified()
         raise NotFoundError(f"no consent {found.consent_id} here") from None
@@ -559,7 +559,7 @@ async def _opt_out(auth: AuthInfo | None, found: consent.Consent) -> DelegationR
             effective_within_s=math.ceil(settings.jwt_revocation_cache_ttl_seconds),
             opted_out=True,
         )
-    if auth is not None and authz.org_wide_admin(auth, found.org):
+    if auth is not None and authz.org_reach(auth, found.org):
         raise ValidationError(
             "a group consent is revoked with delegation.admin_consent.revoke",
             reason="use_admin_consent_revoke",
@@ -595,7 +595,7 @@ def _org_admin_person(auth: AuthInfo | None, org: str) -> str:
         return "admin"
     if auth.act or auth.creator or auth.impersonated_by or auth.is_service_account:
         raise AuthInsufficientError(_IN_OWN_NAME, reason="person_required")
-    if not authz.org_wide_admin(auth, org):
+    if not authz.org_reach(auth, org):
         raise AuthInsufficientError(_GROUP_ADMIN)
     return auth.subject
 

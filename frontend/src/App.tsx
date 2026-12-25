@@ -502,7 +502,7 @@ export default function App() {
         const known = useStore.getState().myNamespaces;
         let readable = linked !== null && (canReadNamespace(linked, claims, known) || (!known && linked === saved));
         // The link no claim or active grant opens of a token the server admits past them
-        // (`readsOrg`: an org or platform admin, a `*` claim), and the saved pick the landing
+        // (`readsOrg`: an org admin, a `*` claim), and the saved pick the landing
         // rule would pass over behind no link or a denied one, read namespace.get first
         // (`reachAtBoot`). Loaded on demand, as `collectionPlaces` is: only such a boot needs
         // it, and a failed load leaves the link as the claims and grants decided.

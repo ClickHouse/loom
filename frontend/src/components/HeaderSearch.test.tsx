@@ -155,9 +155,9 @@ describe("HeaderSearch", () => {
     expect(option).not.toHaveAttribute("href");
   });
 
-  it("offers a namespace the platform admin role reached to jump to, though list_mine has no row, while whoami holds the role", async () => {
+  it("offers a namespace an org admin's reach opened to jump to, though list_mine has no row, while whoami holds the role", async () => {
     useStore.setState({
-      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
       reachedNamespaces: [
         {
           namespace: "coffee-ops",
@@ -181,7 +181,7 @@ describe("HeaderSearch", () => {
     expect(screen.queryByText("coffee-ops")).not.toBeInTheDocument();
   });
 
-  it("saves a jump to a namespace only platform reach opened in this browser, never as the server default", async () => {
+  it("saves a jump to a namespace only an org admin's reach opened in this browser, never as the server default", async () => {
     const listed = [
       { namespace: "coffee-team", visibility: "private", description: "", role: "writer", status: "active" },
     ] as never[];
@@ -193,13 +193,13 @@ describe("HeaderSearch", () => {
         const url = String(input);
         if (url.includes("namespace.list_mine")) reads++;
         if (url.includes("me/set-default-namespace")) posted.push(JSON.parse(String(init?.body)).namespace);
-        // A fresh list_mine decides whether a platform admin's pick is the server default.
+        // A fresh list_mine decides whether an org admin's pick is the server default.
         return new Response(JSON.stringify({ rows: listed }), { headers: { "Content-Type": "application/json" } });
       }),
     );
     vi.mocked(sharedMine).mockResolvedValueOnce(listed);
     useStore.setState({
-      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["PLATFORM_ADMIN"] },
+      whoami: { authenticated: true, subject: "ada", org: "dev", roles: ["ORG_ADMIN"], reads_org: true },
       reachedNamespaces: [
         {
           namespace: "coffee-ops",

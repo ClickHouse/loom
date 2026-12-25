@@ -54,18 +54,21 @@ def test_same_org_flat_role_still_passes_an_org_level_op() -> None:
     )
 
 
-def test_a_platform_admin_passes_an_org_level_op_and_a_token_of_every_org_does_not() -> None:
-    """A `*` token acts in no org (`authz._spans_orgs`): its claim names none."""
-    with pytest.raises(PermissionError):
-        asyncio.run(
-            authz.check_authorized(
-                _flat("*", Role.VIEWER), required_role=Role.VIEWER, org="acme", namespace=None
+def test_neither_a_platform_admin_nor_a_token_of_every_org_passes_an_org_level_op() -> None:
+    """A `*` token acts in no org (`authz._spans_orgs`): its claim names none. A platform
+    admin acts in another org, but an org-level op acts on the org, which no grant consents
+    to: in another org a check naming no namespace admits platform_admin itself alone."""
+    for refused in (_flat("*", Role.VIEWER), _flat("other", Role.PLATFORM_ADMIN)):
+        with pytest.raises(PermissionError):
+            asyncio.run(
+                authz.check_authorized(
+                    refused, required_role=Role.VIEWER, org="acme", namespace=None
+                )
             )
-        )
     asyncio.run(
         authz.check_authorized(
             _flat("other", Role.PLATFORM_ADMIN),
-            required_role=Role.VIEWER,
+            required_role=Role.PLATFORM_ADMIN,
             org="acme",
             namespace=None,
         )
@@ -88,21 +91,20 @@ def _gate(op_name: str, auth: AuthInfo, org: str = "acme") -> None:
 def test_adding_a_repository_takes_a_writer_of_the_org() -> None:
     """`code.repo.add` makes a namespace, its first admin grant and an indexing job. A
     token whose own role is viewer is refused at the gate, before the handler reads the
-    input, the quota or the remote, on HTTP as on every other transport; so is a writer
-    of another org, or of every org. A member's sign-in is a writer's and passes, as a
-    platform admin does. The read the dashboard lists entries with stays a viewer's."""
+    input, the quota or the remote, on HTTP as on every other transport; so is a writer of
+    another org, or of every org, and a platform admin, which holds no role in the org. A
+    member's sign-in is a writer's and passes. The read the dashboard lists entries with
+    stays a viewer's."""
     for refused in (
         _flat("acme", Role.VIEWER),
         _flat("other", Role.WRITER),
         _flat("*", Role.WRITER),
+        _flat("other", Role.PLATFORM_ADMIN),
+        _flat("acme", Role.PLATFORM_ADMIN),
     ):
         with pytest.raises(PermissionError):
             _gate("code.repo.add", refused)
-    for admitted in (
-        _flat("acme", Role.WRITER),
-        _flat("acme", Role.ADMIN),
-        _flat("other", Role.PLATFORM_ADMIN),
-    ):
+    for admitted in (_flat("acme", Role.WRITER), _flat("acme", Role.ADMIN)):
         _gate("code.repo.add", admitted)
     _gate("code.repos", _scoped("acme"))
     _gate("code.repos", _flat("acme", Role.VIEWER))
@@ -138,9 +140,9 @@ def test_a_tracker_source_write_takes_a_writer_of_the_org() -> None:
     the source's namespaces and their first admin grant; the others change what every
     namespace of the source reads. A token whose own role is viewer is refused at the
     gate, before the handler reads a grant that would raise it inside a namespace or
-    connects anywhere; so are a writer of another org and a scoped token. A member's
-    sign-in is a writer's and passes to the handler's own checks, as a platform admin
-    does. The reads of a source stay a viewer's."""
+    connects anywhere; so are a writer of another org, a platform admin and a scoped token.
+    A member's sign-in is a writer's and passes to the handler's own checks. The reads of a
+    source stay a viewer's."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     for name in (
@@ -150,16 +152,16 @@ def test_a_tracker_source_write_takes_a_writer_of_the_org() -> None:
         "tracker.source.remove",
     ):
         assert not OPERATIONS_BY_NAME[name].read_only, name
-        for refused in (_flat("acme", Role.VIEWER), _flat("other", Role.WRITER)):
+        for refused in (
+            _flat("acme", Role.VIEWER),
+            _flat("other", Role.WRITER),
+            _flat("other", Role.PLATFORM_ADMIN),
+        ):
             with pytest.raises(PermissionError):
                 _gate(name, refused)
         with pytest.raises((IdentityIncompleteError, PermissionError)):
             _gate(name, _scoped("acme"))
-        for admitted in (
-            _flat("acme", Role.WRITER),
-            _flat("acme", Role.ADMIN),
-            _flat("other", Role.PLATFORM_ADMIN),
-        ):
+        for admitted in (_flat("acme", Role.WRITER), _flat("acme", Role.ADMIN)):
             _gate(name, admitted)
     for read in ("tracker.source.list", "tracker.source.check", "tracker.source.inspect"):
         _gate(read, _flat("acme", Role.VIEWER))

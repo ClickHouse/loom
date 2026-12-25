@@ -17,26 +17,27 @@ def one_org(org: str) -> None:
         raise ValidationError(f"org must name one org, got {quoted_name(org)}")
 
 
-def caller() -> tuple[str, bool]:
-    """(the caller's subject, whether it is a platform admin). With auth off
-    (development) there is no caller: "admin", and nothing to lock against."""
+def caller() -> str:
+    """The caller's subject, the setting's `updated_by`; with auth off (development) there
+    is no caller: "admin"."""
     from server.auth.context import current_auth
-    from server.operations.base import Role
 
     auth = current_auth()
     if auth is None:
-        return "admin", True
-    return auth.subject or "admin", auth.has_role(Role.PLATFORM_ADMIN)
+        return "admin"
+    return auth.subject or "admin"
 
 
 def own_authority(org: str) -> None:
     """Refuse a caller that may not change who is or becomes an org admin of `org`, or how
     the org's people sign in (`org.admin.*`, `org.sso.set|delete`, `org.issuers.set|delete`,
-    `org.domain.add|verify|remove`, `org.scim.issue|revoke`): only a platform admin, or an
-    org admin of `org` on a token its principal uses itself (`authz.org_reach`), may. A
-    scoped, delegated or impersonated token, or a third-party client's session, keeps
-    org_admin for the org's other ops, but through these it could make the org admins of
-    its next sign-in. With auth off there is no caller to check."""
+    `org.domain.add|verify|remove`, `org.scim.issue|revoke`): only an org admin of `org` on a
+    token its principal uses itself (`authz.org_reach`) may. A scoped, delegated or
+    impersonated token, or a third-party client's session, keeps org_admin for the org's
+    other ops, but through these it could make the org admins of its next sign-in. A
+    platform admin passes no step of these ops: in an open org it makes an account org
+    admin with `org.update` (`add_org_admin`), which then signs in. With auth off there is
+    no caller to check."""
     from server.auth import authz
     from server.auth.context import current_auth
     from server.settings import settings
@@ -44,10 +45,10 @@ def own_authority(org: str) -> None:
     auth = current_auth()
     if auth is None and not settings.auth_actually_required():
         return
-    if auth is None or not (authz.is_platform_admin(auth) or authz.org_reach(auth, org)):
+    if auth is None or not authz.org_reach(auth, org):
         raise AuthInsufficientError(
             f"changing who administers org {quoted_name(org)}, or how its people sign in, needs "
-            "an org admin of it signed in itself, or a platform admin"
+            "an org admin of it signed in itself"
         )
 
 

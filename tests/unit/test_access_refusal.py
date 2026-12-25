@@ -34,7 +34,7 @@ def test_a_self_signup_token_is_told_to_claim_or_mint() -> None:
     machine = principal(
         Role.WRITER, org="clickhouse", subject="sa:agent-ubuntu-box-claude-c-2cfdb3"
     )
-    body = ar.refusal(machine, "clickhouse", "code-loom", noted=False)
+    body = ar.refusal(machine, "clickhouse", "code-loom")
     assert body["code"] == "AUTH_INSUFFICIENT" and body["reason"] == "NO_REPO_ACCESS"
     assert body["retry"] is False and body["namespace"] == "code-loom"
     assert "clickhouse/code-loom" in body["error"] and "do not retry" in body["error"]
@@ -42,7 +42,7 @@ def test_a_self_signup_token_is_told_to_claim_or_mint() -> None:
 
 
 def test_a_person_is_told_to_request_the_grant() -> None:
-    body = ar.refusal(_person(), "clickhouse", "code-loom", noted=False)
+    body = ar.refusal(_person(), "clickhouse", "code-loom")
     assert "dashboard's Repositories page" in body["error"] and "claim" not in body["error"]
 
 
@@ -280,7 +280,7 @@ def test_a_collection_refusal_names_a_collection_never_a_namespace() -> None:
 
 
 def _third_party_session(**fields: object) -> AuthInfo:
-    """A platform admin's session in a third-party client: the role counts as writer."""
+    """A platform admin's session in a third-party client, which wields no platform role."""
     return principal(
         Role.PLATFORM_ADMIN,
         org="clickhouse",
@@ -291,48 +291,30 @@ def _third_party_session(**fields: object) -> AuthInfo:
     )
 
 
-async def test_an_index_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
-    """The index refusal replaces the gate's message, so it carries the note itself:
-    `/v1/whoami` lists the role as minted. The note reads the token alone, so the gate's
-    refusal and the namespace screen's, which also refuses a name that does not exist,
-    say the same."""
+async def test_an_index_or_namespace_refusal_carries_no_platform_note() -> None:
+    """A tenant refusal is not a platform check: a held platform_admin, wielded or not,
+    admits no namespace, so neither the index refusal nor the namespace screen's says
+    anything of it (`authz.unwielded_note`)."""
     session = _third_party_session()
-    writer = replace(session, roles=(Role.WRITER,))
     for op, tool, ns in (
         ("code.search", "loom_code_grep", "code-loom"),
         ("tracker.item", "loom_tracker_search", "tracker-loom"),
     ):
-        for auth, noted in ((session, True), (writer, False)):
-            by_op = (
-                await mcp_call.forbidden_result(
-                    OPERATIONS_BY_NAME[op], PermissionError("refused"), auth, "clickhouse", ns
-                )
+        by_op = (
+            await mcp_call.forbidden_result(
+                OPERATIONS_BY_NAME[op], PermissionError("refused"), session, "clickhouse", ns
+            )
+        )["structuredContent"]["error"]
+        by_tool = mcp_auth._not_accessible_result(tool, session, ns, org="clickhouse")[
+            "structuredContent"
+        ]["error"]
+        assert by_op == by_tool and UNWIELDED_NOTE not in by_op, by_op
+    for ns in ("team-x", "col-team-docs", "col-me-0123456789abcdef"):
+        for flags in ({}, {"unverified": True}, {"assistant": True}, {"away": True}):
+            text = mcp_auth._not_accessible_result(
+                "loom_memory_get", session, ns, org="clickhouse", **flags
             )["structuredContent"]["error"]
-            by_tool = mcp_auth._not_accessible_result(tool, auth, ns, org="clickhouse")[
-                "structuredContent"
-            ]["error"]
-            assert by_op == by_tool
-            assert by_op.count(UNWIELDED_NOTE) == int(noted), by_op
-            assert by_op.endswith(f". {UNWIELDED_NOTE}") is noted, by_op
-
-
-def test_a_namespace_or_collection_refusal_says_why_a_held_platform_admin_does_not_count() -> None:
-    """The namespace screen gets a yes or no from the gate, not its message, so its own
-    refusal carries the note, read from the token alone: the same answer for a namespace or
-    collection that does not exist, whether or not the check ran, on every connection."""
-    session = _third_party_session()
-    # A scoped token's claim caps it on a collection its claim does not name.
-    scoped = _third_party_session(ns_roles=(("personal", "admin"),))
-    for holder in (session, scoped):
-        writer = replace(holder, roles=(Role.WRITER,))
-        for ns in ("team-x", "col-team-docs", "col-me-0123456789abcdef"):
-            for auth, noted in ((holder, True), (writer, False)):
-                for flags in ({}, {"unverified": True}, {"assistant": True}, {"away": True}):
-                    text = mcp_auth._not_accessible_result(
-                        "loom_memory_get", auth, ns, org="clickhouse", **flags
-                    )["structuredContent"]["error"]
-                    assert text.count(UNWIELDED_NOTE) == int(noted), (ns, flags, text)
-                    assert text.endswith(f". {UNWIELDED_NOTE}") is noted, (ns, flags, text)
+            assert UNWIELDED_NOTE not in text, (ns, flags, text)
 
 
 async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
@@ -386,7 +368,6 @@ async def test_a_refused_subject_or_a_reserved_name_gets_no_note(
     reserved = "acl-" + "0" * 24
     screen = mcp_auth._not_accessible_result("loom_memory_get", session, reserved, org="clickhouse")
     assert UNWIELDED_NOTE not in screen["structuredContent"]["error"]
-    assert not authz.wielding_admits(session, Role.VIEWER, "clickhouse", reserved)
 
 
 @pytest.fixture(params=["registry unread", "registry read"])
@@ -470,7 +451,7 @@ async def test_an_ordinary_name_the_token_cannot_read_keeps_its_way_in(
         assert code["abstain_code"] == "repo_not_indexed"
         assert "`code-nope`" in code["source_note"]
     else:
-        assert code == ar.refusal(auth, "clickhouse", "code-nope", noted=False)
+        assert code == ar.refusal(auth, "clickhouse", "code-nope")
         assert "dashboard's Repositories page" in code["error"]
 
 

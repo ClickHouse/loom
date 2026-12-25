@@ -307,7 +307,7 @@ export interface TrackerVerbs {
   audience: string[];
 }
 
-const ADMIN_ROLES = new Set(["admin", "org_admin", "platform_admin"]);
+const ADMIN_ROLES = new Set(["admin", "org_admin"]);
 
 /** The tracker source verbs the caller may use, by the rule `server/tracker/app/sources.py`
  *  (`_authority`) applies: admin on every namespace of the source. A public namespace

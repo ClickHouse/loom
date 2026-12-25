@@ -232,8 +232,8 @@ export interface WhoAmI {
   /** Where a call that names no namespace saves, when the token records one. */
   saves_to?: string;
   /** The server admits the token in its own org past the namespaces its claim names and its
-   *  grants: an org or platform admin's reach, or a `*` claim (`readsOrg`); absent from an
-   *  older replica. */
+   *  grants: an org admin's reach, or a `*` claim (`readsOrg`); absent from an older
+   *  replica. */
   reads_org?: boolean;
   kid?: string;
   exp?: number;

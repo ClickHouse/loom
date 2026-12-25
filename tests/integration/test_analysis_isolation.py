@@ -382,14 +382,14 @@ def test_scope_outside_the_token_is_refused(control_plane_url: str, seed: _Seed)
         assert r.status_code in {403, 404}, r.text
 
 
-def _platform_admin(org: str, nonce: str) -> str:
+def _admin(org: str, nonce: str, role: str) -> str:
     from server.auth.jwt import mint_token
 
     return mint_token(
         subject=f"analysis-admin-{nonce}",
         org=org,
         namespaces=["*"],
-        roles=["platform_admin"],
+        roles=[role],
         ttl_seconds=900,
         is_service_account=True,
     )
@@ -411,7 +411,7 @@ def test_a_revoked_token_stops_new_calls(control_plane_url: str, seed: _Seed) ->
     r = httpx.post(
         f"{control_plane_url}/v1/admin/revoke_subject",
         json={"org": seed.org_a, "subject": subject, "reason": "analysis isolation test"},
-        headers={"Authorization": f"Bearer {_platform_admin(seed.org_a, seed.nonce)}"},
+        headers={"Authorization": f"Bearer {_admin(seed.org_a, seed.nonce, 'platform_admin')}"},
         timeout=30,
     )
     assert r.status_code == 200, r.text
@@ -497,7 +497,7 @@ def test_an_erased_user_is_gone_from_the_next_statement(
         )
     r = _call(
         control_plane_url,
-        _platform_admin(seed.org_a, seed.nonce),
+        _admin(seed.org_a, seed.nonce, "org_admin"),
         "erasure.request",
         {"org": seed.org_a, "scope_type": "user_id", "scope_value": user, "requester": "ops"},
         # A delivery a lane claimed again stays settled, and the erasure waits out its

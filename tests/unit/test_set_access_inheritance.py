@@ -307,7 +307,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(repos_app, "listing_gates", listing_gates)
     monkeypatch.setattr(maintainers, "holds_own_admin", holds_own_admin)
     monkeypatch.setattr(direct_roles, "namespace_grants", namespace_grants)
-    monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "org_reach", lambda auth, org: w.org_admin)
     monkeypatch.setattr(authz, "may_act_in_org", lambda auth, org: True)
     # No repository names an audience until a test stores one (`audiences`).
     monkeypatch.setattr(code_repo_audience, "read_one", none)

@@ -43,7 +43,9 @@ describe("roleOnNamespace", () => {
   });
 
   it("an admin claim wins before list_mine is even read", () => {
-    expect(roleOnNamespace(user(["PLATFORM_ADMIN"]), null, "team")).toBe("admin");
+    expect(roleOnNamespace(user(["ADMIN"]), null, "team")).toBe("admin");
+    // The platform role is no namespace's: it waits for list_mine as any token does.
+    expect(roleOnNamespace(user(["PLATFORM_ADMIN"]), null, "team")).toBeNull();
     expect(roleOnNamespace(user(["org_admin"]), [row("team", "viewer")], "team")).toBe("admin");
   });
 

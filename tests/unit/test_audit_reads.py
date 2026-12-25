@@ -1,15 +1,14 @@
 """audit.reads: who reads which receipts, the window, the continuation and the page.
 
-The gates, the scope helpers and the page read are faked, so each case pins one decision
-of the handler: a named namespace the caller cannot read answers an empty page and one it
-only views a 403; a member's org-level view holds the namespaces it administers; an
-org-wide admin's view drops the restricted namespaces, repositories, collections and, for
-a `*` claim without an org admin's reach, claimed namespaces it only views, and a token
-whose write claim keeps its admin check reads the namespaces it administers among its own
-and those the claim names, so no view is wider than the namespaces it may name; only a
-platform admin's org-level view reads the private store, whose rows show codes and ids.
-The real gate's answers those fakes stand for are pinned on their own. Reading receipts
-writes no audit row.
+The gates, the scope helpers and the page read are faked, so each case pins one decision of
+the handler: a named namespace the caller cannot read answers an empty page and one it only
+views a 403; a member's org-level view holds the namespaces it administers; an org-wide
+admin's view drops the restricted namespaces, repositories, collections and, for a `*` claim
+without an org admin's reach, claimed namespaces it only views, and a token whose write
+claim keeps its admin check reads the namespaces it administers among its own and those the
+claim names, so no view is wider than the namespaces it may name; only the org-level view
+with auth off reads the private store, whose rows show codes and ids. The real gate's
+answers those fakes stand for are pinned on their own. Reading receipts writes no audit row.
 """
 
 from __future__ import annotations
@@ -173,10 +172,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.gated.append(op)
 
     async def every_namespace_scope(org: str, **k: Any) -> OrgScopeFilter:
-        """The view as the real one binds it: the readable collections (no term for a
-        platform admin, who reads every one), then the hidden."""
-        everywhere = w.auth is None or w.auth.has_role(Role.PLATFORM_ADMIN)
-        where, params = collections_where(None if everywhere else w.collections)
+        """The view as the real one binds it: the readable collections (no term with auth
+        off), then the hidden."""
+        where, params = collections_where(None if w.auth is None else w.collections)
         return OrgScopeFilter(
             accessible=True,
             where=where + " AND namespace NOT IN {ns_hidden:Array(String)}",
@@ -378,18 +376,15 @@ def test_an_admin_role_with_a_flat_star_claim_administers_the_org(
     assert reads._admin_on_the_org(auth, "globex") is False
 
 
-@pytest.mark.parametrize(
-    "roles", [(Role.ORG_ADMIN,), (Role.PLATFORM_ADMIN,)], ids=["org_admin", "platform_admin"]
-)
 async def test_a_write_claim_keeps_an_admins_view_to_the_namespaces_it_administers(
-    world: World, roles: tuple[Role, ...]
+    world: World,
 ) -> None:
     """The write claim keeps the token's admin check, whatever its reach, to n1 and r1 and
     the grants. The member list holds n3 and n4, its admin and viewer grants, as the
     resolver lists a `*` claim's grants; the claim adds n1, which it reads, and not
     restricted r1, which its claim does not name. So its view is n1 and n3, with no
     private store."""
-    world.auth = _auth(roles, write_namespaces=("n1", "r1"))
+    world.auth = _auth((Role.ORG_ADMIN,), write_namespaces=("n1", "r1"))
     assert context.reads_every_namespace(world.auth, ORG)
     world.member = ["n3", "n4"]
     world.readable = {"n1", "n2", "n3", "n4"}
@@ -444,9 +439,8 @@ class _Unclassified:
         (_auth((Role.ORG_ADMIN,), ("*", "n9")), {"n1", "n2", "n9"}),
         # A `*` claim alone admits it on the org, but not where the grant caps the claim.
         (_auth((Role.ORG_ADMIN,), ("*", "n9"), session_id="s-1"), {"n1", "n2"}),
-        # A write claim keeps a platform or org admin's reach and a `*` claim to its names.
+        # A write claim keeps an org admin's reach and a `*` claim to its names.
         (_auth((Role.ORG_ADMIN,), write_namespaces=("n1",)), {"n1"}),
-        (_auth((Role.PLATFORM_ADMIN,), write_namespaces=("n1",)), {"n1"}),
         (_auth((Role.ORG_ADMIN,), ("n9",), write_namespaces=("*",)), {"n1", "n2", "n9"}),
         # An admin role's `*` claim admits it on the org, n9 included, which it does not name.
         (_auth((Role.ADMIN,)), {"n1", "n2", "n9"}),
@@ -457,7 +451,6 @@ class _Unclassified:
         "org_reach",
         "star_claim",
         "org_admin_write",
-        "platform_admin_write",
         "write_star",
         "admin_star",
         "admin_star_capped",
@@ -500,15 +493,18 @@ async def test_a_member_check_that_could_not_be_read_drops_the_namespace_and_mar
     assert bag.answered_unverified is True
 
 
-async def test_only_a_platform_admins_org_level_view_reads_the_private_store(
+async def test_only_the_org_level_view_with_auth_off_reads_the_private_store(
     world: World,
 ) -> None:
-    world.auth = _auth((Role.PLATFORM_ADMIN,))
+    world.auth = None
     out = await reads.handle_audit_reads(AuditReadsInput(org=ORG))
     (page,) = world.pages
     assert page["scope"].private is True and out.private_read is True
-    # The namespaces `audit.list` shows it, every collection included: no admin term.
+    # The namespaces `audit.list` shows, every collection included: no admin term.
     assert "col_admin" not in page["scope"].params and world.asked == []
+    world.auth = _auth((Role.ORG_ADMIN,))
+    admin = await reads.handle_audit_reads(AuditReadsInput(org=ORG))
+    assert world.pages[-1]["scope"].private is False and admin.private_read is False
     world.readable.add("n1")
     world.admin["n1"] = True
     named = await reads.handle_audit_reads(AuditReadsInput(org=ORG, namespace="n1"))
@@ -523,8 +519,8 @@ async def test_only_a_platform_admins_org_level_view_reads_the_private_store(
 async def test_a_platform_admin_role_that_counts_lower_reads_no_private_receipt(
     world: World, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, host: str
 ) -> None:
-    """A session of another application counts its platform admin role as writer, and a
-    call on an org host as org admin: its page reads the ordinary table alone."""
+    """A session of another application, and a call on an org host, count its platform admin
+    role as nothing: its page reads the ordinary table alone."""
     statements: list[str] = []
 
     class Client:

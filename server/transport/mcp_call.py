@@ -422,13 +422,8 @@ async def forbidden_result(
         }
     # Neither is an index's refusal, as on HTTP.
     if ar.is_plane_op(op.name) and ns and not reason:
-        # One answer whether or not the check ran, as the namespace screen gives. Above
-        # viewer the gate's note is told where the caller reads the index, as on HTTP.
-        refused = err if isinstance(err, PermissionError) else None
-        noted = await authz.wielding_admits_read(
-            auth, op.required_role, org or "", ns, refusal=refused
-        )
-        return ar.mcp_result(ar.refusal(auth, org or "", ns, noted=noted))
+        # One answer whether or not the check ran, as the namespace screen gives.
+        return ar.mcp_result(ar.refusal(auth, org or "", ns))
     msg = f"role check failed for {op.name}: {err}"
     body = {
         "error": msg,

@@ -308,7 +308,7 @@ describe("isMemoryNamespace: what a memory view may read from", () => {
   });
 });
 
-describe("withReached: the membership rows plus the namespaces platform reach opened", () => {
+describe("withReached: the membership rows plus the namespaces an org admin's reach opened", () => {
   it("appends the reached rows the membership rows do not name, and returns the rows themselves when none", () => {
     const rows = [admin("team"), entry("asked", { status: "pending", pending_role: null })];
     const reached = entry("other", { role: "jwt" });
@@ -434,12 +434,17 @@ describe("claimStanding: whether a grant row caps what the token reaches", () =>
     expect(claimStanding(who(["*", "team"]), "team")).toEqual({ claimed: true, uncapped: false });
   });
 
-  it.each([
-    ["platform authority", { roles: ["platform_admin"] }],
-    // A delegated token always, and an inheriting account's where its own row grants nothing live.
-    ["a service account, which may read through its creator's grant", { subject: "sa:bot", is_service_account: true }],
-  ])("%s is uncapped and never claimed", (_, extra) => {
+  // A delegated token always, and an inheriting account's where its own row grants nothing live.
+  it("a service account, which may read through its creator's grant, is uncapped and never claimed", () => {
+    const extra = { subject: "sa:bot", is_service_account: true };
     expect(claimStanding(who(["team"], extra), "team")).toEqual({ claimed: false, uncapped: true });
+  });
+
+  it("a platform admin's token is capped as any person's: the role reaches no namespace", () => {
+    expect(claimStanding(who(["team"], { roles: ["platform_admin"] }), "team")).toEqual({
+      claimed: true,
+      uncapped: false,
+    });
   });
 
   it("a person's token is capped whatever its `sa` claim says, as `loom mint-token` sets it", () => {

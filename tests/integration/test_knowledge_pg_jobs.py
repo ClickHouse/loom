@@ -363,7 +363,8 @@ async def test_a_mirrors_open_transcription_is_counted_and_erased(
     out = await _erase(control_plane_url, admin, org, "docs")
     assert out["status"] == "completed", out
     assert await pg_jobs.get(*_key(clip)) is None
-    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"])
+    # The platform role adds the census to a member's read of the status.
+    platform = mint_test_token(org=org, namespaces=["*"], roles=["viewer", "platform_admin"])
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         r = await c.post(
             "/v1/erasure.status",

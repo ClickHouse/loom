@@ -366,7 +366,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     # A served `blacklist.add` or `blacklist.sweep` writes its op audit row.
     monkeypatch.setattr("server.observability.audit.emit_unawaited", _nothing)
     monkeypatch.setattr(erasure_handlers.erasure_ledger, "fetch_request_status", _erasure)
-    monkeypatch.setattr(erasure_handlers, "_scope_for_reader", _scope_shown)
+    monkeypatch.setattr(erasure_handlers, "shown_scope", _scope_shown)
     monkeypatch.setattr(erasure_handlers, "_hold_fields", _no_holds)
     monkeypatch.setattr(erasure_handlers, "_sources_left", reaches("sources", ([], False)))
     monkeypatch.setattr("server.memory.app.read_receipts.note_row", _served_row)

@@ -621,9 +621,8 @@ function ReasonBody({
 }) {
   const whoami = useStore((s) => s.whoami);
   const identity = useStore((s) => s.identity);
-  const platform = hasPlatformAdminClaim(whoami);
   const orgAdmin = hasOrgAdminClaim(whoami);
-  const modelCalls = useModelCalls(reason.kind === "model_calls_off" && (platform || orgAdmin), identity?.org ?? "");
+  const modelCalls = useModelCalls(reason.kind === "model_calls_off" && orgAdmin, identity?.org ?? "");
   const guardrails = (
     <Link component="button" type="button" size="sm" onClick={() => useStore.getState().navigate("admin:guardrails")}>
       Admin › Guardrails
@@ -756,10 +755,9 @@ function SetupState({
   );
 }
 
-/** The org's model-call switch, read only for an org or platform admin after a refusal
+/** The org's model-call switch, read only for an org admin after a refusal
  *  said model calls are off (org.model_calls is ORG_ADMIN). */
 function useModelCalls(wanted: boolean, org: string): ModelCallsState {
-  const whoami = useStore((s) => s.whoami);
   const [state, setState] = useState<ModelCallsState>("loading");
   useEffect(() => {
     if (!wanted || !org) return;
@@ -769,13 +767,13 @@ function useModelCalls(wanted: boolean, org: string): ModelCallsState {
       .then((r) => {
         if (ctl.signal.aborted) return;
         if (r.enabled) setState("just_on");
-        else if (r.locked && !hasPlatformAdminClaim(whoami)) setState("locked");
+        else if (r.locked) setState("locked");
         else setState("admin");
       })
       .catch(() => {
         if (!ctl.signal.aborted) setState("unknown");
       });
     return () => ctl.abort();
-  }, [wanted, org, whoami]);
+  }, [wanted, org]);
   return wanted ? state : "unknown";
 }

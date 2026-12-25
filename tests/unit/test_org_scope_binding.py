@@ -1,9 +1,8 @@
 """An org admin's see-everything filter covers its own org only.
 
-`resolve_org_scope` is the privacy filter of every org-wide rollup. The op
-gate already refuses a cross-org call, but the filter must not depend on
-it: an org_admin of one org naming another gets that org's member filter,
-and only a platform admin spans orgs.
+`resolve_org_scope` is the privacy filter of every org-wide rollup. The op gate already
+refuses a cross-org call, but the filter must not depend on it: an org_admin of one org
+naming another gets that org's member filter, and a platform admin reads no org whole.
 """
 
 from __future__ import annotations
@@ -67,8 +66,11 @@ def test_an_org_admin_of_another_org_gets_the_member_filter() -> None:
     assert out.accessible is False  # no namespace of org b is theirs
 
 
-def test_a_platform_admin_spans_orgs_whole() -> None:
-    assert _scope("a", Role.PLATFORM_ADMIN, "b").where == _NO_MIRROR
+def test_a_platform_admin_reads_no_org_whole() -> None:
+    """An operations role reaches no namespace: another org's rollup is the member filter,
+    which holds none of its namespaces, whatever the claim names."""
+    for namespaces in (("*",), ("own-ns",)):
+        assert _scope("a", Role.PLATFORM_ADMIN, "b", namespaces=namespaces).accessible is False
 
 
 def test_an_org_admin_of_every_org_gets_the_member_filter() -> None:
@@ -134,12 +136,6 @@ def test_a_delegated_org_admin_token_whose_claim_is_star_reads_as_a_member() -> 
     assert out.params == {"ns_list": ["own-ns"]}
 
 
-def test_a_platform_admin_whose_session_lists_its_namespaces_reads_the_org_whole() -> None:
-    """A platform admin's dashboard session names only the person's own namespaces."""
-    out = _scope("a", Role.PLATFORM_ADMIN, "b", namespaces=("own-ns",))
-    assert out.accessible and "ns_list" not in out.params  # no member filter
-
-
 @pytest.fixture
 def repositories(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Org `a` holds a closed and an org-readable configured repository, and two registry
@@ -182,8 +178,7 @@ def test_an_org_admin_reading_by_its_reach_sees_no_repository_it_cannot_read(
     out = _scope("a", Role.ORG_ADMIN, "a", namespaces=("own-ns",))
     assert out.accessible and out.hidden == ("code-closed", "code-page")
     assert out.where.startswith(_UNREAD_COLLECTIONS) and "ns_hidden" in out.where
-    # A platform admin and a `*` claim read every repository: no registry read.
-    assert _scope("a", Role.PLATFORM_ADMIN, "a").hidden == ()
+    # A `*` claim reads every repository: no registry read.
     assert _scope("a", Role.ORG_ADMIN, "a").hidden == ()
     assert repositories.await_count == 1
 

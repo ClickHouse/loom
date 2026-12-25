@@ -22,6 +22,8 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from scripts.gates import check_no_secrets
+from server.auth.context import current_auth, current_auth_var
+from server.auth.jwt import AuthInfo
 from server.core.ch import sequential_reads_active
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
@@ -36,6 +38,7 @@ from server.insights.workers import security_canary as worker
 from server.knowledge.domain import screen
 from server.observability import metrics_gauges
 from server.observability.problems import CanaryHealth, HealthState, collect_problems
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 
@@ -1143,6 +1146,8 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     erased = {"status": "completed"}
 
     async def erase(org, names, *, requester, external):
+        # The canary's own act: no caller's token is bound, so no tenant check applies.
+        assert current_auth() is None
         done.append(("erase", org, list(names), requester, external))
         return type("Out", (), {"erasure_id": "e-1", "status": erased["status"]})()
 
@@ -1157,7 +1162,19 @@ async def test_remove_touches_only_the_tagged_namespaces_of_the_canary_org(
     monkeypatch.setattr(namespace, "delete_namespace", delete)
     monkeypatch.setattr(app.account_admin, "disable_bot", disable_bot)
     _free_lease(monkeypatch, done)
-    out = await app.remove(ORG, "ops@example.com")
+    operator = AuthInfo(
+        subject="ops@example.com",
+        org="ops",
+        namespaces=(),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    bound = current_auth_var.set(operator)
+    try:
+        out = await app.remove(ORG, "ops@example.com")
+        assert current_auth() is operator
+    finally:
+        current_auth_var.reset(bound)
     assert out.model_dump() == {
         "principal_disabled": True,
         "namespaces_removed": [A],

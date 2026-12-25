@@ -91,6 +91,14 @@ class AuditOps:
         """`audit.list`."""
         return cast("_ops.AuditListOutput", await self._agent.call("audit.list", body, **options))
 
+    async def mirror_purges(
+        self, body: _ops.AuditMirrorPurgesBody | None = None, /, **options: Any
+    ) -> _ops.AuditListOutput:
+        """`audit.mirror_purges`."""
+        return cast(
+            "_ops.AuditListOutput", await self._agent.call("audit.mirror_purges", body, **options)
+        )
+
     async def reads(
         self, body: _ops.AuditReadsBody | None = None, /, **options: Any
     ) -> _ops.AuditReadsOutput:

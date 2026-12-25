@@ -63,6 +63,7 @@ OpName = Literal[
     "agents.connected",
     "assistant.ask",
     "audit.list",
+    "audit.mirror_purges",
     "audit.reads",
     "blacklist.add",
     "blacklist.list",
@@ -658,6 +659,7 @@ OP_NAMES: tuple[str, ...] = (
     "agents.connected",
     "assistant.ask",
     "audit.list",
+    "audit.mirror_purges",
     "audit.reads",
     "blacklist.add",
     "blacklist.list",
@@ -1298,6 +1300,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "audit.mirror_purges": OpSpec(
+        "audit.mirror_purges",
+        "AuditMirrorPurgesInput",
+        "AuditMirrorPurgesBody",
+        "AuditListOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        200,
+        False,
+        False,
     ),
     "audit.reads": OpSpec(
         "audit.reads",
@@ -8519,7 +8533,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document": "",
         "document_day": "",
         "document_source": "",
-        "mirror_purges": "",
         "term_kind": "",
         "term_name": "",
         "reply_offset": "",
@@ -8826,6 +8839,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
     "agents.connected": {"reply_offset": ""},
     "assistant.ask": {"audience": "audience"},
+    "audit.mirror_purges": {"reply_offset": ""},
     "blacklist.list": {"reply_offset": "", "audience": "audience"},
     "calibration.get": {"reply_offset": ""},
     "code.agent_sessions": {"reply_offset": ""},
@@ -10136,7 +10150,6 @@ class AuditListInput(TypedDict, total=False):
     document_day: NotRequired[Optional[str]]
     term_kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     term_name: NotRequired[Optional[str]]
-    mirror_purges: NotRequired[bool]
 
 
 class AuditListBody(TypedDict, total=False):
@@ -10158,7 +10171,6 @@ class AuditListBody(TypedDict, total=False):
     document_day: NotRequired[Optional[str]]
     term_kind: NotRequired[Optional[Literal["entity_type", "relation_verb", "attribute"]]]
     term_name: NotRequired[Optional[str]]
-    mirror_purges: NotRequired[bool]
 
 
 class AuditListOutput(TypedDict, total=False):
@@ -10177,6 +10189,34 @@ class AuditListRow(TypedDict, total=False):
     request_id: Required[str]
     row_hash: Required[str]
     mirror: NotRequired[bool]
+
+
+class AuditMirrorPurgesInput(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    fields: NotRequired[Optional[list[str]]]
+
+
+class AuditMirrorPurgesBody(TypedDict, total=False):
+    reply_chars: NotRequired[Optional[int]]
+    reply_offset: NotRequired[Optional[int]]
+    reply_item_offset: NotRequired[Optional[int]]
+    reply_set: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+    fields: NotRequired[Optional[list[str]]]
 
 
 class AuditReadsInput(TypedDict, total=False):
@@ -21254,7 +21294,6 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
                 "item_not_found",
                 "namespace_grant",
                 "org_admin",
-                "platform_admin",
                 "no_namespace_grant",
                 "not_a_person",
                 "identity_ambiguous",
@@ -26610,7 +26649,7 @@ class KnowledgeSourceCheckOutput(TypedDict, total=False):
 
 
 class KnowledgeSourceExcludeInput(TypedDict, total=False):
-    "Keep documents of one source out of it, or let them back in. `add` and `remove`"
+    "Keep documents of one source out of it, or let them back in. `add` and `remove` name"
 
     org: Required[str]
     namespace: Required[str]
@@ -26623,7 +26662,7 @@ class KnowledgeSourceExcludeInput(TypedDict, total=False):
 
 
 class KnowledgeSourceExcludeBody(TypedDict, total=False):
-    "Keep documents of one source out of it, or let them back in. `add` and `remove`"
+    "Keep documents of one source out of it, or let them back in. `add` and `remove` name"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -40480,7 +40519,6 @@ class OrgSetModelCallsInput(TypedDict, total=False):
     org: Required[str]
     enabled: Required[bool]
     reason: NotRequired[str]
-    locked: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -40489,7 +40527,6 @@ class OrgSetModelCallsBody(TypedDict, total=False):
     org: NotRequired[str]
     enabled: Required[bool]
     reason: NotRequired[str]
-    locked: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 

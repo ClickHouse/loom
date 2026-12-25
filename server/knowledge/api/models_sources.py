@@ -874,9 +874,9 @@ _READS_AS = (
     "list names one of them"
 )
 _DISCOVER_ORG_WIDE = (
-    "Namespace admins only, and on a crawl source one who also holds org_admin or "
-    "platform_admin: true shows the source's org-wide and link-shared copies in search and "
-    "listing to every reader their access list admits"
+    "Namespace admins only, and on a crawl source one who also holds org_admin: true shows "
+    "the source's org-wide and link-shared copies in search and listing to every reader "
+    "their access list admits"
 )
 
 
@@ -1966,10 +1966,9 @@ class KnowledgeSourceEntry(BaseModel):
     # to an administrator of the namespace; '' to anyone else, with sign-in off, and
     # for every other source.
     owner_subject: str = ""
-    # The things the source reads (folders, files, shared drives, filters, pages,
-    # databases, projects); [] for a recording source. A slack source of private channels
-    # shows them in full to a platform admin, each channel by its id to a namespace admin,
-    # and none to anyone else.
+    # The things the source reads (folders, files, shared drives, filters, pages, databases,
+    # projects); [] for a recording source. A slack source of private channels shows each
+    # channel by its id to a namespace admin, and none to anyone else.
     items: list[dict[str, Any]] = Field(default_factory=list)
     # The file kinds a gdrive source reads; [] for another kind.
     include: list[str] = Field(default_factory=list)
@@ -2031,9 +2030,9 @@ class KnowledgeSourceEntry(BaseModel):
     # longer returns. `follow` counts the other followed channels, and inspect names them.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
-    # team, in name order, as far as the caller is shown it (a private team in full to a
-    # platform admin, by its name and counts of what is withheld to a namespace admin, to
-    # no one else), at most 500; [] otherwise.
+    # team, in name order, as far as the caller is shown it (a private team by its name and
+    # counts of what is withheld to a namespace admin, to no one else), at most 500; []
+    # otherwise.
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
@@ -3189,9 +3188,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     # returns; a followed channel's `follow` names its state.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # A tracker source of team or workspace items only, to a caller shown the items: each
-    # team, in name order, as far as the caller is shown it (a private team in full to a
-    # platform admin, by its name and counts of what is withheld to a namespace admin, to
-    # no one else), at most 500; [] otherwise.
+    # team, in name order, as far as the caller is shown it (a private team by its name and
+    # counts of what is withheld to a namespace admin, to no one else), at most 500; []
+    # otherwise.
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
@@ -3216,8 +3215,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     documents_on_hold: int | None = None
     deferred_deletions: dict[str, int] | None = None
     # The source's retirements and removals over the last 30 days, by mechanism and cause,
-    # and its newest listing decision, for its namespace's admins; absent for other
-    # callers, and for a mirrored source unless the caller is a platform admin.
+    # and its newest listing decision, for its namespace's admins; absent for other callers,
+    # and for a mirrored source.
     retirements: SourceRetirements | None = None
     # Source retention (docs/architecture/source-governance.md); a source whose copies live
     # elsewhere takes none and answers the defaults.
@@ -3425,20 +3424,20 @@ class KnowledgeSourceRemoveInput(BaseModel):
     cannot be restored: the call records `reason` and `requester` on the source's change
     row, removes copies for up to 20 seconds, answers how many are still live in
     `documents_pending`, and the sync worker removes the rest. A person gives it, so MCP
-    refuses it, and it waits until every live server runs the version that records them
-    (503 OVERLOADED, reason rollout_incomplete). With it the call also takes a source
-    already retired (removed keeping its documents, or retired with its namespace), so
-    those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
-    namespace admin may, a connected or worker source's owner with writer, and for a
-    crawl source only an admin who also holds the org-wide role; `confirm` must equal
-    the name. A worker source keeps its stored registration. A mirrored source, a
-    worker source included, always queues retirement of its own copies and answers no
-    document count. A crawl source an offline restore retired answers CREDENTIAL_REFUSED:
-    the restore already queued its copies. A source assigned to a worker subject is
-    removed only by the subject that assigned it or by a platform admin
-    (SOURCE_MANAGED_BY_REGISTRANT for anyone else, a namespace administrator included).
-    Its copies always go: the call retires them for up to 20 seconds, answers how many are
-    still live in `documents_pending`, and the retirement worker retires the rest."""
+    refuses it, and it waits until every live server runs the version that records them (503
+    OVERLOADED, reason rollout_incomplete). With it the call also takes a source already
+    retired (removed keeping its documents, or retired with its namespace), so those
+    documents can still go; without it such a source answers SOURCE_NOT_FOUND. A namespace
+    admin may, a connected or worker source's owner with writer, and for a crawl source only
+    an admin who also holds the org-wide role; `confirm` must equal the name. A worker
+    source keeps its stored registration. A mirrored source, a worker source included,
+    always queues retirement of its own copies and answers no document count. A crawl source
+    an offline restore retired answers CREDENTIAL_REFUSED: the restore already queued its
+    copies. A source assigned to a worker subject is removed only by the subject that
+    assigned it or by an org admin of the org (SOURCE_MANAGED_BY_REGISTRANT for anyone else,
+    a namespace administrator included). Its copies always go: the call retires them for up
+    to 20 seconds, answers how many are still live in `documents_pending`, and the
+    retirement worker retires the rest."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -3475,24 +3474,23 @@ class KnowledgeSourceRemoveOutput(BaseModel):
 
 
 class KnowledgeSourceExcludeInput(BaseModel):
-    """Keep documents of one source out of it, or let them back in. `add` and `remove`
-    name documents by address, the `source_uri` of the source's copy, 1 to 100 over both
-    lists. Each address in `add` must hold a live copy of this source, or be on the
-    list already: the copy is retired at once. `remove` drops entries and records a full
-    sync request, so the documents return at the source's next full sync pass. The list
-    holds at most 1,000 documents and 256 KiB. A call on a list that cannot be read writes it
-    again from `add` alone. It serves a source whose copies live in the namespace itself,
-    and a mirrored source, whose copies live in the namespace's mirror. One assigned to a
-    worker subject stores a listed document no more, and only the subject that assigned it
-    or a platform admin may change its list (SOURCE_MANAGED_BY_REGISTRANT for anyone
-    else). Any other is changed by whoever may remove it (a connected source's owner or a
-    namespace admin, a crawl source's current operator, otherwise a namespace admin), and
-    the sync worker stores a listed document no more. A mirrored
-    source's list keeps each copy's address alone and is not shown by
-    knowledge.source.inspect, and changing it waits until every live server enforces it
-    (503 OVERLOADED, reason rollout_incomplete). It records why (`reason`) and who asked
-    (`requester`); `mode: privacy` is refused: a removal for good is a document rule
-    (knowledge.source.set_rules)."""
+    """Keep documents of one source out of it, or let them back in. `add` and `remove` name
+    documents by address, the `source_uri` of the source's copy, 1 to 100 over both lists.
+    Each address in `add` must hold a live copy of this source, or be on the list already:
+    the copy is retired at once. `remove` drops entries and records a full sync request, so
+    the documents return at the source's next full sync pass. The list holds at most 1,000
+    documents and 256 KiB. A call on a list that cannot be read writes it again from `add`
+    alone. It serves a source whose copies live in the namespace itself, and a mirrored
+    source, whose copies live in the namespace's mirror. One assigned to a worker subject
+    stores a listed document no more, and only the subject that assigned it or an org admin
+    of the org may change its list (SOURCE_MANAGED_BY_REGISTRANT for anyone else). Any other
+    is changed by whoever may remove it (a connected source's owner or a namespace admin, a
+    crawl source's current operator, otherwise a namespace admin), and the sync worker
+    stores a listed document no more. A mirrored source's list keeps each copy's address
+    alone and is not shown by knowledge.source.inspect, and changing it waits until every
+    live server enforces it (503 OVERLOADED, reason rollout_incomplete). It records why
+    (`reason`) and who asked (`requester`); `mode: privacy` is refused: a removal for good
+    is a document rule (knowledge.source.set_rules)."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -3543,20 +3541,19 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     resource once, `full` is ignored, and a `live` one stores nothing to refresh
     (BAD_CONFIG). A paused source of any kind answers SOURCE_PAUSED.
     `accept_absent` accepts the retirement an assigned source's sync pass held
-    (`sync.absent_held`): it always records a
-    request of its own, in place of one that waits, and only the subject that assigned
-    the source or a platform admin may send it (SOURCE_MANAGED_BY_REGISTRANT for anyone
-    else). `qualify`, from a namespace admin alone (AUTH_INSUFFICIENT for anyone else),
-    asks the worker's next turn of a source assigned to a worker subject to qualify its
-    spec, its access probe included for a mirrored source; it is pending
-    (`contract.qualify_requested_at`) until that turn's report lands. It goes alone:
-    BAD_CONFIG with `reason` `qualify_alone` beside `full` or `accept_absent`, and
-    `qualify_not_applicable` for any other source, whose words its release proves or
-    which no qualification turn reaches. With `profile_digest` it asks to qualify a
-    revision of the spec mounted beside the assigned one instead (`contract.revision`),
-    which `knowledge.source.worker_assign` approves once it qualifies; a later request
-    names the one revision that waits. `profile_digest` without `qualify` is BAD_CONFIG
-    `profile_digest_needs_qualify`."""
+    (`sync.absent_held`): it always records a request of its own, in place of one that
+    waits, and only the subject that assigned the source or an org admin of the org may send
+    it (SOURCE_MANAGED_BY_REGISTRANT for anyone else). `qualify`, from a namespace admin
+    alone (AUTH_INSUFFICIENT for anyone else), asks the worker's next turn of a source
+    assigned to a worker subject to qualify its spec, its access probe included for a
+    mirrored source; it is pending (`contract.qualify_requested_at`) until that turn's
+    report lands. It goes alone: BAD_CONFIG with `reason` `qualify_alone` beside `full` or
+    `accept_absent`, and `qualify_not_applicable` for any other source, whose words its
+    release proves or which no qualification turn reaches. With `profile_digest` it asks to
+    qualify a revision of the spec mounted beside the assigned one instead
+    (`contract.revision`), which `knowledge.source.worker_assign` approves once it
+    qualifies; a later request names the one revision that waits. `profile_digest` without
+    `qualify` is BAD_CONFIG `profile_digest_needs_qualify`."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

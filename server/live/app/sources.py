@@ -186,7 +186,7 @@ def _required() -> int:
 
 def _org_admin(auth: AuthInfo | None, org: str) -> bool:
     # With auth off every caller holds every role.
-    return auth is None or authz.org_wide_admin(auth, org)
+    return auth is None or authz.org_reach(auth, org)
 
 
 def _approver(auth: AuthInfo | None, org: str) -> bool:
