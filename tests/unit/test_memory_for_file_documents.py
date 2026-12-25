@@ -60,6 +60,8 @@ _ROW = {
     "session_id": "-",
     "namespace": "ns",
     "matched_files": [PATH],
+    # written in Loom: a row that stores no class prints fenced as copied text
+    "source_class": "asserted",
 }
 
 

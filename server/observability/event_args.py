@@ -44,7 +44,7 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -1087,7 +1087,7 @@ def _row_keeps(place: list[Any]) -> bool:
     )
 
 
-def validation_error_text(errors: list[dict[str, Any]]) -> str:
+def validation_error_text(errors: Sequence[Mapping[str, Any]]) -> str:
     """`field: message` per pydantic error, '; '-joined, the failing field
     first so it survives `bounded_error`'s first-line, 200-character bound
     (a VALIDATION_FAILED row says which field). A field names each segment whole or not
@@ -1097,10 +1097,11 @@ def validation_error_text(errors: list[dict[str, Any]]) -> str:
     the message. The errors after the first follow in order while each fits the bound
     whole: the text ends at the first that does not, and `; …` ends a text that leaves
     errors out. Takes the JSON-safe list `validation_errors()` builds for the 422 body, so
-    the response and the two ledgers describe the failure in the same words."""
+    the response and the two ledgers describe the failure in the same words, or a
+    pydantic error's own `errors()`."""
     parts: list[str] = []
     for err in errors or []:
-        if not isinstance(err, dict):
+        if not isinstance(err, Mapping):
             continue
         said = str(err.get("msg") or err.get("type") or "invalid")
         at, note, msg = line_place(err.get("loc") or (), said, fits=_row_keeps)

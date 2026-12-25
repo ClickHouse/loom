@@ -1003,20 +1003,24 @@ minutes. The window must stay longer than the pass deadline (four
 | `loom.pg.journal_ahead_s`, or no point for 6 hours                | below 42 hours for 5 minutes, none added for 6 hours or more ([`LoomJournalPartitionRefused`](alerts.md#loomjournalpartitionrefused)) | the journal partition worker's DDL is refused pass after pass, its reads fail, or it does not run                                                   | the worker's status, then its `a lock was not taken` warning and the lock or the snapshot its DDL waits for                                           |
 | `loom.pg.journal_ahead_s`                                         | below 24 hours for 5 minutes ([`LoomJournalPartitionsShort`](alerts.md#loomjournalpartitionsshort))                                   | the partition worker is not adding partitions; a commit whose hour has none fails                                                                   | the `pg_journal_partitions` worker's status                                                                                                           |
 | `loom.pg.journal_past_horizon_s`                                  | above 2 hours for 5 minutes ([`LoomJournalPastHorizon`](alerts.md#loomjournalpasthorizon))                                            | the partition worker has not dropped a partition past the horizon                                                                                   | the `pg_journal_partitions` worker's status, then the partition's rows                                                                                |
+| `loom.pg.published_ahead_s`, or no point for 6 hours              | below 42 hours for 5 minutes, none added in 6 hours ([`LoomPublishedPartitionRefused`](alerts.md#loompublishedpartitionrefused))      | the knowledge retention worker's partition DDL is refused pass after pass, its reads fail, or it does not run                                       | the `knowledge_pg_retention_sweep` worker's status, then its warning and the lock its DDL waits for                                                   |
+| `loom.pg.published_ahead_s`                                       | below 24 hours for 5 minutes ([`LoomPublishedPartitionsShort`](alerts.md#loompublishedpartitionsshort))                               | the worker is not adding the published copies' partitions; a publication whose hour has none fails                                                  | the `knowledge_pg_retention_sweep` worker's status                                                                                                    |
 | `min` by `table` of `loom.pg.sweep_reading_age_s`, or no point    | above `2 × LOOM_PG_SWEEP_RESCAN_SECONDS` ([`LoomSweepReadingsStopped`](alerts.md#loomsweepreadingsstopped))                           | sweep readings stopped: the longest a table goes unread on purpose is a failed rescan's interval                                                    | the `backlog of ... not read` warning in the retention workers' logs, then their status                                                               |
 | `min` by `worker` of `loom.pg.stats_reading_age_s`, or no point   | above 5 minutes ([`LoomPostgresStatsReadingsStopped`](alerts.md#loompostgresstatsreadingsstopped))                                    | statistics readings stopped: the read fails, or no retention pass starts                                                                            | the `vacuum statistics not read` warning in the retention workers' logs, then their status                                                            |
 
 Rows that read "no point" do so only under the Postgres authority, where the workers run.
 
-Four more rules read readings outside the retention pass, each with `max` of its last point:
-`loom.pg.sync_standbys_dropped`, from every process's lane check each second, and the memory
+Six more rules read readings outside the retention pass, each with `max` of its last point:
+`loom.pg.sync_standbys_dropped`, from every process's lane check each second, the memory
 journal's partition worker's `loom.pg.journal_ahead_s` (two rules) and
 `loom.pg.journal_past_horizon_s`, from each of its passes every 10 seconds, as its adds left
-the partitions. A caught-up journal holds the current hour and the 48 after it, so
-`journal_ahead_s` reads between 48 and 49 hours, and with no partition added it falls a
-second each second: below 42 hours, none has been added for at least 6 hours. A worker that
-stops or cannot read its partitions exports no point, which the first of the two rules also
-fires on once none has come for 6 hours.
+the partitions, and the knowledge retention worker's `loom.pg.published_ahead_s` (two
+rules), read the same way for the published document copies at each of its passes. A
+caught-up journal holds the current hour and the 48 after it, so `journal_ahead_s` reads
+between 48 and 49 hours, and with no partition added it falls a second each second: below 42
+hours, none has been added for at least 6 hours. A worker that stops or cannot read its
+partitions exports no point, which the first of the two rules also fires on once none has
+come for 6 hours.
 
 Runbook for a sweep that stays behind. Read the worker's recent passes in
 `loom.worker_status`. A pass that ends behind ran its batches for half its pass

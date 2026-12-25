@@ -197,7 +197,8 @@ async def capability() -> Literal["pending", "enforced"]:
     included, since each runs `label_scope.LABELLED_BLOCKS_MIGRATION`, and `pending` before.
     A build before `label_scope.WRITE_LABELS_MIGRATION` stores every such write unlabelled,
     and one before the working-memory gate a working-memory write, though this one stores
-    them labelled while it serves."""
+    them labelled while it serves. A build at that gate that computes no label for a bulk
+    write's entries answers `enforced` too, and stores them unlabelled."""
     from server.auth import machines
 
     ready = await machines.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION)

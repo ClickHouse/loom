@@ -357,10 +357,15 @@ class ValidationError(LoomServerError):
     `@me` from a writer with no personal collection, `declares_derivation_required` for
     `derived_from_complete` from a writer not registered with `--declares-derivation`, and
     `person_entry_user` for a write whose label holds a person's entry while the request
-    names another `user_id`. Nothing was written. `memory.promote` answers it with
-    `reason` `labelled_row` for a row that carries a label or a removal: the shared layer
-    carries neither, so the copy would reach readers the label leaves out; nothing was
-    written."""
+    names another `user_id`. Nothing was written.
+    `knowledge.source.worker.put` answers `derivation_required` (cause `derived_source`)
+    for an upload its derived source needs a declaration for, `derived_from_mirror` for a
+    mirror's copy whose label names or drops a namespace, and `label_too_wide` (cause
+    `source_copy`) for a namespace source's copy whose label names one; the turn goes on.
+    `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` answer each of these
+    reasons on the entry it refuses, the others stored, and `labelled_entries_over_limit`
+    on each entry past the first 200 of a `memory.bulk_set` or `knowledge.bulk_add` call to
+    be written alone for their labels, which another call writes."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -372,8 +377,10 @@ class DerivationRequiredError(ValidationError):
     (`labels: []`) after its run read; `namespaces` names what its run read, empty when it
     read nothing. A personal agent's write that sends no run and declares nothing, into a
     namespace that labels people's writes, names that setting in `setting`
-    (`label_person_writes`). Over MCP the message is `mcp_message`, which names only the
-    fields MCP lists."""
+    (`label_person_writes`). An entry of a source that carries content built from Loom
+    reads that sends neither `labels` nor `derived_from_run` names `cause`
+    `derived_source`. Over MCP the message is `mcp_message`, which names only the fields
+    MCP lists."""
 
     def __init__(
         self,
@@ -382,8 +389,11 @@ class DerivationRequiredError(ValidationError):
         namespaces: Sequence[str] = (),
         mcp_message: str = "",
         setting: str = "",
+        cause: str = "",
     ) -> None:
         extra: dict[str, Any] = {"setting": setting} if setting else {}
+        if cause:
+            extra["cause"] = cause
         super().__init__(
             message, reason="derivation_required", namespaces=list(namespaces), **extra
         )
@@ -412,7 +422,9 @@ class LabelTooWideError(ValidationError):
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
     label is computed from; `persons`, the label names more than one person, from the
-    reads, the declared labels or the cited items (`limit` 1). Not retryable."""
+    reads, the declared labels or the cited items (`limit` 1); `source_copy`, a source
+    worker's copy, which is stored in its namespace, names one (`limit` 0). Not
+    retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -1528,13 +1540,14 @@ class DefinitionPromotionRefusedError(LoomServerError):
 
 class LabelledCopyRefusedError(LoomServerError):
     """422 — no row that carries a label is copied out of its namespace (`memory.copy_to`,
-    `memory.cross_promote`, a copy rule's run, `memory.move_to_team`, `knowledge.move`):
-    one written from reads of other namespaces, served only to a reader of all of them, or
-    one that carries a removal. The copy would be stored in the destination itself, where
-    no read checks a label, and be served to every reader there; a removal of the
-    destination itself would stop the destination's snapshot and export. A copy into the
-    row's own namespace keeps its removals. `knowledge.move`'s refusal names every such
-    document of the call (`labelled`, `labelled_count`)."""
+    `memory.cross_promote`, `memory.promote`, a copy rule's run, `memory.move_to_team`,
+    `knowledge.move`): one written from reads of other namespaces, served only to a reader
+    of all of them, or one that carries a removal. The copy would be stored in the
+    destination itself, where no read checks a label, and be served to every reader there;
+    a removal of the destination itself would stop the destination's snapshot and export.
+    A copy into the row's own namespace keeps its removals, except a promotion: the shared
+    layer has no label column. `knowledge.move`'s refusal names every such document of the
+    call (`labelled`, `labelled_count`). Nothing is written."""
 
     code = "LABELLED_COPY_REFUSED"
     status_code = 422

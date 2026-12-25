@@ -179,7 +179,8 @@ class SetChunkRow(NamedTuple):
 
 
 # the key's promoted row: tags unknown, so alone it fails a hard tag filter, and class and
-# attestation unread, so a chunk made its hit keeps the chunk's (`_fold`)
+# attestation unread, so a chunk made its hit keeps the chunk's (`_fold`), the wire hit
+# naming a chunk of Loom's own text (`""`) `imported` (`provenance.fenced_class`)
 _SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, (), "", False)
 
 

@@ -39,6 +39,7 @@ SERVER = ROOT / "server"
 STORES = (
     "server/knowledge/store/documents.py",
     "server/knowledge/store/pg_documents.py",
+    "server/knowledge/store/document_text.py",
     "server/knowledge/store/chunks.py",
     "server/knowledge/store/inspect.py",
     "server/knowledge/store/tune.py",
@@ -135,12 +136,17 @@ READS: dict[str, frozenset[str]] = {
             "publication_may_land",
             "purge_residue",
             "purged_heads",
+            "revision_copies_left",
             "revision_deliveries_left",
             "serving",
             "settled_age",
+            "text_page",
+            "uncovered_of",
+            "uncovered_since",
             "unpublished",
         }
     ),
+    "knowledge.store.document_text": frozenset({"text_at"}),
     "knowledge.store.chunks": frozenset(
         {
             "count_active_by_uri",
@@ -204,6 +210,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "documents_term",  # a term over the key columns, no statement
             "drop_committed",
             "excluded_sql",
+            "follow_newest",  # a head moved onto ClickHouse's row: a write
             "held_addresses_sql",  # a term over the key columns, no statement
             "hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
@@ -232,13 +239,18 @@ NOT_READS: dict[str, frozenset[str]] = {
             "complete_own",
             "decode_row",
             "delete_pg_knowledge_by_uris",
+            "delete_revision_copies",
             "delete_revision_deliveries",
             "drop_purged",
+            "drop_unbacked",
             "drop_version",
+            "copy_texts",
             "encode_row",
             "failed",
+            "follow_clickhouse",
             "hold_for_republish",
             "hold_heads",
+            "hold_tombstones",
             "locked_floors",
             "refuse_unstorable_keys",
             "release",
@@ -247,6 +259,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "sweep_settled",
         }
     ),
+    "knowledge.store.document_text": frozenset(),
     "knowledge.store.chunks": frozenset(
         {
             "build_chunk_rows",
@@ -531,6 +544,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
+    "knowledge.app.restore_reconcile.past_horizon": "offline",
+    "knowledge.app.restore_reconcile.documents_ahead": "offline",
+    "knowledge.app.texts_boot.mode_step": "offline",
     # a rolling source's sweep purges the versions below each live head, a withheld one too
     "knowledge.app.rolling_sweep._purge_versions": "retirement and sync",
     "knowledge.app.source_claims.document_pair": "writer",
@@ -542,6 +558,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # a recheck reads the rows of the copies past their source's age, each in its mirror,
     # to ask their source about them
     "knowledge.app.source_access.ReadPlan.confirm": "mirror",
+    # a write's label reads the documents it replaces, by their label columns alone
+    "knowledge.app.source_claims.served_documents": "writer",
     "knowledge.app.source_governance._purge_owed": "retirement and sync",
     "knowledge.app.source_retirements._owed": "retirement and sync",
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
@@ -693,6 +711,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/domain/chunk_metadata.py": "text",
     "server/knowledge/domain/chunk_terms.py": "text",
     "server/knowledge/domain/docset.py": "text",
+    "server/knowledge/domain/document_heads.py": "text",
     # `item_key_sql`'s text names the chunk rows it keys; it holds no statement.
     "server/knowledge/domain/facet_counts.py": "text",
     "server/knowledge/domain/legal_holds.py": "hold",
@@ -741,6 +760,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/document_parses.py": "count, "
     "through: knowledge.app.inspect._Inspect.named",
     "server/knowledge/store/documents.py": "store",
+    "server/knowledge/store/document_text.py": "store",
     # A facets dataset's statement reads the chunks under the count set's terms, which
     # `facet_reads.count_set` takes from a search's scope.
     "server/knowledge/store/facet_query.py": "through: knowledge.app.search._where",

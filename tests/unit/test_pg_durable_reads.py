@@ -45,7 +45,7 @@ _NOT_READS = {
         "refuse_unstorable_keys", "encode_row", "decode_row", "commit", "complete",
         "complete_own", "claim_due", "failed", "release", "drop_version", "drop_purged",
         "sweep_erasure_evidence", "sweep_settled", "hold_for_republish", "hold_heads",
-        "release_held",
+        "release_held", "hold_tombstones", "follow_clickhouse", "copy_texts",
     },
     # Writes, each in its own transaction, and the ClickHouse projection; `take` commits
     # the token it returns; `expire` is one autocommit delete.
@@ -108,6 +108,8 @@ _CALLERS = {
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "
     "through a claim",
     "server/knowledge/app/pg_serving.py": "filters what a knowledge search serves; sends nothing",
+    "server/knowledge/app/texts_boot.py": "the upgrade's copy step pages the heads by key; "
+    "each page's copy and strip run in their own transaction; sends nothing",
     "server/knowledge/store/blobs.py": "keeps originals a commit owes; deletes none of them",
     "server/knowledge/store/datasets.py": "catalog rows to the caller; a write it decides "
     "(a carry, an approval) projects only its own commit",

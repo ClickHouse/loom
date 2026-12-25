@@ -67,7 +67,10 @@ describe("requireWriteLabels", () => {
     const t = transport();
     const stores = OPS.filter((o) => o.storesContent).map((o) => o.name);
     expect(stores).toEqual([
+      "knowledge.bulk_add",
       "knowledge.upsert",
+      "memory.bulk_set",
+      "memory.import",
       "memory.pin",
       "memory.set",
       "working_memory.append",
