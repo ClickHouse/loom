@@ -286,12 +286,15 @@ async def test_a_stale_rows_place_goes_to_the_row_that_holds_not_to_the_one_it_r
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the page Postgres checked is refilled with the replaced row the page left
-    out: before the row that holds its text, or beside it. It stays for a later page."""
+    out: before the row that holds its text, or beside it. It stays for a later page. Fails
+    too when a stale row, on the page or in the remainder, still counts as the one that
+    holds the text and keeps the replaced row off the page."""
     old, new = _row("chDB", 0.6, "superseded"), _row("chDB", 0.5)
     gone, other = _row("gone", 0.9, version=1), _row("SQLite", 0.4)
+    held = _row("chDB", 0.8, version=1)
 
     async def stale(_org: str, _namespace: str, hits: list[Any]) -> list[bool]:
-        return [h is gone for h in hits]
+        return [h is gone or h is held for h in hits]
 
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(pg_validation, "stale_flags", stale)
@@ -300,6 +303,8 @@ async def test_a_stale_rows_place_goes_to_the_row_that_holds_not_to_the_one_it_r
         ([gone], [old, new, other], [new], [old, other]),
         ([new, gone], [old, other], [new, other], [old]),
         ([gone], [old, other], [old], [other]),
+        ([held], [old, other], [old], [other]),
+        ([gone], [old, held, other], [old], [other]),
     ):
         ctx: Any = SimpleNamespace(
             input=SimpleNamespace(org="o", namespace=HOME),
