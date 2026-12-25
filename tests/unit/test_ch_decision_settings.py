@@ -15,7 +15,9 @@ One function sends every ClickHouse statement of the erasure's held steps
 (`server/erasure/store/steps_held.py`), which a case below checks by the module's source.
 The legal hold store's reads that a deleting path asks have one funnel, which calls the
 functions this file imported before the unit suite's stand-ins replace them, and the check
-under a tombstone write has its own.
+under a tombstone write has its own. The statements a purge or a hold release picks its
+rows by, which read the legal holds in their own text, have one funnel each, and so has
+the head read of a document purge's hold check.
 """
 
 from __future__ import annotations
@@ -172,7 +174,8 @@ from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Turn, section_map
 from server.knowledge.domain.item_links import ItemRef, Writer
-from server.knowledge.domain.legal_holds import EMPTY, HeldSet
+from server.knowledge.domain.legal_holds import EMPTY, HeldSet, held_params
+from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.source_controls import Controls
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.domain.speaker_text import PLACEHOLDER
@@ -191,6 +194,7 @@ from server.knowledge.store import (
     item_links,
     legal_holds,
     link_checks,
+    retired_purge,
     revocation_queue,
     source_controls,
     source_governance,
@@ -1062,6 +1066,70 @@ async def _held_originals_under_postgres(client: _SettingsRecorder) -> None:
     assert "arrayJoin([blob_path, artifact_sha256])" in originals
     assert holds.startswith("SELECT org, namespace, hold_no, state, reason, targets")
     assert addresses.startswith("SELECT source_uri, groupUniqArray(sha) AS shas")
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+def _sequential(
+    drive: Callable[[_SettingsRecorder], Awaitable[Any]],
+) -> Callable[[_SettingsRecorder], Awaitable[None]]:
+    """`drive`, each of whose statements reads at sequential consistency."""
+
+    async def driven(client: _SettingsRecorder) -> None:
+        await drive(client)
+        assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+    return driven
+
+
+async def _tombstone_purge_page(client: _SettingsRecorder) -> None:
+    """A page of the old-tombstone purge, with hold parameters and without: one
+    statement each at sequential consistency, and the purge of the page's keys is
+    called outside both scopes."""
+    scopes: list[tuple[bool, bool]] = []
+
+    async def purge(*_: Any) -> int:
+        scopes.append((ch.sequential_reads_active(), ch.decision_reads_var.get()))
+        return 0
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(document_purge, "purge_tombstones", purge)
+        for holds in (held_params("org-a", ["a"], owners={}), None):
+            page = await document_purge.purge_page(
+                "org-a",
+                "loom.document_parses",
+                None,
+                holds=holds,
+                ch=client,  # type: ignore[arg-type]
+            )
+            assert page == (None, 0)
+    assert scopes == [(False, False), (False, False)]
+    assert len(client.sent) == 2
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
+
+
+async def _purge_hold_check(client: _SettingsRecorder) -> None:
+    """A document purge's hold check beside a hold that names a source: the head tags
+    of the batch's addresses, one statement at sequential consistency."""
+    record = Removal(
+        removal_id="r1",
+        kind="privacy",
+        cause="source_removed",
+        state="removed",
+        source_name="",
+        item_type="",
+        item_time=None,
+        hold_ids=(),
+        pass_id="p",
+        source_uri="doc://made-up/one",
+    )
+
+    async def a_hold_on_a_source(org: str, namespace: str) -> HeldSet:
+        return HeldSet({"plans": (1,)}, {})
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(removals_app.legal_holds, "held_set", a_hold_on_a_source)
+        assert await removals_app._defer_held("org-a", "a", [record], "p", []) == ([record], 0)
+    assert len(client.sent) == 1
     assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
@@ -2058,6 +2126,36 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The originals a document purge keeps beside a hold, read next to its delete.
     "purge held originals": _held_originals,
     "purge held originals under postgres": _held_originals_under_postgres,
+    # The statements a purge or a hold release picks its rows by, each a decision
+    # statement in the store function that sends it, and the head tags a document purge's
+    # hold check reads.
+    "retired version purge candidates": _sequential(
+        lambda c: retired_purge.purgeable_documents(
+            c,  # type: ignore[arg-type]
+            "org-a",
+            "a",
+            ["doc://made-up/one"],
+            deleted_before=datetime(2026, 1, 1),
+            written_before=1,
+            holds=held_params("org-a", ["a"], owners={}),
+        )
+    ),
+    "old tombstone purge page": _tombstone_purge_page,
+    "document purge hold check": _purge_hold_check,
+    "hold release free records": _sequential(
+        lambda c: document_removals.free_deferred(
+            "org-a",
+            "a",
+            holds=held_params("org-a", ["a"], owners={}),
+            after=("", ""),
+            upto="g",
+            limit=10,
+            ch=c,  # type: ignore[arg-type]
+        )
+    ),
+    "erasure release free waits": _sequential(
+        lambda c: hold_waits.free_waiting_rows("org-a", "a", 10, ch=c)  # type: ignore[arg-type]
+    ),
     # The hold store's reads every deleting path asks, each a decision statement in the
     # hold read that asks it, and the check under a tombstone write, which calls them.
     "hold reads of a deleting path": _hold_reads_of_a_deleting_path,
