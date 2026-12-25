@@ -63,6 +63,7 @@ def context(tmp_path: Path) -> Row:
     git("init", "-q")
     (tmp_path / PATH).write_text(SOURCE)
     (tmp_path / "twin.py").write_text(SOURCE)
+    (tmp_path / "indent.py").write_text("    w = 1\n")
     git("add", ".")
     revision = git("commit-tree", git("write-tree"), "-m", "fixture")
     git("update-ref", "HEAD", revision)
@@ -384,3 +385,74 @@ def test_edit_example_delivery_needs_its_own_file_revision(
     for change in (dict(commit="e" * 40), dict(text="changed"), dict(path=PATH)):
         location["context"] = dict(span, **change)
         assert read_after_edit()["rereads"] is None
+
+
+@pytest.mark.parametrize(
+    ("lines", "count"),
+    [
+        (["2: δ-private"], 1),
+        (["1: one", "3: three"], 0),
+        (None, 0),
+        (["δ-private"], None),
+        (["2: δ"], None),
+        (["3: δ-private"], None),
+    ],
+)
+def test_search_counts_only_numbered_lines_matching_the_blob(
+    tmp_path: Path, context: Row, lines: list[str] | None, count: int | None
+) -> None:
+    place: Row = dict(path=PATH, start_line=1, end_line=3)
+    if lines is not None:
+        place["lines"] = lines
+    data = {"as_of": {"commit": context["revision"][:9]}, "results": [place]}
+    rows = stream(
+        INIT,
+        *call("1", "loom_code_search", json.dumps(data)),
+        *call("2", "Read", "2→δ-private", file_path=PATH),
+        END,
+    )
+    row = collect(rows, context, tmp_path, codex=False)
+    assert row["rereads"] == count
+    assert "private" not in json.dumps(row)
+
+
+def test_only_search_lines_can_drop_indentation(tmp_path: Path, context: Row) -> None:
+    place: Row = dict(path="indent.py", start_line=1, end_line=1)
+
+    def read_after(**source: object) -> int | None:
+        data = {"as_of": {"commit": context["revision"]}, "results": [dict(place, **source)]}
+        rows = stream(
+            INIT,
+            *call("1", "loom_code_search", json.dumps(data)),
+            *call("2", "Read", "1→    w = 1", file_path="indent.py"),
+            END,
+        )
+        return collect(rows, context, tmp_path, codex=False)["rereads"]
+
+    assert read_after(lines=["1: w = 1"]) == 1
+    assert read_after(body="w = 1") is None
+    assert read_after(lines=["1: w = 1"], start_line=2) is None
+
+
+@pytest.mark.parametrize(
+    ("status", "count"),
+    [
+        ("out_of_range", 1),
+        ("unavailable", 1),
+        ("not_indexed", 1),
+        ("partial", None),
+        ("complete", None),
+    ],
+)
+def test_read_without_windows_before_valid_range(
+    tmp_path: Path, context: Row, status: str, count: int | None
+) -> None:
+    data = json.loads(answer(context))
+    data["results"].insert(0, {"path": PATH, "status": status})
+    rows = stream(
+        INIT,
+        *call("1", READ, json.dumps(data)),
+        *call("2", "Read", "2→δ-private", file_path=PATH),
+        END,
+    )
+    assert collect(rows, context, tmp_path, codex=False)["rereads"] == count

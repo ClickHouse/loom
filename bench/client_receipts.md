@@ -79,6 +79,10 @@ File and blob numbers are aliases valid only within one receipt.
   edit uses its verified file commit and displayed definition window. A
   range read uses each returned window. Requested and omitted ranges do
   not count. Each retained test, forwarding caller or related source excerpt needs its own matching file commit. A location without an excerpt adds no source lines.
+  Search results can also carry numbered lines. Each counts only if it matches
+  a whole line after trimming whitespace. Clipped or unnumbered snippets leave
+  coverage incomplete. A read that reports an unavailable, unindexed or
+  out-of-range result can still deliver other ranges.
 - `rereads` counts a local read once if it overlaps earlier delivered
   source. Supported local results are numbered `Read` output, a literal
   single-file `cat` or `sed -n` line range. A pointer alone is no source

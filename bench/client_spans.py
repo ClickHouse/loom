@@ -119,13 +119,18 @@ class Spans:
         self._blobs.setdefault(blob, str(len(self._blobs)))
         return self._blobs[blob], _lines(self._git("cat-file", "blob", blob))
 
-    def _record(self, path: str, start: int, end: int, text: str, *, local: bool) -> None:
+    def _record(
+        self, path: str, start: int, end: int, text: str, *, local: bool, stripped: bool = False
+    ) -> None:
         if not isinstance(path, str) or not isinstance(text, str):
             raise ValueError("missing path or body")
         if type(start) is not int or type(end) is not int or not 1 <= start <= end:
             raise ValueError("invalid source range")
         blob, lines = self._source(path, local)
-        if end > len(lines) or lines[start - 1 : end] != _lines(text):
+        expected = lines[start - 1 : end]
+        if stripped:
+            expected = [line.strip() for line in expected]
+        if end > len(lines) or expected != _lines(text):
             raise ValueError("body does not match revision")
         path = (self.root / path).relative_to(self.root).as_posix()
         file = self._files.setdefault(path, str(len(self._files)))
@@ -159,6 +164,17 @@ class Spans:
             raise ValueError("unverified body")
         self._record(row["path"], row["start_line"], row["end_line"], row["body"], local=False)
 
+    def _matches(self, row: Row) -> None:
+        # A search place can carry individual lines instead of a body.
+        for snippet in row["lines"]:
+            match = re.fullmatch(r"([1-9]\d*): (.+)", snippet)
+            if not match:
+                raise ValueError("unnumbered search line")
+            line = int(match[1])
+            if not row.get("start_line", 1) <= line <= row.get("end_line", line):
+                raise ValueError("search line outside result")
+            self._record(row["path"], line, line, match[2], local=False, stripped=True)
+
     def _example(self, site: Row) -> None:
         # A budget can retain a location without its excerpt.
         if "context" not in site:
@@ -190,6 +206,10 @@ class Spans:
                 raise ValueError("unmeasured bundle")
             for row in data["results"]:
                 self._check_scope(row)
+                if not row.get("windows"):
+                    if row.get("status") in ("not_indexed", "out_of_range", "unavailable"):
+                        continue
+                    raise ValueError("missing read windows")
                 for window in row["windows"]:
                     if row["indexed_commit"] != self.revision:
                         raise ValueError("file revision differs")
@@ -216,6 +236,8 @@ class Spans:
                 raise ValueError("no revision")
             for row in rows:
                 self._body(row)
+                if op == "search" and "lines" in row:
+                    self._matches(row)
                 for site in row.get("examples", []):
                     self._example(site)
                     if site.get("via"):
