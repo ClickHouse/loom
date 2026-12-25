@@ -20341,35 +20341,35 @@ in ClickHouse as before.
 842. **A name that starts with an IPv6 address in brackets is keyed by the whole address**
      (no migration; no stored form: the registry stores no key and no id). The rule is
      about an operator's entry whose remote `repo_key` reads no host from (a path, a
-     `file://` URL, or another text that is neither a URL with a host and a numeric port
-     nor `login@host:path` with a host name) and whose name starts with an IPv6 address in
-     brackets that holds a `.`, one written with a dotted quad such as
-     `[2001:db8::0.0.0.1]/owner/name`, and about a branch `code.repo.add_branch` copies
-     from such an entry. N keys such a name as written, lower-cased, with the port that
-     follows the brackets (`repo_key`), as both builds key a name whose address holds no
-     `.`, and where the remote is a path on the machine N gives the entry the id a
-     checkout names whose remote spells the address the same way. N keys the name so where
-     the key keeps its first part: no `..` segment follows the address, and the first part
-     holds no `@`, `?` or `#`; any other name both builds key alike. N-1, the build before
-     this rule, derives another key for such a name and, over a path on the machine,
-     another id. Both are derived at each read from the stored name and remote, so N reads
-     a row N-1 wrote with N's key and id, and no registry row is rewritten. Each build
-     compares the keys it derives itself, so which entries are one repository, and which
-     trunk a branch of such an entry is given, follow the build that serves the call. What
-     rule 619 says of the two keys of an entry on a host in brackets holds for these two:
-     the name of the claim an add holds on the repository and branch, so the branches of
-     such an entry are added one call at a time until every replica runs N, and again
-     during a rollback; the shape `code.paths_status` answers and the header a staged
-     batch of an `external` entry keeps, so a complete snapshot of such an entry is
-     shipped once the indexer instance and every replica and worker run N; the mirror of a
-     branch row, which each host of N clones again under N's name before its sweep removes
-     the directory under N-1's (rule 583); and the `repo_key` `code.repos` answers, which
-     the clients compare with the host and path of a checkout's origin, with the key a
-     shown reference states. The Markdown documents of such an entry follow its id on the
-     build whose worker leads (rules 403 and 416), and the documents of a synced source on
-     its trunk take the `repo:<id>` tag of the build that writes or rewrites them (the
-     rule "Card tags reach every copy"); the rest stays under the id it was written with,
-     as
+     `file://` URL, or another text that is neither a URL with a host whose port, where it
+     states one, is a number from 0 to 65535, nor `login@host:path` with a host name) and
+     whose name starts with an IPv6 address in brackets that holds a `.`, one written with
+     a dotted quad such as `[2001:db8::0.0.0.1]/owner/name`, and about a branch
+     `code.repo.add_branch` copies from such an entry. N keys such a name as written,
+     lower-cased, with the port that follows the brackets (`repo_key`), as both builds key
+     a name whose address holds no `.`, and where the remote is a path on the machine N
+     gives the entry the id a checkout names whose remote spells the address the same way.
+     N keys the name so where the key keeps its first part: no `..` segment follows the
+     address, and the first part holds no `@`, `?` or `#`; any other name both builds key
+     alike. N-1, the build before this rule, derives another key for such a name and, over
+     a path on the machine, another id. Both are derived at each read from the stored name
+     and remote, so N reads a row N-1 wrote with N's key and id, and no registry row is
+     rewritten. Each build compares the keys it derives itself, so which entries are one
+     repository, and which trunk a branch of such an entry is given, follow the build that
+     serves the call. What rule 619 says of the two keys of an entry on a host in brackets
+     holds for these two: the name of the claim an add holds on the repository and branch,
+     so the branches of such an entry are added one call at a time until every replica
+     runs N, and again during a rollback; the shape `code.paths_status` answers and the
+     header a staged batch of an `external` entry keeps, so a complete snapshot of such an
+     entry is shipped once the indexer instance and every replica and worker run N; the
+     mirror of a branch row, which each host of N clones again under N's name before its
+     sweep removes the directory under N-1's (rule 583); and the `repo_key` `code.repos`
+     answers, which the clients compare with the host and path of a checkout's origin,
+     with the key a shown reference states. The Markdown documents of such an entry follow
+     its id on the build whose worker leads (rules 403 and 416), and the documents of a
+     synced source on its trunk take the `repo:<id>` tag of the build that writes or
+     rewrites them (the rule "Card tags reach every copy"); the rest stays under the id it
+     was written with, as
      [operator-configured repositories](../features/code-index/repositories.md#operator-configured-repositories)
      says for an edit of such an entry's `repo`. A legal hold placed on the repository and
      an instruction ref keep the id they stored: an operator places the hold again by the
