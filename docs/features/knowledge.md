@@ -2800,6 +2800,8 @@ when the entry counts them, and ends `, behind in <channel>` when one of a Slack
 source's channels is past the bound (`, behind in project <id>` for a Linear source):
 the channel or project behind longest
 ([a source's containers](../architecture/document-sources.md#a-sources-containers)).
+An entry that carries no health prints that container on a line of its own,
+`<name>: behind in <channel>`.
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and

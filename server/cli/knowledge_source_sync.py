@@ -435,12 +435,22 @@ def health_lines(out: Mapping[str, Any]) -> list[str]:
     behind; last synced <time>; success age 3 h 5 min (bound 2 h)`, then when its
     upstream budget is paused until, and to a caller who reads them its failed items as
     Health → Sources words them, ending `, behind in <container>` when one of its channels
-    or projects is past the bound (a Linear project by its id). An older server's entry,
-    with no health, gives no line."""
+    or projects is past the bound (a Linear project by its id). An entry with no health
+    gives `<name>: behind in <container>` alone when a container is behind, else no
+    line."""
     lines = []
     for source in _sources(out):
         sync = source.get("sync")
-        if not isinstance(sync, Mapping) or not sync.get("health"):
+        if not isinstance(sync, Mapping):
+            continue
+        name = _shown(source.get("name") or "")
+        behind = ""
+        if lagging := sync.get("lagging_container"):
+            project = "project " if source.get("kind") == "linear" else ""
+            behind = f"behind in {project}{_shown(lagging)}"
+        if not sync.get("health"):
+            if behind:
+                lines.append(f"{name}: {behind}")
             continue
         synced = sync.get("last_synced_at")
         age, bound = sync.get("last_success_age_s"), sync.get("lag_bound_s")
@@ -456,11 +466,8 @@ def health_lines(out: Mapping[str, Any]) -> list[str]:
             parts.append(f"paused until {_utc_minute(rate['paused_until'])}")
         if isinstance(counts := sync.get("failed_counts"), Mapping):
             parts.append(f"failures: {_failures(counts)}")
-        line = f"{_shown(source.get('name') or '')}: {'; '.join(parts)}"
-        if lagging := sync.get("lagging_container"):
-            project = "project " if source.get("kind") == "linear" else ""
-            line += f", behind in {project}{_shown(lagging)}"
-        lines.append(line)
+        line = f"{name}: {'; '.join(parts)}"
+        lines.append(f"{line}, {behind}" if behind else line)
     return lines
 
 

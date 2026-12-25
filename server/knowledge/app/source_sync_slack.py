@@ -153,7 +153,7 @@ CHECKED_KEY = {
 }
 _SKEW = timedelta(seconds=60)  # as `sync.capped`: Slack's own indexing delay
 # A channel's error code when neither its lookup nor a history read settled its status.
-NOT_SHOWN = "channel_not_shown"
+_NOT_SHOWN = "channel_not_shown"
 # A turn's own figures in the sync state, which no op serves: the messages whose
 # attachments or blocks added a line to a render, each block type that rendered nothing,
 # with a count, and the copies it kept beyond Slack's history.
@@ -441,11 +441,10 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> 
     readable = [c for c in t.items if t.entries[c]["status"] == "ok"]
     if readable and t.unreadable.issuperset(readable):
         result.fail("failed", t.failed_with)
-    result.complete = (
-        sync.TurnMark.CONTAINER_FAILED not in result.marks
-        and not _stop_now(t)
-        and _request_served(t)
-    )
+    # A turn not stopped short settles the request it served, though a channel failed:
+    # the others were read. The failed channel still holds the stamp and retirements.
+    result.unserved = _stop_now(t) or not _request_served(t)
+    result.complete = not result.unserved and sync.TurnMark.CONTAINER_FAILED not in result.marks
     return result
 
 
@@ -817,7 +816,7 @@ async def _probe_channels(t: _Turn, known: dict[str, slack.ChannelInfo] | None) 
         if status is None:
             # Slack's answers did not settle it: the channel waits a turn, failing.
             name = entry["name"] or channel
-            _unreadable(t, channel, NOT_SHOWN, f"#{name}: Slack no longer shows it")
+            _unreadable(t, channel, _NOT_SHOWN, f"#{name}: Slack no longer shows it")
             continue
         entry = t.entries[channel] = slack_domain.checked_entry(entry, status, name, stopped_at)
         if status == "not_in_channel":
@@ -1267,10 +1266,11 @@ async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
     if not got.done and lo < nxt:
         _hand_to_walk(t, cid, top=nxt)
     entry["since"] = slack_domain.ts_of(start - _SKEW)
+    # The channel read without its error; its time moves only with a leg that reached the
+    # present, since a cut one moved `since` all the same.
+    synced = slack_domain.iso_second(start - _SKEW) if got.done else None
+    t.result.container(cid, name=t.name(cid), health="ok", synced_through=synced)
     if got.done:
-        # Only a leg that reached the present: a cut one moved `since` all the same.
-        synced = slack_domain.iso_second(start - _SKEW)
-        t.result.container(cid, name=t.name(cid), health="ok", synced_through=synced)
         return "done"
     return "stop" if got.why == "stop" else "bound"
 
@@ -3211,28 +3211,25 @@ def _record_follow(t: _Turn) -> None:
     state["slack_purge_below"] = _bounded(t.purge_below, t.now)
     state["slack_purge_whole"] = t.purge_whole
     state[BEYOND_KEPT] = len(t.beyond)
-    _record_containers(t)
+    _note_channels(t)
 
 
-def _record_containers(t: _Turn) -> None:
-    """Each channel the turn reads as a container (`source_sync.TurnResult.container`): one
-    whose status stops its reading is `stopped`, every other readable one not recorded yet
-    is `ok` with its time kept; and the container of each waiting thread or day, from its
-    file id. A turn stopped short, or whose follow item was not resolved, did not learn
-    every channel: the stored entries stand."""
+def _note_channels(t: _Turn) -> None:
+    """The channels as the source's containers (`source_sync.TurnResult.container`), beyond
+    the ones its legs read or failed on: the channel of each waiting thread or day, from
+    its file id, and each channel whose status stops its reading, `stopped`. A readable
+    channel the legs did not reach keeps its stored entry. A turn stopped short, or whose
+    follow item was not resolved, did not learn every channel: no entry is dropped."""
     result = t.result
-    if t.stopped or result.kind_state.get("follow_read") == "failed":
-        return
-    for cid in t.items:
-        status = t.entries[cid]["status"]
-        if status != "ok":
-            result.container(cid, name=t.name(cid), health="stopped", error=status)
-        elif cid not in result.containers:
-            result.container(cid, name=t.name(cid), health="ok")
-    result.container_ids = frozenset(t.items)
     result.listed_in = {
         fid: cid for fid in result.waits if (cid := fid.split("/", 1)[0]) in t.items
     }
+    if t.stopped or result.kind_state.get("follow_read") == "failed":
+        return
+    for cid in t.items:
+        if (status := t.entries[cid]["status"]) != "ok":
+            result.container(cid, name=t.name(cid), health="stopped", error=status)
+    result.container_ids = frozenset(t.items)
 
 
 __all__ = [

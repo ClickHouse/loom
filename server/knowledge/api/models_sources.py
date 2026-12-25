@@ -800,7 +800,8 @@ class KnowledgeSourceContainer(BaseModel):
     failing_items: int = Field(
         default=0,
         ge=0,
-        description="Its documents given up after three failed passes, which hold it back no more.",
+        description="Its documents given up on, after three failed passes or at once when "
+        "refused or too large, which hold it back no more.",
     )
     failing_item_ids: list[str] = Field(
         default_factory=list,

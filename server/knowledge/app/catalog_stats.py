@@ -154,16 +154,21 @@ def clocks_of(
     listed_at: datetime | None,
     now: datetime,
 ) -> modes.Clocks:
-    """The four clocks: content from the last complete turn (else the last sync, a
-    worker's last verified turn); permissions, for a mirrored source, from its mirror's
-    listing start (`listed_at`); discoverability, which no source has yet; deletion from
-    the last complete listing (a worker's last verified turn), which always withholds for
-    mirrored and worker copies."""
+    """The four clocks: content from the last complete turn, or a live container's
+    synced-through time when earlier (else the last sync, a worker's last verified turn),
+    so the card reads a lagging container as the source's coverage does; permissions,
+    for a mirrored source, from its mirror's listing start (`listed_at`);
+    discoverability, which no source has yet; deletion from the last complete listing (a
+    worker's last verified turn), which always withholds for mirrored and worker copies."""
     worker = is_worker_source(src)
     mirrored = src.access != NAMESPACE_ACCESS
     bounds = bounds_for(src)
     written = synced_at(src, detail)
-    content_at = written if worker else parse_iso_aware(detail.get("last_complete_at")) or written
+    complete_at = parse_iso_aware(detail.get("last_complete_at"))
+    containers = detail.get(source_containers.CONTAINERS)
+    content_at = (
+        written if worker else source_containers.synced_at(complete_at, containers) or written
+    )
     deletion_at = written if worker else parse_iso_aware(detail.get("full_listed_at"))
     evidence: dict[ClockName, tuple[datetime | None, int, bool]] = {
         "content": (content_at, bounds.content_s, True),

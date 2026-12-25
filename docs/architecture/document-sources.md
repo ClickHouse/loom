@@ -272,25 +272,33 @@ A Slack source reads channels and a Linear source reads projects. Each of these
 containers keeps its own entry under the `containers` key of the source's sync-state
 `detail`, so one that fails holds only itself:
 
-| Field                               | What it holds                                                                                                    |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `health`                            | `ok`, `failing`, `rate_limited`, `no_access` or `stopped`. Slack and Linear write `ok`, `failing` and `stopped`. |
-| `synced_through`                    | Every change in the container before this time is in Loom; empty before its first complete read.                 |
-| `error`                             | A fixed code of why it is not `ok` (`http_503`, `not_found`, `archived`), never the upstream's text.             |
-| `health_since`, `failures`          | Since when it has had its health, and the turns in a row it was `failing`, `rate_limited` or `no_access`.        |
-| `failing_items`, `failing_item_ids` | Its documents given up after three failed passes, and the first five ids in order.                               |
+| Field                               | What it holds                                                                                                                            |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `health`                            | `ok`, `failing`, `rate_limited`, `no_access` or `stopped`. Slack writes `ok`, `failing` and `stopped`; Linear writes `ok` and `failing`. |
+| `synced_through`                    | Every change in the container before this time is in Loom; empty before its first complete read.                                         |
+| `error`                             | A fixed code of why it is not `ok` (`http_503`, `not_found`, `archived`), never the upstream's text.                                     |
+| `health_since`, `failures`          | Since when it has had its health, and the turns in a row it was `failing`, `rate_limited` or `no_access`.                                |
+| `failing_items`, `failing_item_ids` | Its documents given up on, after three failed passes or at once when refused or too large, and the first five ids in order.              |
 
 - **A failing container.** A Slack channel or Linear project whose read fails is recorded
   `failing` with the client's error code. Its position (a channel's `since` and
   `read_from`) and its `synced_through` stay where they were, and the other containers go
   on. The turn ends `ok`, with `sync.error` saying a container could not be read. It
-  counts as incomplete, so it retires nothing and leaves the stamp where it was. The
-  turn fails only when every container it could read failed, and then it keeps the
-  first one's error. `cut_reason` does not count a failing container: the turn was not
-  cut, one of its readers failed.
+  counts as incomplete, so it retires nothing and leaves the stamp where it was. It
+  still settles the sync request it served, since the other containers were read: a
+  container that keeps failing holds no request. The turn fails only when every
+  container it could read failed, and then it keeps the first one's error.
+  `cut_reason` does not count a failing container: the turn was not cut, one of its
+  readers failed.
 - **Synced through.** A Slack channel's time is the start of the leg that reached the
   present, less the clock skew the leg allows. A Linear project's time is the start of
-  the listing, and only when the turn handled every document the listing found.
+  the listing, and only when the turn handled every document the listing found. A
+  container in which a document waited this turn, short of the give-up count, keeps its
+  time: that document is not in Loom yet. Once the document is given up, the container
+  advances on its next complete read.
+- **Not reached.** A channel that a turn's legs did not reach keeps its entry as
+  stored, its health included. One the source has that no turn has reached yet is
+  recorded `ok`, never read, and named by its id until a turn reads its name.
 - **Stopped.** A channel that turned private, was archived or deleted, or that the app
   was removed from is `stopped`, with its status as the code. Every surface leaves it
   out of the source's time, so it never holds the source behind. A channel the app was
@@ -307,13 +315,14 @@ containers keeps its own entry under the `containers` key of the source's sync-s
   `sync.containers_total`, and name the container past the freshness bound longest in
   `sync.lagging_container`. A Linear project is named by its id, because the turn reads
   no project name. The health line of `loom knowledge source list` ends with the
-  container behind longest. The dashboard shows a table of the containers in the
-  source's details and a `Behind:` line on its row. A mirrored source shows none of
-  them, as it shows none of its counts.
+  container behind longest; an entry that carries no health gets a
+  `<name>: behind in <container>` line of its own. The dashboard shows a table of the
+  containers in the source's details and a `Behind:` line on its row. A mirrored source
+  shows none of them, as it shows none of its counts.
 - **Failing items.** Each turn records which container listed each document, and the
-  record counts the `file_waits` entries given up after three failed passes under their
-  container; the map keeps its one entry per document. A container the turn did not
-  list keeps its stored count.
+  record counts the `file_waits` entries given up on under their container; the map
+  keeps its one entry per document. A container the turn did not list keeps its stored
+  count.
 - **Other kinds.** Google Drive and Notion list a source as one stream, a changes feed or
   a search, and a failing document already holds their stamp only until the give-up
   count, so they have no container to keep apart. A recording source and a source a
@@ -4218,7 +4227,8 @@ statements and census keys against these, and its tests pin each one:
   writes the key back as it read it. A build that reads them takes the source's time
   from entries an older build's turns left unchanged, so a source that only older
   builds synced reads `behind` until a newer build's turn reads its containers again
-  ([a source's containers](#a-sources-containers)).
+  ([a source's containers](#a-sources-containers); rule 597 of
+  [rolling upgrades](rolling-upgrades.md)).
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),
 and pins this section's N-1 behaviour with a test that runs today's `check`, `rotate`,

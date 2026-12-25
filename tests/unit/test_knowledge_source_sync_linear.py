@@ -709,17 +709,22 @@ def test_container_cursors_a_document_given_up_is_named_under_its_project(
     world: _World, tracker: _Tracker
 ) -> None:
     _three_projects(world, tracker)
+    _sync()
+    read = _synced(world)
+    # The document changes and its fetch fails: it waits, holding its project's time.
+    tracker.projects[OTHER] = [_node(2, "2026-02-02T00:00:00.000Z")]
     tracker.answers[_doc_id(2)] = httpx.Response(502)
     times = []
     for _ in range(3):  # given up on its third pass on the same revision
         _sync()
-        times.append(_synced(world)[OTHER])
+        times.append(_synced(world))
+    assert times[0][OTHER] == times[1][OTHER] == read[OTHER]
+    assert times[1][PROJECT] > read[PROJECT]  # the other projects advance meanwhile
     entry = _detail(world)["containers"][OTHER]
     assert (entry["failing_items"], entry["failing_item_ids"]) == (1, [_doc_id(2)])
     assert _detail(world)["containers"][PROJECT]["failing_items"] == 0
-    # It holds its project back no more: the project's time moves on the next turn.
-    _sync()
-    assert _synced(world)[OTHER] > times[-1]
+    # Given up, it holds its project back no more: the project's time moves again.
+    assert times[2][OTHER] > read[OTHER]
     shown = sync_of(world.states["decks"]["detail"])
     listed = {c["id"]: c for c in shown["containers"]}
     assert listed[OTHER]["failing_item_ids"] == [_doc_id(2)]

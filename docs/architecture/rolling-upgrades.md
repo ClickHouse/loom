@@ -13027,6 +13027,22 @@ in ClickHouse as before.
      `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
      column, and the mixed-version gate does not check this rule.
 
+597. **A source's containers** (no migration; the key `containers` of a Slack or Linear
+     source's sync state): N records each channel's or project's health and
+     synced-through time under the key, reads the source's time as the earlier of its
+     last turn and its live containers' earliest, and answers `sync.containers`,
+     `sync.containers_total` and `sync.lagging_container` on `knowledge.source.list`
+     and `knowledge.source.inspect`. N-1 does not read the key: a turn it runs fails the
+     source when one container fails, as before, and writes the key back as it read it.
+     So the entries keep the times of N's last turn, and a source whose turns run on N-1
+     for longer than its freshness bound reads `behind` on N, naming the container read
+     longest ago, until N's next turn reads its containers again. N-1 answers none of
+     the three fields, which a client reads as no containers. N-1 ignores the key, so a
+     rollback needs no data change. `tests/unit/test_source_containers.py` and
+     `tests/unit/test_container_cursors.py` check N's side, and the mixed-version gate
+     does not check this rule
+     ([a source's containers](document-sources.md#a-sources-containers)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

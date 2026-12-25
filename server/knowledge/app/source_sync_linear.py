@@ -108,8 +108,9 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         if not await sync.sync_item(src, f, f["uri"], prior, run, result, fetch_and_write):
             handled = False
             break
-    # A project's list is whole, so its read time is its synced-through time once
-    # every listed document was handled.
+    # A project's list is whole, so its read time is its synced-through time once every
+    # listed document was handled; one still waiting keeps the project's stored time
+    # (`TurnResult.waited`).
     synced = listed_at.isoformat() if handled else None
     for project_id in read:
         result.container(project_id, name=project_id, health="ok", synced_through=synced)

@@ -2190,7 +2190,7 @@ describe("a source's containers", () => {
     expect(row).toHaveTextContent("Failing");
     expect(row).toHaveTextContent("not_found");
     expect(row).toHaveTextContent("Not yet");
-    expect(row).toHaveTextContent("1 given up after three failed passes: doc-1");
+    expect(row).toHaveTextContent("1 given up: doc-1");
     expect(screen.getByText("Showing 50 of 73 containers; failing and behind first")).toBeInTheDocument();
     expect(await axeViolations(baseElement)).toEqual([]);
   });

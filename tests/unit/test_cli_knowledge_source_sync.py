@@ -677,7 +677,7 @@ def test_list_prints_contract_and_health_lines_only_when_served(
     ]
 
 
-def test_a_health_line_ends_with_the_container_behind_longest(
+def test_the_container_behind_longest_is_named_with_or_without_health(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     health = {
@@ -691,6 +691,10 @@ def test_a_health_line_ends_with_the_container_behind_longest(
             _entry("chat", kind="slack", sync={**health, "lagging_container": "design"}),
             _entry("tracker", kind="linear", sync={**health, "lagging_container": "0b6d7a52"}),
             _entry("drive", sync={**health, "lagging_container": ""}),
+            # A server that serves no health still names the container behind.
+            _entry("support", kind="slack", sync={"lagging_container": "help"}),
+            _entry("roadmap", kind="linear", sync={"lagging_container": "4c2e9f10"}),
+            _entry("wiki", sync={"lagging_container": ""}),
         ]
     }
     _serve(monkeypatch, {LIST: [(200, served)]})
@@ -702,6 +706,8 @@ def test_a_health_line_ends_with_the_container_behind_longest(
         f"chat: {line}, behind in design",
         f"tracker: {line}, behind in project 0b6d7a52",
         f"drive: {line}",
+        "support: behind in help",
+        "roadmap: behind in project 4c2e9f10",
     ]
 
 

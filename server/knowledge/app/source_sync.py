@@ -66,8 +66,9 @@ A kind whose source reads several containers (a chat source's channels, a tracke
 source's projects) records each one's outcome (`TurnResult.container`) in the sync
 state's `containers` (`source_containers`). A container that fails keeps its
 synced-through time and leaves the turn incomplete, so nothing is retired and the stamp
-holds, while the others advance and the turn ends ok; a turn fails when every container
-failed.
+holds, while the others advance, the turn ends ok and the sync request it served is
+settled; a turn fails when every container failed. A container with an item still
+waiting short of the give-up count keeps its time too: that item is not in Loom yet.
 
 A turn of a kind whose listing cannot report a removal, a move or a child record's edit
 ends with that kind's revalidation pass (`revalidation`), which hands the kind's
@@ -469,6 +470,9 @@ class TurnResult:
     waits: dict[str, list[Any]] = field(default_factory=dict)
     # The turn read the stored waits; one that never did leaves them as stored.
     waits_read: bool = False
+    # The files that waited this turn short of the give-up count (`wait`): each keeps the
+    # synced-through time of the container it is listed under (`listed_in`).
+    waited: set[str] = field(default_factory=set)
     # Files whose write a required regression suite holds: id -> the record
     # (`hold_for_checks`). Read and stored with the waits.
     checks_held: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -490,6 +494,9 @@ class TurnResult:
     retry_granted_for: str | None = None
     # Every listed file was handled, so the stamp may move.
     complete: bool = True
+    # The turn failed or stopped short for a reason of its own, not a failed container's:
+    # it settles no sync request (`settles_request`).
+    unserved: bool = False
     # The newest revision the listing returned, capped at the listing's start.
     newest: str = ""
     full: bool = False
@@ -528,7 +535,8 @@ class TurnResult:
         """Record one container's outcome this turn; a later record of it keeps the time
         an earlier one reached. A failing container marks the turn incomplete
         (`CONTAINER_FAILED`): nothing is retired and the stamp holds, while the status is
-        left to the turn-wide rules, so one container's failure fails no source."""
+        left to the turn-wide rules and the sync request is still settled, so one
+        container's failure fails no source and holds no request."""
         key = cid[:CONTAINER_ID_MAX]
         if synced_through is None and (prior := self.containers.get(key)) is not None:
             synced_through = prior["synced_through"]
@@ -545,6 +553,7 @@ class TurnResult:
         """The turn ends `status` with `error`, as a pair: the first plain failure
         stays, and a turn-wide status (a rate limit, a refused credential) replaces it."""
         self.complete = False
+        self.unserved = True
         if not self.error or status != "failed":
             self.status, self.error = status, error
 
@@ -558,8 +567,11 @@ class TurnResult:
     def mark(self, why: TurnMark, *, bound: str = "") -> None:
         """Record why the turn stopped short, once: it keeps its stamp and retires
         nothing more. The pass bound goes first, with which of the pass's two bounds
-        it was (`bound`); the first one given stays."""
+        it was (`bound`); the first one given stays. A failed container leaves the
+        request to be settled (`settles_request`)."""
         self.complete = False
+        if why is not TurnMark.CONTAINER_FAILED:
+            self.unserved = True
         if why is TurnMark.PASS_BOUND:
             self.pass_bound = self.pass_bound or bound
         if why in self.marks:
@@ -568,6 +580,14 @@ class TurnResult:
             self.marks.insert(0, why)
         else:
             self.marks.append(why)
+
+    @property
+    def settles_request(self) -> bool:
+        """The turn settles the sync request it served (`_write_state`): it is complete, or
+        only a failed container (`CONTAINER_FAILED`) keeps it from being. The other
+        containers were read, and one that keeps failing would otherwise hold the request
+        for as long as it fails; it still holds the stamp and retirements."""
+        return self.complete or (TurnMark.CONTAINER_FAILED in self.marks and not self.unserved)
 
     @property
     def cut(self) -> bool:
@@ -2512,6 +2532,7 @@ def wait(f: dict[str, Any], turn: TurnResult, reason: str, error: str) -> str:
         turn.unconverted_for(reason)
     else:
         turn.fail("failed", error[:200])
+        turn.waited.add(file_id)
     return "waiting"
 
 
@@ -2961,7 +2982,8 @@ async def _write_state(
     the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
     source's namespace row keeps only its request, status and time: the rest is
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
-    A complete turn that served a request settles it (`_settle_request`). A source that
+    A turn that served a request settles it (`TurnResult.settles_request`,
+    `_settle_request`), one whose only gap is a failed container included. A source that
     holds no follow item as registered now keeps its follow keys cleared, whatever the
     turn resolved (`slack_follow.clear_follow_state`)."""
     asked = json_object(read.get("detail", "")).get("requested_at")
@@ -2975,9 +2997,8 @@ async def _write_state(
             )
             mirror_row = await mirror_state(src, turn.mirror) if turn.mirror else {}
             # A marker written since the turn's start cleared it: asked for again.
-            again = bool(asked and turn.complete and served(src)) and await request_markers.read(
-                src.org, src.namespace, src.name
-            )
+            settled = bool(asked and turn.settles_request and served(src))
+            again = settled and await request_markers.read(src.org, src.namespace, src.name)
         current = states.get(src.name) or {}
         if _mirrored(src):
             await _write_mirrored_state(src, read, turn, current, mirror_row)
@@ -2999,11 +3020,11 @@ async def _write_state(
             stamp = max(turn.newest, stamp if valid_stamp(stamp) else "")
             if turn.full:
                 detail["full_listed_at"] = now
-            if detail.get("requested_at") == asked:
-                detail.pop("requested_at", None)
-                detail.pop("full", None)
-                if asked:
-                    _settle_request(detail, turn, now, again=again)
+        if turn.settles_request and detail.get("requested_at") == asked:
+            detail.pop("requested_at", None)
+            detail.pop("full", None)
+            if asked:
+                _settle_request(detail, turn, now, again=again)
         await store.write_state(
             src.org,
             src.namespace,
@@ -3015,7 +3036,7 @@ async def _write_state(
 
 
 def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again: bool) -> None:
-    """What a complete turn leaves in `detail` once the request it served is cleared.
+    """What a turn leaves in `detail` once the request it served is cleared.
     Asked for `again` during the turn (a change notification that joined the request
     wrote its marker, `source_push.request_sync`): a plain request takes its place, so
     an edit the turn's listing was too early for gets a turn of its own. A turn that
@@ -3086,12 +3107,14 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
 
 
 def _record_containers(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
-    """The turn's container records merged into the sync state's `containers`, each
-    container the turn read whole counting its items given up after `_WAIT_PASSES`. A
+    """The turn's container records merged into the sync state's `containers`: a
+    container with an item that waited this turn keeps its synced-through time, and each
+    container the turn read whole counts its items given up after `_WAIT_PASSES`. A
     malformed stored entry is dropped and logged, never raised on."""
     key = source_containers.CONTAINERS
+    held = {cid for item in turn.waited if (cid := turn.listed_in.get(item)) is not None}
     containers, dropped = source_containers.merge(
-        detail.get(key), turn.containers, turn.container_ids, now=now
+        detail.get(key), turn.containers, turn.container_ids, now=now, held=held
     )
     if dropped:
         log.info("knowledge_source_sync: dropped %d malformed container entries", dropped)
@@ -3131,7 +3154,7 @@ async def _write_mirrored_state(
     shown.update(last_synced_at=now, status=turn.status)
     if HINTED_AT in turn.kind_state:
         shown[HINTED_AT] = turn.kind_state[HINTED_AT]
-    if turn.complete and shown.get("requested_at") == asked:
+    if turn.settles_request and shown.get("requested_at") == asked:
         shown.pop("requested_at", None)
         shown.pop("full", None)
     if turn.mirror:

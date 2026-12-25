@@ -7,7 +7,8 @@ synced_through, health, error, health_since, failures, failing_items, failing_it
 They hold no read position: each engine keeps its own per-container map
 (`slack_channels`). A turn records the containers it read (`source_sync.TurnResult.container`)
 and names the containers the source has now; `merge` folds that into the stored entries,
-dropping the ones the source no longer has.
+dropping the ones the source no longer has and adding the ones no turn reached yet. A
+container with an item still waiting keeps its time (`record`'s `hold`).
 
 The source's synced-through time is the earliest over its live containers
 (`synced_through`): a `stopped` container (a channel turned private, archived, deleted or
@@ -34,6 +35,7 @@ CONTAINER_NAME_MAX = 200  # not a setting: characters of a display name kept
 CONTAINERS_SHOWN_MAX = 50  # not a setting: entries a status shows; the rest are counted
 FAILING_IDS_SHOWN = 5  # not a setting: item ids kept per container
 ERROR_MAX = 64  # not a setting: an error is a fixed code, never an upstream's text
+_TIME_MAX = 40  # not a setting: characters of a stored ISO UTC time kept
 
 
 class ContainerEntry(TypedDict):
@@ -47,8 +49,8 @@ class ContainerEntry(TypedDict):
     health_since: str
     # Turns in a row the container failed; 0 while it reads.
     failures: int
-    # The container's items given up after the give-up count of failed passes, and the
-    # first FAILING_IDS_SHOWN of their ids.
+    # The container's items given up on, at the give-up count of failed passes or at once
+    # when refused or too large, and the first FAILING_IDS_SHOWN of their ids.
     failing_items: int
     failing_item_ids: list[str]
 
@@ -63,7 +65,11 @@ class Seen(TypedDict):
     error: str
 
 
-def _text(value: Any, limit: int = CONTAINER_ID_MAX) -> str:
+# A container of the source that no turn reached yet.
+_UNREACHED = Seen(name="", health="ok", synced_through=None, error="")
+
+
+def _text(value: Any, limit: int) -> str:
     return value[:limit] if isinstance(value, str) else ""
 
 
@@ -83,10 +89,10 @@ def _entry(raw: Any) -> ContainerEntry | None:
     ids = raw.get("failing_item_ids")
     return ContainerEntry(
         name=_text(raw.get("name"), CONTAINER_NAME_MAX),
-        synced_through=_text(raw.get("synced_through")),
+        synced_through=_text(raw.get("synced_through"), _TIME_MAX),
         health=health,
         error=_text(raw.get("error"), ERROR_MAX),
-        health_since=_text(raw.get("health_since")),
+        health_since=_text(raw.get("health_since"), _TIME_MAX),
         failures=_count(raw.get("failures")),
         failing_items=_count(raw.get("failing_items")),
         failing_item_ids=[i for i in ids if isinstance(i, str)][:FAILING_IDS_SHOWN]
@@ -95,15 +101,18 @@ def _entry(raw: Any) -> ContainerEntry | None:
     )
 
 
-def record(prior: ContainerEntry | None, seen: Seen, *, now: str) -> ContainerEntry:
+def record(
+    prior: ContainerEntry | None, seen: Seen, *, now: str, hold: bool = False
+) -> ContainerEntry:
     """The container's entry after a turn that saw it as `seen`. A change of health, or a
     first record, starts `health_since` at `now`; `failures` counts the turns in a row it
-    failed, and a stopped container fails none."""
+    failed, and a stopped container fails none. `hold` keeps the stored time whatever
+    `seen` reached: an item of the container still waits, so it is not in Loom yet."""
     health = seen["health"]
     failures = 0
     if health in TROUBLED:
         failures = 1 + (prior["failures"] if prior and prior["health"] in TROUBLED else 0)
-    synced = seen["synced_through"]
+    synced = None if hold else seen["synced_through"]
     return ContainerEntry(
         name=seen["name"] or (prior["name"] if prior else ""),
         synced_through=synced if synced is not None else (prior["synced_through"] if prior else ""),
@@ -122,11 +131,13 @@ def merge(
     current: Collection[str] | None,
     *,
     now: str,
+    held: Collection[str] = (),
 ) -> tuple[dict[str, ContainerEntry], int]:
     """The stored entries `prior` updated by this turn's records `seen`, and how many
     malformed stored entries were dropped. `current` is the source's containers now: an
-    entry outside it is dropped. None keeps every stored entry (the turn did not learn
-    them)."""
+    entry outside it is dropped, and one of it with no entry and no record this turn is
+    first seen, `ok` and never read. None keeps every stored entry (the turn did not learn
+    them). A container in `held` keeps its stored time (`record`)."""
     stored = prior if isinstance(prior, Mapping) else {}
     known = None if current is None else {cid[:CONTAINER_ID_MAX] for cid in current}
     out: dict[str, ContainerEntry] = {}
@@ -139,7 +150,10 @@ def merge(
             out[cid] = entry
     for cid, outcome in seen.items():
         if known is None or cid in known:
-            out[cid] = record(out.get(cid), outcome, now=now)
+            out[cid] = record(out.get(cid), outcome, now=now, hold=cid in held)
+    if known is not None:
+        for cid in sorted(known.difference(out)):
+            out[cid] = record(None, _UNREACHED, now=now)
     return out, dropped
 
 
@@ -214,14 +228,19 @@ def lagging(containers: Any, *, lag_bound_s: int | None, now: datetime) -> str:
     if lag_bound_s is None or not (late := behind(containers, lag_bound_s=lag_bound_s, now=now)):
         return ""
     cid = late[0][0]
-    return _text(containers[cid].get("name"), CONTAINER_NAME_MAX) or cid
+    return _name(cid, containers[cid])
+
+
+def _name(cid: str, entry: Mapping[str, Any]) -> str:
+    """A container's name as surfaces show it: its id when it has none."""
+    return (_text(entry.get("name"), CONTAINER_NAME_MAX) or cid)[:CONTAINER_NAME_MAX]
 
 
 def shown(containers: Any) -> dict[str, Any]:
-    """`containers`, at most CONTAINERS_SHOWN_MAX entries each with its `id` (the failing
-    ones first, longest failing first, then by synced-through time, never read first, and
-    the stopped ones last), and `containers_total`, every well-formed entry; {} when the
-    state holds none."""
+    """`containers`, at most CONTAINERS_SHOWN_MAX entries each with its `id` and a name (the
+    id for one never named; the failing ones first, longest failing first, then by
+    synced-through time, never read first, and the stopped ones last), and
+    `containers_total`, every well-formed entry; {} when the state holds none."""
     stored = containers if isinstance(containers, Mapping) else {}
     entries = [(cid, e) for cid, raw in stored.items() if (e := _entry(raw)) is not None]
     if not entries:
@@ -235,7 +254,9 @@ def shown(containers: Any) -> dict[str, Any]:
 
     entries.sort(key=order)
     return {
-        CONTAINERS: [{"id": cid, **e} for cid, e in entries[:CONTAINERS_SHOWN_MAX]],
+        CONTAINERS: [
+            {"id": cid, **e, "name": _name(cid, e)} for cid, e in entries[:CONTAINERS_SHOWN_MAX]
+        ],
         "containers_total": len(entries),
     }
 

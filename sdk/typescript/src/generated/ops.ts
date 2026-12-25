@@ -11049,7 +11049,7 @@ export interface KnowledgeSourceContainer {
   health_since?: string;
   /** Sync passes in a row it failed; 0 when ok. */
   failures?: number;
-  /** Its documents given up after three failed passes, which hold it back no more. */
+  /** Its documents given up on, after three failed passes or at once when refused or too large, which hold it back no more. */
   failing_items?: number;
   /** The ids of the first 5 of those documents, in order. */
   failing_item_ids?: string[];

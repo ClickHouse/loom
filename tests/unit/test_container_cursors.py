@@ -107,6 +107,25 @@ def test_a_failing_channel_keeps_its_position_while_the_others_advance(
     assert (moved[RANDOM]["health"], moved[RANDOM]["error"]) == ("stopped", "archived")
 
 
+def test_a_failing_channel_holds_no_sync_request(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sync request stays pending for as long as one channel fails: the
+    other channels were read, so the turn settles it, while the failed channel still
+    keeps the turn incomplete."""
+    src = _added(world, links=LINKS)
+    assert _turn(world, src, monkeypatch).status == "ok"
+    world.advance(3600)
+    asked = _detail(world) | {"requested_at": world.now[0].isoformat()}
+    world.store.states["eng-slack"]["detail"] = json.dumps(asked)
+    _design_fails(monkeypatch)
+    result = _turn(world, src, monkeypatch)
+    assert result.settles_request and not result.complete
+    after = _detail(world)
+    assert "requested_at" not in after and after["containers"][DESIGN]["health"] == "failing"
+    assert after["last_complete_at"] == asked["last_complete_at"]
+
+
 def test_the_source_reads_from_its_earliest_live_channel(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:

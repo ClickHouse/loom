@@ -42,6 +42,24 @@ def test_a_record_without_a_time_keeps_the_stored_one() -> None:
     assert containers.record(None, _seen(), now=STAMP)["synced_through"] == ""
 
 
+def test_a_held_record_keeps_the_stored_time_whatever_it_reached() -> None:
+    """Fails when a container with an item still waiting advances its time past it."""
+    first = containers.record(None, _seen(synced=EARLIER), now=EARLIER)
+    held = containers.record(first, _seen(synced=STAMP), now=STAMP, hold=True)
+    assert (held["synced_through"], held["health"]) == (EARLIER, "ok")
+    assert (
+        containers.record(None, _seen(synced=STAMP), now=STAMP, hold=True)["synced_through"] == ""
+    )
+    merged, _ = containers.merge(
+        {"C1": first, "C2": first},
+        {"C1": _seen(synced=STAMP), "C2": _seen(synced=STAMP)},
+        None,
+        now=STAMP,
+        held={"C1"},
+    )
+    assert (merged["C1"]["synced_through"], merged["C2"]["synced_through"]) == (EARLIER, STAMP)
+
+
 def test_a_change_of_health_starts_health_since_again() -> None:
     first = containers.record(None, _seen(), now=EARLIER)
     assert first["health_since"] == EARLIER
@@ -66,6 +84,22 @@ def test_merge_keeps_only_the_source_s_containers_now() -> None:
     merged, dropped = containers.merge(stored, {"C3": _seen()}, frozenset({"C1", "C3"}), now=STAMP)
     assert sorted(merged) == ["C1", "C3"] and dropped == 0
     assert merged["C1"]["synced_through"] == EARLIER
+
+
+def test_merge_keeps_an_unreached_container_as_stored_and_first_sees_a_new_one() -> None:
+    """Fails when a container the turn did not reach flips to ok, or loses its count of
+    failed turns, or when one the source has is left out until a turn reaches it."""
+    failing = _entry("failing", synced=EARLIER, failures=2, error="http_503", name="design")
+    merged, _ = containers.merge({"C1": failing}, {}, frozenset({"C1", "C2"}), now=STAMP)
+    kept, new = merged["C1"], merged["C2"]
+    assert (kept["health"], kept["failures"], kept["error"]) == ("failing", 2, "http_503")
+    assert (kept["synced_through"], kept["health_since"]) == (EARLIER, EARLIER)
+    assert (new["health"], new["synced_through"], new["health_since"]) == ("ok", "", STAMP)
+    # A container never named is shown by its id.
+    assert {c["id"]: c["name"] for c in containers.shown(merged)[containers.CONTAINERS]} == {
+        "C1": "design",
+        "C2": "C2",
+    }
 
 
 def test_merge_keeps_every_stored_entry_when_the_turn_did_not_learn_the_containers() -> None:
