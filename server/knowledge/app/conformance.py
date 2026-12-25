@@ -644,9 +644,14 @@ def person_listing_proof(src: KnowledgeSource, detail: Mapping[str, Any]) -> Per
     """Whether `src` proves `person_listing`, with the reason and probe for an admin's
     refusal. A native source answers for its kind (`kind_person_listing`), so a failed
     verdict, which leaves the word undeclared, still names its probe; a worker source
-    answers from the report its sync state holds, read as its card reads it."""
+    answers from the report its sync state holds, read as its card reads it, with
+    `no_report` when it holds none and `unreadable` when it holds one this build cannot
+    parse, since only a report says which words the spec declares."""
     if not is_worker_source(src):
         return kind_person_listing(src.kind)
+    raw = detail.get(REPORT_KEY)
+    if parse_report(raw) is None:
+        return person_listing_from(False, "no_report" if raw is None else "unreadable", None)
     return person_listing_of(qualified(src, detail)[0])
 
 
