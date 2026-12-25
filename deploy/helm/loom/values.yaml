@@ -338,7 +338,9 @@ alerts:
     # LoomAnswerQualityShift: the 24-hour share of assistant answers that are unsupported
     # or have a citation or name that failed its check, as a multiple of its share over the
     # 7 days before, within a day of a build or live-settings change; and the fewest
-    # answers in those 24 hours for it to fire.
+    # answers in those 24 hours for it to fire. The 24 hours hold the hours before the
+    # change too, so at 1.5 a doubling fires about 12.5 hours after the change and a rise
+    # to about 1.5 times or less never does (docs/operations/alerts.md).
     answerTrailShiftRatio: 1.5
     answerTrailMinAnswers: 50
 

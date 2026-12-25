@@ -73,7 +73,7 @@ CLOSED = {
     "quantile",
     # An answer's support grade and whether a citation or a name failed its check.
     "grade",
-    "citation_refused",
+    "check_failed",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another

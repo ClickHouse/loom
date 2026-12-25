@@ -1183,8 +1183,8 @@ def note_answer_trail(args: Mapping[str, str]) -> None:
     bag = current()
     if bag is None:
         return
-    kept = [(k, v) for k, v in args.items() if isinstance(k, str) and k.startswith("out_")]
-    bag.answer_trail = {k: str(v)[:_TRAIL_VALUE_CHARS] for k, v in kept[:_MAX_TRAIL_KEYS]}
+    kept = [(k, v) for k, v in args.items() if k.startswith("out_")]
+    bag.answer_trail = {k: v[:_TRAIL_VALUE_CHARS] for k, v in kept[:_MAX_TRAIL_KEYS]}
 
 
 def summary_int(v: Any) -> int | None:

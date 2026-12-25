@@ -23,6 +23,7 @@ _DOC = re.compile(
 _HELP = re.compile(r"\[help:(?P<path>[^\]§\s]+?)(?:\s*§\s*(?P<section>[^\]]+?))?\s*\]")
 _CODE = re.compile(r"\[code:(?P<path>[^\]\s]+?):(?P<line>\d+)\]")
 _SQL = re.compile(r"```sql[ \t]*\n(?P<sql>.*?)\n```", re.DOTALL | re.IGNORECASE)
+_BRACKETED = (_MEMORY, _DOC, _HELP, _CODE)
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,14 @@ def query_statement(op: str, arguments: Mapping[str, Any], result: Mapping[str, 
 def section_path(section: str) -> tuple[str, ...]:
     """A section breadcrumb (`A > B`) as its headings."""
     return tuple(part.strip() for part in section.split(">") if part.strip())
+
+
+def strip(answer: str) -> str:
+    """`answer` without its bracketed citations, the forms `parse` reads; a fenced `sql`
+    block stays."""
+    for pattern in _BRACKETED:
+        answer = pattern.sub("", answer)
+    return answer
 
 
 def parse(answer: str) -> list[Citation]:

@@ -1045,17 +1045,18 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
 def _note_trail(text: str, answer: Answer) -> None:
     """Put the checked answer's quality trail on its ledger row and count it in
     `loom.answer.support`: a citation or a name failed its check when a citation is
-    unverified or a name unknown. Never raises."""
+    unverified or a name unknown. A mirrored answer's checks run as private work, which
+    notes and counts nothing. Never raises."""
     try:
         abstained = is_abstention(text)
-        refused = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
+        failed_check = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
         request_work.note_answer_trail(
             trail.trail_args(
-                text, support=answer.support, abstained=abstained, citation_refused=refused
+                text, support=answer.support, abstained=abstained, check_failed=failed_check
             )
         )
         metrics.record_answer_support(
-            grade=answer.support, citation_refused=refused, abstain=abstained
+            grade=answer.support, check_failed=failed_check, abstain=abstained
         )
     except Exception as e:  # noqa: BLE001 — the trail must not fail an answer
         log.warning("assistant answer: trail not recorded: %s", type(e).__name__)

@@ -954,20 +954,24 @@ def test_the_build_started_when_its_first_live_process_did(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The first start of this build among the live rows, read from ClickHouse's UTC string
-    or Postgres's datetime; another build's rows are not this build's change, and with no
-    row of this build the process's own start stands."""
+    or Postgres's datetime; another build's rows are not this build's change. With no row
+    of this build, no live read (the workers child, a process before its first beat) or a
+    read older than the live window there is no start: the process's own is no change."""
     monkeypatch.setattr(settings, "build_commit", "abc123")
-    own = instances._this_process()[2]
-    first = (own - timedelta(hours=2)).replace(microsecond=250000)
+    now = datetime.now(UTC)
+    first = (now - timedelta(hours=2)).replace(microsecond=250000)
     rows = [
         {"build_commit": "abc123", "started_at": first.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]},
-        {"build_commit": "abc123", "started_at": own - timedelta(hours=1)},
-        {"build_commit": "old999", "started_at": own - timedelta(days=30)},
+        {"build_commit": "abc123", "started_at": now - timedelta(hours=1)},
+        {"build_commit": "old999", "started_at": now - timedelta(days=30)},
         {"build_commit": "abc123", "started_at": None},
     ]
     monkeypatch.setattr(instances, "_live", (time.monotonic(), rows))
     assert instances.build_started_s() == first.timestamp()
     monkeypatch.setattr(instances, "_live", (time.monotonic(), rows[2:]))
-    assert instances.build_started_s() == own.timestamp()
+    assert instances.build_started_s() is None
     monkeypatch.setattr(instances, "_live", None)
-    assert instances.build_started_s() == own.timestamp()
+    assert instances.build_started_s() is None
+    stale = time.monotonic() - instances.live_window_s() - 1
+    monkeypatch.setattr(instances, "_live", (stale, rows))
+    assert instances.build_started_s() is None

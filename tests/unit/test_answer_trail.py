@@ -4,9 +4,21 @@ over its prose alone."""
 
 from __future__ import annotations
 
+from typing import get_args, get_type_hints
+
 import pytest
 
+from server.assistant.domain import citations
 from server.assistant.domain.trail import LONG_SENTENCE_WORDS, TRAIL_KEYS, trail_args
+
+# One citation of each kind `citations.parse` reads, as an answer writes it.
+_CITED = {
+    "memory": "[memory:owner@example.com@v3]",
+    "doc": "[doc:notes/plan.md § Plan > Dates, revision 2]",
+    "help": "[help:features/setup.md § Install]",
+    "code": "[code:src/app.py:9]",
+    "sql": "```sql\nSELECT count() FROM events\n```",
+}
 
 
 def _words(n: int) -> str:
@@ -18,20 +30,18 @@ def _trail(
     *,
     support: str = "supported",
     abstained: bool = False,
-    citation_refused: bool = False,
+    check_failed: bool = False,
 ) -> dict[str, str]:
-    return trail_args(
-        answer, support=support, abstained=abstained, citation_refused=citation_refused
-    )
+    return trail_args(answer, support=support, abstained=abstained, check_failed=check_failed)
 
 
 def test_the_keys_are_the_trail_keys_and_the_flags_are_closed_words() -> None:
-    trail = _trail("Yes.", support="unsupported", abstained=True, citation_refused=True)
+    trail = _trail("Yes.", support="unsupported", abstained=True, check_failed=True)
     assert tuple(trail) == TRAIL_KEYS
     assert trail == {
         "out_support": "unsupported",
         "out_abstain": "true",
-        "out_citation_refused": "true",
+        "out_check_failed": "true",
         "out_words": "1",
         "out_long_sentences": "0",
     }
@@ -80,6 +90,15 @@ def test_fenced_code_and_citations_are_not_prose() -> None:
         "revision 3], [help:features/x.md § X] and [code:src/app.py:9]."
     )
     assert _trail(cited)["out_words"] == str(len("It is weekly per and".split()))
+
+
+def test_no_kind_of_citation_counts_as_prose() -> None:
+    """A citation form `citations.parse` learns is left out of the words too: this fails
+    until it has a case here."""
+    assert set(_CITED) == set(get_args(get_type_hints(citations.Citation)["kind"]))
+    for kind, cited in _CITED.items():
+        assert [c.kind for c in citations.parse(cited)] == [kind]
+        assert _trail(f"It holds.\n{cited}\nThat is all.")["out_words"] == "5", kind
 
 
 def test_a_word_joined_by_an_apostrophe_or_a_hyphen_counts_once() -> None:

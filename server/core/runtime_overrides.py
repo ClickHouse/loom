@@ -183,6 +183,7 @@ async def _store(
 async def load(*, ch: _CHClient | None = None) -> Snapshot:
     """kind → key → value, cleared keys left out. A row that does not parse is
     skipped, the rest adopted."""
+    global _newest
     if pg.enabled():
         out, seen = await _read_postgres()
     else:
@@ -204,8 +205,7 @@ async def load(*, ch: _CHClient | None = None) -> Snapshot:
         newest[kind] = max(newest.get(kind, 0), version)
     for (kind, _key), (_value, version, _written) in _own.items():
         newest[kind] = max(newest.get(kind, 0), version)
-    _newest.clear()
-    _newest.update(newest)
+    _newest = newest  # one swap: the gauge's export thread never reads a half-built map
     return out
 
 

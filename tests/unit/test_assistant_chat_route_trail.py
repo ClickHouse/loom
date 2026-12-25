@@ -37,7 +37,7 @@ def test_each_chat_answer_row_carries_its_trail(
     assert {k: row["args"].get(k) for k in TRAIL_KEYS} == {
         "out_support": "none",
         "out_abstain": "true",
-        "out_citation_refused": "false",
+        "out_check_failed": "false",
         "out_words": "6",
         "out_long_sentences": "0",
     }

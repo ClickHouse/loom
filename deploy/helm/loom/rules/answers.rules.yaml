@@ -1,22 +1,28 @@
 # Every assistant answer whose checks ran counts in loom.answer.support by its support
-# grade, whether a citation or a name failed its check (citation_refused), and whether it
+# grade, whether a citation or a name failed its check (check_failed), and whether it
 # abstained. loom.config.changed_at_seconds is the later of this build's first start among
 # the live processes and the newest live-settings override. Within a day of such a change,
 # the 24-hour share of answers that are unsupported or failed a check is compared with its
-# share over the 7 days before; with no such answer in those 7 days the bar is 0.
+# share over the 7 days before; with no such answer in those 7 days the bar is 0. The
+# 24-hour share holds the hours before the change too: at a steady answer rate, a rise to r
+# times the week's share passes the ratio R after 24 * (R - 1) / (r - 1) hours, so at 1.5 a
+# doubling fires about 12.5 hours after the change and a rise to about 1.5 times or less
+# never does. Each `[7d] offset 24h` selector reads a week of samples of every series it
+# matches, so the group runs every 10 minutes, not at Prometheus's evaluation interval.
 groups:
   - name: loom-answers
+    interval: 10m
     rules:
       - alert: LoomAnswerQualityShift
         expr: |
           (
             sum(increase(loom_answer_support_total{job="__JOB__",grade="unsupported"}[24h])
-                or increase(loom_answer_support_total{job="__JOB__",citation_refused="true"}[24h]))
+                or increase(loom_answer_support_total{job="__JOB__",check_failed="true"}[24h]))
             / sum(increase(loom_answer_support_total{job="__JOB__"}[24h]))
           )
           > __ANSWER_TRAIL_SHIFT_RATIO__ * (
             (sum(increase(loom_answer_support_total{job="__JOB__",grade="unsupported"}[7d] offset 24h)
-                 or increase(loom_answer_support_total{job="__JOB__",citation_refused="true"}[7d] offset 24h))
+                 or increase(loom_answer_support_total{job="__JOB__",check_failed="true"}[7d] offset 24h))
              or on () vector(0))
             / sum(increase(loom_answer_support_total{job="__JOB__"}[7d] offset 24h))
           )

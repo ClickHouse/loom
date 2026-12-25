@@ -2312,14 +2312,12 @@ def record_answer_record_failure() -> None:
 # The answer counters' closed attribute values; any other value counts as the fallback its
 # recorder names.
 _SUPPORT_GRADES = frozenset({"supported", "unsupported", "unchecked", "none"})
-_FEEDBACK_LABELS = frozenset(
-    {"correct", "partly_correct", "wrong", "unsure", "retracted", "unknown"}
-)
-_LABELER_KINDS = frozenset({"person", "automation", "judge"})
+_FEEDBACK_LABELS = frozenset({"correct", "partly_correct", "wrong", "unsure", "retracted"})
+_LABELER_KINDS = frozenset({"person", "automation"})
 
 
 @public_only
-def record_answer_support(*, grade: str, citation_refused: bool, abstain: bool) -> None:
+def record_answer_support(*, grade: str, check_failed: bool, abstain: bool) -> None:
     """One tick of `loom.answer.support` for an answer whose checks ran: its support
     `grade` (`unchecked` for one outside the closed set), whether a citation or a name
     failed its check, and whether it abstained. Never raises."""
@@ -2330,7 +2328,7 @@ def record_answer_support(*, grade: str, citation_refused: bool, abstain: bool) 
             1,
             attributes={
                 "grade": grade if grade in _SUPPORT_GRADES else "unchecked",
-                "citation_refused": "true" if citation_refused else "false",
+                "check_failed": "true" if check_failed else "false",
                 "abstain": "true" if abstain else "false",
             },
         )

@@ -452,12 +452,14 @@ def _below(row: Mapping[str, Any], migration: int) -> bool:
     return int(row["schema_version"] or 0) < migration
 
 
-def build_started_s() -> float:
+def build_started_s() -> float | None:
     """Unix seconds of the first start of this build (`settings.build_commit`) among the
-    live processes of this deployment as of the last read, else of this process's start.
-    Reads no store."""
+    live processes of this deployment as of the last read. None without such a read: a
+    process that writes no instance row (the workers child), one before its first beat,
+    or one whose read is older than the live window, whose own start is no change. Reads
+    no store."""
     starts = [_started_s(r) for r in live_rows() if r.get("build_commit") == settings.build_commit]
-    return min([s for s in starts if s is not None] + [_this_process()[2].timestamp()])
+    return min((s for s in starts if s is not None), default=None)
 
 
 def _started_s(row: dict[str, Any]) -> float | None:
