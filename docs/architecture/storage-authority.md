@@ -779,31 +779,36 @@ its scope that Postgres holds no row of. A user's scope locks only the namespace
 Postgres rows in, so it reads which of those sources have such a key first and locks each
 namespace that holds one before it deletes the key.
 
-A purge of a source's older versions that keeps rows of the source makes its key again: a
-purge below a floor (`pg_documents.delete_pg_knowledge_by_uris`), a purge of named
-revisions (`document_purge.purge_revisions`) and, after a Postgres restore, the reconcile's
-delete below a head it keeps (`pg_documents.drop_purged`). In its transaction, under the
-namespace's document lock held alone, it locks the source's deliveries and published copies
-and reads them under the old key, deletes the key, makes a new one under the same `key_id`
-as a commit makes one, seals the rows again under it, a page of up to 32 MiB stored at a
-time (`pg_documents.rotate_keys`), and marks the org owed a retirement last. The rows the
-purge deleted, which freed pages, the WAL and base backups keep, are sealed under a deleted
-key: they open under none once that retirement passes and the base backups and WAL archived
-before it have expired, as for any deleted key, while the head and the rows the purge kept
-read as before. Readers and the schema do not change: a reader selects the key by its id in
+A purge of a source's older versions that keeps rows of the source rotates its key: a purge
+below a floor (`pg_documents.delete_pg_knowledge_by_uris`), a purge of named revisions
+(`document_purge.purge_revisions`) and, after a Postgres restore, the reconcile's delete
+below a head it keeps (`pg_documents.drop_purged`). In the purge's transaction, under the
+namespace's document lock held alone, the rotation (`pg_documents.rotate_keys`) locks the
+source's deliveries and published copies and reads them under the old key, deletes the key,
+inserts a new one under the same `key_id` as a commit makes one, and seals the rows again
+under it, a page of up to 32 MiB stored at a time; the purge marks the org owed a retirement
+last. The rows the purge deleted, which freed pages, the WAL and base backups keep, are
+sealed under a deleted key: they open under none once that retirement passes and the base
+backups and WAL archived before it have expired, as for any deleted key, while the head and
+the rows the purge kept read as before. A purge that keeps no row of a source deletes its
+key, as above.
+
+Readers and the schema do not change for a rotation: a reader selects the key by its id in
 the statement that reads the row, so it reads the old key with the old row or the new key
-with the new one. A commit waits for the lock and seals under the new key, and a settle,
-which copies a delivery's row into a published copy, waits for the delivery's row lock and
-copies the row sealed again. A delivery claim whose statement began before the purge
-committed can return the row sealed again with the old key: its publish fails alone, and
-the delivery is claimed again. A purge that keeps no row of a source deletes its key, as
-above.
+with the new one. A commit waits for the document lock and seals under the new key, and a
+settle, which copies a delivery's row into a published copy, waits for the delivery's row
+lock and copies the row sealed again. A delivery claim is the exception: one whose statement
+began before the rotation committed, and that locks the row after it, returns the row sealed
+again beside the old key, which it reads under its statement's snapshot. Its publish then
+opens the row under the key read again in a statement of its own (`pg_delivery._opened`), so
+the claim costs one more read and counts no attempt. A row that opens under neither key
+fails its own publish, as above.
 
 The key is the source's, whoever wrote each version, so a user's erasure leaves it while
 another user's head or owed delivery of the source holds it, as a memory's leaves the rows
 of the memory's other identities and their key: the versions the erased user wrote stay
 readable in freed pages, the WAL and base backups until the source's last row and its key
-go, where a purge of older versions makes the key again (above). An ingestion job
+go, where a purge of older versions rotates the key (above). An ingestion job
 (`loom.knowledge_jobs`) keeps the title and description its writer gave plain until it
 expires, 30 days after its last update; an erasure deletes the job, and those bytes stay in
 freed pages, the WAL and base backups as a plain row's do, outside the bound above.

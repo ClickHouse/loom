@@ -479,14 +479,13 @@ async def test_the_reconcile_deletes_what_is_below_each_floor_and_fences_no_head
     assert (await _held(own_pg))["heads"] == {("kept.md", 3)}
 
 
-async def test_a_floor_under_a_kept_head_makes_its_sources_key_again(own_pg: Any) -> None:
+async def test_a_floor_under_a_kept_head_rotates_its_sources_key(own_pg: Any) -> None:
     """`kept.md` of org-a's namespace a holds a head at version 2 and the deliveries of
     versions 1 and 2. `pg_documents.drop_purged` with the floor at its head's version
-    deletes the delivery of version 1 and no head, and makes the source's key again under
-    the same id: the delivery of version 2 opens under the new key, and org-a is marked
-    owed the retirement that deletes the old key's wrap. Fails when the delete keeps the
-    key, which opens the restored rows of the version it deleted for as long as the source
-    lives."""
+    deletes the delivery of version 1 and no head, and rotates the source's key under the
+    same id: the delivery of version 2 opens under the new key, and org-a is marked owed the
+    retirement that deletes the old key's wrap. Fails when the delete keeps the key, which
+    opens the restored rows of the version it deleted for as long as the source lives."""
     from server.core import content_keys
     from server.knowledge.domain.sealed_documents import name_key_id, source_key_ref
     from server.knowledge.store import document_text, pg_documents

@@ -1260,7 +1260,7 @@ async def purge_revisions(
     other revision untouched: a revision at or above the head is never named. Their index
     rows leave at the rebuild the purge asks for at the next audit. Under the Postgres
     authority their deliveries and published copies go first, with each document's content
-    key made again, and their publishers are waited out (`pg_documents.delete_revisions`);
+    key rotated, and their publishers are waited out (`pg_documents.delete_revisions`);
     `sagas` are the erasures whose receipts count the key. A released or purged held value
     of a named revision is stored again at the head's revision without its text first
     (`held_items.carry_decisions`). Each delete names literal keys read before the first,

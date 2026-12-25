@@ -9,8 +9,9 @@ keeps the sealed fields and the other text columns alone, and a head holds no te
 (`document_heads`). The key is the source's in its namespace: one row of `loom.content_keys`
 per source address, which every version of the source is sealed under, so an erasure that
 leaves no row of the source deletes it, and the source's published copies with it
-(`DROP_KEYS`). A purge of older versions that keeps rows of the source replaces its key
-under the same id and seals those rows again (`ROTATED_KEYS`, `reseal`). Pure: no I/O.
+(`DROP_KEYS`). A purge of older versions that keeps rows of the source rotates its key: a
+new key under the same id, which those rows are sealed again under (`ROTATED_KEYS`,
+`reseal`). Pure: no I/O.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from server.core.seal import (
     SealedTable,
     ciphertext,
     open_fields,
+    rekey,
     seal_content,
     seal_fields,
     unseal_content,
@@ -121,7 +123,7 @@ def reseal(sealed: Mapping[str, Any], old: bytes, new: bytes) -> dict[str, Any]:
     """The sealed fields of a stored row (`SEALED`, and `LISTED` where it has one), opened
     with `old` and sealed again under `new`: what a key rotation writes back."""
     return {
-        field: seal_content(unseal_content(ciphertext(sealed, field), old), new)
+        field: rekey(ciphertext(sealed, field), old, new)
         for field in (SEALED, LISTED)
         if field in sealed
     }
@@ -165,7 +167,7 @@ DROP_KEYS = (
 # Which of the sources have an unheld key, read without the lock: the namespaces whose lock
 # a deleter must take.
 UNHELD_KEYS = f"SELECT p.namespace, p.uri FROM {_SOURCES} JOIN loom.content_keys k ON {_UNHELD}"
-# Delete the keys of namespace $2 of org $1 with the ids $3, which a rotation makes again
+# Delete the keys of namespace $2 of org $1 with the ids $3, which a rotation inserts again
 # under the same ids (`pg_documents.rotate_keys`). Its caller holds the namespace's document
 # lock alone, as for `DROP_KEYS`.
 ROTATED_KEYS = (

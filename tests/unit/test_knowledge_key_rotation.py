@@ -1,7 +1,7 @@
-"""A purge of a knowledge source's older versions under the Postgres authority makes the
-source's content key again when it keeps rows of the source (`pg_documents.rotate_keys`,
-storage-authority.md, "Content keys"): the statements each purge sends, in order, against
-a fake connection. What they do on Postgres is
+"""A purge of a knowledge source's older versions under the Postgres authority rotates the
+source's content key when it keeps rows of the source (`pg_documents.rotate_keys`,
+storage-authority.md, "Content keys"): the statements each purge sends, in order, against a
+fake connection. What they do on Postgres is
 tests/integration/test_pg_sealed_documents.py's."""
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import pytest
 from cryptography.exceptions import InvalidTag
 
 from server.core import content_keys, pg
-from server.core.seal import SEALED, seal_content, unseal_content
+from server.core.seal import SEALED, rekey, seal_content, unseal_content
 from server.knowledge.domain import sealed_documents
 from server.knowledge.domain.sealed_documents import LISTED, ROTATED_KEYS, name_key_id
 from server.knowledge.store import pg_documents
@@ -29,14 +29,16 @@ LISTED_TEXT = {"content_preview": "version 3's text", "description": "said of a"
 
 
 class _Conn:
-    """A Postgres connection that records each statement with its arguments. It holds a
-    live head of `URI` at revision 3, a delivery and a published copy of that version
-    sealed under `OLD`, and the source's key: `OLD` until the rotation deletes it, `NEW`
-    once a commit's insert made it again."""
+    """A Postgres connection that records each statement with its arguments. It holds a live
+    head of `URI` at revision 3, a delivery and a published copy of that version sealed
+    under `OLD`, and the source's key: `OLD` until the rotation deletes it, `NEW` once the
+    rotation's insert made it."""
 
     def __init__(self, *, keyed: bool = True) -> None:
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
         self.key = OLD if keyed else None
+        # The stored size of each kept row of each table.
+        self.sizes = [100]
 
     @contextlib.asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:
@@ -62,21 +64,14 @@ class _Conn:
                 {"org": o, "namespace": n, "key_id": k, "key": self.key}
                 for o, n, k in zip(*args, strict=True)
             ]
-        if sql.startswith("SELECT source_uri, version") and "pg_column_size" in sql:
-            row: dict[str, Any] = {"source_uri": URI, "version": 3, "size": 100}
-            if "published_at" in sql:
-                row["published_at"] = PUBLISHED_AT
-            return [row]
-        if "t.row FROM" in sql:
+        key: dict[str, Any] = {"org": "o", "namespace": "n", "source_uri": URI, "version": 3}
+        if "published_at" in sql:
+            key["published_at"] = PUBLISHED_AT
+        if "pg_column_size(row)" in sql:
+            return [{**key, "size": size} for size in self.sizes]
+        if "t.row AS stored" in sql:
             stored = {"version": 3, SEALED: seal_content(TEXT, OLD)}
-            row = {
-                "source_uri": URI,
-                "version": 3,
-                "row": {**stored, LISTED: seal_content(LISTED_TEXT, OLD)},
-            }
-            if "published_at" in sql:
-                row["published_at"] = PUBLISHED_AT
-            return [row]
+            return [{**key, "stored": {**stored, LISTED: seal_content(LISTED_TEXT, OLD)}}]
         return []
 
     async def fetchval(self, sql: str, *args: Any) -> int:
@@ -105,20 +100,18 @@ async def _purge(floor: int) -> None:
     )
 
 
-async def test_a_purge_below_a_kept_head_makes_its_sources_key_again_in_order(
-    conn: _Conn,
-) -> None:
+async def test_a_purge_below_a_kept_head_rotates_its_sources_key_in_order(conn: _Conn) -> None:
     """Under the namespace's document lock held alone: the kept rows read and locked, the
     old key deleted, a new key inserted under the same id, the kept rows sealed again under
     it, and the org marked owed a retirement last, under the purge's saga. Fails when the
-    purge deletes rows below a head and leaves the source's key, which opens what it
-    deleted from freed pages, the WAL and base backups for as long as the source lives."""
+    purge deletes rows below a head and leaves the source's key, which opens what it deleted
+    from freed pages, the WAL and base backups for as long as the source lives."""
     await _purge(3)
     lock = conn.index(lambda s: s.startswith("SELECT pg_advisory_xact_lock("))
     kept = conn.index(lambda s: "pg_column_size(row)" in s)
     delete = conn.index(lambda s: s == ROTATED_KEYS)
     insert = conn.index(lambda s: s == content_keys._INSERT_KEYS)
-    resealed = conn.index(lambda s: s.startswith("UPDATE loom.knowledge_") and "k.sealed" in s)
+    resealed = conn.index(lambda s: s.startswith("UPDATE loom.knowledge_") and "s.sealed" in s)
     mark = conn.index(lambda s: s == content_keys._MARK)
     assert len(lock) == len(delete) == len(insert) == len(mark) == 1
     assert len(kept) == len(resealed) == 2
@@ -137,12 +130,12 @@ async def test_a_purge_below_a_kept_head_makes_its_sources_key_again_in_order(
         with pytest.raises(InvalidTag):
             unseal_content(sealed[SEALED], OLD)
     copies = conn.sent[resealed[1]][1]
-    assert copies[2:5] == ([URI], [3], [PUBLISHED_AT])
+    assert copies[:5] == (["o"], ["n"], [URI], [3], [PUBLISHED_AT])
 
 
 async def test_a_purge_with_no_floor_keeps_the_key_and_the_org_unmarked(conn: _Conn) -> None:
     """A floor of 0 deletes nothing below it (a write the purge's lock found since its first
-    read): no key is made again, and the org is not marked owed a retirement for nothing."""
+    read): no key is rotated, and the org is not marked owed a retirement for nothing."""
     await _purge(0)
     assert not conn.index(lambda s: s in (ROTATED_KEYS, content_keys._MARK))
 
@@ -162,8 +155,23 @@ def test_a_reseal_opens_with_the_old_key_and_seals_under_the_new() -> None:
         sealed_documents.reseal(sealed, NEW, OLD)
 
 
-def test_a_reseal_page_ends_past_its_byte_bound() -> None:
-    bound = pg_documents._RESEAL_BYTES
-    rows = [{"size": bound - 1}, {"size": 1}, {"size": bound * 2}, {"size": 5}]
-    assert pg_documents._pages(rows) == [rows[:2], rows[2:3], rows[3:]]
-    assert pg_documents._pages([]) == []
+def test_a_rekey_keeps_the_compressed_content_under_a_fresh_nonce() -> None:
+    sealed = seal_content(TEXT, OLD)
+    once, twice = rekey(sealed, OLD, NEW), rekey(sealed, OLD, NEW)
+    assert once != twice and unseal_content(once, NEW) == unseal_content(twice, NEW) == TEXT
+
+
+_BOUND = content_keys.PAGE_BYTES
+
+
+@pytest.mark.parametrize(
+    ("sizes", "pages"), [([1, 1], 1), ([_BOUND, 1], 2), ([_BOUND - 1, 1, 1], 2)]
+)
+async def test_a_rotation_seals_its_rows_again_a_page_of_stored_bytes_at_a_time(
+    conn: _Conn, sizes: list[int], pages: int
+) -> None:
+    """A page of each table's kept rows takes a row past its first only while the rows
+    before it store under the boot seal's bound (`content_keys.within`)."""
+    conn.sizes = sizes
+    await _purge(3)
+    assert len(conn.index(lambda s: "t.row AS stored" in s)) == 2 * pages

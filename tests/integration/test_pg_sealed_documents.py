@@ -22,6 +22,7 @@ from server.core import content_keys, idempotency, pg, write_deadline
 from server.core.errors import RequestDeadlineError
 from server.core.seal import SEALED, unseal_content
 from server.erasure.store import key_tables, mutations, pg_ledger, steps_pg
+from server.knowledge.app import pg_delivery
 from server.knowledge.domain import document_heads
 from server.knowledge.domain.sealed_documents import CONTENT_BYTES, name_key_id, source_key_ref
 from server.knowledge.store import document_text, pg_documents, source_documents
@@ -456,14 +457,14 @@ async def _purge_below_v(conn: Any, floor: int, sagas: list[str]) -> None:
     )
 
 
-async def test_a_purge_below_a_head_makes_its_sources_key_again(conn: Any) -> None:
+async def test_a_purge_below_a_head_rotates_its_sources_key(conn: Any) -> None:
     """Versions 1 to 3 of a source, version 3 published (its delivery settled, its copy
-    kept). The purge below the head deletes versions 1 and 2 and makes the source's key
-    again under the same id: version 3's delivery and copy open under the new key, version
-    1's sealed text, as freed pages, the WAL and base backups keep it, opens under the old
-    key alone, and the org is owed the retirement that deletes the old key's wrap, which
-    the purge's saga waits for. Fails when the purge keeps the source's key, which opens
-    the purged versions for as long as the source lives."""
+    kept). The purge below the head deletes versions 1 and 2 and rotates the source's key
+    under the same id: version 3's delivery and copy open under the new key, version 1's
+    sealed text, as freed pages, the WAL and base backups keep it, opens under the old key
+    alone, and the org is owed the retirement that deletes the old key's wrap, which the
+    purge's saga waits for. Fails when the purge keeps the source's key, which opens the
+    purged versions for as long as the source lives."""
     await _versions(conn, 3)
     await pg_documents.complete("o", "n", _V, 3, token=pg_documents.COMMIT_TOKEN)
     first = await conn.fetchval(
@@ -492,9 +493,9 @@ async def test_a_purge_below_a_head_makes_its_sources_key_again(conn: Any) -> No
     assert await conn.fetchval("SELECT key_generation FROM loom.erasure_ledger") == 1
 
 
-async def test_a_purge_of_named_revisions_makes_their_sources_key_again(conn: Any) -> None:
-    """An erasure's purge of a named revision below the head (`purge_revisions`) deletes
-    its delivery and makes the source's key again, as a purge below a floor does."""
+async def test_a_purge_of_named_revisions_rotates_their_sources_key(conn: Any) -> None:
+    """An erasure's purge of a named revision below the head (`purge_revisions`) deletes its
+    delivery and rotates the source's key, as a purge below a floor does."""
     await _versions(conn, 3)
     first = await conn.fetchval(
         "SELECT row FROM loom.knowledge_deliveries WHERE source_uri = $1 AND version = 1", _V
@@ -515,6 +516,25 @@ async def test_a_purge_of_named_revisions_makes_their_sources_key_again(conn: An
         unseal_content(first[SEALED], new)
     assert await _owed(conn)
     assert await conn.fetchval("SELECT key_generation FROM loom.erasure_ledger") == 1
+
+
+async def test_a_claim_that_read_the_old_key_opens_the_rotated_row_under_the_key_read_again(
+    conn: Any,
+) -> None:
+    """A delivery claim whose statement began before a rotation committed, and that locked
+    the row once it had, holds the row sealed under the new key beside the old key. Its
+    publish reads the key again in a statement of its own, which opens the row. Fails when
+    the claim's publish fails on the old key and counts an attempt."""
+    await _versions(conn, 3)
+    old = await _key_of_v(conn)
+    assert await pg_documents.delete_revisions("o", "n", [(_V, 1)])
+    row = await conn.fetchval(
+        "SELECT row FROM loom.knowledge_deliveries WHERE source_uri = $1 AND version = 3", _V
+    )
+    claim = pg_documents.Delivery("o", "n", _V, 3, row, pg_documents.DOCUMENT_ROW, 1, 0, old)
+    with pytest.raises(InvalidTag):
+        claim.document()
+    assert (await pg_delivery._opened(claim))["content"] == _text_of(3)
 
 
 @pytest.fixture
@@ -653,9 +673,9 @@ async def test_a_commit_racing_a_purge_waits_for_its_lock_and_seals_under_the_ne
     conn: Any, loom_sessions: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A commit of version 4 sent while the purge below version 3 holds the namespace's
-    document lock, having made the source's key again, waits for the lock and seals under
-    the key the purge made. Fails when a commit can make or read the source's key while
-    the purge holds it, which seals a version under a key the purge deleted."""
+    document lock, having rotated the source's key, waits for the lock and seals under the
+    key the purge made. Fails when a commit can make or read the source's key while the
+    purge holds it, which seals a version under a key the purge deleted."""
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 10_000)
     monkeypatch.setattr(settings, "pg_commit_lock_timeout_ms", 10_000)
     await _versions(conn, 3)

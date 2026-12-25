@@ -1478,7 +1478,7 @@ async def purge_revisions(
     """The named revisions below each document's head (address -> revisions), every row
     that holds them, and a `knowledge.document.purged` row (`older_versions`) for each
     address that lost one: the head and the revisions not named stay. `pass_id` is the
-    erasure's, whose receipt counts the content keys the purge makes again."""
+    erasure's, whose receipt counts the content keys the purge rotates."""
     plan = await document_purge.purge_revisions(org, ns, revisions, sagas=[pass_id])
     await removal_audit.audit_removed(
         [_removed_row(org, ns, u, older_versions=True) for u in sorted({u for u, _ in plan.pairs})],
