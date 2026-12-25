@@ -558,17 +558,23 @@ async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_ever
 
 
 @pytest.mark.parametrize(
-    "text, embedded",
-    [(json.loads(REDACTED_VALUE), True), (SECRET, False)],
-    ids=["a promotion of the marker", "a scrubbed copy"],
+    "text, actor, embedded",
+    [
+        (json.loads(REDACTED_VALUE), "sa:p", True),
+        (SECRET, "sa:p", False),
+        (json.loads(REDACTED_VALUE), "process:boot-copy", False),
+    ],
+    ids=["a promotion of the marker", "a scrubbed copy", "a scrubbed copy the boot copied"],
 )
 def test_a_job_built_from_a_head_that_holds_the_marker_embeds_only_a_promotion_of_it(
-    text: Any, embedded: bool
+    text: Any, actor: str, embedded: bool
 ) -> None:
     """A redaction gives each head of the key a new job, and drops the one that carried its
     vector. A scrubbed head has nothing to embed and keeps the hash of the text it held; a
     promotion of the marker as the key's own text has the marker's hash, and its job
-    carries the stub, so its search row is written."""
+    carries the stub, so its search row is written. A head the first Postgres boot copied
+    hashes the value it found, so a copy scrubbed before then has the marker's hash too: the
+    boot's actor tells it."""
     from server.memory.domain.sealed_memory import seal_row
     from server.memory.store import pg_shared
 
@@ -590,6 +596,7 @@ def test_a_job_built_from_a_head_that_holds_the_marker_embeds_only_a_promotion_o
         "content_key": content_key,
         "content_sha256": sha256_value(text),
         "source_class": "",
+        "actor": actor,
         "sources": {},
     }
     payload = pg_shared.head_job("acme", head).payload

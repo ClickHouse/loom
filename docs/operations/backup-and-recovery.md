@@ -2140,13 +2140,15 @@ backup again. A shared copy goes up to the earliest
 next version known of its key, the file's or a later one the copy's shared tables hold, a
 promotion of fresh text at the key since among them. Of a version that the copy's
 `loom.shared` lacks while it holds an earlier one of the key, every search row from that
-version on goes and those below it stay: the copy serves the earlier one. Where a merge had
-already replaced the earlier version's search row in the backup, none is left to stay: the
-copy still serves that version by its key, and a search finds it again once `memory.promote`
-runs again on its source. A scrubbed shared copy holds the redaction marker, `[REDACTED]`,
+version on goes and those below it stay: the copy serves the earlier one. Where it holds no
+version of the key, those below go too: the copy serves none. Where a merge had already
+replaced the earlier version's search row in the backup, none is left to stay: the copy
+still serves that version by its key, and a search finds it again once `memory.promote` runs
+again on its source, if that still holds the text. A scrubbed shared copy holds the redaction marker, `[REDACTED]`,
 and so does a promotion of that text as its key's own. No version or time tells them apart
-within the clocks' skew, so the file names both and their search rows decide: one that holds
-the marker alone is the promotion's and stays, and every other goes. The corrections and drafts made from the
+within the clocks' skew, so the file names both and their search rows decide: where the
+copy's `loom.shared` holds that version or a later one, a row that holds the marker alone is
+the promotion's and stays, and every other goes. The corrections and drafts made from the
 version are not reached: the store's redaction finds them through the version's own row,
 which the copy lacks (its source trace; a definition's drafts by its text's hash too). A
 redaction may have stopped when its call ended after the backup started, by the store's audit row of the version or

@@ -426,6 +426,12 @@ _REDACTION_ENDS = (
     "WHERE a.ts >= w.mark GROUP BY w.namespace, w.agent, w.user_id, w.session_id, "
     "w.memory_key, w.memory_id, w.mark"
 )
+# The namespace the row an apply's audit row `a` names is stored under: its label's, since
+# the audit row of a labelled row is filed under the row's target (`_audit`).
+_STORED_UNDER = (
+    "if(JSONExtractString(a.subject, 'row_labels', 1, 'namespace') != '', "
+    "JSONExtractString(a.subject, 'row_labels', 1, 'namespace'), a.namespace)"
+)
 # The copy's heads an earlier apply kept, with what it cleared beside the value
 # (`_scrub_beside`): its `memory.redact` row names the head, which no mark records, and a
 # later restore of an older backup brings the cleared quotes or terms back. The row holds
@@ -439,10 +445,11 @@ _KEPT_HEADS = (
     "concat({{reason:String}}, '|', a.redactor) AS redaction_reason, a.at AS redacted_at, "
     "a.asked AS asked_through, a.redactor AS redacted_by, "
     "h.sha AS sha, h.served AS head_served, h.quotes AS head_quotes, h.terms AS head_terms "
-    "FROM (SELECT namespace, toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
+    f"FROM (SELECT {_STORED_UNDER} AS namespace, "
+    "toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
     "JSONExtractUInt(subject, 'version') AS v, max(ts) AS at, "
     "argMax(JSONExtractString(subject, 'redacted_by'), ts) AS redactor, "
-    "argMax(JSONExtractString(subject, 'asked_through'), ts) AS asked FROM loom.audit_log "
+    "argMax(JSONExtractString(subject, 'asked_through'), ts) AS asked FROM loom.audit_log AS a "
     "WHERE org = {{org:String}} AND event_type = 'memory.redact' "
     "AND JSONExtractBool(subject, 'restore_carry') GROUP BY namespace, mid, v) AS a "
     "INNER JOIN (SELECT namespace, agent, user_id, session_id, memory_key, memory_id, "
@@ -514,8 +521,9 @@ _KEPT_SHARED = (
 # The shared copies an apply's `memory.redact` row of a version its copy held names, with
 # the key they were promoted from (`_redacted`).
 _APPLY_SHARED = (
-    "SELECT namespace, JSONExtractString(subject, 'shared_source') AS source, "
-    "JSONExtractRaw(subject, 'shared') AS shared FROM loom.audit_log "
+    f"SELECT {_STORED_UNDER} AS namespace, "
+    "JSONExtractString(subject, 'shared_source') AS source, "
+    "JSONExtractRaw(subject, 'shared') AS shared FROM loom.audit_log AS a "
     "WHERE org = {org:String} AND event_type = 'memory.redact' "
     "AND JSONExtractString(subject, 'shared_source') != ''"
 )
@@ -532,6 +540,7 @@ _APPLY_REDACTED = (
 # (`_keep_redaction`).
 _COPY_VERSIONS = (
     "SELECT toString(memory_id) AS mid, version, any(redacted_at) AS redacted_at, "
+    "any(label_set_id) AS label_set_id, any(reach_removed) AS reach_removed, "
     "min(startsWith(source_trace, {carried:String}) "
     "AND position(source_trace, {kept:String}) > 0) AS kept "
     "FROM loom.memory_versions FINAL WHERE org = {org:String} "
@@ -542,7 +551,8 @@ _COPY_VERSIONS = (
 # own mark: a backup copies its tables one after another, so the copy can hold a head
 # whose history row it lacks.
 _COPY_HEADS = (
-    "SELECT toString(memory_id) AS mid, version, redacted_at, {served} AS served, "
+    "SELECT toString(memory_id) AS mid, version, redacted_at, label_set_id, reach_removed, "
+    "{served} AS served, "
     "{holds_quotes} AS holds_quotes, {holds_terms} AS holds_terms, {quotes} AS quotes, "
     "{terms} AS terms FROM loom.memory FINAL WHERE org = {{org:String}} "
     "AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}} AND tombstoned_at IS NULL"
@@ -565,15 +575,16 @@ _REDACTED_BY_APPLY = (
 # (`_carried`, `_sweeps_audited`). A row from before a tombstone vouches for none of it:
 # a copy whose audit log the restore left holds an earlier apply's rows of the record.
 _CARRIED_BY_APPLY = (
-    "SELECT event_type, namespace, JSONExtractString(subject, 'agent') AS agent, "
+    f"SELECT event_type, {_STORED_UNDER} AS namespace, "
+    "JSONExtractString(subject, 'agent') AS agent, "
     "JSONExtractString(subject, 'user_id') AS user_id, "
     "JSONExtractString(subject, 'session_id') AS session_id, "
     "JSONExtractString(subject, 'memory_key') AS memory_key, "
     "JSONExtractString(subject, 'pattern_id') AS pattern_id, max(ts) AS last "
-    "FROM loom.audit_log "
+    "FROM loom.audit_log AS a "
     "WHERE org = {org:String} AND event_type IN ('memory.delete', 'blacklist.sweep') "
     "AND ts >= {exported:DateTime64(3)} AND JSONExtractBool(subject, 'restore_carry') "
-    "AND (event_type, namespace, agent, user_id, session_id, memory_key, pattern_id) IN "
+    f"AND (event_type, {_STORED_UNDER}, agent, user_id, session_id, memory_key, pattern_id) IN "
     "{keys:Array(Tuple(String, String, String, String, String, String, String))} "
     "GROUP BY event_type, namespace, agent, user_id, session_id, memory_key, pattern_id"
 )
@@ -828,7 +839,8 @@ _COMPLETED_IN_COPY = (
     "WHERE id IN {ids:Array(UUID)} AND status = 'completed'"
 )
 _COPY_GRANTS = (
-    "SELECT org, namespace, subject, granted_at, revoked_at FROM loom.namespace_grants FINAL "
+    "SELECT org, namespace, subject, granted_at, revoked_at, expires_at "
+    "FROM loom.namespace_grants FINAL "
     "WHERE (org, namespace, subject) IN {keys:Array(Tuple(String, String, String))}"
 )
 _GRANTEE = ("org", "namespace", "subject")
@@ -2943,6 +2955,9 @@ class _Apply:
     # (or, in a dry run, would), by what selects it (`_taken_by`): a later entry's
     # `_absent_version` leaves it.
     taken: set[tuple[str, ...]] = field(default_factory=set)
+    # The label columns of each labelled version a redaction entry names and the copy holds,
+    # by org, memory id and version, for the audit row that names it (`_redacted`).
+    labels: dict[tuple[str, str, int], dict[str, Any]] = field(default_factory=dict)
     # The keys the delete step tombstoned (or, in a dry run, would), and the refusal
     # fingerprints the refusal step wrote (or would): (org, `_FINGERPRINT_KEY`).
     tombstoned: set[tuple[str, ...]] = field(default_factory=set)
@@ -3034,13 +3049,20 @@ async def _audit(
     *,
     strict: bool = False,
     more: dict[str, Any] | None = None,
+    row: object = None,
 ) -> None:
     """The row the op's transport writes, which an in-process call does not, with `more`
-    beside its input; `strict` raises when it is not written."""
+    beside its input; `strict` raises when it is not written. Of `row`, the stored memory
+    row it names, a labelled one's label too, filed under the row's target, so that only a
+    reader the label admits is served it (`audit_label`)."""
+    from server.core import audit_label, naming
     from server.memory.app.provenance import writer_actor
     from server.observability import audit
 
     subject = {**audit.input_subject(input_obj), **(more or {}), "restore_carry": True}
+    if row is not None:
+        subject |= audit_label.subject_field(row, namespace=namespace)
+        namespace = naming.target_of(namespace)
     emit = audit.emit_strict if strict else audit.emit
     await emit(op, org=org, namespace=namespace, actor=writer_actor(), subject=subject)
 
@@ -4318,7 +4340,9 @@ async def _carried(run: _Apply, e: dict[str, Any], head: Any, *, finish: bool) -
         # Strict: the row says the carry finished, and a later apply trusts it.
         who = {c: str(e[c]) for c in Identity.model_fields}
         input_obj = MemoryDeleteInput(**who, memory_key=str(e["memory_key"]))
-        await _audit("memory.delete", who["org"], who["namespace"], input_obj, strict=True)
+        await _audit(
+            "memory.delete", who["org"], who["namespace"], input_obj, strict=True, row=head
+        )
     return f"{ISSUED}: finished an earlier apply's tombstone" if finish else ISSUED
 
 
@@ -4366,6 +4390,7 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
 
     held: dict[tuple[str, str, int], dict[str, Any]] = {}
     ended: dict[tuple[str, str, int], datetime] = {}
+    labelled: dict[tuple[str, str, int], Any] = {}
     marks = {"carried": RESTORE_CARRY_TRACE, "kept": REDACTION_MARK}
     for org, part in _by_org(entries):
         pairs = sorted({(str(e["memory_id"]), int(e["version"])) for e in part})
@@ -4375,6 +4400,7 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
                 at = (org, str(r["mid"]), int(r["version"]))
                 row = {"redacted_at": r["redacted_at"], "kept": bool(r["kept"])}
                 held[at] = row | {"head": False, "history": True}
+                labelled[at] = r
             heads = _COPY_HEADS.format(
                 served=SERVED_VALUE,
                 holds_quotes=redaction.HOLDS_QUOTES,
@@ -4385,6 +4411,7 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             for r in await run.ch.query_all(heads, params=params):
                 if (at := (org, str(r["mid"]), int(r["version"]))) not in held:
                     held[at] = {"redacted_at": r["redacted_at"], "history": False, "kept": False}
+                    labelled[at] = r
                 held[at] |= {
                     "head": True,
                     "head_value": _value_sha(r["served"]),
@@ -4396,6 +4423,10 @@ async def _versions(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             since_export = params | {"exported": to_naive_utc(run.exported)}
             for r in await run.ch.query_all(_REDACTED_BY_APPLY, params=since_export):
                 ended[(org, str(r["mid"]), int(r["version"]))] = as_aware_utc(r["last"])
+    for at, r in labelled.items():
+        label = {c: r[c] for c in ("label_set_id", "reach_removed") if r.get(c)}
+        if label:
+            run.labels[at] = label
     for at, row in held.items():
         last, marked = ended.get(at), as_aware_utc(row["redacted_at"])
         row["done"] = last is not None and marked is not None and last >= marked
@@ -4923,7 +4954,8 @@ async def _redacted(run: _Apply, e: dict[str, Any], shared: Sequence[Sequence[An
             "shared": [[str(k), int(v), int(n)] for k, v, n in shared],
         }
     org, namespace = str(e["org"]), str(e["namespace"])
-    await _audit("memory.redact", org, namespace, input_obj, strict=True, more=more)
+    row = run.labels.get((org, str(e["memory_id"]), int(e["version"])), {})
+    await _audit("memory.redact", org, namespace, input_obj, strict=True, more=more, row=row)
 
 
 def _attribution(
@@ -5577,16 +5609,18 @@ async def _grant_heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
 
 async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     """`grants.revoke` of a grant the copy holds live from before the revocation. A
-    namespace whose only admin it is refuses it: a grant made after the backup is not in
-    the copy. A revoke takes every live grant under the account's spellings, so one that
-    takes no row is read again: an earlier entry of the same account, its handle and its
-    address in one batch, may have taken it."""
+    namespace whose only admin it is, or whose only one with no expiry, refuses it: a grant
+    made after the backup is not in the copy. One past its expiry gives no access and no
+    revoke takes it, so it is no live grant. A revoke takes every live grant under the
+    account's spellings, so one that takes no row is read again: an earlier entry of the
+    same account, its handle and its address in one batch, may have taken it."""
     from server.core.errors import PreconditionFailedError
+    from server.core.grant_sql import unended
     from server.identity.api.models_grants import GrantsRevokeInput
     from server.identity.app.grants import revoke_grant
 
     who = {c: str(e[c]) for c in _GRANTEE}
-    if head is None or head["revoked_at"] is not None:
+    if head is None or not unended(head):
         return "skipped: no live grant in the copy"
     # The record carries only a revoked head: a grant of the revocation's own second is it.
     if as_aware_utc(head["granted_at"]) > datetime.fromisoformat(e["at"]):
@@ -5596,14 +5630,15 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     input_obj = GrantsRevokeInput(**who)
     try:
         revoked = (await revoke_grant(input_obj)).revoked
-    except PreconditionFailedError:  # its only refusal: the namespace's last admin
+    except PreconditionFailedError:  # its only refusal: the namespace's last lasting admin
         return (
-            "failed: the copy holds no other admin of the namespace; grant one there "
-            "(grants.create role=admin), then run again"
+            "failed: the copy holds no other admin of the namespace whose grant does not "
+            "expire; grant one there (grants.create role=admin, with no expires_at), then "
+            "run again"
         )
     if not revoked:
         (now,) = await _grant_heads(run, [e])
-        if now is None or now["revoked_at"] is not None:
+        if now is None or not unended(now):
             return "skipped: revoked with an earlier entry's grant of its account"
         return "failed: grants.revoke took no row of the grant the copy holds live"
     await _audit("grants.revoke", who["org"], who["namespace"], input_obj)

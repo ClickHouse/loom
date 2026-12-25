@@ -885,11 +885,13 @@ def _versions(redacted_at: datetime | None) -> Any:
     ]
 
 
-def _grants(granted_at: datetime, revoked_at: datetime | None = None) -> Any:
+def _grants(
+    granted_at: datetime, revoked_at: datetime | None = None, expires_at: datetime | None = None
+) -> Any:
     """The copy's grant heads of the (org, namespace, subject) a read asks for."""
+    ends = {"granted_at": granted_at, "revoked_at": revoked_at, "expires_at": expires_at}
     return lambda sql, params: [
-        {"org": o, "namespace": n, "subject": s, "granted_at": granted_at, "revoked_at": revoked_at}
-        for o, n, s in params["keys"]
+        {"org": o, "namespace": n, "subject": s} | ends for o, n, s in params["keys"]
     ]
 
 
@@ -2531,6 +2533,97 @@ def _carry_log(rows: list[dict[str, str]]) -> RecordingCH:
     return _copy(
         RecordingCH().on("'blacklist.sweep')", lambda sql, params: [blank | r for r in rows])
     )
+
+
+@pytest.mark.parametrize(
+    ("shadow", "columns"),
+    [
+        (False, {}),
+        (False, {"reach_removed": ["group:eng"]}),
+        (True, {"label_set_id": 7, "reach_removed": ["group:eng"]}),
+    ],
+    ids=["unlabelled", "a removal", "a shadow row"],
+)
+def test_the_audit_row_of_a_carried_delete_or_redaction_takes_the_label_of_its_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shadow: bool, columns: dict[str, Any]
+) -> None:
+    """A reader the label of a row leaves out is not served an audit row that names it: an
+    apply has no request to note the label, so its rows take it from the copy's, and are
+    filed under the target, as the op's own are."""
+    from server.core import audit_label, naming
+
+    stored = naming.shadow_of("n") if shadow else "n"
+    deleted = _delete(AFTER, "k1", 10) | {"namespace": stored}
+    redacted = _redaction(AFTER) | {"namespace": stored}
+    held = _versions(None)
+    ch = RecordingCH().on("FROM loom.memory FINAL", [])
+    ch.on(
+        "AND (memory_id, version) IN", lambda sql, params: [r | columns for r in held(sql, params)]
+    )
+    copy = _Copy(monkeypatch, _copy(ch))
+    head = SimpleNamespace(**vars(_head(3)), **columns)
+    copy.heads, copy.shadowed = ({}, {"k1": head}) if shadow else ({"k1": head}, {})
+    assert _run(_record(tmp_path, deleted, redacted), apply=True, ch=copy.ch) == 0
+    assert [op for op, _ in copy.audits] == ["memory.delete", "memory.redact"]
+    label = {"input_namespaces": [], "label_set_id": 0, "reach_removed": []} | columns
+    for _, row in copy.audits:
+        assert row["namespace"] == "n"
+        expected = [{"namespace": stored, **label}] if columns else []
+        assert row["subject"][audit_label.FIELD] == expected
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_an_apply_s_audit_row_is_read_under_the_name_its_row_is_stored_under(
+    tmp_path: Path,
+) -> None:
+    """On clickhouse-local: one key live under the target and under its derived shadow, each
+    with an apply's audit row, both filed under the target. The label names the shadow, so
+    each read tells the two apart: the carries an apply finished, the kept heads and the
+    shared copies a later export reads."""
+    from server.core import audit_label, naming
+    from server.memory.store import redaction
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit import clickhouse_local
+
+    shadow = naming.shadow_of("n")
+    label = audit_label.subject_field({"label_set_id": 7}, namespace=shadow)
+    who = {"agent": "a", "user_id": "u", "session_id": "-", "memory_key": "k1"}
+
+    def audit(op: str, at: int, subject: dict[str, Any]) -> str:
+        row = {"ts": f"2026-01-02 00:00:0{at}.000", "event_type": op, "org": "o", "namespace": "n"}
+        subject = {**subject, "restore_carry": True}
+        row |= {"actor": "x", "subject": json.dumps(subject), "request_id": ""}
+        return _insert("audit_log", json.dumps(row))
+
+    def redact(mid: str, copy: str) -> dict[str, Any]:
+        shared = {"shared_source": f"o/n/a/u/-/{copy}", "shared": [[copy, 1, 0]]}
+        return {"memory_id": mid, "version": 2, "redacted_by": "human:erin", **shared}
+
+    setup = [clickhouse_local.ddl(t) for t in ("memory", "memory_versions", "audit_log")]
+    setup += [
+        _insert(t, _version_row(ns, "k1", mid, 2, "a" * 64))
+        for t in ("memory", "memory_versions")
+        for ns, mid in (("n", _M), (shadow, _N))
+    ]
+    setup += [
+        audit("memory.delete", 1, who),
+        audit("memory.delete", 2, {**who, **label}),
+        audit("memory.redact", 3, redact(_M, "s1")),
+        audit("memory.redact", 4, {**redact(_N, "s2"), **label}),
+    ]
+    keys = [("memory.delete", ns, "a", "u", "-", "k1", "") for ns in ("n", shadow)]
+    since = {"org": "o", "exported": datetime(2026, 1, 1), "keys": keys}
+    carried = clickhouse_local.run(setup, restore_carry._CARRIED_BY_APPLY, since)
+    assert {r["namespace"]: r["last"][-6:] for r in carried} == {"n": "01.000", shadow: "02.000"}
+    digests = {"quotes": redaction.QUOTES_DIGEST, "terms": redaction.TERMS_DIGEST}
+    sql = restore_carry._KEPT_HEADS.format(served=SERVED_VALUE, **digests)
+    kept = clickhouse_local.run(setup, sql, {"org": "o", "reason": restore_carry.KEPT_REASON})
+    assert {(r["namespace"], r["memory_id"]) for r in kept} == {("n", _M), (shadow, _N)}
+    shared = clickhouse_local.run(setup, restore_carry._APPLY_SHARED, {"org": "o"})
+    assert {(r["namespace"], r["source"][-2:]) for r in shared} == {("n", "s1"), (shadow, "s2")}
 
 
 def test_a_tombstone_an_earlier_apply_stopped_after_is_finished_and_then_trusted(
@@ -6929,6 +7022,34 @@ def test_a_grant_revoked_in_the_second_it_was_granted_is_revoked(
     assert copy.names() == ["grants.revoke"]
 
 
+@pytest.mark.parametrize("expired", [True, False])
+def test_a_carried_revoke_of_a_grant_past_its_expiry_is_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    expired: bool,
+) -> None:
+    """The backup holds a grant with an expiry that the store revoked afterwards. Once the
+    expiry has passed the grant admits nobody and `grants.revoke` takes no row of it, so the
+    entry is skipped, dry run included; before then it is revoked."""
+    from server.identity.app import grants
+
+    ends = datetime.now(UTC) + (timedelta(hours=-1) if expired else timedelta(hours=1))
+    held = _grants(BEFORE.replace(tzinfo=None), expires_at=ends.replace(tzinfo=None))
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", held)))
+
+    async def revoke(input_obj: Any) -> Any:
+        return SimpleNamespace(revoked=not expired)
+
+    monkeypatch.setattr(grants, "revoke_grant", revoke)
+    record = _record(tmp_path, _revoke(AFTER))
+    for apply in (False, True):
+        assert _run(record, apply=apply, ch=copy.ch) == 0
+        out = capsys.readouterr().out
+        assert ("skipped: no live grant in the copy" in out) is expired, out
+    assert [op for op, _ in copy.audits] == ([] if expired else ["grants.revoke"])
+
+
 @pytest.mark.parametrize("answer", ["no row", "last admin"])
 def test_a_revoke_that_leaves_the_copys_live_grant_fails(
     monkeypatch: pytest.MonkeyPatch,
@@ -6955,7 +7076,7 @@ def test_a_revoke_that_leaves_the_copys_live_grant_fails(
     out = capsys.readouterr().out
     assert "skipped" not in out
     if answer == "last admin":
-        assert "failed: the copy holds no other admin of the namespace; grant one" in out
+        assert "failed: the copy holds no other admin of the namespace whose grant does" in out
     else:
         assert "failed: grants.revoke took no row of the grant the copy holds live" in out
     assert copy.audits == []

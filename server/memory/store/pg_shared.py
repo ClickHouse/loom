@@ -271,7 +271,7 @@ def unpack(job: jobs.Job) -> Version | None:
 # sources' memory ids by entry; a writer's placeholder has no row.
 _HEADS = f"""
 SELECT c.namespace, c.memory_key, c.memory_id, c.row, c.content_sha256, c.source_class,
-    {key_sql("c")} AS content_key,
+    c.actor, {key_sql("c")} AS content_key,
     coalesce((SELECT jsonb_object_agg(s.entry, s.source_id) FROM loom.shared_sources s
         WHERE s.org = c.org AND s.namespace = c.namespace AND s.memory_key = c.memory_key),
         '{{}}') AS sources
@@ -287,10 +287,12 @@ def head_job(org: str, head: Mapping[str, Any]) -> jobs.Spec:
     ClickHouse holds no vector of the key at its version or above. A redacted row, which
     keeps the hash of the text it held, carries none: the redaction purges the copy's
     vectors and leaves no search row. A promotion of the scrubbed value as a key's own
-    text carries it, as the purge leaves its search row."""
+    text carries it, as the purge leaves its search row. A head the boot copied hashes the
+    value it found, which may be a redaction's, so one of that value carries none."""
     row = decode_row(open_row(head["row"], head["content_key"]))
     stub = None
-    redacted = row.get("value") == REDACTED_VALUE and head["content_sha256"] != REDACTED_SHA256
+    promoted = head["content_sha256"] == REDACTED_SHA256 and head["actor"] != BOOT_ACTOR
+    redacted = row.get("value") == REDACTED_VALUE and not promoted
     if row.get("tombstoned_at") is None and not redacted:
         stub = stub_vector(
             org, head["namespace"], row, str(head["content_sha256"]), str(head["source_class"])
