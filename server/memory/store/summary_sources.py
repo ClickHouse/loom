@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
 
-from server.core import lease_writes, pg, pg_lease, rmt_carry
+from server.core import label_scope, lease_writes, pg, pg_lease, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
 from server.memory.domain.pack_rule import PackRule
 from server.memory.domain.provenance import copied_of
@@ -94,7 +95,7 @@ def _verified(
     org: str,
     namespace: str,
     rule: PackRule | None = None,
-    admits: Callable[[MemoryRow], bool] | None = None,
+    label: LabelScope | None = None,
 ) -> list[dict[str, Any]]:
     now = naive_utc_now()
     result = []
@@ -107,7 +108,7 @@ def _verified(
             if (
                 source is None
                 or (rule and not rule.serves(source))
-                or (admits and not admits(source))
+                or (label is not None and not label_scope.admits(source, label))
             ):
                 break
             text = source_text(source, now=now)
@@ -126,12 +127,12 @@ async def current_summary_sources(
     org: str,
     namespace: str,
     rule: PackRule | None = None,
-    admits: Callable[[MemoryRow], bool] | None = None,
+    label: LabelScope | None = None,
     classed: bool = False,
 ) -> list[dict[str, Any]]:
     """Withhold missing, unverifiable and rewritten lineage, including legacy digests, and
-    with a pack's `rule` a digest of any memory the pack would not serve, and with `admits`
-    one of any memory it leaves out (a request's label scope, `label_scope.admits`): a
+    with a pack's `rule` a digest of any memory the pack would not serve, and with a
+    request's `label` scope one of any memory it leaves out (`label_scope.admits`): a
     digest repeats its memories word for word. With `classed` each row comes back as a
     copy that names the class its text is served with (`source_class`): copied when any of
     its sources is (`provenance.copied_of`), the class of each read from the head it was
@@ -139,7 +140,7 @@ async def current_summary_sources(
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
-    verified = _verified(rows, heads, org=org, namespace=namespace, rule=rule, admits=admits)
+    verified = _verified(rows, heads, org=org, namespace=namespace, rule=rule, label=label)
     if not verified:
         return []
     policy = await blacklist_policy.current_policy().capture(org)

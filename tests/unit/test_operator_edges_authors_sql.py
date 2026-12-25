@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+import server.memory.store as memory_repo
 from scripts.ops import table_rebuild as tool
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
@@ -176,6 +177,12 @@ async def test_the_export_lists_the_calling_subjects_own_edges_and_says_so(
 ) -> None:
     await local.insert("loom.operator_edges", OWNED)
     monkeypatch.setattr(operator_edges, "_default_client", lambda: local)
+
+    async def none_hidden(*_: Any, **__: Any) -> set[str]:
+        """Both ends of every link are rows the caller reads."""
+        return set()
+
+    monkeypatch.setattr(memory_repo, "hidden_keys", none_hidden)
 
     async def export(subject: str | None, **asked: Any) -> tuple[list[tuple[str, str]], bool]:
         claims = {"org": "o", "namespaces": ("team",), "roles": (), "is_service_account": True}

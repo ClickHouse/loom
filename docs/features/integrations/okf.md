@@ -557,8 +557,8 @@ author's row. A link is retracted only when all of these hold:
   line. With `--no-links` it prints no line for the links.
 - The caller holds a live row of the link whose explanation starts with `okf bundle: `.
   The import reads its own rows with `memory.export_evidence kind=edges` and `own: true`:
-  the rows the token's subject authored. A link made by hand carries no such explanation
-  and stays.
+  the rows the token's subject authored, less those that name a row the token does not
+  read. A link made by hand carries no such explanation and stays.
 - The bundle no longer has the edge.
 - Both keys of the link are in the bundle or are keys of rows this run pruned. Every
   import writes an explanation that starts the same way, and the imports of one subject
@@ -802,8 +802,9 @@ uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --js
   pruned by that run, and the last line counts the link as kept. That happens when the
   pruning run passed `--no-links`, its bundle was not marked `loom.links_complete`, the
   server did not list the caller's own links, the read of them failed or was answered in
-  part, the retraction failed, or the run stopped between the row prune and the
-  retraction. A link at a row deleted at the target by other means stays the same way.
+  part, the read left the link out because it names a row the token does not read, the
+  retraction failed, or the run stopped between the row prune and the retraction. A link
+  at a row deleted at the target by other means stays the same way.
   The count of kept links also holds every live link with a key outside this bundle that
   an import of another bundle wrote under the same subject, and no output names the kept
   links: `memory.export_evidence` with `kind: edges` and `own: true` lists the caller's

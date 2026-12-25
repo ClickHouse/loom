@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any, Literal
 
 from server.core.ch import set_query_tag
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
 from server.memory.store import summary_sources
-from server.memory.store.rows import MemoryRow
 from server.settings import settings
 
 Order = Literal["oldest", "newest", "session"]
@@ -32,11 +31,11 @@ async def verified_summary_page(
     params: dict[str, Any],
     limit: int,
     order: Order = "oldest",
-    admits: Callable[[MemoryRow], bool] | None = None,
+    label: LabelScope | None = None,
 ) -> list[dict[str, Any]]:
     """Return up to limit+1 proven rows, each naming the class its text is served with
-    (`summary_sources.current_summary_sources`), with `admits` only those whose every source
-    it admits; refuse an incomplete bounded scan."""
+    (`summary_sources.current_summary_sources`), with a request's `label` scope only those
+    whose every source it admits; refuse an incomplete bounded scan."""
     key, ordering, comparison = _ordering(order)
     after: Any = None
     found: list[dict[str, Any]] = []
@@ -64,7 +63,7 @@ async def verified_summary_page(
         )
         found.extend(
             await summary_sources.current_summary_sources(
-                ch, rows, org=org, namespace=namespace, admits=admits, classed=True
+                ch, rows, org=org, namespace=namespace, label=label, classed=True
             )
         )
         if len(found) > limit or len(rows) < size:

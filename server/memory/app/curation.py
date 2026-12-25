@@ -175,7 +175,13 @@ async def handle_memory_digests(input: MemoryDigestsInput) -> MemoryDigestsOutpu
     from server.memory.store.summary_pages import verified_summary_page
 
     rows = await verified_summary_page(
-        ch, org=input.org, namespace=input.namespace, where=where, params=params, limit=input.limit
+        ch,
+        org=input.org,
+        namespace=input.namespace,
+        where=where,
+        params=params,
+        limit=input.limit,
+        label=await label_scope.scope(input.org, [input.namespace]),
     )
     page = rows[: int(input.limit)]
     # Checking every digest's text is CPU work; it runs off the event loop.
@@ -266,6 +272,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
             params=base,
             limit=input.sessions_limit,
             order="newest",
+            label=await label_scope.scope(input.org, [input.namespace]),
         )
         total = await ch.query_all(
             "SELECT count() AS c FROM loom.session_summaries FINAL "

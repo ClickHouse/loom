@@ -18,7 +18,7 @@ from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.label_scope import LabelScope
-from server.core.naming import is_shadow, key_names, named, shadow_of, target_of
+from server.core.naming import ANONYMOUS_IDS, is_shadow, key_names, named, shadow_of, target_of
 from server.core.repo_base import _CHClient, _default_client, _Reads, query_all_sliced
 from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.tag_sql import TagFilter, tag_where
@@ -2305,6 +2305,20 @@ _KEY_LABELS_SQL = """
         GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces
         LIMIT {lim:UInt32}
         """
+# The same per writer of a key, for the `(agent, user_id, memory_key)` bound: one row per
+# writer, key and label set, however many sessions hold it, no user answered as '-' (`uid`).
+_WRITER_LABELS_SQL = """
+        SELECT agent, if(user_id = '', '-', user_id) AS uid, memory_key, namespace,
+               label_set_id, reach_removed, input_namespaces, max(/*in_scope*/) AS in_scope
+        FROM loom.memory FINAL
+        WHERE org = {org:String}
+          AND /*label*/
+          AND (agent, user_id, memory_key) IN {writers:Array(Tuple(String, String, String))}
+          AND tombstoned_at IS NULL
+        GROUP BY agent, uid, memory_key, namespace, label_set_id, reach_removed,
+                 input_namespaces
+        LIMIT {lim:UInt32}
+        """
 # The label sets read for one slice of keys. More than these raise, since a set left out
 # could hide a key the caller reads, or show one it does not.
 _KEY_LABELS_MAX = 20_000  # not a setting: a scale bound
@@ -2322,22 +2336,82 @@ async def hidden_keys(
     namespace or of its derived shadow holds the key, and the request's label scope and
     read scope (`scope`) admit none of them, so memory.list and memory.keys leave the key
     out. A key no live row holds is not hidden: a typed link or a chunk can name a digest
-    or a deleted row. It reads every live row of the keys whatever their labels, serves
-    none, and reads ClickHouse's copy under the Postgres authority, as memory.keys does.
-    Raises past `_KEY_LABELS_MAX` label sets in a slice of keys."""
+    or a deleted row. Reads as `_label_sets`."""
     if not keys:
         return set()
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    sets = await _label_sets(
+        org, namespace, _KEY_LABELS_SQL, params, "keys", scope=scope, ch=ch, step="hidden_keys"
+    )
+    read = {str(r["memory_key"]) for r, admitted in sets if admitted}
+    return {str(r["memory_key"]) for r, _ in sets} - read
+
+
+async def withheld_writer_keys(
+    org: str,
+    namespace: str,
+    writer_keys: Collection[tuple[str, str, str]],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> set[tuple[str, str, str]]:
+    """Of `writer_keys`, each an `(agent, user_id, memory_key)`, those with a live row of
+    the namespace or of its derived shadow that the request's label scope or read scope
+    (`scope`) leaves out; '' and '-' are both no user, answered as '-'. A writer's rows of
+    a key in several sessions answer together: a chunk names its writer and key, and not
+    always the session of the row it was cut from. A writer key no live row holds is not
+    withheld. Reads as `_label_sets`."""
+    if not writer_keys:
+        return set()
+    bound = {
+        (agent, spelled, key)
+        for agent, user, key in writer_keys
+        for spelled in ((user,) if named(user) else ANONYMOUS_IDS)
+    }
+    params: dict[str, Any] = {"org": org, "writers": sorted(bound)}
+    sets = await _label_sets(
+        org,
+        namespace,
+        _WRITER_LABELS_SQL,
+        params,
+        "writers",
+        scope=scope,
+        ch=ch,
+        step="withheld_writer_keys",
+    )
+    return {
+        (str(r["agent"]), str(r["uid"]), str(r["memory_key"]))
+        for r, admitted in sets
+        if not admitted
+    }
+
+
+async def _label_sets(
+    org: str,
+    namespace: str,
+    sql: str,
+    params: dict[str, Any],
+    sliced: str,
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None,
+    step: str,
+) -> list[tuple[dict[str, Any], bool]]:
+    """The label sets `sql` answers (`_KEY_LABELS_SQL`, `_WRITER_LABELS_SQL`), with
+    `params[sliced]` bound a slice at a time, each with whether the request's label scope
+    and read scope (`scope`) read a row of it. It reads every live row of the namespace
+    and its derived shadow under the plain filter, serves none, and reads ClickHouse's copy
+    under the Postgres authority, as memory.keys does. Raises past `_KEY_LABELS_MAX` label
+    sets in a slice."""
     every = label_scope.every_row(namespace, shadow_of(namespace))
     in_scope = " AND ".join(scope_where(scope, params)) or "1"
-    sql = label_scope.fill(_KEY_LABELS_SQL, every, params).replace("/*in_scope*/", in_scope)
-    with query_step_tag("hidden_keys"), decision_reads():
+    sql = label_scope.fill(sql, every, params).replace("/*in_scope*/", in_scope)
+    with query_step_tag(step), decision_reads():
         rows = await query_all_sliced(
-            ch or _default_client(), sql, params, "keys", ceiling=_KEY_LABELS_MAX
+            ch or _default_client(), sql, params, sliced, ceiling=_KEY_LABELS_MAX
         )
     label = await label_scope.scope(org, [namespace])
-    read = {str(r["memory_key"]) for r in rows if r["in_scope"] and label_scope.admits(r, label)}
-    return {str(r["memory_key"]) for r in rows} - read
+    return [(r, bool(r["in_scope"]) and label_scope.admits(r, label)) for r in rows]
 
 
 async def high_memory_ids(

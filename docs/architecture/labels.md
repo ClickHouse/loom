@@ -408,15 +408,23 @@ the request's, and a write passes the plain filter of the namespace it rewrites
 (`label_scope.every_row`).
 
 An evidence export (`memory.export_evidence`) reads chunks and digests inside the
-request's read scope, and serves a typed link, a chunk or a digest only beside the rows it
-names: a link with an end, or a chunk with a parent, that is a row the caller does not read
-is left out, with nothing that says so, and a chunk's links name only the rows it reads.
-`reads.hidden_keys` decides it from every live row of those keys in the namespace and its
-shadow, under the plain filter, each tested with `admits` and the read scope, so a key no
-live row holds (a digest's, a deleted row's) hides nothing. A digest is left out when
-`admits` leaves out any of the source rows its text is checked against, which the export
-reads by exact identity. The `high` guard judges a chunk by every row it is linked to
-before those links are dropped.
+request's read scope, and serves a typed link or a chunk only beside the rows it names,
+with nothing that says it left one out. A link with an end at a key the caller reads no
+row of is left out, and a chunk's links name only the keys the caller reads a row of
+(`reads.hidden_keys`). A chunk is cut from its parent key's row at the chunk's writer
+`(agent, user_id)`, in a session the chunk does not always name, so it is left out when
+the caller reads no row of that key, or does not read one of its writer's rows of it
+(`reads.withheld_writer_keys`). Both reads take every live row of those keys in the
+namespace and its shadow under the plain filter, each tested with `admits` and the read
+scope, so a key no live row holds (a digest's, a deleted row's) hides nothing. The `high`
+guard judges a chunk by every row it is linked to before those links are dropped.
+
+A session digest repeats its source rows word for word, and every read that serves one
+checks its text against those rows by exact identity
+(`summary_sources.current_summary_sources`). The reads a request makes (the export,
+`memory.digests`, `memory.outline`, the search's session leg and a context pack's `runs`
+section) pass the request's scope there, so a digest is left out when `admits` leaves
+out any of its source rows.
 
 The other labelled tables follow the same placement:
 

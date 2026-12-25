@@ -163,7 +163,8 @@ async def fetch_manifest_rows(
     user_id `-`/empty drops the user predicate."""
     params: dict[str, Any] = {"org": org, "lim": int(limit)}
     # The episodic rows under the request's label condition (after FINAL); the digests,
-    # which hold no label column, by the namespace's names alone.
+    # which hold no label column, by the namespace's names alone and the condition of the
+    # rows they repeat.
     names, key = await label_scope.terms(params, org=org, targets=[namespace])
     where = ["org = {org:String}"]
     if agent and agent not in ("*", "-"):
@@ -221,7 +222,9 @@ async def fetch_manifest_rows(
         )
     from server.memory.store.summary_sources import current_summary_sources
 
-    digests = await current_summary_sources(ch, digests, org=org, namespace=namespace)
+    digests = await current_summary_sources(
+        ch, digests, org=org, namespace=namespace, label=await label_scope.scope(org, [namespace])
+    )
     return merge_rows(list(observations or []), list(runs or []), list(digests or []), limit=limit)
 
 

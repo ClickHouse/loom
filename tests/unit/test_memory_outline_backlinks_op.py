@@ -337,6 +337,60 @@ async def test_an_outline_session_names_the_class_of_the_memories_its_digest_rep
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_an_outline_lists_no_session_whose_digest_repeats_a_memory_the_caller_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A digest repeats its memories word for word: the outline leaves out the session of
+    one that repeats a memory carrying a removal the caller does not hold."""
+    from server.core import label_scope
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_verify import _row
+
+    lapsed = "ops#1:public"
+    rows, heads = [], []
+    for session, removed in (("s0", []), ("s1", [lapsed])):
+        text = f"digest {session}"
+        at = datetime(2026, 9, 12)
+        rows.append(
+            {
+                "session_id": session,
+                "agent": "a",
+                "user_id": "-",
+                "summary_text": text,
+                "key_facts": [text],
+                "derived_from": ["k1"],
+                "created_at": at,
+                "d": at,
+            }
+        )
+        heads.append(
+            _row(
+                namespace="n",
+                agent="a",
+                session_id=session,
+                memory_key="k1",
+                value=text,
+                reach_removed=removed,
+            )
+        )
+
+    async def read(keys, **kwargs):
+        return {identity_key(r): r for r in heads if identity_key(r) in keys}
+
+    async def scope_of(_org: str, _targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=("n",), unheld={"n": (lapsed,)})
+
+    monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    monkeypatch.setattr(
+        "server.core.ch.get_client", lambda: _RoutedCH({"coalesce(valid_at, created_at)": rows})
+    )
+    out = await cur.handle_memory_outline(MemoryOutlineInput(org="o", namespace="n", agent="a"))
+    assert [s.session_id for s in out.sessions] == ["s0"]
+
+
+@pytest.mark.asyncio
 async def test_backlinks_of_an_unknown_key_is_empty_not_an_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

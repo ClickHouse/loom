@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import label_scope
 from server.core.errors import caller_text
 from server.core.ttl_cache import TtlCache
 from server.core.vectors.search_settings import vector_search_settings
@@ -86,7 +87,8 @@ async def fetch_session_summaries(
     `session_id` / `session_ids` are the read's session bound (an own_session
     read scope, the caller's session pick), applied as the fact leg applies
     them; None / empty = every session. `rule` is a pack's: a digest of any memory the
-    pack would not serve is left out (`current_summary_sources`).
+    pack would not serve is left out (`current_summary_sources`), and so is one of any
+    memory the request's label scope leaves out.
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns
@@ -161,10 +163,16 @@ async def fetch_session_summaries(
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
 
+        label = await label_scope.scope(org, [namespace])
         served: list[dict[str, Any]] = []
         for start in range(0, len(rows), batch):
             served += await current_summary_sources(
-                ch, rows[start : start + batch], org=org, namespace=namespace, rule=rule
+                ch,
+                rows[start : start + batch],
+                org=org,
+                namespace=namespace,
+                rule=rule,
+                label=label,
             )
             if len({r["session_id"] for r in served}) >= n:
                 break

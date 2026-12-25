@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.memory import store
 from server.memory.app.retrieval.summaries import fetch_session_summaries
@@ -146,6 +147,41 @@ async def test_a_pack_reads_past_the_digests_it_leaves_out(sources: Any) -> None
 
     assert await keys(PackRule(ServeLine())) == ["current fact"]
     assert await keys(None) == ["an idea"] * 5
+
+
+async def test_no_digest_of_a_memory_the_requests_label_scope_leaves_out_is_served(
+    sources: Any, monkeypatch: Any
+) -> None:
+    """Fails when a digest, which repeats its memories word for word, is served beside a
+    memory the request's label scope leaves out (one carrying a removal the caller does not
+    hold), by the check or by the search's session leg. A check given no scope, as a
+    worker's, still qualifies it."""
+    lapsed = "ops#1:public"
+    label = label_scope.LabelScope(targets=("ns",), unheld={"ns": (lapsed,)})
+    row = digest(sources["source"])
+    where = {"org": "o", "namespace": "ns"}
+
+    async def scope_of(org: str, targets: Any) -> label_scope.LabelScope:
+        assert (org, list(targets)) == ("o", ["ns"])
+        return label
+
+    class Shortlist:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return [dict(row)]
+
+    async def searched() -> list[str]:
+        found = await fetch_session_summaries(
+            Shortlist(), **where, agent="*", user_id="-", query_vec=[0.1], embedding_model="m"
+        )
+        return [hit.content_excerpt for hit in found]
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    assert await current_summary_sources(None, [row], **where, label=label) == [row]
+    assert await searched() == ["current fact"]
+    sources["source"] = sources["source"].model_copy(update={"reach_removed": [lapsed]})
+    assert await current_summary_sources(None, [row], **where, label=label) == []
+    assert await searched() == []
+    assert await current_summary_sources(None, [row], **where) == [row]
 
 
 async def test_a_missing_source_and_a_forged_sentence_do_not_hide_a_valid_neighbour(

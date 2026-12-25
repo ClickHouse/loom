@@ -4,7 +4,8 @@ Export pages `loom.memory_chunks` (with the chunk provenance links per chunk, in
 link layout: per chunk, or compact per session), `loom.session_summaries` or
 `loom.operator_edges` for one namespace without embeddings, inside the request's read
 scope. A chunk, a digest or a typed link follows the rows it names: one of a row the caller
-does not read is left out, and so is a chunk's link to such a row (`hidden_keys`).
+does not read is left out, and so is a chunk's link to such a row (`hidden_keys`,
+`withheld_writer_keys`).
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
@@ -179,7 +180,6 @@ async def handle_memory_export_evidence(
     if input.kind == "digests":
         from server.memory.store.summary_pages import verified_summary_page
 
-        held = await label_scope.scope(input.org, [input.namespace])
         rows = await verified_summary_page(
             ch,
             org=input.org,
@@ -188,9 +188,7 @@ async def handle_memory_export_evidence(
             params=params,
             limit=input.limit,
             order="session",
-            # A digest repeats its source rows word for word: one of a row the caller does
-            # not read is left out.
-            admits=lambda source: label_scope.admits(source, held),
+            label=await label_scope.scope(input.org, [input.namespace]),
         )
         digests = [
             EvidenceDigest(
@@ -235,16 +233,20 @@ async def handle_memory_export_evidence(
         namespace=input.namespace,
         chunks=[(str(r["session_id"]), int(r["chunk_index"])) for r in rows],
     )
-    # A chunk follows its row: one whose parent the caller does not read is left out, and
-    # so is a link to such a row, with nothing that says so.
-    hidden = await _hidden_keys(
-        input,
-        [
-            *(r.get("parent_memory_key") or "" for r in rows),
-            *(k for v in links.values() for k in v),
-        ],
+    # A chunk follows the row it was cut from, its parent key at its writer: it is left out
+    # when the caller reads no row of that key or does not read one of its writer's rows of
+    # it, and its link to a key the caller reads no row of is dropped, with nothing that
+    # says so.
+    parents = [_parent(r) for r in rows]
+    named_keys = [*(key for *_, key in parents), *(k for v in links.values() for k in v)]
+    hidden, withheld = await asyncio.gather(
+        _hidden_keys(input, named_keys), _withheld_parents(input, parents)
     )
-    shown = [r for r in rows if str(r.get("parent_memory_key") or "") not in hidden]
+    shown = [
+        r
+        for r, parent in zip(rows, parents, strict=True)
+        if parent[2] not in hidden and parent not in withheld
+    ]
     chunks = [
         EvidenceChunk(
             session_id=str(r["session_id"]),
@@ -286,6 +288,30 @@ async def _hidden_keys(input: MemoryExportEvidenceInput, keys: Iterable[str]) ->
 
     asked = {k for k in keys if k}
     return await memory_repo.hidden_keys(input.org, input.namespace, asked, scope=request_scope())
+
+
+def _parent(row: dict[str, Any]) -> tuple[str, str, str]:
+    """The row a chunk was cut from, as `(agent, user_id, memory_key)`: its parent key at its
+    writer, '' when it names none."""
+    return (
+        str(row.get("agent") or ""),
+        str(row.get("user_id") or "-"),
+        str(row.get("parent_memory_key") or ""),
+    )
+
+
+async def _withheld_parents(
+    input: MemoryExportEvidenceInput, parents: Iterable[tuple[str, str, str]]
+) -> set[tuple[str, str, str]]:
+    """Of `parents` (`_parent`), those a row of which the caller does not read
+    (`withheld_writer_keys`): a chunk does not always name the session of the row it was cut
+    from, so any of its writer's rows of the key may be that row."""
+    import server.memory.store as memory_repo
+
+    asked = {p for p in parents if p[2]}
+    return await memory_repo.withheld_writer_keys(
+        input.org, input.namespace, asked, scope=request_scope()
+    )
 
 
 def _trace(item: Any) -> str:

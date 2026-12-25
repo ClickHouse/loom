@@ -6145,13 +6145,14 @@ async def test_an_evidence_bundle_names_each_item_s_class_and_holds_no_fence(
     async def edges(*_: Any, **__: Any) -> list[dict[str, Any]]:
         return [{"from_key": "a", "to_key": "b", "relation": "r", "explanation": copied_text}]
 
-    async def none_hidden(*_: Any, **__: Any) -> set[str]:
+    async def none_hidden(*_: Any, **__: Any) -> set[Any]:
         return set()
 
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH())
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", links)
     monkeypatch.setattr(memory_repo, "evidence_marks", marks)
     monkeypatch.setattr(memory_repo, "hidden_keys", none_hidden)
+    monkeypatch.setattr(memory_repo, "withheld_writer_keys", none_hidden)
     monkeypatch.setattr(operator_edges, "list_live", edges)
     asked = {"org": "o", "namespace": "n"}
     got = await evidence_transfer.handle_memory_export_evidence(
