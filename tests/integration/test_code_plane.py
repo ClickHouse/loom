@@ -633,6 +633,88 @@ async def test_search_reads_a_traceback_from_the_report_sent_with_its_query(code
     assert second.path == "pkg/ledger.py" and second.symbol.endswith("settle")
 
 
+async def test_search_answers_a_path_inside_the_scope_of_the_request(code_env) -> None:
+    """A path, a file name or a path:line serves the definitions of its live file, and only
+    from the namespace asked: not another branch's or another org's copy of the file, not a
+    file outside `path_prefix`, and none once the file is removed. A line in no definition
+    serves its text, and a file the index knows only by its row abstains."""
+    from server.code.api.models_search import CodeSearchInput
+    from server.code.app.index.gitrepo import BlobTooLarge
+    from server.code.app.index.ingest import record_oversize, tombstone_file
+    from server.code.app.search.handler import handle_code_search
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    model = fake_model_name(settings.embedding_dim)
+    app = b"class App:\n    def run(self):\n        return 1\n\n\ndef main():\n    return App().run()\n"
+    path = "src/server/app.py"
+    await _ingest(repo, org, ns, source=app, path=path)
+    await _ingest(repo, org, ns, source=b"def tool():\n    return 2\n", path="tools/app.py")
+    branch, other_org = f"{ns}-b", f"{org}-b"
+    for scope in ((org, branch), (other_org, ns)):
+        await _ingest(repo, *scope, source=b"def elsewhere():\n    return 3\n", path=path)
+
+    async def search(query, *, namespace=ns, **fields):
+        out = await handle_code_search(
+            CodeSearchInput(
+                org=org,
+                namespace=namespace,
+                query=query,
+                fresh=True,
+                include_lessons=False,
+                embedding_model=model,
+                **fields,
+            )
+        )
+        return out, [(u.path, u.symbol.split("::")[-1]) for u in out.results]
+
+    out, served = await search(path)
+    assert served == [(path, "App"), (path, "run"), (path, "main")]
+    assert out.route == "symbol_exact" and out.retrieval_work["embedding_calls"] == 0
+    assert out.results[2].body == "def main():\n    return App().run()\n"
+    assert (await search(f"{path}:3"))[1] == [(path, "run")]
+    assert (await search("app.py"))[1] == [
+        ("tools/app.py", "tool"),
+        (path, "App"),
+        (path, "run"),
+        (path, "main"),
+    ]
+    assert (await search("app.py", path_prefix="tools/"))[1] == [("tools/app.py", "tool")]
+    assert (await search(path, namespace=branch))[1] == [(path, "elsewhere")]
+
+    rules = b"import re\nimport sys\n\n\ndef words():\n    return re, sys\n"
+    await _ingest(repo, org, ns, source=rules, path="src/rules.py")
+    (unit,) = (await search("rules.py:2"))[0].results
+    assert unit.start_line <= 2 <= unit.end_line and "import sys" in unit.body
+    large = BlobTooLarge("src/large.py", 9, "0" * 40, 8, b"")
+    await record_oversize(
+        repo,
+        org,
+        ns,
+        path="src/large.py",
+        too_large=large,
+        commit_sha="a" * 40,
+        embedding_model=model,
+    )
+    out, served = await search("src/large.py")
+    assert out.abstain_code == "no_match" and "no text" in out.abstain_reason and not served
+
+    await tombstone_file(repo, org, ns, path=path, embedding_model=model)
+    out, served = await search(path)
+    assert out.route != "symbol_exact" and path not in {p for p, _ in served}
+    assert (await search("app.py"))[1] == [("tools/app.py", "tool")]
+
+
+async def test_the_cap_on_files_of_one_name_keeps_the_whole_path_and_the_prefix(code_env) -> None:
+    repo, org, ns = code_env
+    for path in ("a/x.py", "b/x.py", "x.py"):
+        await _ingest(repo, org, ns, source=b"def f():\n    return 1\n", path=path)
+    assert await repo.live_paths_named(org, ns, "x.py") == ["x.py", "a/x.py", "b/x.py"]
+    assert await repo.live_paths_named(org, ns, "x.py", limit=1) == ["x.py"]
+    assert await repo.live_paths_named(org, ns, "x.py", limit=1, prefix="b/") == ["b/x.py"]
+
+
 async def test_symbol_reads_test_examples_with_the_definition(code_env, monkeypatch) -> None:
     from server.code.api.models_symbol import CodeSymbolInput
     from server.code.app.symbol import handle_code_symbol

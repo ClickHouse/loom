@@ -736,6 +736,16 @@ def test_the_cap_keeps_a_keys_best_ranked_rows_and_seats_its_newest() -> None:
         assert seats[key].rank_score == scores[key] and seats[key].score_components == {}
 
 
+def test_the_cap_counts_the_replaced_rows_of_a_key_apart() -> None:
+    """Two sessions' rows of one key were replaced and outrank the one that held. Fails when
+    a cap of one leaves the row that held out of a search that asks for replaced facts."""
+    replaced = {"status": "superseded"}
+    rows = _session_rows(_days(3))
+    kept = [*((key, row.model_copy(update=replaced)) for key, row in rows[:2]), rows[2]]
+    seats = past_time.seats("ns", kept, _scores(kept), 1)
+    assert list(seats) == [kept[0][0], kept[2][0]]
+
+
 def test_a_cap_of_zero_keeps_every_row() -> None:
     kept = _session_rows(_days(5))
     seats = past_time.seats("ns", kept, _scores(kept), 0)

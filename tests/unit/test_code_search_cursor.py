@@ -857,9 +857,11 @@ def test_a_memoized_answer_continues_in_the_pool_its_cursor_names(
     held = h._memo_pool(inp, own, across, embedding_model="m", scope=scope)  # type: ignore[arg-type]
     assert held is not None and held.row is not None
     assert [e["id"] for e in held.row["pool"]] == ["c0", "c1", "c2"]
-    symbols = [CodeUnit(unit_id="s1", path="p", score=1.0, kind="symbol")]
-    defs = CodeSearchOutput(results=symbols, route="symbol_exact+memo")
-    assert h._memo_pool(inp, defs, across, embedding_model="m", scope=scope) is None  # type: ignore[arg-type]
+    # definitions, or the chunks of a file that defines nothing
+    for kind in ("symbol", "other"):
+        exact = [CodeUnit(unit_id="s1", path="p", score=1.0, kind=kind)]
+        defs = CodeSearchOutput(results=exact, route="symbol_exact+memo")
+        assert h._memo_pool(inp, defs, across, embedding_model="m", scope=scope) is None  # type: ignore[arg-type]
 
 
 # ---- grep ------------------------------------------------------------------

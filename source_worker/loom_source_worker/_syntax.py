@@ -131,6 +131,17 @@ class WrittenTwice(ValueError):
         self.where = where
 
 
+class ProfileRefused(ValueError):
+    """A reader profile the worker refuses: `where` is the JSON path of the key at fault,
+    `$` for the whole file or a rule over several keys, and `code` names the rule of a
+    reader's contract the profile breaks, None for a refusal of the profile's format.
+    The message names keys, never a value."""
+
+    def __init__(self, message: str, where: str = "$", *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.where, self.code = where, code
+
+
 class _Twice(dict[str, Any]):
     """A JSON object that writes `key` twice."""
 

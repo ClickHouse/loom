@@ -658,6 +658,13 @@ no site.
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
 
+A `code.search` query that is only a file path or a file name (`src/quota/limiter.py`,
+`limiter.py`) answers with that file's first `top_k` definitions, or its text when it
+defines nothing, and one that is a `path:line` with the innermost definition around the
+line, or the text around a line in no definition. It abstains with `no_match` when the
+index holds no text for the file or `exclude_unit_ids` names all of it. `code.outline`
+lists every definition of a file.
+
 For `code.search` and `code.grep` in matches mode, pass the returned `next_cursor` as
 `cursor` with the original search arguments to get the next page. Omit `cursor`
 when starting a new search with a different query, pattern or filters.

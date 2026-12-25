@@ -684,6 +684,10 @@ part does not list them; a call that sends them is served.
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
 
+`include_superseded: true` also serves the memories a later write replaced, each labelled
+as replaced ([replaced facts](../features/unified-search.md#replaced-facts)). No listing
+names it; a call that sends it is served.
+
 `expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
 as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
 with a `coding` or `tasks` part does not list it, and `context` alone hides it
@@ -905,6 +909,7 @@ does.
 | `live_deadline_ms`    | hidden | Milliseconds `live` may take.                                                                     |
 | `reviewed_only`       | hidden | Only memory a person other than its writer verified.                                              |
 | `include_scoped`      | hidden | Also memories kept for one session, branch or person.                                             |
+| `include_superseded`  | hidden | Also memories a later write replaced, each labelled as replaced.                                  |
 | `include_turns`       | hidden | Every cited turn of a meeting or chat document hit.                                               |
 | `coverage`            | hidden | `full` lists every leg, source and namespace.                                                     |
 | `lifecycle`           | hidden | How hits of archived sources rank.                                                                |
@@ -1125,7 +1130,7 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
 | `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
 | `coding+context`, `compact` | 26 | 39,484 | 39.5 | 9,871 |
-| `all`, `full` | 80 | 535,744 | 535.7 | 133,936 |
+| `all`, `full` | 80 | 536,788 | 536.8 | 134,197 |
 | `coding+tracker`, `standard` | 34 | 53,561 | 53.6 | 13,390 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 148,278 | 148.3 | 37,069 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,536 | 81.5 | 20,384 |

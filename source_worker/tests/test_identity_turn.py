@@ -136,6 +136,7 @@ class _NoDocuments:
     read that no document turn may call."""
 
     budgeted = True
+    absence_retires = True
 
     def __init__(self, directory: Directory) -> None:
         self.directory = directory

@@ -13,6 +13,7 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 # scip_to_delta.py and what it imports for the indexers `loom.scip` names.
 FILES = (
     "scip_to_delta.py",
+    "scip_cpp_sites.py",
     "scip_ts_paths.py",
     "utf8_paths.py",
     "vendor/scip_pb2.py",

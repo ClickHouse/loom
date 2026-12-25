@@ -33,7 +33,7 @@ from loom_source_worker.host_backend import HostBackend
 from loom_source_worker.mapping import Mapping, definition_digest, digest, load
 from loom_source_worker.mapping_budget import MappingRefused
 from loom_source_worker.sync_binding import SyncBinding
-from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
+from loom_source_worker.sync_types import ONE_DOCUMENT, ReaderError, ToolDefinition, ToolResult
 from test_reader_contract import _mapping, _raw, _Upstream
 from test_sync_engine import _NO_COUNTS, _Server
 
@@ -485,7 +485,7 @@ _CHANNEL_CODES = (
 )
 # The codes the engine counts on one document, read from the engine: one it gains is a
 # case here. A tool listing reads no document, so each of them ends the turn there.
-_DOCUMENT_CODES = sorted(sync._ONE_DOCUMENT)
+_DOCUMENT_CODES = sorted(ONE_DOCUMENT)
 _REFUSALS = [
     *((code, "call", "listed") for code in (*_CHANNEL_CODES, "none of them")),
     *(
