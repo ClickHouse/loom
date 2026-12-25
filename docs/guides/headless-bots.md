@@ -795,6 +795,14 @@ bot's writes from them. For a bot:
 - A namespace whose `working_for` names the bot and that has a default label is read as the
   namespaces its default label names, so a bot's scratch namespace adds nothing of its own
   to a label.
+- In a run for a person, under the person's delegation or acting for them strictly, the bot
+  reads and writes that working namespace at its own role (at most writer) though the
+  person holds no grant there. Its rows are still served only when the person and the
+  audience read every namespace of its default label; otherwise the namespace answers as
+  missing ([labels](../architecture/labels.md#a-bots-runs-for-people)). Register the bot
+  with a role on each label namespace too, and on the working namespace itself. Under a
+  delegation the person must also approve every namespace of the default label in the
+  consent; the working namespace itself needs no approval.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
   with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
   `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
