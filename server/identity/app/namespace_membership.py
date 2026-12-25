@@ -120,8 +120,10 @@ async def handle_namespace_join(
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
     # The gate answers a namespace with a default label the request does not hold as
-    # missing, to a member too, and `namespace.list_mine` lists no row of it.
-    shown = await namespace_labels.admits(current_auth(), input.org, input.namespace)
+    # missing, to a member too, and `namespace.list_mine` lists no row of it. A caller
+    # whose request waits holds no read of the namespace, so the label's namespaces are
+    # kept for the stored answer.
+    shown = await namespace_labels.admits(current_auth(), input.org, input.namespace, keep="labels")
     if shown is None:
         raise _unverified(input)
     if not shown:

@@ -1221,14 +1221,27 @@ passes the role gate and the checks the answer records: a token whose role map d
 reach the namespace reads the answer the first call was given, and so does a repeat of a
 join once its grant is revoked or the namespace closed; nothing is written for either.
 `namespace.join` and an org admin's erasure of a namespace, a session or a namespace list
-take the label step outside the gate (`namespace_labels.admits`). Where the namespace has
-a default label, the stored answer records the caller's read of each namespace the label
-names, at viewer, so a repeat by a caller who stopped reading one has the call run, and
-its handler answers as for a name that does not exist. A default label the namespace
-takes after the call is not asked, and the repeat is served. An org admin's speaker
-erasure, whose answer holds the saga's id alone, records nothing of the labels its view
-reads. `grants.accept_invite`, which the link's secret and its maker's standing admit,
-keeps no stored answer (`replays=False`): its handler answers every repeat. A dry run of
+take the label step outside the gate (`namespace_labels.admits`), and their stored
+answers record what it admitted on a namespace with a default label, at viewer. An org
+admin's erasure records each labelled name it erases: the gate's viewer check of the name
+at a repeat takes the same label step, and asks the restricted gate as the org-wide view
+does. A collection, which an org admin erases without reading it, records the namespaces
+its label names instead. A join's caller may hold no read of the namespace, so the join
+records the caller's read of each namespace the label names. A repeat by a caller who
+stopped reading a label namespace has the call run, and its handler answers as for a name
+that does not exist. A join's recorded check of a label namespace also takes that
+namespace's own default label, which the label step leaves out: while the caller does not
+hold it, each repeat runs the join, which changes nothing and answers what the caller
+holds. That check also admits a bot's working namespace in its delegated or strict run
+(`working.working_admits`), which the label step does not, so a bot that reads a label
+namespace only that way is served the repeat. An org admin's erasure that names more than
+32 labelled namespaces keeps no stored answer, so a keyed retry of it after a lost reply
+starts another erasure. A default label set or changed after the call is asked at the
+repeat only on a name an erasure recorded, one labelled at the call. An org admin's
+speaker erasure, whose answer holds the saga's id, `in_progress` and the time of the
+request, records nothing of the labels its view reads.
+`grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
+stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
 (`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
 answers from the documents its caller may read then and keeps none (`replays=False`).

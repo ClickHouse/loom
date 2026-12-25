@@ -20,6 +20,7 @@ import ast
 import asyncio
 import contextlib
 import dataclasses
+import json
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
@@ -120,7 +121,7 @@ class _Served:
     # A writer op, not idempotent, that asks for a crawl source's operator inside its private
     # work (`crawl_sources.private()`), as a registration's add, update and rotate do.
     registers_crawl: Operation
-    erases: Operation  # a writer op whose handler asks the org-wide view of an erasure
+    erases: Operation  # an erasure's input, and the org-wide view's check of an org admin
 
 
 @pytest.fixture
@@ -157,13 +158,10 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         return _Out()
 
     async def _erases(inp: Any) -> _Out:
-        handled.append(inp.other)
+        handled.append(inp.scope_value)
         auth = auth_context.current_auth()
         assert auth is not None
-        scope = ErasureRequestInput(
-            org="o", scope_type="namespace", scope_value=inp.other, requester="alice"
-        )
-        await erasure_handlers._refuse_hidden_namespace(scope, auth)
+        await erasure_handlers._refuse_hidden_namespace(inp, auth)
         return _Out()
 
     asks = probe("test.asks_elsewhere", _Asks, _Out, _asks)
@@ -181,7 +179,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
         operates, name="test.registers_crawl", handler=_registers_crawl, idempotent=False
     )
     erases = dataclasses.replace(
-        probe("test.erases", _Asks, _Out, _erases),
+        probe("test.erases", ErasureRequestInput, _Out, _erases),
         required_role=Role.WRITER,
         skip_namespace_authz=True,
     )
@@ -859,29 +857,131 @@ def test_a_joins_label_reads_are_recorded(
     assert (joined, served.env.wired.stored) == (["lobby"], stored)
 
 
-@_TRANSPORTS
-def test_an_org_admins_erasure_records_the_label_reads_of_the_org_wide_view(
-    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
-) -> None:
-    """Fails when the stored answer of a writer op whose handler asks the org-wide view's
-    check of an org admin's erasure (`erasure.request`'s `_refuse_hidden_namespace`) on a
-    namespace whose default label names the restricted `n` records no viewer check on
-    `n`, or is served to the same org admin after its direct grant on `n` is gone: the
-    repeat runs and its handler refuses the name as unknown, as the same call with no
-    key. An erasure's answer counts the rows it erased there."""
-    _labelled(monkeypatch, {"lobby": ["n"]})
+def _an_org_admin_erases(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, names: list[str]
+) -> dict[str, Any]:
+    """The body of an erasure of `names` by an org admin of `o` that holds no grant on any
+    of them: its own reach admits it there at viewer."""
     _sign_in(served.env, monkeypatch, _token(person=True, role=Role.ORG_ADMIN))
+    served.grants.update(dict.fromkeys(names))
+    scope = ("namespace", names[0]) if len(names) == 1 else ("namespace_list", json.dumps(names))
+    return {"org": "o", "scope_type": scope[0], "scope_value": scope[1], "requester": "alice"}
+
+
+@_TRANSPORTS
+@_LABEL_LOSSES
+def test_an_org_admins_erasure_records_each_labelled_name_it_shows(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, label: str, lost: Any, transport: str
+) -> None:
+    """Fails when the stored answer of an erasure whose handler asks the org-wide view's
+    check of an org admin (`erasure.request`'s `_refuse_hidden_namespace`) on a namespace
+    whose default label names `label` records another check than viewer on that namespace,
+    is not served to a repeat while the org admin holds what the view asked, or is served
+    after the org admin stopped reading `label`: the repeat runs and its handler refuses
+    the name as unknown, as the same call with no key. An erasure's answer counts the rows
+    it erased there."""
+    _labelled(monkeypatch, {"lobby": [label]})
+    body = _an_org_admin_erases(served, monkeypatch, ["lobby"])
     key = f"key-{transport}"
-    body = {"org": "o", "namespace": "lobby", "other": "lobby"}
     assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
-    assert list(served.env.wired.checks.values()) == [{"n": "VIEWER"}]
+    assert list(served.env.wired.checks.values()) == [{"lobby": "VIEWER"}]
     assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
-    served.grants["n"] = None
+    lost(served, monkeypatch, label)
     runs = len(served.handled)
     unknown = (404, "NAMESPACE_NOT_FOUND") if transport == "http" else "NAMESPACE_NOT_FOUND"
     assert _status(served, served.erases, body, transport, key) == unknown
     assert _status(served, served.erases, body, transport, "") == unknown
     assert served.handled[runs:] == ["lobby", "lobby"]
+
+
+@_TRANSPORTS
+def test_an_org_admins_erasure_of_a_labelled_restricted_name_asks_its_grant_at_a_repeat(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the stored answer of an org admin's erasure of the restricted `sealed`,
+    labelled `home`, which the view shows for the org admin's direct grant and claim
+    there, records another check than viewer on `sealed`, is not served while that grant
+    stands, or is served once it is gone: the gate's check of `sealed` at the repeat asks
+    the restricted gate as the view does."""
+    _labelled(monkeypatch, {"sealed": ["home"]})
+    _sign_in(served.env, monkeypatch, _token(person=True, role=Role.ORG_ADMIN))
+    body = {"org": "o", "scope_type": "namespace", "scope_value": "sealed", "requester": "a"}
+    key = f"key-{transport}"
+    assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
+    assert list(served.env.wired.checks.values()) == [{"sealed": "VIEWER"}]
+    assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
+    served.grants["sealed"] = None
+    unknown = (404, "NAMESPACE_NOT_FOUND") if transport == "http" else "NAMESPACE_NOT_FOUND"
+    assert _status(served, served.erases, body, transport, key) == unknown
+    assert _status(served, served.erases, body, transport, "") == unknown
+
+
+@_TRANSPORTS
+def test_an_org_admins_erasure_of_a_labelled_collection_records_its_labels_namespaces(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when the stored answer of an org admin's erasure of a collection labelled `n`,
+    which the org admin erases though it does not read it, records the collection, whose
+    check at the repeat would refuse and run the erasure again, instead of viewer on `n`;
+    or when the repeat is served after the org admin's grant on `n` is gone."""
+    _labelled(monkeypatch, {"col-team": ["n"]})
+    body = _an_org_admin_erases(served, monkeypatch, ["col-team"])
+    key = f"key-{transport}"
+    assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
+    assert list(served.env.wired.checks.values()) == [{"n": "VIEWER"}]
+    assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
+    served.grants["n"] = None
+    unknown = (404, "NAMESPACE_NOT_FOUND") if transport == "http" else "NAMESPACE_NOT_FOUND"
+    assert _status(served, served.erases, body, transport, key) == unknown
+
+
+@_TRANSPORTS
+def test_a_label_namespaces_own_label_is_asked_at_a_join_repeat_alone(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when, with `lobby` labelled `n` and `n` labelled `vault`, which the caller
+    does not read, a call's label step refuses `lobby` (it leaves out `n`'s own label), or
+    when the repeat of a keyed erasure by an org admin is not served its stored answer: its
+    recorded check of `lobby` takes the same label step. Fails also when the repeat of a
+    keyed join is served or refused: its recorded check of `n` takes `n`'s own label,
+    which refuses, so the join runs and answers as the first call did."""
+    _labelled(monkeypatch, {"lobby": ["n"], "n": ["vault"]})
+    body = _an_org_admin_erases(served, monkeypatch, ["lobby"])
+    key = f"key-{transport}"
+    assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
+    assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
+    joined = _a_join_files_a_request(monkeypatch)
+    asked = {"org": "o", "namespace": "lobby"}
+    first, replayed = _status(served, _JOIN, asked, transport, key)
+    assert (first["status"], replayed) == ("pending", False)
+    assert list(served.env.wired.checks.values()) == [{"lobby": "VIEWER"}, {"n": "VIEWER"}]
+    assert _status(served, _JOIN, asked, transport, key) == (first, False)
+    assert joined == ["lobby", "lobby"]
+
+
+@_TRANSPORTS
+@pytest.mark.parametrize("count", [post_rows.MAX_HANDLER_CHECKS, post_rows.MAX_HANDLER_CHECKS + 1])
+def test_an_erasure_of_more_labelled_names_than_the_bound_keeps_no_answer(
+    served: _Served, monkeypatch: pytest.MonkeyPatch, count: int, transport: str
+) -> None:
+    """Fails when a keyed erasure by an org admin over `count` namespaces, each labelled
+    with itself, keeps no answer at the bound of recorded checks, or keeps one past it.
+    Past it the repeat runs the handler, and the real handler starts another saga."""
+    names = [f"ns-{i:02d}" for i in range(count)]
+    _labelled(monkeypatch, {name: [name] for name in names})
+    body = _an_org_admin_erases(served, monkeypatch, names)
+    key = f"key-{transport}"
+    assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
+    kept = list(served.env.wired.checks.values())
+    runs = len(served.handled)
+    if count == post_rows.MAX_HANDLER_CHECKS:
+        assert kept == [dict.fromkeys(names, "VIEWER")]
+        assert _status(served, served.erases, body, transport, key) == (_FOUND, True)
+        assert served.handled[runs:] == []
+    else:
+        assert (kept, served.env.wired.stored) == ([], {})
+        assert _status(served, served.erases, body, transport, key) == (_FOUND, False)
+        assert served.handled[runs:] == [body["scope_value"]]
 
 
 def _caller() -> AuthInfo:
@@ -1188,9 +1288,10 @@ _NOTES_NOTHING = {
     "restricted_verdict": "the listing filter built on it would keep every restricted name",
     "claims_reach": (
         "notes no admission itself: its callers note theirs (the label step inside "
-        "`check_authorized`, `_gate_reads`, and `admits`, which notes each namespace of the "
-        "label it held), judge a copy rule owner's kept claims, or admit nobody by themselves "
-        "(`hidden_names` hides names, `holds` counts whom a label change cuts off)"
+        "`check_authorized`, `_gate_reads`, and `admits`, which notes the namespace it admits "
+        "or each namespace of its label), judge a copy rule owner's kept claims, or admit "
+        "nobody by themselves (`hidden_names` hides names, `holds` counts whom a label change "
+        "cuts off)"
     ),
     "audience_withholds": "judges the request's narrowed audience, not the caller",
     "platform_reach": "reads the token's own flat role, which a stored answer does not record",

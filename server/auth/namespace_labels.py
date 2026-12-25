@@ -192,24 +192,40 @@ async def hidden_names(
     return [name for name, holding in holdings.items() if holding != "yes"]
 
 
-async def admits(auth: AuthorizationClaims | None, org: str, namespace: str) -> bool | None:
+# What a True verdict of `admits` keeps for the stored answer of the call it let through:
+# the namespace it judged, whose check at a repeat takes the same label step, or each
+# namespace the label names, for a caller that may hold no read of the namespace itself.
+LabelKeep = Literal["namespace", "labels"]
+
+
+async def admits(
+    auth: AuthorizationClaims | None, org: str, namespace: str, *, keep: LabelKeep
+) -> bool | None:
     """Whether the label step admits `namespace` to `auth`'s request, judged as
     `hidden_names` judges each name: True for a namespace with no default label and with
     auth off, None where the caller's reach of a namespace the label names could not be
     verified and none is refused for sure, else False. A True verdict for the request's
-    principal on a namespace with a default label notes its read of each namespace the
-    label names at viewer (`authz.note_admitted`): the stored answer of a call this
-    verdict let through (`namespace.join`, an org admin's erasure) records them, so a
-    repeat of its key is served that answer only while the caller reads each. Raises
+    principal on a namespace with a default label keeps a check at viewer
+    (`authz.note_admitted`), so the stored answer of a call it let through is served to a
+    repeat of its key only while that check admits the caller (`gates.idempotency_check`):
+    with `keep="namespace"` on `namespace` itself, for a caller whose own check admits it
+    there, and whose check at the repeat takes this label step again; with `keep="labels"`
+    on each namespace the label names, whose check at the repeat also takes that
+    namespace's own default label, which this step leaves out. Raises
     `LabelStateUnavailable` when unread."""
     from server.auth import authz
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
 
-    holding = (await _holdings(auth, org, [namespace])).get(namespace, "yes")
+    if auth is None:
+        return True
+    labels = (await _state(org)).settings.get(namespace, _DEFAULT).default_label
+    if not labels:
+        return True
+    holding = await _judged(auth, org, namespace, labels)
     if holding == "yes" and isinstance(auth, AuthInfo):
-        for label in sorted(await default_label(org, namespace)):
-            authz.note_admitted(auth, org, label, Role.VIEWER)
+        for kept in (namespace,) if keep == "namespace" else labels:
+            authz.note_admitted(auth, org, kept, Role.VIEWER)
     return None if holding == "unverified" else holding == "yes"
 
 
@@ -217,19 +233,27 @@ async def _holdings(
     auth: AuthorizationClaims | None, org: str, among: Iterable[str] | None
 ) -> dict[str, Holding]:
     """Each namespace of the org with a default label (of `among` when given), in name
-    order, with whether `auth`'s request holds it. One that the gate would refuse at the
-    label step alone, as `LabelWithheld`, is noted as withheld for the label, as the gate
-    notes it. Empty with auth off."""
+    order, with whether `auth`'s request holds it (`_judged`). Empty with auth off."""
     if auth is None:
         return {}
     state = await _state(org)
     labelled = state.labelled if among is None else state.labelled.intersection(among)
-    holdings: dict[str, Holding] = {}
-    for name in sorted(labelled):
-        holding = holdings[name] = await _holding(auth, org, state.settings[name].default_label)
-        if holding == "audience" and await _passes_before_labels(auth, org, name):
-            reach.note_withheld(name, LabelWithheld.reason)
-    return holdings
+    return {
+        name: await _judged(auth, org, name, state.settings[name].default_label)
+        for name in sorted(labelled)
+    }
+
+
+async def _judged(
+    auth: AuthorizationClaims, org: str, namespace: str, labels: Iterable[str]
+) -> Holding:
+    """Whether `auth`'s request holds `labels`, the default label of `namespace`; where the
+    gate would refuse `namespace` at the label step alone, as `LabelWithheld`, it is noted
+    as withheld for the label, as the gate notes it."""
+    holding = await _holding(auth, org, labels)
+    if holding == "audience" and await _passes_before_labels(auth, org, namespace):
+        reach.note_withheld(namespace, LabelWithheld.reason)
+    return holding
 
 
 async def _passes_before_labels(auth: AuthorizationClaims, org: str, namespace: str) -> bool:

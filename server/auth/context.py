@@ -751,6 +751,7 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
     a label namespace's reach included, or the restricted set could not be read. Raises
     `ClassificationUnavailable` when the repository registry cannot be read and
     `BackendUnavailableError` when a grant map or the label state cannot."""
+    from server.auth import sharing
     from server.auth.authz import restricted_verdict
     from server.operations.base import Role
 
@@ -762,7 +763,12 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
                 return verdict
     except ClassificationUnavailable:
         return None
-    held = await namespace_labels.admits(gate.auth, org, ns)
+    # A labelled name is kept for the stored answer of the call (an org admin's erasure):
+    # the gate's viewer check of it at a repeat asks what this read asks of it. A collection
+    # is erased though not read, and that check would refuse it: its label's namespaces
+    # are kept instead.
+    keep: namespace_labels.LabelKeep = "labels" if sharing.is_collection(ns) else "namespace"
+    held = await namespace_labels.admits(gate.auth, org, ns, keep=keep)
     if not held:
         return held
     if _reads_repository_unasked(gate.auth, org, ns):
