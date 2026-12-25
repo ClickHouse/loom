@@ -32,13 +32,16 @@ def cut_off(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int, str]]:
 
     written: list[tuple[str, int, str]] = []
 
-    async def ch_write(_ch: Any, authority: str, epoch: int, deployment_id: str) -> None:
+    async def ch_write(
+        _ch: Any, authority: str, epoch: int, deployment_id: str, *, quorum: bool = False
+    ) -> None:
+        assert quorum  # a replica that boots after the switch reads it
         written.append((authority, epoch, deployment_id))
 
     monkeypatch.setattr(authority_mover, "check_settings", lambda: None)
     monkeypatch.setattr(pg_profile, "ch_record_if_migrated", ch_record)
     monkeypatch.setattr(authority_switch, "_pg_record", pg_record)
-    monkeypatch.setattr(authority_switch, "_ch_write", ch_write)
+    monkeypatch.setattr(pg_profile, "write_ch_record", ch_write)
     return written
 
 
@@ -61,23 +64,32 @@ async def test_apply_records_postgres_in_clickhouse_at_postgres_epoch(
 
 
 class _Conn:
-    """A Postgres session in `migrating` for this deployment, with empty step-5 tables,
-    that records each statement."""
+    """A Postgres session whose record is `held` (`migrating` for this deployment at epoch
+    3), with empty step-5 tables, that records each statement and when its transaction
+    commits."""
 
-    def __init__(self) -> None:
+    def __init__(self, held: dict[str, Any] | None = None, events: list[str] | None = None):
+        self.held = held or {"authority": "migrating", "epoch": 3, "deployment_id": DEPLOYMENT}
         self.sent: list[str] = []
+        self.read: list[str] = []
+        self.events = events if events is not None else []
 
-    def transaction(self) -> contextlib.AbstractAsyncContextManager[None]:
-        return contextlib.nullcontext()  # type: ignore[return-value]
+    @contextlib.asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        yield
+        self.events.append("commit")
 
     async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any]:
-        return {"authority": "migrating", "deployment_id": DEPLOYMENT}
+        self.read.append(sql)
+        return self.held
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
-        return False
+        # The record's table exists; a step-5 table holds no row.
+        return "to_regclass" in sql
 
     async def execute(self, sql: str, *args: Any) -> str:
         self.sent.append(sql)
+        self.events.append(sql.split(" SET ")[0] if sql.startswith("UPDATE") else sql[:6])
         return "INSERT 0 2" if sql.startswith("INSERT") else "UPDATE 2"
 
 
@@ -99,7 +111,7 @@ async def test_the_switch_takes_each_generation_and_the_floor_s_time_from_the_co
     monkeypatch.setattr(pg, "dedicated", dedicated)
     monkeypatch.setattr(authority_switch, "_copy_idempotency", none_copied)
     monkeypatch.setattr(authority_switch, "_copy_ledger", none_copied)
-    counts = await authority_switch._switch_postgres(object(), DEPLOYMENT, 5)
+    counts = await authority_switch._switch_postgres(object(), DEPLOYMENT, 5, 3)
     assert counts == {"idempotency": 0, "erasure_ledger": 0, "scope_generations": 2}
     floor, generations = conn.sent[:2]
     assert floor == "UPDATE loom.memory_journal_floor SET through_at = now()"
@@ -109,6 +121,113 @@ async def test_the_switch_takes_each_generation_and_the_floor_s_time_from_the_co
     )
     assert not any("INTO loom.memory_journal_floor" in s for s in conn.sent)
     assert conn.sent[-1].startswith("UPDATE loom.authority SET authority = 'postgres'")
+
+
+async def test_step_5_refuses_a_record_an_abort_moved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when step 5 switches a Postgres whose record an `--abort` moved to the thaw's
+    epoch while the passes ran: ClickHouse records `clickhouse` there, and the flip would
+    write `postgres` at the same epoch."""
+    conn = _Conn({"authority": "migrating", "epoch": 4, "deployment_id": DEPLOYMENT})
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_Conn]:
+        yield conn
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    with pytest.raises(authority_switch.Refused, match="--abort` undid this switch"):
+        await authority_switch._switch_postgres(object(), DEPLOYMENT, 5, 3)
+    assert conn.sent == []
+
+
+@pytest.fixture
+def frozen(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """ClickHouse records `migrating` at epoch 4, frozen by a switch whose Postgres records
+    epoch 3; returns what the abort does, in order: Postgres's statements, its commits and
+    ClickHouse's writes."""
+    events: list[str] = []
+
+    async def ch_record(_ch: Any, *, warn: bool = True) -> dict[str, Any]:
+        return {"authority": "migrating", "epoch": 4, "deployment_id": DEPLOYMENT}
+
+    async def ch_write(
+        _ch: Any, authority: str, epoch: int, deployment_id: str, *, quorum: bool = False
+    ) -> None:
+        assert quorum
+        events.append(f"clickhouse {authority} {epoch}")
+
+    @contextlib.asynccontextmanager
+    async def unlocked() -> AsyncIterator[None]:
+        events.append("pass lock")
+        yield
+
+    monkeypatch.setattr(pg_profile, "ch_record_if_migrated", ch_record)
+    monkeypatch.setattr(pg_profile, "write_ch_record", ch_write)
+    monkeypatch.setattr(authority_mover, "pass_lock", unlocked)
+    return events
+
+
+def _session(monkeypatch: pytest.MonkeyPatch, conn: _Conn) -> None:
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_Conn]:
+        yield conn
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+
+
+async def test_an_abort_moves_postgres_s_epoch_before_clickhouse_thaws(
+    monkeypatch: pytest.MonkeyPatch, frozen: list[str]
+) -> None:
+    """Fails when an `--abort` writes ClickHouse's `clickhouse` record before Postgres's
+    record commits at the thaw's epoch, or outside the pass lock: a step 5 beside it could
+    then commit `postgres` and flip ClickHouse at the epoch the thaw took."""
+    conn = _Conn(events=frozen)
+    _session(monkeypatch, conn)
+    assert await authority_switch.abort(object()) == 0
+    assert frozen == [
+        "pass lock",
+        "UPDATE loom.authority",
+        "commit",
+        "clickhouse clickhouse 5",
+    ]
+    # Read locked, so a step 5 beside it waits for the commit and then finds the epoch moved.
+    assert [q for q in conn.read if q.endswith("FROM loom.authority FOR UPDATE")]
+
+
+async def test_an_abort_refuses_once_postgres_took_the_authority(
+    monkeypatch: pytest.MonkeyPatch, frozen: list[str]
+) -> None:
+    """Fails when an `--abort` thaws ClickHouse after a step 5 committed `postgres`."""
+    _session(monkeypatch, _Conn({"authority": "postgres", "epoch": 5, "deployment_id": DEPLOYMENT}))
+    with pytest.raises(authority_switch.Refused, match="Postgres already took the authority"):
+        await authority_switch.abort(object())
+    assert frozen == ["pass lock"]
+
+
+async def test_an_abort_refuses_a_postgres_holding_no_switch_of_the_deployment(
+    monkeypatch: pytest.MonkeyPatch, frozen: list[str]
+) -> None:
+    """Fails when an `--abort` thaws ClickHouse with no Postgres record to move: a step 5
+    on the Postgres the switch copies into would not see it."""
+    _session(monkeypatch, _Conn({"authority": "migrating", "epoch": 3, "deployment_id": "d-2"}))
+    with pytest.raises(authority_switch.Refused, match="holds no switch of deployment d-1"):
+        await authority_switch.abort(object())
+    assert frozen == ["pass lock"]
+
+
+async def test_an_abort_refuses_while_a_switch_holds_the_pass_lock(
+    monkeypatch: pytest.MonkeyPatch, frozen: list[str]
+) -> None:
+    """Fails when an `--abort` writes anything while a switch's passes hold the lock."""
+
+    @contextlib.asynccontextmanager
+    async def held() -> AsyncIterator[None]:
+        raise authority_mover.Refused(authority_mover._PASS_HELD)
+        yield
+
+    monkeypatch.setattr(authority_mover, "pass_lock", held)
+    with pytest.raises(authority_mover.Refused, match="holds this Postgres"):
+        await authority_switch.abort(object())
+    assert frozen == []
 
 
 # A Postgres column of a stored answer the switch leaves to its default: a claim's lease

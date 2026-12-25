@@ -76329,7 +76329,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "undo a switch cut off before Postgres took the authority: ClickHouse records its own authority again, one epoch up, and the deployment serves as before",
+           "help": "undo a switch Postgres has not taken: ClickHouse records its own authority again, one epoch up, and the deployment serves on it; the copy stays marked, so its erasures, redactions and purges need LOOM_PG_DSN until `loom authority migrate --abort` empties it",
            "metavar": null
           },
           {

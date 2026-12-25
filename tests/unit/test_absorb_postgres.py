@@ -115,10 +115,10 @@ async def test_the_partitions_added_are_those_of_the_orgs_hours_of_each_hourly_t
     assert all(args == (["acme"],) for _, args in read)
 
 
-async def test_the_copy_holds_each_hourly_table_s_partition_lock_until_it_ends() -> None:
-    """The copy's session holds the lock the partition drops try (`drop_lock_sql`) for each
-    `HOURLY` table, from before its adds to its end, and lets each go when the copy
-    raises."""
+async def test_the_copy_takes_the_lock_each_hourly_table_s_partition_drops_try() -> None:
+    """The copy's session takes the lock the partition drops try (`drop_lock_sql`) and the
+    adds wait on (`partition_lock_sql`) for each `HOURLY` table, and lets its close free
+    them."""
     from server.core import hourly_partitions
 
     sent: list[str] = []
@@ -127,14 +127,9 @@ async def test_the_copy_holds_each_hourly_table_s_partition_lock_until_it_ends()
         async def execute(self, sql: str, *args: Any) -> None:
             sent.append(sql)
 
-    with pytest.raises(RuntimeError, match="the copy failed"):
-        async with cp._holding_partitions(Here()):
-            assert len(sent) == len(cp.HOURLY)
-            raise RuntimeError("the copy failed")
+    await cp._lock_partitions(Here())
     keys = [hourly_partitions.lock_key(t) for t in cp.HOURLY]
-    assert sent == [f"SELECT pg_advisory_lock({k})" for k in keys] + [
-        f"SELECT pg_advisory_unlock({k})" for k in keys
-    ]
+    assert sent == [f"SELECT pg_advisory_lock({k})" for k in keys]
     for table, key in zip(cp.HOURLY, keys, strict=True):
         assert key in hourly_partitions.drop_lock_sql(table)
         assert key in hourly_partitions.partition_lock_sql(table)

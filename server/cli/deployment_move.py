@@ -749,8 +749,8 @@ def _check_no_copy_mark(client: Any, database: str) -> None:
     """Refuse while a switch to Postgres marked a copy of this deployment's memory
     (`loom.authority_copy`, which `loom authority switch --abort` keeps): every erasure,
     redaction and purge here also updates that copy, and fails while its Postgres is gone.
-    The operator who abandons the copy truncates the marker, as for an abandoned pre-copy
-    (docs/architecture/authority-migration.md)."""
+    `loom authority migrate --abort` empties the copy and deletes the marker, as for an
+    abandoned pre-copy (docs/architecture/authority-migration.md)."""
     try:
         marked = client.query(
             f"SELECT count() FROM {move_ch.quoted(database)}.authority_copy"
@@ -763,8 +763,9 @@ def _check_no_copy_mark(client: Any, database: str) -> None:
         raise MoveRefused(
             "a switch to Postgres marked a copy of this deployment's memory "
             "(loom.authority_copy), which every erasure, redaction and purge here updates "
-            "too: once no switch will finish, truncate it (`TRUNCATE TABLE "
-            "loom.authority_copy`) and discard that copy's Postgres, then abandon the move"
+            "too: once no switch will finish, run `loom authority switch --abort` if ClickHouse "
+            "records `migrating`, then `loom authority migrate --abort` with LOOM_PG_DSN naming "
+            "the copy's Postgres, which empties it and deletes the mark, then abandon the move"
         )
 
 

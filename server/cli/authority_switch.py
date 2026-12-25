@@ -24,7 +24,12 @@ the online migration's fencing: no ClickHouse user of its own, no user swap. In 
 
 A run cut off anywhere is run again: before 5 it binds and copies again (each pass copies
 only the scopes that changed), after 5 it writes 6 alone. The Postgres authority's first
-boot steps (`boot.carry_moved_queues`) then run under `loom migrate`."""
+boot steps (`boot.carry_moved_queues`) then run under `loom migrate`.
+
+`--abort` undoes a switch Postgres has not taken: under the pass lock, it moves the epoch
+Postgres records to the one above the freeze and commits, then records `clickhouse` at that
+epoch in ClickHouse. Step 5 locks the same record and refuses unless it holds the epoch its
+run bound, so of an abort and a step 5 beside it only the first to commit writes."""
 
 from __future__ import annotations
 
@@ -68,8 +73,10 @@ def add_parser(asub: Any) -> None:
     mode.add_argument(
         "--abort",
         action="store_true",
-        help="undo a switch cut off before Postgres took the authority: ClickHouse records "
-        "its own authority again, one epoch up, and the deployment serves as before",
+        help="undo a switch Postgres has not taken: ClickHouse records its own authority "
+        "again, one epoch up, and the deployment serves on it; the copy stays marked, so its "
+        "erasures, redactions and purges need LOOM_PG_DSN until `loom authority migrate "
+        "--abort` empties it",
     )
     p.add_argument(
         FORGET_DELETED,
@@ -91,6 +98,7 @@ def _cmd_switch(args: argparse.Namespace) -> int:
     authority against the configured one; the switch changes the first."""
     from server.cli import authority_mover as mover
     from server.core.ch import get_client
+    from server.core.ch_writes import QuorumUnseen
 
     async def _go() -> int:
         ch = get_client()
@@ -110,7 +118,7 @@ def _cmd_switch(args: argparse.Namespace) -> int:
                 f"{FORGET_DELETED} goes with a switch, not with --abort, which undoes one"
             )
         return run_interruptible(_go())
-    except (Refused, mover.Refused) as e:
+    except (Refused, mover.Refused, QuorumUnseen) as e:
         print(f"refused: {e}", file=sys.stderr)
         return 1
 
@@ -245,33 +253,42 @@ async def _pg_record() -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-async def _ch_write(ch: Any, authority: str, epoch: int, deployment_id: str) -> None:
-    from server.core.ch_writes import committed_insert_settings
-
-    await ch.insert(
-        "loom.storage_authority",
-        [{"authority": authority, "epoch": epoch, "deployment_id": deployment_id}],
-        settings=committed_insert_settings(),
-    )
-
-
 async def abort(ch: Any) -> int:
     """ClickHouse's authority back, above the frozen record, while Postgres has not taken
-    it. The copy stays bound and marked: the deployment's erasures reach it, and a later
-    switch copies only what changed."""
-    from server.core import pg_profile
+    it. Under the pass lock, which a switch holds through its passes, and with Postgres's
+    record locked: it moves that record's epoch to the thaw's and commits before ClickHouse
+    records `clickhouse` there, so a step 5 that waited on the record refuses, and one that
+    committed first leaves `postgres` here, which this refuses. The copy stays bound and
+    marked: the deployment's erasures reach it, and a later switch copies only what
+    changed; `loom authority migrate --abort` empties it."""
+    from server.cli import authority_mover as mover
+    from server.core import pg, pg_profile
 
-    recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
-    if recorded is None or recorded["authority"] != "migrating":
-        print("✓ no switch to undo")
-        return 0
-    held = await _pg_record()
-    if held is not None and held["authority"] == "postgres":
-        raise Refused(
-            "Postgres already took the authority; finish with `loom authority switch --apply`"
-        )
-    epoch = int(recorded["epoch"]) + 1
-    await _ch_write(ch, "clickhouse", epoch, str(recorded["deployment_id"]))
+    async with mover.pass_lock():
+        recorded = await pg_profile.ch_record_if_migrated(ch, warn=False)
+        if recorded is None or recorded["authority"] != "migrating":
+            print("✓ no switch to undo")
+            return 0
+        deployment = str(recorded["deployment_id"])
+        epoch = int(recorded["epoch"]) + 1
+        async with pg.dedicated() as conn, conn.transaction():
+            held = None
+            if await conn.fetchval("SELECT to_regclass('loom.authority') IS NOT NULL"):
+                held = await conn.fetchrow(
+                    "SELECT authority, epoch, deployment_id FROM loom.authority FOR UPDATE"
+                )
+            if held is None or held["deployment_id"] != deployment:
+                raise Refused(
+                    f"this Postgres holds no switch of deployment {deployment}: point "
+                    "LOOM_PG_DSN at the Postgres the switch copies into"
+                )
+            if held["authority"] == "postgres":
+                raise Refused(
+                    "Postgres already took the authority; finish with "
+                    "`loom authority switch --apply`"
+                )
+            await conn.execute("UPDATE loom.authority SET epoch = $1, recorded_at = now()", epoch)
+        await pg_profile.write_ch_record(ch, "clickhouse", epoch, deployment, quorum=True)
     print(f"✓ undone: ClickHouse records its own authority (epoch {epoch})")
     return 0
 
@@ -307,7 +324,9 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
                 "records `migrating`; run again with --apply to finish the switch"
             )
             return 0
-        await _ch_write(ch, "postgres", int(held["epoch"]), deployment)
+        await pg_profile.write_ch_record(
+            ch, "postgres", int(held["epoch"]), deployment, quorum=True
+        )
         print(f"✓ the memory authority is Postgres (epoch {held['epoch']})")
         return 0
     if recorded["authority"] not in ("clickhouse", "migrating"):
@@ -324,11 +343,15 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
     # The epoch the deployment had under ClickHouse: a frozen record is one above it.
     epoch = int(recorded["epoch"]) - (1 if recorded["authority"] == "migrating" else 0)
     # From the first look at the copy to the last pass's write to it, as `--precopy` holds
-    # it: `loom authority migrate --abort` waits, and refuses once ClickHouse records
-    # `migrating`. Step 5 runs after it, on the long session place the lock holds.
+    # it: another `loom authority` command that takes it refuses meanwhile, `--abort`
+    # among them. Step 5 runs after it, on the long session place the lock holds.
     async with mover.pass_lock():
         marked = await mover.one_marker(ch)
         copy = await mover.bind_postgres({"deployment_id": deployment, "epoch": epoch}, marked)
+        # The epoch Postgres records for this run: an `--abort` moves it, and step 5 refuses.
+        bound = await _pg_record()
+        if bound is None:
+            raise Refused("this Postgres records no authority after the bind")
         if marked is None:
             await mover.mark(ch, copy)
             # Read again: another first pass, on another Postgres, may have marked too.
@@ -339,7 +362,7 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
                     f"copy {copy.copy_id} this switch bound"
                 )
         if recorded["authority"] == "clickhouse":
-            await _ch_write(ch, "migrating", epoch + 1, deployment)
+            await pg_profile.write_ch_record(ch, "migrating", epoch + 1, deployment, quorum=True)
             print(f"→ frozen: ClickHouse records `migrating` (epoch {epoch + 1})", flush=True)
         for n in range(1, _PASSES + 1):
             report = await mover.precopy(ch, copy, threads)
@@ -357,23 +380,30 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
                 f"{_PASSES} times: their server may hold rows an erasure removed; run the "
                 "switch again"
             )
-    counts = await _switch_postgres(ch, deployment, epoch + 2)
-    await _ch_write(ch, "postgres", epoch + 2, deployment)
+    counts = await _switch_postgres(ch, deployment, epoch + 2, int(bound["epoch"]))
+    await pg_profile.write_ch_record(ch, "postgres", epoch + 2, deployment, quorum=True)
     for table, n in counts.items():
         print(f"  ✓ loom.{table}: {n} rows")
     print(f"✓ the memory authority is Postgres (epoch {epoch + 2})")
     return 0
 
 
-async def _switch_postgres(ch: Any, deployment: str, epoch: int) -> dict[str, int]:
-    """Step 5, in one transaction on a session of its own (no statement timeout)."""
+async def _switch_postgres(ch: Any, deployment: str, epoch: int, bound: int) -> dict[str, int]:
+    """Step 5, in one transaction on a session of its own (no statement timeout), while
+    Postgres records the epoch `bound` this run read after its bind."""
     from server.core import pg
 
     counts: dict[str, int] = {}
     async with pg.dedicated(session_class="long") as conn, conn.transaction():
-        held = await conn.fetchrow("SELECT authority, deployment_id FROM loom.authority FOR UPDATE")
+        held = await conn.fetchrow(
+            "SELECT authority, epoch, deployment_id FROM loom.authority FOR UPDATE"
+        )
         if held is None or held["authority"] != "migrating" or held["deployment_id"] != deployment:
             raise Refused("this Postgres is not this deployment's copy in `migrating`")
+        if int(held["epoch"]) != bound:
+            raise Refused(
+                "`loom authority switch --abort` undid this switch while it copied: run it again"
+            )
         for table in _FILLED:
             if await conn.fetchval(f"SELECT EXISTS (SELECT 1 FROM loom.{table})"):
                 raise Refused(f"loom.{table} already holds rows: switch into an empty Postgres")
@@ -520,6 +550,25 @@ def _text(v: Any) -> str:
     return v.decode() if isinstance(v, bytes) else str(v)
 
 
+# The ended requests in the Postgres ledger's shape. A pin travels as JSON text, as its
+# lists differ in length: NULL for none, which a replay reads as no pin, and `{}` for an
+# empty one, which it reads as a user with no verified email.
+_LEDGER_INSERT = (
+    "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, purge, requester, "
+    "urgency, requested_at, completed_at, abandoned_at, mirror_marked, detail, person_hashes) "
+    "SELECT o, i, st, sv, pu, rq, u, ra, ca, aa, mm, d, CASE WHEN ph IS NOT NULL THEN "
+    "ARRAY(SELECT h FROM jsonb_array_elements_text(ph::jsonb) WITH ORDINALITY AS e(h, n) "
+    "ORDER BY n) END "
+    "FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::bool[], $6::text[], "
+    "$7::text[], $8::timestamptz[], $9::timestamptz[], $10::timestamptz[], $11::bool[], "
+    "$12::text[], $13::text[]) AS t(o, i, st, sv, pu, rq, u, ra, ca, aa, mm, d, ph)"
+)
+
+
+def _json_list(items: Sequence[str] | None) -> str | None:
+    return None if items is None else json.dumps(list(items))
+
+
 async def _copy_ledger(ch: Any, conn: Any) -> int:
     """The erasure ledger's ended requests (completed or abandoned) the Postgres ledger
     keeps, in its shape (`pg_ledger._CH_ROWS`), with what a replay after a ClickHouse
@@ -545,11 +594,7 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
         if not rows:
             continue
         await conn.execute(
-            "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, purge, "
-            "requester, urgency, requested_at, completed_at, abandoned_at, mirror_marked, "
-            "detail) SELECT * FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], "
-            "$5::bool[], $6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], "
-            "$10::timestamptz[], $11::bool[], $12::text[])",
+            _LEDGER_INSERT,
             [r["org"] for r in rows],
             [UUID(str(r["id"])) for r in rows],
             [r["scope_type"] for r in rows],
@@ -562,12 +607,7 @@ async def _copy_ledger(ch: Any, conn: Any) -> int:
             [as_aware_utc(r["abandoned_at"]) for r in rows],
             [bool(r["mirror_marked"]) for r in rows],
             [_kept_detail(r) for r in rows],
-        )
-        # Apart: the pins differ in length, which one array of arrays cannot hold.
-        pins = [(r, pinned_person_hashes(r)) for r in rows]
-        await conn.executemany(
-            "UPDATE loom.erasure_ledger SET person_hashes = $3 WHERE org = $1 AND id = $2",
-            [(r["org"], UUID(str(r["id"])), h) for r, h in pins if h is not None],
+            [_json_list(pinned_person_hashes(r)) for r in rows],
         )
         n += len(rows)
     return n

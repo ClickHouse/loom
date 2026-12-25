@@ -73,6 +73,12 @@ def _words(*parts: object, n: int = 6) -> str:
     )
 
 
+# What `Api.call` answers for a write a Postgres-authority server committed and is still
+# publishing (503 PUBLICATION_PENDING with `committed: true`): done, with none of the
+# write's own answer, its label among it.
+PENDING = {"publication_pending": True}
+
+
 def _committed(body: str) -> float | None:
     """The wait before a committed write's rows land, None unless the 503 says it committed."""
     try:
@@ -116,9 +122,9 @@ class Api:
             if pending is None:
                 raise ApiError(op, e.code, text) from None
             # The write is committed and its ClickHouse rows follow: sending it again
-            # would write it twice (a fourth revision), so the seed takes it as done.
+            # would write it twice, so the caller takes it as done, with no answer.
             time.sleep(pending)
-            return {}
+            return dict(PENDING)
         return json.loads(raw) if raw else {}
 
     def download(self, base: dict[str, str], source_uri: str) -> bytes | None:
@@ -404,19 +410,28 @@ def _labelled(
     `source` too reads (docs/architecture/labels.md). It lands in the namespace itself on
     a build without labels, on a server with sign-in off (Loom Lite), whose writes have no
     principal to label, and while the fleet is below the run-reads gate, which stores a
-    write unchecked. Its key, its value and the namespaces its label names."""
-    began = api.call("run.begin", {**base, "agent": agent, "goal": f"labelled write {tag}"})
-    run = _find(began, "run_id")
-    pinned = {**base, "namespace": source, "agent": agent, "memory_key": f"pinned-{tag}"}
-    api.call("memory.get", pinned, run=run)
-    key = f"labelled-{tag}-{i}"
-    value = f"{_words(tag, base['namespace'], 'label', i)}: from {source}, word lb{tag}{i}x."
-    body = {**base, "agent": agent, "memory_key": key, "value": value}
-    wrote = api.call("memory.set", body, run=run)
-    api.call("run.complete", {**base, "run_id": run, "status": "completed", "final_response": key})
-    names = _find(wrote, "input_namespaces") or []
-    print(f"labelled write {key} in {base['org']}/{base['namespace']}: label names {names}")
-    return [key, value, list(names)]
+    write unchecked. Its key, its value and the namespaces its label names. A write that
+    answers before it is published (`PENDING`) names no label: it stays, unchecked, and
+    another is written under a key of its own, up to three times."""
+    for attempt in range(3):
+        began = api.call("run.begin", {**base, "agent": agent, "goal": f"labelled write {tag}"})
+        run = _find(began, "run_id")
+        pinned = {**base, "namespace": source, "agent": agent, "memory_key": f"pinned-{tag}"}
+        api.call("memory.get", pinned, run=run)
+        key = f"labelled-{tag}-{i}" + (f"-{attempt}" if attempt else "")
+        words = _words(tag, base["namespace"], "label", i, *([attempt] if attempt else []))
+        value = f"{words}: from {source}, word lb{tag}{i}x."
+        body = {**base, "agent": agent, "memory_key": key, "value": value}
+        wrote = api.call("memory.set", body, run=run)
+        api.call(
+            "run.complete", {**base, "run_id": run, "status": "completed", "final_response": key}
+        )
+        if wrote != PENDING:
+            names = _find(wrote, "input_namespaces") or []
+            print(f"labelled write {key} in {base['org']}/{base['namespace']}: label names {names}")
+            return [key, value, list(names)]
+        print(f"labelled write {key} in {base['org']}/{base['namespace']}: publication pending")
+    raise Unlabelled(f"three labelled writes in {base['org']}/{base['namespace']} answered pending")
 
 
 def _find(answer: Any, key: str) -> Any:

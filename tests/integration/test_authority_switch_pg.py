@@ -168,9 +168,9 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
     and it owes no content key retirement or answer key rewrite, since an erasure under the
     ClickHouse authority recorded none. A namespace erasure keeps its reach plan without
     the owner notices its run recorded; a user erasure keeps the person hashes it pinned,
-    as the Postgres ledger holds them, and not the rest of its `detail`, its run's
-    progress. One row a page: each page reads on from the last row's `requested_at` and
-    id, bound as read."""
+    as the Postgres ledger holds them, an empty pin as one (a user with no verified
+    email), and not the rest of its `detail`, its run's progress. One row a page: each
+    page reads on from the last row's `requested_at` and id, bound as read."""
     import asyncpg
 
     from server.erasure.app.saga_steps import pin_detail
@@ -179,7 +179,7 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
 
     org = unique_org("switch-ledger")
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    done, gave_up = uuid.uuid4(), uuid.uuid4()
+    done, gave_up, unpinned = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     base = {
         "org": org,
         "requester": "human:ana",
@@ -206,7 +206,7 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
             {
                 **base,
                 "id": gave_up,
-                "scope_type": "user",
+                "scope_type": "user_id",
                 "scope_value": "u-7",
                 "urgency": "normal",
                 "status": "failed",
@@ -216,6 +216,19 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
                 "purge": False,
                 "mirror_marked": False,
                 "detail": pin_detail(["ph-1", "ph-2"], json.dumps({"step": 3})),
+            },
+            {
+                **base,
+                "id": unpinned,
+                "scope_type": "user_id",
+                "scope_value": "u-8",
+                "urgency": "normal",
+                "status": "completed",
+                "requested_at": now - timedelta(hours=4),
+                "completed_at": now - timedelta(hours=3),
+                "purge": False,
+                "mirror_marked": False,
+                "detail": pin_detail([]),
             },
         ],
     )
@@ -260,7 +273,7 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
             **common,
             "id": gave_up,
             "requested_at": at - timedelta(hours=3),
-            "scope_type": "user",
+            "scope_type": "user_id",
             "scope_value": "u-7",
             "purge": False,
             "urgency": "normal",
@@ -269,5 +282,19 @@ async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
             "mirror_marked": False,
             "detail": "",
             "person_hashes": ["ph-1", "ph-2"],
+        },
+        unpinned: {
+            **common,
+            "id": unpinned,
+            "requested_at": at - timedelta(hours=4),
+            "scope_type": "user_id",
+            "scope_value": "u-8",
+            "purge": False,
+            "urgency": "normal",
+            "completed_at": at - timedelta(hours=3),
+            "abandoned_at": None,
+            "mirror_marked": False,
+            "detail": "",
+            "person_hashes": [],
         },
     }

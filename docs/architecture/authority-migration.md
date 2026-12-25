@@ -837,15 +837,17 @@ one. In order:
    Nor is the name held back afterwards: a token minted for it after the switch (by
    `loom mint-token`, or from an identity provider's org claim) serves as a new org.
 2. **Bind and mark**, as a first `--precopy` pass does, under its pass lock, which the
-   switch holds through step 4: `loom authority migrate --abort` waits for it, and refuses
-   once the freeze is recorded.
+   switch holds through step 4: another `loom authority` command that takes the lock
+   refuses meanwhile, `--abort` among them. It reads the epoch Postgres records for the
+   run.
 3. **Freeze.** ClickHouse records `migrating` at the next epoch, so a process that starts
    refuses.
 4. **The copy.** `--precopy`'s pass copies and verifies every unit that changed: a scope's
    memory heads and journal floor, document heads and dataset catalog rows, and an org's
    refusals. Passes run until one leaves none for the next.
-5. **One Postgres transaction.** It fills three tables that must be empty and updates the
-   rows the copy and the mover left:
+5. **One Postgres transaction.** It locks `loom.authority`, refuses unless it still holds
+   the epoch the run read at the bind, fills three tables that must be empty and updates
+   the rows the copy and the mover left:
    - `idempotency`, the stored answers unexpired at the read, as `done`, each with the
      namespaces and roles its replay checks (`handler_checks`) and the namespaces its
      handler served from, which a replay records under the resend's run
@@ -864,13 +866,27 @@ one. In order:
      tables emptied.
 6. **Switch.** ClickHouse records `postgres` at that epoch.
 
+The freeze, the switch and the thaw below each write ClickHouse's record on a majority of
+the replicas (`insert_quorum`, as `--apply`'s freeze writes it), so a process that boots
+afterwards reads it with sequential consistency.
+
 A run cut off before step 5 commits runs again from the bind and copies only the scopes
 that changed; after it, it writes step 6 alone, and without `--apply` says that step 6 is
-left to write. `loom authority switch --abort` undoes a frozen switch while Postgres has
-not taken the authority: ClickHouse records `clickhouse` one epoch up, and the copy stays
-bound and marked for a later switch, or for `loom authority migrate --abort` to empty. `loom migrate` under the Postgres authority then runs the
-first boot's one-time steps (`boot.carry_moved_queues`): with the erasure ledger in
+left to write. Once step 6 is written, `loom migrate` under the Postgres authority runs
+the first boot's one-time steps (`boot.carry_moved_queues`): with the erasure ledger in
 Postgres they leave out the scopes of the erasures it holds open.
+
+`loom authority switch --abort` undoes a frozen switch while Postgres has not taken the
+authority. Under the pass lock, it locks Postgres's record, refuses `postgres` there, moves
+the record to the epoch above the freeze and commits; then ClickHouse records `clickhouse`
+at that epoch. A step 5 that waited on the record finds the epoch moved and refuses, and
+one that committed first leaves `postgres`, which the abort refuses, so ClickHouse never
+holds both records at one epoch. The copy stays bound and marked for a later switch, which
+copies only what changed: the deployment's erasures, redactions, privacy purges and org
+deletions reach it, so they need `LOOM_PG_DSN` until `loom authority migrate --abort`
+empties it and deletes the marker. That command does not thaw a switch's freeze, which the
+copy's row does not record: on a `migrating` record it refuses until the switch's own
+`--abort` has run.
 
 ## The window
 

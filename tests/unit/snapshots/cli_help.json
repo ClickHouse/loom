@@ -4542,7 +4542,7 @@
  ],
  "loom authority switch": [
   "usage: loom authority switch [-h] [--threads THREADS] [--apply | --abort] [--forget-deleted-orgs]",
-  "options: -h, --help show this help message and exit --threads THREADS ClickHouse read threads (default 4) --apply switch; without it the checks run and nothing is written --abort undo a switch cut off before Postgres took the authority: ClickHouse records its own authority again, one epoch up, and the deployment serves as before --forget-deleted-orgs switch although this deployment deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)"
+  "options: -h, --help show this help message and exit --threads THREADS ClickHouse read threads (default 4) --apply switch; without it the checks run and nothing is written --abort undo a switch Postgres has not taken: ClickHouse records its own authority again, one epoch up, and the deployment serves on it; the copy stays marked, so its erasures, redactions and purges need LOOM_PG_DSN until `loom authority migrate --abort` empties it --forget-deleted-orgs switch although this deployment deleted orgs, whose refusal the Postgres authority does not keep: an unexpired token of one serves again, so revoke those first (loom revoke-token)"
  ],
  "loom authority migrate": [
   "usage: loom authority migrate [-h] (--precopy | --abort | --status) [--threads THREADS] [--fingerprint-timeout FINGERPRINT_TIMEOUT] [--loom-user LOOM_USER] [--next-user NEXT_USER] [--pg-capacity-gb PG_CAPACITY_GB]",

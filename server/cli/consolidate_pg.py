@@ -32,7 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -487,18 +487,15 @@ async def _check_triggers(conn: Any, names: list[str]) -> None:
         )
 
 
-@contextlib.asynccontextmanager
-async def _holding_partitions(dst: Any) -> AsyncIterator[None]:
-    """Hold each `HOURLY` table's partition lock on `dst`'s session until the block ends,
-    whatever it raises: no drop of their partitions starts meanwhile, and an add of the
-    partition workers waits its lock timeout and is refused."""
+async def _lock_partitions(dst: Any) -> None:
+    """Take each `HOURLY` table's partition lock on `dst`'s session, which holds it until
+    it closes, as the copy's connection pair does once the absorb returns or fails: no drop
+    of their partitions starts meanwhile, and an add of the partition workers waits its
+    lock timeout and is refused. No unlock, which on a connection that went would replace
+    the copy's error with the connection's (`authority_mover.pass_lock` frees its own
+    lock the same way)."""
     for table in HOURLY:
         await dst.execute(f"SELECT pg_advisory_lock({hourly_partitions.lock_key(table)})")
-    try:
-        yield
-    finally:
-        for table in HOURLY:
-            await dst.execute(f"SELECT pg_advisory_unlock({hourly_partitions.lock_key(table)})")
 
 
 async def _add_partitions(src: Any, dst: Any, orgs: list[str]) -> int:
@@ -710,42 +707,42 @@ async def absorb_postgres(
         rounds = move_pg.levels(names, await move_pg.references(src))
         same_major = src.get_server_version().major == dst.get_server_version().major
         fmt = "binary" if same_major else "text"
-        async with _holding_partitions(dst):
-            report.partitions_added = await _add_partitions(src, dst, orgs)
-            async with dst.transaction():
-                for level in rounds:
-                    for name in level:
-                        if name in sealed:
-                            n = await _copy_resealed(
-                                src, dst, target[name], orgs, sealed[name], reseal, bots
-                            )
-                        elif name in WORKER_STATE:
-                            n = await _copy_over(src, dst, target[name], orgs, fmt)
-                        else:
-                            n = await _copy(src, dst, target[name], orgs, fmt, relocation, bots)
-                        report.tables[name] = n
-                        if n:
-                            progress(f"  ✓ postgres {name}: {n:,} rows")
-                await _rebuild(dst, orgs)
-                if mismatched := await _mismatched(*sides, orgs, rewritten, bots):
-                    raise MoveRefused(
-                        "the Postgres copy does not match its source: " + ", ".join(mismatched)
-                    )
-                await dst.execute(
-                    "INSERT INTO loom.absorb_copies (absorb_id, orgs, held_bots, tallies) "
-                    "VALUES ($1, $2, $3, $4::jsonb)",
-                    absorb_id,
-                    sorted(orgs),
-                    sorted(bots),
-                    json.dumps(await source_tallies(src, source, names, orgs, bots)),
+        await _lock_partitions(dst)
+        report.partitions_added = await _add_partitions(src, dst, orgs)
+        async with dst.transaction():
+            for level in rounds:
+                for name in level:
+                    if name in sealed:
+                        n = await _copy_resealed(
+                            src, dst, target[name], orgs, sealed[name], reseal, bots
+                        )
+                    elif name in WORKER_STATE:
+                        n = await _copy_over(src, dst, target[name], orgs, fmt)
+                    else:
+                        n = await _copy(src, dst, target[name], orgs, fmt, relocation, bots)
+                    report.tables[name] = n
+                    if n:
+                        progress(f"  ✓ postgres {name}: {n:,} rows")
+            await _rebuild(dst, orgs)
+            if mismatched := await _mismatched(*sides, orgs, rewritten, bots):
+                raise MoveRefused(
+                    "the Postgres copy does not match its source: " + ", ".join(mismatched)
                 )
-                if relocation is not None:
-                    await asyncio.to_thread(relocation.landed)
-                report.sequences = await _raise_sequences(src, dst)
-                if BOTS in names:  # late, as bot saves wait on it to the commit
-                    await _hold_bot_saves(dst, orgs)
-                # Last, as it holds the revocation counter until the commit.
-                report.revocations = await absorb_revocations_pg.carry(src, dst, orgs, bots)
+            await dst.execute(
+                "INSERT INTO loom.absorb_copies (absorb_id, orgs, held_bots, tallies) "
+                "VALUES ($1, $2, $3, $4::jsonb)",
+                absorb_id,
+                sorted(orgs),
+                sorted(bots),
+                json.dumps(await source_tallies(src, source, names, orgs, bots)),
+            )
+            if relocation is not None:
+                await asyncio.to_thread(relocation.landed)
+            report.sequences = await _raise_sequences(src, dst)
+            if BOTS in names:  # late, as bot saves wait on it to the commit
+                await _hold_bot_saves(dst, orgs)
+            # Last, as it holds the revocation counter until the commit.
+            report.revocations = await absorb_revocations_pg.carry(src, dst, orgs, bots)
     return report
 
 

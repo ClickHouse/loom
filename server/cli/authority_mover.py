@@ -2272,14 +2272,17 @@ async def _refusals_verified(
 # One command at a time: two interleaved passes could record one's older copy over the
 # other's newer one, and a pass beside `--abort` could bind and mark a copy it empties.
 _PASS_LOCK = 0x6C6F6F6D_6D6F7665  # "loommove"
-_PASS_HELD = "another `loom authority migrate` command holds this Postgres"
+_PASS_HELD = (
+    "another `loom authority migrate` or `loom authority switch` command holds this Postgres"
+)
 
 
 @asynccontextmanager
 async def pass_lock() -> AsyncIterator[None]:
-    """Hold this Postgres for one `--precopy` or `--abort`, from its first check of the copy
-    to its last write to the copy: a session lock, which takes no table. Held through the
-    whole ClickHouse copy, so on a connection of its own, whose closing frees it: no unlock,
+    """Hold this Postgres for one `--precopy` or `--abort`, or one `loom authority switch`'s
+    passes or `--abort`, from its first check of the copy to its last write to the copy: a
+    session lock, which takes no table. Held through the whole ClickHouse copy, so on a
+    connection of its own, whose closing frees it: no unlock,
     which on a connection that went would replace the command's refusal with the
     connection's error. A long place, so the command's own short sessions, its migrations
     included, still open under a cap of 1. A pass whose connection went (an idle timeout, a

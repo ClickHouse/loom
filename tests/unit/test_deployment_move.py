@@ -2368,8 +2368,9 @@ def test_an_abandon_of_a_switch_refuses_while_its_copy_is_marked(
     """A switch that adds Postgres beside the deployment's ClickHouse marks its copy
     before it freezes, and `loom authority switch --abort` keeps the mark: every erasure,
     redaction and purge then also updates a copy whose Postgres the abandon lets go. The
-    abandon refuses while the mark stands, and goes on once the operator truncates it.
-    Fails when an abandon of a switch reads no mark."""
+    abandon refuses while the mark stands, naming `loom authority migrate --abort`, which
+    empties the copy and deletes the mark, and goes on once the mark is gone. Fails when
+    an abandon of a switch reads no mark."""
     source = _side(dm.CLICKHOUSE)
     began = _side(dm.POSTGRES, pg="postgresql://loom@b/loom")
     store = _Records(
@@ -2380,7 +2381,9 @@ def test_an_abandon_of_a_switch_refuses_while_its_copy_is_marked(
     _stores(monkeypatch, source, store, store)
     monkeypatch.setattr(dm, "source_side", lambda: source)
     monkeypatch.setattr(dm, "_recorded_authority", lambda c, db: dict(c.authority))
-    with pytest.raises(MoveRefused, match=r"^a switch to Postgres marked a copy .*TRUNCATE"):
+    with pytest.raises(
+        MoveRefused, match=r"^a switch to Postgres marked a copy .*`loom authority migrate --abort`"
+    ):
         dm._abandon(True)
     assert store.commands == []
     store.marks = 0
@@ -2791,8 +2794,8 @@ def test_a_write_answered_committed_is_done_and_not_sent_again(
     pending = {"code": "PUBLICATION_PENDING", "committed": True, "retry_after_s": 1}
     sent = _answering(monkeypatch, 503, pending)
     api = deployment_scenario.Api("http://loom.test", "")
-    assert api.call("memory.update_by_id", {"memory_id": "m"}) == {}
-    assert api.retry("memory.set", {"memory_key": "k"}) == {}
+    assert api.call("memory.update_by_id", {"memory_id": "m"}) == deployment_scenario.PENDING
+    assert api.retry("memory.set", {"memory_key": "k"}) == deployment_scenario.PENDING
     assert sent == ["memory.update_by_id", "memory.set"]
 
 
@@ -2868,6 +2871,34 @@ def test_a_derived_memory_added_after_the_seed_reads_back_beside_the_seed_s_own(
     report = deployment_scenario.Report()
     deployment_scenario.verify(deployment, expected, {}, report)
     assert (report.failures, report.passed) == ([], 2 * 18 + 2)
+
+
+def test_a_labelled_write_answered_pending_is_written_again_to_judge_its_label() -> None:
+    """A labelled write a Postgres-authority server committed and is still publishing
+    answers no label: judged on that answer, a labelled memory would read as stored with
+    none. It stays, and another under a key of its own is judged."""
+
+    class Publishing(_Deployment):
+        pending = 1
+
+        def call(self, op: str, body: dict[str, Any], *, timeout: float = 60, run: str = "") -> Any:
+            answer = super().call(op, body, timeout=timeout, run=run)
+            if op == "memory.set" and body["memory_key"].startswith("labelled-") and self.pending:
+                self.pending -= 1
+                return dict(deployment_scenario.PENDING)
+            return answer
+
+    deployment = Publishing()
+    expected = deployment_scenario.seed(
+        deployment, org="acme", tag="a", namespaces=["team", "notes"], owner="owner@example.com"
+    )
+    deployment_scenario.add_labelled(deployment, expected, "notes", "team", required=True)
+    held = expected["namespaces"]["notes"]["labelled"]
+    assert [(key, names) for key, _, names in held] == [("labelled-a-0-1", ["team"])]
+    assert ("acme", "notes~derived", "agent-a", "labelled-a-0") in deployment.memories
+    report = deployment_scenario.Report()
+    deployment_scenario.verify(deployment, expected, {}, report)
+    assert report.failures == []
 
 
 def test_a_derived_memory_this_build_stores_unlabelled_fails_the_label_step() -> None:
