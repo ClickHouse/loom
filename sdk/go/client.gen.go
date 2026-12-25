@@ -7265,6 +7265,12 @@ type WorkingMemoryAppendOutput = wire.WorkingMemoryAppendOutput
 // WorkingMemoryBlock is a model used by Loom operations.
 type WorkingMemoryBlock = wire.WorkingMemoryBlock
 
+// WorkingMemoryCompactInput is the request to working_memory.compact.
+type WorkingMemoryCompactInput = wire.WorkingMemoryCompactInput
+
+// WorkingMemoryCompactOutput is the response from working_memory.compact.
+type WorkingMemoryCompactOutput = wire.WorkingMemoryCompactOutput
+
 // WorkingMemoryDeleteInput is the request to working_memory.delete.
 type WorkingMemoryDeleteInput = wire.WorkingMemoryDeleteInput
 
@@ -15621,6 +15627,22 @@ func (s WorkingMemoryService) Append(ctx context.Context, addition string, opts 
 	return callOperation[WorkingMemoryAppendOutput](s.client, ctx, "working_memory.append", in)
 }
 
+// Compact calls working_memory.compact.
+// Use WithInput to supply additional request fields.
+func (s WorkingMemoryService) Compact(ctx context.Context, opts ...Option[WorkingMemoryCompactInput]) (*WorkingMemoryCompactOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[WorkingMemoryCompactOutput](s.client, ctx, "working_memory.compact", in)
+}
+
 // Delete calls working_memory.delete.
 // Use WithInput to supply additional request fields.
 func (s WorkingMemoryService) Delete(ctx context.Context, opts ...Option[WorkingMemoryDeleteInput]) (*WorkingMemoryDeleteOutput, error) {
@@ -16321,6 +16343,7 @@ var operationPolicies = map[string]operationPolicy{
 	"webhook.register":                       {idempotent: true, readOnly: false, replays: true},
 	"webhook.remove":                         {idempotent: true, readOnly: false, replays: true},
 	"working_memory.append":                  {idempotent: false, readOnly: false, replays: true},
+	"working_memory.compact":                 {idempotent: false, readOnly: false, replays: true},
 	"working_memory.delete":                  {idempotent: true, readOnly: false, replays: true},
 	"working_memory.get":                     {idempotent: true, readOnly: true, replays: true},
 	"working_memory.render":                  {idempotent: true, readOnly: true, replays: true},
@@ -16388,6 +16411,7 @@ var storesContentOperations = map[string]bool{
 	"memory.pin":             true,
 	"memory.set":             true,
 	"working_memory.append":  true,
+	"working_memory.compact": true,
 	"working_memory.replace": true,
 	"working_memory.set":     true,
 }
@@ -16491,9 +16515,10 @@ var appliedFieldOperations = map[string][]appliedField{
 	"task.history":                           {{"since_seq", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"task.list":                              {{"for_me", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"tracker.source.set_mapping":             {{"allow_address_ids", "store"}, {"store", "store"}, {"store_spec", "store"}},
-	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
-	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
-	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}},
+	"working_memory.append":                  {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"audience", "audience"}},
+	"working_memory.compact":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"audience", "audience"}},
+	"working_memory.replace":                 {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"audience", "audience"}},
+	"working_memory.set":                     {{"derived_from_complete", "label_checked"}, {"derived_from_run", "label_checked"}, {"labels", "label_checked"}, {"audience", "audience"}},
 	"agents.connected":                       {{"reply_offset", ""}},
 	"assistant.ask":                          {{"audience", "audience"}},
 	"blacklist.list":                         {{"reply_offset", ""}, {"audience", "audience"}},

@@ -15,8 +15,9 @@ write replaces it, deletes it, or rolls back with it.
 
 from __future__ import annotations
 
+import inspect
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core import governance_journal, label_scope, naming, pg
@@ -87,7 +88,7 @@ class Decided[T](NamedTuple):
 
 # A write's decision from the block's committed rows under its namespace and its shadow
 # (none for a missing block). Raising writes nothing.
-type Decide[T] = Callable[[list[dict[str, Any]]], Decided[T]]
+type Decide[T] = Callable[[list[dict[str, Any]]], Decided[T] | Awaitable[Decided[T]]]
 
 
 def unstorable_key(identity: Mapping[str, Any], block_key: str) -> bool:
@@ -137,7 +138,12 @@ async def write[T](
         await conn.execute(_LOCK, *key)
         stored = await conn.fetch(_HEADS, *_identity_args(identity, names), block_key)
         rows = [_read(r) for r in stored if r["version"] != _PLACEHOLDER_VERSION]
-        decided = decide(rows)
+        decided_or_awaitable = decide(rows)
+        decided = (
+            await decided_or_awaitable
+            if inspect.isawaitable(decided_or_awaitable)
+            else decided_or_awaitable
+        )
         row = decided.row
         if row is None:
             await conn.execute(_DELETE, *_identity_args(identity, names), block_key)

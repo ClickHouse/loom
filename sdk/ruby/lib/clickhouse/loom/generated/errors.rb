@@ -1635,6 +1635,11 @@ module ClickHouse
       CODE = "WORKING_MEMORY_BLOCK_NOT_FOUND"
     end
 
+    # `WORKING_MEMORY_EMPTY`: Server code
+    class WorkingMemoryEmpty < Error
+      CODE = "WORKING_MEMORY_EMPTY"
+    end
+
     # `WORKING_MEMORY_LIMIT_EXCEEDED`: Server code
     class WorkingMemoryLimitExceeded < Error
       CODE = "WORKING_MEMORY_LIMIT_EXCEEDED"
@@ -1978,6 +1983,7 @@ module ClickHouse
       "VECTOR_INPUT_TOO_LARGE" => VectorInputTooLarge,
       "VIEWS_NOT_READABLE" => ViewsNotReadable,
       "WORKING_MEMORY_BLOCK_NOT_FOUND" => WorkingMemoryBlockNotFound,
+      "WORKING_MEMORY_EMPTY" => WorkingMemoryEmpty,
       "WORKING_MEMORY_LIMIT_EXCEEDED" => WorkingMemoryLimitExceeded,
       "WRONG_CELL" => WrongCell,
       "WRONG_REPOSITORY" => WrongRepository,

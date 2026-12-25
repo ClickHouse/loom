@@ -768,6 +768,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "webhook.register",
             "webhook.remove",
             "working_memory.append",
+            "working_memory.compact",
             "working_memory.delete",
             "working_memory.replace",
             "working_memory.set",

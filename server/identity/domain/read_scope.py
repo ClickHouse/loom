@@ -576,6 +576,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "working_memory.set": "a write",
     "working_memory.append": "a write",
     "working_memory.replace": "a write",
+    "working_memory.compact": "a write",
     "working_memory.delete": "a write",
     "profile.set": "a write",
     "profile.append": "a write",

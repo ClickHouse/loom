@@ -544,6 +544,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that labels working-memory blocks answers `label_checked`; one a release
     # behind names these fields in `ignored_args` and stores the block unlabelled.
     "working_memory.append": _RUN_LABEL_FIELDS,
+    "working_memory.compact": _RUN_LABEL_FIELDS,
     "working_memory.replace": _RUN_LABEL_FIELDS,
     "working_memory.set": _RUN_LABEL_FIELDS,
 }

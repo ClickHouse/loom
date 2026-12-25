@@ -7589,6 +7589,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::WorkingMemoryMutationOutput>, crate::CallFailure> {
         self.call("working_memory.replace", &request, options).await
     }
+    /// Call `working_memory.compact`.
+    pub async fn working_memory_compact(
+        &self,
+        request: crate::WorkingMemoryCompactInput,
+    ) -> Result<crate::WorkingMemoryCompactOutput, crate::Error> {
+        self.working_memory_compact_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `working_memory.compact` with per-request options and metadata.
+    pub async fn working_memory_compact_with_options(
+        &self,
+        request: crate::WorkingMemoryCompactInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkingMemoryCompactOutput>, crate::CallFailure> {
+        self.call("working_memory.compact", &request, options).await
+    }
     /// Call `working_memory.delete`.
     pub async fn working_memory_delete(
         &self,

@@ -1819,6 +1819,10 @@ Raised in `server/tracker/app/sources.py`.
 
 Raised in `server/memory/app/working_memory.py`.
 
+#### `WORKING_MEMORY_EMPTY`
+
+Raised in `server/memory/app/working_memory.py`.
+
 #### `WORKING_MEMORY_LIMIT_EXCEEDED`
 
 Raised in `server/memory/app/working_memory.py`.

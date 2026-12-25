@@ -662,6 +662,7 @@ OpName = Literal[
     "webhook.register",
     "webhook.remove",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.get",
     "working_memory.render",
@@ -1272,6 +1273,7 @@ OP_NAMES: tuple[str, ...] = (
     "webhook.register",
     "webhook.remove",
     "working_memory.append",
+    "working_memory.compact",
     "working_memory.delete",
     "working_memory.get",
     "working_memory.render",
@@ -8580,6 +8582,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "working_memory.compact": OpSpec(
+        "working_memory.compact",
+        "WorkingMemoryCompactInput",
+        "WorkingMemoryCompactBody",
+        "WorkingMemoryCompactOutput",
+        False,
+        "writer",
+        "experimental",
+        300,
+        False,
+        False,
+    ),
     "working_memory.delete": OpSpec(
         "working_memory.delete",
         "WorkingMemoryDeleteInput",
@@ -9115,16 +9129,25 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
         "labels": "label_checked",
+        "audience": "audience",
+    },
+    "working_memory.compact": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+        "audience": "audience",
     },
     "working_memory.replace": {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
         "labels": "label_checked",
+        "audience": "audience",
     },
     "working_memory.set": {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
         "labels": "label_checked",
+        "audience": "audience",
     },
     "agents.connected": {"reply_offset": ""},
     "assistant.ask": {"audience": "audience"},
@@ -9875,6 +9898,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_webhook_register": "webhook.register",
     "loom_webhook_remove": "webhook.remove",
     "loom_working_memory_append": "working_memory.append",
+    "loom_working_memory_compact": "working_memory.compact",
     "loom_working_memory_delete": "working_memory.delete",
     "loom_working_memory_get": "working_memory.get",
     "loom_working_memory_render": "working_memory.render",
@@ -10012,6 +10036,7 @@ STORES_CONTENT: frozenset[str] = frozenset(
         "memory.pin",
         "memory.set",
         "working_memory.append",
+        "working_memory.compact",
         "working_memory.replace",
         "working_memory.set",
     }
@@ -48646,6 +48671,9 @@ class WorkingMemoryAppendInput(TypedDict, total=False):
     block_key: NotRequired[str]
     addition: Required[str]
     separator: NotRequired[str]
+    on_overflow: NotRequired[Literal["error", "compact"]]
+    compact_summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
 
 
 class WorkingMemoryAppendBody(TypedDict, total=False):
@@ -48663,6 +48691,9 @@ class WorkingMemoryAppendBody(TypedDict, total=False):
     block_key: NotRequired[str]
     addition: Required[str]
     separator: NotRequired[str]
+    on_overflow: NotRequired[Literal["error", "compact"]]
+    compact_summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
 
 
 class WorkingMemoryMutationOutput(TypedDict, total=False):
@@ -48674,6 +48705,63 @@ class WorkingMemoryMutationOutput(TypedDict, total=False):
     char_limit: Required[int]
     value_length: Required[int]
     fill_ratio: NotRequired[float]
+    archived_blob_key: NotRequired[Optional[str]]
+    archived_chars: NotRequired[int]
+    pointer: NotRequired[Optional[str]]
+
+
+class WorkingMemoryCompactInput(TypedDict, total=False):
+    "Archive a slice of a working-memory block to `context.offload` and replace it"
+
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
+    org: Required[str]
+    namespace: Required[str]
+    agent: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    block_key: NotRequired[str]
+    replace_prefix_chars: NotRequired[Optional[int]]
+    target_text: NotRequired[Optional[str]]
+    keep_tail_chars: NotRequired[Optional[int]]
+    summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
+
+
+class WorkingMemoryCompactBody(TypedDict, total=False):
+    "Archive a slice of a working-memory block to `context.offload` and replace it"
+
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    block_key: NotRequired[str]
+    replace_prefix_chars: NotRequired[Optional[int]]
+    target_text: NotRequired[Optional[str]]
+    keep_tail_chars: NotRequired[Optional[int]]
+    summary: NotRequired[str]
+    ttl_seconds: NotRequired[int]
+
+
+class WorkingMemoryCompactOutput(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
+    block_key: Required[str]
+    version: Required[int]
+    char_limit: Required[int]
+    value_length: Required[int]
+    fill_ratio: NotRequired[float]
+    archived_blob_key: NotRequired[str]
+    archived_chars: NotRequired[int]
+    pointer: NotRequired[str]
 
 
 class WorkingMemoryDeleteInput(TypedDict, total=False):

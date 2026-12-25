@@ -174,6 +174,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "task.pull",
             "task.updates",
             "working_memory.append",
+            "working_memory.compact",
             "working_memory.delete",
             "working_memory.get",
             "working_memory.render",
