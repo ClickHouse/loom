@@ -40,12 +40,12 @@ _CONTROLS = (
     "first_correct_seconds",
     "wall_seconds",
 )
-_NAME = re.compile(r"[A-Za-z0-9_.-]{1,160}")
+CLIENT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,160}")
 _POINTER = re.compile(r"- .+?:\d+(?:-\d+)?(?: .*|$)")
 
 
 def _name(value: Any) -> str:
-    if not isinstance(value, str) or not _NAME.fullmatch(value):
+    if not isinstance(value, str) or not CLIENT_NAME.fullmatch(value):
         raise ValueError("invalid name")
     return value
 

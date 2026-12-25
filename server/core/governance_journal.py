@@ -689,6 +689,15 @@ _PATHS: dict[str, PathRule] = {
             "command makes the removal that reaches the copy"
         ),
     ),
+    "authority.abort": PathRule(
+        "housekeeping",
+        _AUTHORITY_COPY | {"pg:loom.idempotency"},
+        "cli",
+        reason=(
+            "empties an authority migration's pre-copy, which serves no reader, when an "
+            "operator undoes it with `loom authority migrate --abort`"
+        ),
+    ),
     # Every leg of the `knowledge_retired_purge` pass. Its old tombstones and drafts are
     # not the document purge's: a closed mark, an ended link and an expired draft are no
     # recorded removal.
