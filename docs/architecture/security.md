@@ -1517,8 +1517,8 @@ A consent to a copy rule's schedule keeps no token. Whether the rule may run for
 with nobody present is decided again each time it is asked, from the owner's grants, the
 revocation list and the directory. Claims are built for the owner with no namespace and no
 role, so nothing a token carries admits them: a grant does, or the rule that opens an
-org-readable repository to its org, and `authz.claims_reach` runs on them the check every
-request goes through: there is one law, and no second copy of it. A registered source's
+org-readable repository to its org, and `authz.claims_reach` runs on them the caller's own
+check a request takes: there is one law, and no second copy of it. A registered source's
 approval is checked the same way (`server/auth/source_registration.py`). A restricted
 namespace is refused before any grant is read, since no token names it, and a read that
 fails refuses without naming a cause

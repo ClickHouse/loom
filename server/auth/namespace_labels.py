@@ -745,10 +745,13 @@ async def _grant_facts(org: str, names_of: Mapping[str, set[str]]) -> dict[str, 
 
 
 async def _gate_reads(auth: AuthInfo, org: str, namespace: str) -> bool | None:
-    """The gate's viewer answer on `namespace` for `auth`, the request's principal, as
-    `authz.row_reach` gives it (None: unverified): its caller's own check, the request's
-    audience, then the namespace's default label. Nothing is noted withheld: a namespace a
-    read only holds an entry for is no namespace the read left out."""
+    """Whether the gate admits `auth`, the request's principal, to `namespace` at viewer,
+    as `authz.row_reach` admits without the working rule: its caller's own check, the
+    request's audience, then the namespace's default label. None where the caller's own
+    check refused unverified, or the caller's reach of a label namespace could not be
+    verified and its own check refused none; False for any other refusal. Nothing is noted
+    withheld: a namespace a read only holds an entry for is no namespace the read left
+    out."""
     from server.auth import authz
     from server.operations.base import Role
 
