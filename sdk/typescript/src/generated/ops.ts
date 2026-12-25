@@ -10453,6 +10453,7 @@ export interface KnowledgeSearchInput {
   coverage?: "summary" | "full";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   include_hidden?: boolean;
+  citation_prior?: number;
 }
 
 export interface SearchHit {
@@ -10460,7 +10461,7 @@ export interface SearchHit {
   created_at?: string | null;
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
   evidence?: "discovery" | "complete" | "partial";
-  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title">;
+  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title" | "citation_prior">;
   text_range?: TextRange | null;
   rerank_score?: number | null;
   ranked_by?: string | null;
@@ -21811,6 +21812,7 @@ export interface SearchQueryInput {
   include_scoped?: boolean;
   page?: string;
   include_turns?: boolean;
+  citation_prior?: number;
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker"> | null;
   coverage?: "summary" | "full";
   lifecycle?: "include" | "down_rank" | "exclude_archived";
@@ -25195,7 +25197,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "lifecycle": "", "reply_chars": "", "audience": "audience"} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"citation_prior": "", "contains_whole": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "lifecycle": "", "reply_chars": "", "audience": "audience"} },
   { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "audience": "audience"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -25465,7 +25467,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"contains": "", "contains_whole": "", "exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "reply_chars": "", "since": "", "tags_every": "", "until": "", "uri_prefix": "", "audience": "audience"} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"citation_prior": "", "contains": "", "contains_whole": "", "exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "reply_chars": "", "since": "", "tags_every": "", "until": "", "uri_prefix": "", "audience": "audience"} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },

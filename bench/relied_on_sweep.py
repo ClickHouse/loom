@@ -1,8 +1,9 @@
 """Sweep ranking arms against a relied-on set and ship the paired bound.
 
 `bench/relied_on_set.py` writes (query, gold_keys) pairs labelled by use.
-This runs every arm — a JSON dict of `memory.search` field overrides, the
-same shape `retrieval_recall.py --param` takes —
+This runs every arm — a JSON dict of field overrides of the searched op
+(`--op`, `memory.search` by default), the same shape
+`retrieval_recall.py --param` takes —
 over the same questions, scores each question per arm (reciprocal rank and
 hit@k of the first gold key, `retrieval_recall.score_one`), and reports the
 PAIRED bootstrap delta of every arm against the first one (`bench/bootstrap`):
@@ -13,6 +14,14 @@ default moves on, not the point estimate.
         --dataset bench/datasets/relied_on/<org>__<namespace>.json \\
         --base-url $LOOM_BASE_URL --token $TOK --top-k 10 \\
         --arms '[{}, {"reinforcement_weight": 0}, {"personalization": "none"}]'
+
+`--op knowledge.search` sweeps a document set (`relied_on_set.py --kind
+document`), whose gold keys are source URIs: a hit's key is its document's
+`source_uri`, each document once at its first hit. The citation prior's sweep:
+
+    python bench/relied_on_sweep.py --op knowledge.search \\
+        --dataset bench/datasets/relied_on_documents/<org>__<namespace>.json \\
+        --top-k 10 --arms '[{}, {"citation_prior": 0.25}, {"citation_prior": 0.5}]'
 
 Questions from the same trace agent (or the same `cluster` field, when the
 dataset carries one) are resampled together so correlated questions do not
@@ -190,13 +199,57 @@ def hit_labels(scores: ArmScores, k: int) -> dict[str, list[str]]:
     }
 
 
-def _search(client: Any, base_url: str, token: str, body: dict[str, Any]) -> dict[str, Any]:
+# The ops a sweep searches with: memory rows keyed by `memory_key`, documents by their
+# `source_uri`.
+OPS = ("memory.search", "knowledge.search")
+
+
+def document_keys(resp: dict[str, Any]) -> dict[str, Any]:
+    """A `knowledge.search` answer as `score_one` reads it: each hit keyed by its
+    document's `source_uri`, each document once at its first hit, in order."""
+    seen: set[str] = set()
+    hits = []
+    for hit in resp.get("results") or []:
+        uri = str(hit.get("source_uri") or "")
+        if uri and uri not in seen:
+            seen.add(uri)
+            hits.append({**hit, "memory_key": uri})
+    return {**resp, "results": hits}
+
+
+def search_body(
+    op: str,
+    dataset: dict[str, Any],
+    query: str,
+    arm: dict[str, Any],
+    *,
+    top_k: int,
+    namespace_scope: str,
+    credit: bool = False,
+) -> dict[str, Any]:
+    """The request of one question under `arm`. A memory search reads every agent and,
+    unless `credit`, credits no recall (an evaluation read); the arm's fields win."""
+    body: dict[str, Any] = {
+        "org": dataset["org"],
+        "namespace": dataset["namespace"],
+        "query": query,
+        "top_k": top_k,
+        "namespace_scope": namespace_scope,
+    }
+    if op == "memory.search":
+        body.update({"agent": "*", **measurement_fields("search", credit=credit)})
+    return {**body, **arm}
+
+
+def _search(
+    client: Any, base_url: str, token: str, body: dict[str, Any], op: str = "memory.search"
+) -> dict[str, Any]:
     import time
 
     for attempt in range(6):
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         r = client.post(
-            base_url.rstrip("/") + "/v1/memory.search", json=body, headers=headers, timeout=120.0
+            base_url.rstrip("/") + f"/v1/{op}", json=body, headers=headers, timeout=120.0
         )
         if r.status_code == 429 and attempt < 5:
             time.sleep(float(r.headers.get("Retry-After") or 0) or 1.5 * (attempt + 1))
@@ -216,22 +269,23 @@ def run_arm(
     top_k: int,
     namespace_scope: str,
     credit: bool = False,
+    op: str = "memory.search",
 ) -> ArmScores:
     rows: list[Row] = []
     for q in dataset["questions"]:
-        body = {
-            "org": dataset["org"],
-            "namespace": dataset["namespace"],
-            "agent": "*",
-            "query": q["query"],
-            "top_k": top_k,
-            "namespace_scope": namespace_scope,
-            # An evaluation read credits no recall unless --credit.
-            **measurement_fields("search", credit=credit),
-            **arm,
-        }
+        body = search_body(
+            op,
+            dataset,
+            q["query"],
+            arm,
+            top_k=top_k,
+            namespace_scope=namespace_scope,
+            credit=credit,
+        )
         try:
-            resp = _search(client, base_url, token, body)
+            resp = _search(client, base_url, token, body, op)
+            if op == "knowledge.search":
+                resp = document_keys(resp)
             row = score_one(resp, list(q["gold_keys"]))
         except Exception as e:  # noqa: BLE001 — a failed question is a row, not a crash
             row = Row(query="", gold_keys=list(q["gold_keys"]))
@@ -246,6 +300,12 @@ def main(argv: list[str] | None = None) -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     p.add_argument("--dataset", required=True)
+    p.add_argument(
+        "--op",
+        default="memory.search",
+        choices=OPS,
+        help="The op every arm searches with; knowledge.search scores documents.",
+    )
     p.add_argument("--base-url", default=os.environ.get("LOOM_BASE_URL", "http://localhost:7777"))
     p.add_argument("--token", default=os.environ.get("LOOM_API_KEY", ""))
     p.add_argument("--top-k", type=int, default=10)
@@ -253,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--arms",
         default="[{}]",
-        help="JSON list of memory.search overrides; the first is the baseline.",
+        help="JSON list of overrides of the op's fields; the first is the baseline.",
     )
     p.add_argument("--resamples", type=int, default=10_000)
     p.add_argument("--seed", type=int, default=7)
@@ -279,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
     shapes = dataset.get("_label_shapes") or []
     propensity: dict[str, float] = dict(dataset.get("_propensity_by_rank") or {})
     print(
-        f"relied-on sweep: {dataset['org']}/{dataset['namespace']} questions={len(qs)} "
+        f"relied-on sweep: {args.op} {dataset['org']}/{dataset['namespace']} questions={len(qs)} "
         f"top_k={args.top_k} arms={len(arms)} built={dataset.get('_built', {}).get('at', '?')} "
         f"label_shapes={len(shapes)}"
     )
@@ -310,6 +370,7 @@ def main(argv: list[str] | None = None) -> int:
                     top_k=args.top_k,
                     namespace_scope=args.namespace_scope,
                     credit=bool(getattr(args, "credit", False)),
+                    op=args.op,
                 )
                 for _ in range(repeats)
             ]
@@ -331,6 +392,7 @@ def main(argv: list[str] | None = None) -> int:
             scored.append(s)
     report: dict[str, Any] = {
         "dataset": args.dataset,
+        "op": args.op,
         "top_k": args.top_k,
         "n": len(qs),
         "arms": [],

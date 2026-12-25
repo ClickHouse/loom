@@ -3152,6 +3152,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "knowledge.search",
         &[
+            ("citation_prior", ""),
             ("contains_whole", ""),
             ("exclude_tags", ""),
             ("include_hidden", ""),
@@ -3461,6 +3462,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "search.query",
         &[
+            ("citation_prior", ""),
             ("contains", ""),
             ("contains_whole", ""),
             ("exclude_tags", ""),
@@ -7288,6 +7290,8 @@ pub enum KnowledgeSearchHitMatchedByItem {
     Key,
     #[serde(rename = "title")]
     Title,
+    #[serde(rename = "citation_prior")]
+    CitationPrior,
     #[serde(other)]
     Unknown,
 }
@@ -8060,6 +8064,12 @@ pub struct KnowledgeSearchInput {
         deserialize_with = "present_value"
     )]
     pub include_hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citation_prior: Option<f64>,
 }
 impl KnowledgeSearchInput {
     pub fn new(query: impl Into<String>) -> Self {
@@ -8104,6 +8114,7 @@ impl KnowledgeSearchInput {
             coverage: None,
             lifecycle: None,
             include_hidden: None,
+            citation_prior: None,
         }
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
@@ -8301,6 +8312,10 @@ impl KnowledgeSearchInput {
     }
     pub fn include_hidden(mut self, include_hidden: bool) -> Self {
         self.include_hidden = Some(include_hidden);
+        self
+    }
+    pub fn citation_prior(mut self, citation_prior: f64) -> Self {
+        self.citation_prior = Some(citation_prior);
         self
     }
     pub async fn send(
@@ -108352,6 +108367,12 @@ pub struct SearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub citation_prior: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub sections: Option<Option<Vec<SearchInputSectionsItem>>>,
@@ -108402,6 +108423,7 @@ impl SearchInput {
             include_scoped: None,
             page: None,
             include_turns: None,
+            citation_prior: None,
             sections: None,
             coverage: None,
             lifecycle: None,
@@ -108568,6 +108590,10 @@ impl SearchInput {
     }
     pub fn include_turns(mut self, include_turns: bool) -> Self {
         self.include_turns = Some(include_turns);
+        self
+    }
+    pub fn citation_prior(mut self, citation_prior: f64) -> Self {
+        self.citation_prior = Some(citation_prior);
         self
     }
     pub fn sections(mut self, sections: Vec<SearchInputSectionsItem>) -> Self {

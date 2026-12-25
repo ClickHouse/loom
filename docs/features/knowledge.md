@@ -4694,6 +4694,57 @@ Two requests are refused with 422, each message naming what to send:
 | `GLOSSARY_NEEDS_LEXICAL` | `search_mode` is `semantic`. | `search_mode: "hybrid"` or `"lexical"`. |
 | `GLOSSARY_ORDER_RECENT`  | `order` is `recent`.         | `order: "relevance"`, or no `glossary`. |
 
+### Citation prior
+
+`citation_prior`, from 0 to 1, reorders the hits a search serves by how many distinct
+callers cited each hit's document lately: in a `knowledge.citations.check` that answered
+`found`, in an assistant answer whose quote was found, or in a person's `correct` or
+`partly_correct` label ([citation credits](../architecture/read-receipts.md#citation-credits)).
+The default, 0, reads no credit and serves the order exactly as without the field.
+`search.query` takes the same field for its knowledge section
+([unified search](./unified-search.md#citation-prior)).
+
+```bash
+loom call knowledge.search query="how long are read receipts kept" citation_prior:=0.5
+```
+
+**What it counts.** Credits of the hit's document (its namespace and `source_uri`) in the
+caller's org, written within `retention_read_receipts_days`. A citer is the token that
+cited, with its user only where the credential vouches for the user, so one token that
+names many users counts once, and one citer who checks a document many times counts once.
+A credit in a namespace the hit is not in, or in another org, moves nothing.
+
+**Only the served hits.** The prior runs after every step that drops a hit (the filters,
+the similarity floor, the page cut, the glossary), so it adds no hit and drops none, and a
+document no search serves is never counted. Each hit is weighed from the lowest score at
+or above its place, its reranker score when the reranker scored it, raised by
+`citation_prior × c / c_max`, where `c` is its citers and `c_max` the most citers of a hit
+being reordered. A hit with no citer keeps its weight, so a cited hit passes it only when
+the raise lifts it above; between equal weights the more cited hit comes first, then the
+served order.
+
+**Hits that keep their place.** A glossary passage, a noise section, a hit an open mark
+ranked lower, and a hit a live document replaces stay at their slots, and the others
+reorder around them. The hits that hold the request's literal and the hits that do not
+never trade places.
+
+**What the answer says.** A cited hit the prior weighed gains `citation_prior` at the end
+of `matched_by` ([match kinds](../reference/read-envelope.md#evidence-fields)); no answer
+carries a credit or a count. When the credits cannot be read, the served order stands and
+`degraded` names `citation_prior: order_kept`. The field is not in the MCP tool listing; a
+call that sends it is served, and a build that does not know it names it in
+`ignored_args`, on which the SDKs raise their not-applied error.
+
+Two requests are refused with 422:
+
+| Code                    | The request                                              |
+| ----------------------- | -------------------------------------------------------- |
+| `VALIDATION_FAILED`     | `order` is `recent`: the prior reorders by relevance.    |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` is set: the prior reads today's citations. |
+
+The default stays 0 until a document sweep shows the prior raises hit@10 with a paired
+lower bound above 0 ([the citation prior's default](../benchmarks/methodology.md#the-citation-priors-default)).
+
 ## Reading a document
 
 Search finds a passage; three other reads cover the rest of the work with a long text:

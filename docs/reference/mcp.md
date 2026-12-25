@@ -569,6 +569,11 @@ carrying every one of several tags there too.
 ([live connected sources](../features/unified-search.md#live-connected-sources)). A toolset
 with a `coding` or `tasks` part does not list it; a call that sends it is served.
 
+`citation_prior` reorders the document hits by how many distinct callers cited each
+document in a check that found the quote
+([citation prior](../features/unified-search.md#citation-prior)). No listing names it; a
+call that sends it is served.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,

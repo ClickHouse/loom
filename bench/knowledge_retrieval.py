@@ -196,6 +196,9 @@ FIXED_FIELDS = (
     "lifecycle",
     "order",
     "cursor",
+    # The run's namespace holds no citation credit, so `citation_prior` would move no hit;
+    # `relied_on_sweep.py --op knowledge.search` measures it on use-labelled documents.
+    "citation_prior",
     "include_hidden",
     "include_turns",
     "coverage",

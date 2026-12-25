@@ -1469,6 +1469,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every source and namespace; default `summary`. |
 | `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How hits of archived sources and namespaces rank: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them in coverage. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
+| `citation_prior` | `float` | `0.0` | Raise each served hit by the distinct people and agents who cited and checked its document lately, 0 to 1: 0 (the default) reads no citation and keeps the order exactly. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

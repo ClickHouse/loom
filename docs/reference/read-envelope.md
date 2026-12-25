@@ -378,13 +378,14 @@ written again. `synced_from.synced_at` is a string, `""` when unknown, never `nu
 
 `matched_by` lists each kind once, in this order:
 
-| Kind      | The hit matched                                                                                                       |
-| --------- | --------------------------------------------------------------------------------------------------------------------- |
-| `literal` | the request's literal string (`contains`), which every hit holds, or an identifier of the query the literal leg found |
-| `words`   | the query's words, in the BM25 leg                                                                                    |
-| `meaning` | the query's meaning, in the vector leg                                                                                |
-| `key`     | an identifier the query names, in the exact-key leg                                                                   |
-| `title`   | the item's title; no leg of `knowledge.search` reports it                                                             |
+| Kind             | The hit matched                                                                                                       |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `literal`        | the request's literal string (`contains`), which every hit holds, or an identifier of the query the literal leg found |
+| `words`          | the query's words, in the BM25 leg                                                                                    |
+| `meaning`        | the query's meaning, in the vector leg                                                                                |
+| `key`            | an identifier the query names, in the exact-key leg                                                                   |
+| `title`          | the item's title; no leg of `knowledge.search` reports it                                                             |
+| `citation_prior` | no part of the query: the request's `citation_prior` raised a document that checked citations credit, after its kinds |
 
 A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
 kind, and a search ordered by date lists `words` when its query has words.

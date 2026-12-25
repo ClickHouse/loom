@@ -1777,8 +1777,9 @@ file their receipts under), else the run bound to the request, else `req:<reques
 So a run's served items and its credits pair up: `uncited_for_run` in
 `server/knowledge/store/citation_credits.py` gives the items a run was served in a
 namespace that it credited none of, for tests and benchmarks
-(`bench/relied_on_set.py --kind document`). No op reads credits, and no answer carries a
-credit or a count of them.
+(`bench/relied_on_set.py --kind document`). One read takes counts: a search's
+[citation prior](../features/knowledge.md#citation-prior) reorders the document hits the
+search already serves by `credit_counts`. No answer carries a credit or a count of them.
 
 The citer is the caller: `actor` is `kind:subject` from the token, and the agent, user
 and session are read as a receipt reads them. `user_bound` is 1 when the credential
@@ -1849,6 +1850,8 @@ answers as missing.
   call asks.
 - A citation credit never fails the call that cites, names the caller from its token,
   and counts a user as a citer only where the credential vouches for the user.
+- A citation prior reorders only the hits its search serves, and only in the caller's
+  org: it adds no hit, drops none, and no answer carries a count.
 
 ## Source entry points
 
@@ -1882,6 +1885,9 @@ answers as missing.
   `distinct`): the citation credits, written by `server/knowledge/app/citations.py`,
   `server/assistant/app/answer_record.py` (`credit_quotes`) and
   `server/assistant/app/feedback.py` (`label_credits`)
+- `server/knowledge/app/citation_prior.py` (`apply_to_models`, `apply_to_dicts`) and
+  `server/knowledge/domain/citation_prior.py` (`reorder`): the citation prior, the one
+  reader of `credit_counts`
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed
   under

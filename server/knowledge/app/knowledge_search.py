@@ -51,6 +51,7 @@ from server.knowledge.api.models_live_search import (
     LiveSourceRef,
 )
 from server.knowledge.app import (
+    citation_prior,
     coverage_tally,
     discussion_hits,
     document_rules,
@@ -567,6 +568,12 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
             output = await _ordinary_search(input)
         coverage = _covered(input, output)
     metrics.record_coverage("knowledge.search", coverage)
+    if input.citation_prior > 0:
+        # After every step that drops hits: the prior reorders only the served ones.
+        ranked = await citation_prior.apply_to_models(
+            input.org, output.results, input.citation_prior
+        )
+        output = output.model_copy(update={"results": ranked})
     # on the reply, not the render: a checked search can render again, and the glossary
     # adds and drops hits
     request_work.note_served_hits(hit_marks.served_key(hit) for hit in output.results)

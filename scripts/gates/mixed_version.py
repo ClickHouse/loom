@@ -211,6 +211,10 @@ Then it writes from each build and reads from the other, and checks:
   names them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and
   still reads `phrase` where it declares it, naming it in `ignored_args` where it does
   not (a base build that knows them answers as N);
+- `knowledge.search` and `search.query` with `citation_prior` over documents nobody
+  cited serve each build's order without the field, and no hit matched by
+  `citation_prior`; a base build that does not know the field names it in
+  `ignored_args` (one that knows it answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -683,6 +687,16 @@ def _answers_past_time(answer: dict[str, Any]) -> bool:
     return isinstance((answer.get("coverage") or {}).get("clock"), str)
 
 
+def _document_order(op: str, answer: dict[str, Any]) -> list[tuple[Any, Any, tuple[str, ...]]]:
+    """The document hits of `answer` in order, each with how it matched: a
+    `knowledge.search` answer's results, a `search.query` answer's knowledge section."""
+    section = answer if op == "knowledge.search" else answer.get("knowledge") or {}
+    return [
+        (hit.get("source_uri"), hit.get("chunk_idx"), tuple(hit.get("matched_by") or ()))
+        for hit in section.get("results") or []
+    ]
+
+
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
@@ -771,6 +785,7 @@ class Scenario:
         self.cost_turns_across()
         self.cost_measures_across()
         self.literal_filters_across()
+        self.citation_prior_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -4199,6 +4214,50 @@ class Scenario:
             except NotAppliedError as e:
                 return "contains" in e.fields
         return False
+
+    def citation_prior_across(self) -> None:
+        """`knowledge.search` and `search.query` with `citation_prior` over two documents
+        N wrote and nobody cited: each build serves the order it serves without the
+        field, and no hit reads `citation_prior` in `matched_by`. N reads the field; a base
+        build that does not declare it names it in `ignored_args`, and one that does
+        answers as N."""
+        models = self.builds["N-1"].tree / "server" / "knowledge" / "api" / "models_knowledge.py"
+        base_knows = models.is_file() and "citation_prior:" in models.read_text()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for i, text in enumerate(
+            (
+                "The lighthouse keeper logs each passing ship.",
+                "The lighthouse lamp turns once every ten seconds.",
+            )
+        ):
+            body = {**scope, "source_uri": f"gate://citation-prior-{i}", "content": text}
+            try:
+                self.call("N", "knowledge.add", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, "N answers knowledge.add")
+        searches = {
+            "knowledge.search": {**scope, "query": "lighthouse", "namespace_scope": "this"},
+            "search.query": {**self.ident, "query": "lighthouse", "namespace_scope": "this"},
+        }
+        for op, search in searches.items():
+            for label in self.builds:
+                try:
+                    plain = self.call(label, op, search)
+                    prior = self.call(label, op, {**search, "citation_prior": 0.5})
+                except AssertionError as e:
+                    print(f"  {e}")
+                    plain, prior = {}, {}
+                order, kept = _document_order(op, plain), _document_order(op, prior)
+                ignored = "citation_prior" in (prior.get("ignored_args") or [])
+                self.check(
+                    bool(order) and kept == order,
+                    f"{label} serves {op} in one order with and without citation_prior",
+                )
+                if label == "N" or base_knows:
+                    self.check(not ignored, f"{label} reads citation_prior on {op}")
+                else:
+                    self.check(ignored, f"N-1 names citation_prior on {op} in ignored_args")
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

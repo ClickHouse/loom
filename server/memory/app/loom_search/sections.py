@@ -205,6 +205,9 @@ class SectionResult:
     # What the section's literal passes did, which its leg names once the answer-first
     # rules trimmed the answer; None for no literal.
     literal: LiteralOutcome | None = None
+    # The knowledge hits an open mark ranked lower, by (namespace, source_uri, chunk_idx):
+    # the citation prior keeps their slots.
+    lowered: frozenset[tuple[str, str, int]] = frozenset()
 
 
 class Section(Protocol):

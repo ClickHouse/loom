@@ -416,9 +416,9 @@ addressed namespace alone and returns the memory section alone: `coverage`, at t
 of the answer, names documents, conversations, tracker records and shared copies as not
 read at another time, and says what is today's (the ranking, the vectors and the access
 check). The text of the result starts with that block's sentence. `namespace_scope:
-"all_mine"`, `page`, `live`, `bodies: "unit"`, a `sections` list without `memory` and the
-literal filters (`contains`, `match: "all"`, `uri_prefix`) are refused beside a time
-field ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
+"all_mine"`, `page`, `live`, `bodies: "unit"`, a `sections` list without `memory`, the
+literal filters (`contains`, `match: "all"`, `uri_prefix`) and `citation_prior` are
+refused beside a time field ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
 
 ### A date window
 
@@ -536,6 +536,20 @@ answers every section unfiltered and names it in `ignored_args`.
 curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
   -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
   -d '{"org": "acme", "namespace": "team-a", "query": "when can we deploy?", "reviewed_only": true}'
+```
+
+### Citation prior
+
+`citation_prior` reorders the knowledge section's hits by how many distinct callers cited
+each document in a check that found the quote, as `knowledge.search` does
+([citation prior](./knowledge.md#citation-prior)). It runs after every step that drops a
+knowledge hit, so it moves only the hits the section serves, and no other section. The
+MCP tool's schema does not list it, and a call that sends it is served.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "retention sweep", "citation_prior": 0.5}'
 ```
 
 ## `loom_search` or `memory.search`

@@ -8432,6 +8432,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.reports.get": {"audience": "audience"},
     "knowledge.reports.list": {"audience": "audience"},
     "knowledge.search": {
+        "citation_prior": "",
         "contains_whole": "",
         "exclude_tags": "",
         "include_hidden": "",
@@ -8663,6 +8664,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "run.list": {"audience": "audience"},
     "run.reliance": {"audience": "audience"},
     "search.query": {
+        "citation_prior": "",
         "contains": "",
         "contains_whole": "",
         "exclude_tags": "",
@@ -22808,6 +22810,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     include_hidden: NotRequired[bool]
+    citation_prior: NotRequired[float]
 
 
 class LiveSourceRef(TypedDict, total=False):
@@ -22858,6 +22861,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     coverage: NotRequired[Literal["summary", "full"]]
     lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     include_hidden: NotRequired[bool]
+    citation_prior: NotRequired[float]
 
 
 class KnowledgeSearchOutput(TypedDict, total=False):
@@ -22885,7 +22889,9 @@ class SearchHit(TypedDict, total=False):
     created_at: NotRequired[Optional[str]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
     evidence: NotRequired[Literal["discovery", "complete", "partial"]]
-    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]
+    matched_by: NotRequired[
+        list[Literal["literal", "words", "meaning", "key", "title", "citation_prior"]]
+    ]
     text_range: NotRequired[Optional["TextRange"]]
     rerank_score: NotRequired[Optional[float]]
     ranked_by: NotRequired[Optional[str]]
@@ -37884,6 +37890,7 @@ class SearchQueryInput(TypedDict, total=False):
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
+    citation_prior: NotRequired[float]
     sections: NotRequired[
         Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
     ]
@@ -37927,6 +37934,7 @@ class SearchQueryBody(TypedDict, total=False):
     include_scoped: NotRequired[bool]
     page: NotRequired[str]
     include_turns: NotRequired[bool]
+    citation_prior: NotRequired[float]
     sections: NotRequired[
         Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
     ]

@@ -50,12 +50,14 @@ from server.core.read_envelope import (
 from server.identity.app.request_scope import request_scope
 from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass
 from server.knowledge.app import (
+    citation_prior,
     coverage_sources,
     coverage_tally,
     live_search,
     repo_docs,
     source_publication,
 )
+from server.knowledge.app.hit_marks import served_key
 from server.knowledge.app.knowledge_search import knowledge_leg, literal_coverage
 from server.knowledge.app.lexical_leg import first_path
 from server.knowledge.app.source_access import ReadPlan
@@ -313,9 +315,10 @@ BELOW_FLOOR_DROPPED = "below_floor_dropped"
 class _Knowledge(NamedTuple):
     """The knowledge section as served, how the keyword ranking of the searches it was
     built from scored (`lexical_leg.first_path`) and what their literal passes did,
-    which its coverage leg names (`knowledge_leg`), and the coverage notes, the options
+    which its coverage leg names (`knowledge_leg`), the coverage notes, the options
     served otherwise than sent and the archived hits left out of the search whose hits
-    it serves; the section carries none of them."""
+    it serves, and the hits an open mark ranked lower; the section carries none of
+    them."""
 
     section: dict[str, Any]
     lexical: str | None
@@ -323,6 +326,13 @@ class _Knowledge(NamedTuple):
     applied: tuple[Applied, ...] = ()
     archived: int = 0
     literal: LiteralOutcome | None = None
+    lowered: frozenset[tuple[str, str, int]] = frozenset()
+
+
+def _lowered(found: KnowledgeSearchOutput) -> frozenset[tuple[str, str, int]]:
+    """The hits of `found` an open mark ranked lower (`hit_marks.apply`), by served key:
+    a dump drops the mark, and a render under private work notes none on the request."""
+    return frozenset(served_key(h) for h in found.results if h._lowered_by is not None)
 
 
 async def _filtered_knowledge(
@@ -338,13 +348,13 @@ async def _filtered_knowledge(
     # served: the widened one once its hits answer; its applied options, archived trims
     # and literal passes too.
     notes, applied, archived = first._coverage_notes, first.applied, first._archived_trimmed
-    literal = first._literal
+    literal, lowered = first._literal, _lowered(first)
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        nonlocal lexical, notes, applied, archived, literal
+        nonlocal lexical, notes, applied, archived, literal, lowered
         found = await widen(k)
         notes, applied, archived = found._coverage_notes, found.applied, found._archived_trimmed
-        literal = found._literal
+        literal, lowered = found._literal, lowered | _lowered(found)
         wider = found.model_dump()
         # Widening changes the served reranker, and a wider ranking that read a sample
         # leaves the answer incomplete; other metadata belongs to the first pass.
@@ -358,7 +368,7 @@ async def _filtered_knowledge(
     section, below = knowledge_above_floor(know, plan.min_similarity, literal=plan.input.literal)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
-    return _Knowledge(section, lexical, notes, tuple(applied), archived, literal)
+    return _Knowledge(section, lexical, notes, tuple(applied), archived, literal, lowered)
 
 
 async def _ordinary_knowledge(
@@ -643,13 +653,15 @@ async def _knowledge_result(
     did rides on the result, for the leg to name once the answer is trimmed
     (`_coverage`)."""
     knowledge = await _published_knowledge(first, read, plan)
-    section, lexical, notes, applied, archived, literal = knowledge
+    section, lexical, notes, applied, archived, literal, lowered = knowledge
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],
         sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
     )
-    result = SectionResult("knowledge", section, leg, applied=list(applied), literal=literal)
+    result = SectionResult(
+        "knowledge", section, leg, applied=list(applied), literal=literal, lowered=lowered
+    )
     result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
     if archived:
@@ -940,6 +952,8 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
         if "tracker" in payload:
             # After the trimming: only a knowledge hit the answer serves stands for its issue.
             payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
+        # After every step that drops hits: the prior reorders only the served ones.
+        await _apply_citation_prior(plan, knowledge, payload["knowledge"])
         read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
         # `kinds_first` does not reorder a later page
         page = plan.input.page.strip()
@@ -967,6 +981,18 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             held,
             cut=reach.audience_cut(),
             withheld=reach.withheld_counts(),
+        )
+
+
+async def _apply_citation_prior(
+    plan: SearchPlan, knowledge: SectionResult | None, section: dict[str, Any]
+) -> None:
+    """The knowledge section's served hits reordered by the request's citation prior, the
+    hits an open mark ranked lower keeping their slots; untouched at a prior of 0."""
+    prior = plan.input.citation_prior
+    if prior > 0 and knowledge is not None and (hits := section.get("results")):
+        section["results"] = await citation_prior.apply_to_dicts(
+            plan.org, hits, prior, lowered=knowledge.lowered
         )
 
 

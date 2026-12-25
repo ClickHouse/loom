@@ -168,6 +168,11 @@ class SearchInput(ReplyChars, AudienceInput):
     page: str = Field(default="", max_length=120)
     # List every cited turn of a meeting or chat knowledge hit, up to 20; default false.
     include_turns: bool = False
+    # Raise each served knowledge hit by the distinct people and agents who cited and
+    # checked its document lately, 0 to 1: 0 (the default) reads no citation and keeps the
+    # order exactly. It reorders only the hits served, never which hits. Not with a time
+    # field.
+    citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
     # The corpora to search, each named once; unset searches every one. A corpus left
     # out is not searched, its section answers `{"results": [], "skipped": "sections"}`
     # and coverage does not list it.

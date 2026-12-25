@@ -11198,6 +11198,7 @@ type KnowledgeSearchInput struct {
 	Coverage           *string          `json:"coverage,omitempty"`
 	Lifecycle          *string          `json:"lifecycle,omitempty"`
 	IncludeHidden      *bool            `json:"include_hidden,omitempty"`
+	CitationPrior      *float64         `json:"citation_prior,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
@@ -22388,6 +22389,7 @@ type SearchInput struct {
 	IncludeScoped  *bool              `json:"include_scoped,omitempty"`
 	Page           *string            `json:"page,omitempty"`
 	IncludeTurns   *bool              `json:"include_turns,omitempty"`
+	CitationPrior  *float64           `json:"citation_prior,omitempty"`
 	Sections       Optional[[]string] `json:"sections,omitempty"`
 	Coverage       *string            `json:"coverage,omitempty"`
 	Lifecycle      *string            `json:"lifecycle,omitempty"`

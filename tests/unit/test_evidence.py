@@ -62,13 +62,15 @@ def test_a_ref_keeps_its_parts_apart() -> None:
 def test_match_kinds_are_listed_most_exact_first_once_each() -> None:
     """Fails when the order follows the legs' order, a kind repeats, or a value that is
     no match kind is served."""
-    assert MATCH_ORDER == ("literal", "words", "meaning", "key", "title")
+    assert MATCH_ORDER == ("literal", "words", "meaning", "key", "title", "citation_prior")
     assert ordered_matches(["meaning", "words", "meaning", "literal", "other"]) == [
         "literal",
         "words",
         "meaning",
     ]
     assert ordered_matches(["key", "title"]) == ["key", "title"]
+    # The citation prior moves a hit that already matched, so its reason comes last.
+    assert ordered_matches(["citation_prior", "words"]) == ["words", "citation_prior"]
     assert ordered_matches([]) == []
 
 

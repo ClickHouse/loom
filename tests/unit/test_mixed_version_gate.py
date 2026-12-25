@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -1814,6 +1815,62 @@ def test_phrase_is_checked_as_the_base_build_declares_it(
     scenario.call = call  # type: ignore[method-assign]
     scenario.literal_filter_not_applied = not_applied  # type: ignore[method-assign]
     scenario.literal_filters_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
+_KNOWLEDGE_WITH_PRIOR = "    citation_prior: float = Field(default=0.0, ge=0.0, le=1.0)\n"
+_HITS = [
+    {"source_uri": "gate://citation-prior-0", "chunk_idx": 0, "matched_by": ["words"]},
+    {"source_uri": "gate://citation-prior-1", "chunk_idx": 0, "matched_by": ["words"]},
+]
+
+
+@pytest.mark.parametrize(
+    ("declared", "base_names", "base_reorders", "failures"),
+    [
+        # A base build without the field serves its order and names the field.
+        pytest.param("", True, False, 0, id="names-the-field"),
+        pytest.param("", False, False, 2, id="silent"),
+        # One that declares it reads it, as N does.
+        pytest.param(_KNOWLEDGE_WITH_PRIOR, False, False, 0, id="base-knows-the-field"),
+        pytest.param(_KNOWLEDGE_WITH_PRIOR, True, False, 2, id="base-knows-and-names"),
+        # Over documents nobody cited, no build moves a hit or adds the reason.
+        pytest.param(_KNOWLEDGE_WITH_PRIOR, False, True, 2, id="base-reorders-uncited"),
+    ],
+)
+def test_the_citation_prior_keeps_an_uncited_order_on_each_build(
+    tmp_path, declared: str, base_names: bool, base_reorders: bool, failures: int
+) -> None:
+    """Fails when a build reorders documents nobody cited, or when a base build that does
+    not declare `citation_prior` serves it without naming it, or one that does names it."""
+    models = tmp_path / "server" / "knowledge" / "api" / "models_knowledge.py"
+    models.parent.mkdir(parents=True)
+    models.write_text(declared)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    added: list[str] = []
+
+    def call(build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "knowledge.add":
+            added.append(body["source_uri"])
+            return {}
+        hits = _HITS
+        answer: dict[str, Any] = {}
+        if "citation_prior" in body and build == "N-1":
+            if base_reorders:
+                hits = [{**_HITS[1], "matched_by": ["words", "citation_prior"]}, _HITS[0]]
+            if base_names:
+                answer["ignored_args"] = ["citation_prior"]
+        section = {"results": hits}
+        return (
+            {**answer, **section} if op == "knowledge.search" else {**answer, "knowledge": section}
+        )
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.citation_prior_across()
+    assert added == ["gate://citation-prior-0", "gate://citation-prior-1"]
     assert len(scenario.failures) == failures, scenario.failures
 
 

@@ -227,8 +227,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
     # identifiers answers every chunk that holds the literal anywhere, and one a release
-    # behind leaves no tag out. One a release behind answers past `reply_chars`.
+    # behind leaves no tag out. One a release behind answers past `reply_chars`, and serves
+    # its hits in their ranked order without `citation_prior`.
     "knowledge.search": {
+        "citation_prior": "",
         "contains_whole": "",
         "exclude_tags": "",
         "include_hidden": "",
@@ -310,8 +312,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. Without
+    # `citation_prior` it serves the knowledge hits in their ranked order.
     "search.query": {
+        "citation_prior": "",
         "contains": "",
         "contains_whole": "",
         "exclude_tags": "",

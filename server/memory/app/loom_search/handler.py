@@ -125,6 +125,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             "uri_prefix": bool(input.uri_prefix),
             # The memory section alone answers at another time.
             "sections": input.sections is not None and "memory" not in input.sections,
+            # It reorders the knowledge section, which does not answer there.
+            "citation_prior": input.citation_prior > 0,
         },
     )
     if instants is not None:

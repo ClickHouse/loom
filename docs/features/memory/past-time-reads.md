@@ -531,7 +531,8 @@ exactly is refused with `PAST_TIME_UNSUPPORTED`: `namespace_scope: "all_mine"`,
 `page`, `legs` with `sessions`, `bodies` `unit` or `source`,
 `entity_filter`, a hard `category`, `quality_filter`, `min_similarity`,
 `min_body_chars` and `source_span_chars`, and on `search.query` a `sections` list
-without `memory` and the literal filters (`contains`, `match: "all"`, `uri_prefix`).
+without `memory`, the literal filters (`contains`, `match: "all"`, `uri_prefix`) and
+`citation_prior`.
 `memory.search_trace` refuses a time field: it scores today's
 vectors.
 
@@ -724,8 +725,8 @@ ingestion by its number and is not combined with a time
 - **Refusals.** `known_as_of` with `revision` answers `AS_OF_AMBIGUOUS`; either with
   `include_superseded` `VALIDATION_FAILED`; a time after now `KNOWN_AS_OF_IN_FUTURE`;
   `as_of` `PAST_TIME_UNSUPPORTED`. A search at a time reads one namespace in relevance
-  order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor` and
-  `live_sources` answer `PAST_TIME_UNSUPPORTED`.
+  order: `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`,
+  `live_sources` and `citation_prior` answer `PAST_TIME_UNSUPPORTED`.
 
 A read at a time leaves the receipt today's read leaves and writes nothing else.
 `loom history document` and `loom history search --documents` print these answers with
@@ -886,7 +887,7 @@ sets "As recorded at" to the start of the history.
 | `PAST_TIME_UNSUPPORTED` | A time field on a search or an ask with an option [only today's state answers](#search-and-ask), and any time field on `memory.search_trace`.                                                                                                                                                                                                |
 | `PAST_TIME_UNSUPPORTED` | `known_as_of` on `skill.get` with `kind: "builtin"`.                                                                                                                                                                                                                                                                                         |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with a non-zero `revision` on `skill.get` or `namespace.guide_get`.                                                                                                                                                                                                                                                            |
-| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor` or `live_sources`.                                                                                                                                                                                                       |
+| `PAST_TIME_UNSUPPORTED` | `known_as_of` on `knowledge.search` with `namespaces`, `namespace_scope: "all_mine"`, `order: "recent"`, a `cursor`, `live_sources` or `citation_prior`.                                                                                                                                                                                     |
 | `AS_OF_AMBIGUOUS`       | `known_as_of` with `revision` on `knowledge.get`.                                                                                                                                                                                                                                                                                            |
 | `AS_OF_AMBIGUOUS`       | `version` with `known_as_of` or `as_of`.                                                                                                                                                                                                                                                                                                     |
 | `KNOWN_AS_OF_IN_FUTURE` | A record time after now, `since` and `until` of `memory.changes` and of `namespace.history_coverage` included.                                                                                                                                                                                                                               |

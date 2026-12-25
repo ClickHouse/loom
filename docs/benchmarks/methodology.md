@@ -958,6 +958,30 @@ its window covers. Live legs per question divide the legs of one window by the
 decomposition's questions, so they print only when the two windows cover the same UTC
 days, and otherwise read not measured with both windows.
 
+## The citation prior's default
+
+`citation_prior` on `knowledge.search` and `search.query` defaults to 0, which reads no
+credit and keeps the served order ([citation prior](../features/knowledge.md#citation-prior)).
+A default above 0 is set on a document sweep: a set from `relied_on_set.py --kind document`,
+whose gold keys are the source URIs a run credited, swept by `relied_on_sweep.py --op
+knowledge.search` at `--top-k 10` with the prior's values as arms, baseline first:
+
+```bash
+python bench/relied_on_sweep.py --op knowledge.search \
+  --dataset bench/datasets/relied_on_documents/<org>__<namespace>.json \
+  --top-k 10 --arms '[{}, {"citation_prior": 0.25}, {"citation_prior": 0.5}]' \
+  --out docs/benchmarks/citation-prior-sweep.json
+```
+
+The report is committed as `docs/benchmarks/citation-prior-sweep.json`. A default above 0
+needs that report to name `knowledge.search` and `top_k` 10, and to hold an arm at the new
+default whose comparison is not withheld and whose paired lower bound on hit@10
+(`gate.lb_pp`) is above 0; `tests/unit/test_citation_prior_default.py` fails otherwise,
+and when the two ops' defaults differ. Each question's gold document was credited by its
+own run, and that credit counts toward the prior, so the bound favours the prior
+([sources of bias](#sources-of-bias)): quote the share of questions whose gold document
+another citer credited too beside it.
+
 ## When two numbers compare
 
 All of these must match. If one differs, label the comparison non-comparable.
@@ -1059,20 +1083,21 @@ raises `ValueError`.
 
 ## Sources of bias
 
-| Source                   | Effect                                                                             | Mitigation in the code                                                                                                                  |
-| ------------------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Author-written sets      | The people tuning the system wrote the synthetic set and chose its threshold on it | Keep it a smoke gate; decide rankings on public or use-labelled sets                                                                    |
-| Lenient substring gold   | A verbose excerpt can contain a gold word by accident                              | MRR, rank@1 and precision@K beside recall                                                                                               |
-| Upper-bound code lanes   | The index already contains every fix                                               | Header warnings, `fix_in_index`; quote paired deltas only                                                                               |
-| Model-authored gold      | The third-party code-search labels were written and checked by models              | `secondary` paths never credited; paired reading only                                                                                   |
-| Labels by use            | A relied-on set contains only what the current ranking surfaced                    | Paired sweep on the bootstrap bound; one source among several                                                                           |
-| Judge leniency           | An LLM judge passes topical-but-wrong answers at some rate                         | `judge_calibration.py` TPR/FPR, `--second-judge-model`                                                                                  |
-| Judge and reader drift   | A provider revision behind a pinned name changes labels                            | Pinned snapshots where the dataset names one; run both arms together                                                                    |
-| Self-reinforcement       | Crediting reads reinforce what the next pass ranks                                 | Evaluation reads by default                                                                                                             |
-| Excluded errors          | If failures cluster on hard items, the ratio rises                                 | Error counts printed; the gate prints the excluded count and withholds above `--gate-failure-limit`; `quality.py` aborts on any failure |
-| Leakage in agent benches | An agent finds the fix through the network or git history                          | The ablation's exclusion ledger drops such cells, fail-closed                                                                           |
-| Saturation               | Categories most systems ace cannot rank arms                                       | Per-category results; the stable-only pair                                                                                              |
-| Harness parity           | External testbeds wrap every query in their own template for every method          | The adapters keep that parity                                                                                                           |
+| Source                   | Effect                                                                                       | Mitigation in the code                                                                                                                  |
+| ------------------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Author-written sets      | The people tuning the system wrote the synthetic set and chose its threshold on it           | Keep it a smoke gate; decide rankings on public or use-labelled sets                                                                    |
+| Lenient substring gold   | A verbose excerpt can contain a gold word by accident                                        | MRR, rank@1 and precision@K beside recall                                                                                               |
+| Upper-bound code lanes   | The index already contains every fix                                                         | Header warnings, `fix_in_index`; quote paired deltas only                                                                               |
+| Model-authored gold      | The third-party code-search labels were written and checked by models                        | `secondary` paths never credited; paired reading only                                                                                   |
+| Labels by use            | A relied-on set contains only what the current ranking surfaced                              | Paired sweep on the bootstrap bound; one source among several                                                                           |
+| Judge leniency           | An LLM judge passes topical-but-wrong answers at some rate                                   | `judge_calibration.py` TPR/FPR, `--second-judge-model`                                                                                  |
+| Judge and reader drift   | A provider revision behind a pinned name changes labels                                      | Pinned snapshots where the dataset names one; run both arms together                                                                    |
+| Self-reinforcement       | Crediting reads reinforce what the next pass ranks                                           | Evaluation reads by default                                                                                                             |
+| Labels that are credits  | A document set's gold was credited by its own run, and the citation prior counts that credit | The prior's default moves on a paired bound, with the share of gold documents other citers credited quoted beside it                    |
+| Excluded errors          | If failures cluster on hard items, the ratio rises                                           | Error counts printed; the gate prints the excluded count and withholds above `--gate-failure-limit`; `quality.py` aborts on any failure |
+| Leakage in agent benches | An agent finds the fix through the network or git history                                    | The ablation's exclusion ledger drops such cells, fail-closed                                                                           |
+| Saturation               | Categories most systems ace cannot rank arms                                                 | Per-category results; the stable-only pair                                                                                              |
+| Harness parity           | External testbeds wrap every query in their own template for every method                    | The adapters keep that parity                                                                                                           |
 
 ## Source entry points
 

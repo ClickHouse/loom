@@ -106,7 +106,7 @@ async def uncited_for_run(
     org: str, namespace: str, run_id: str, *, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """The (kind, item_key) pairs the run was served in `namespace` that it credited none
-    of, in order. For tests and benchmarks: no op reads credits. The run's rows are found
+    of, in order. For tests and benchmarks: no op calls it. The run's rows are found
     by `run_id_bloom_idx` in both tables."""
     rows = await (ch or _default_client()).query_all(
         f"""

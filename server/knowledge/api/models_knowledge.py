@@ -719,6 +719,11 @@ class KnowledgeSearchInput(ReplyChars, AudienceInput):
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
     # over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Raise each served hit by the distinct people and agents who cited and checked its
+    # document lately, 0 to 1: 0 (the default) reads no citation and keeps the order
+    # exactly. It reorders only the hits served, never which hits. Not with
+    # `order: "recent"` or `known_as_of`.
+    citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("live_sources")
     @classmethod
@@ -732,6 +737,15 @@ class KnowledgeSearchInput(ReplyChars, AudienceInput):
     def _glossary_namespaces_need_glossary(self) -> KnowledgeSearchInput:
         if self.glossary_namespaces and not self.glossary:
             raise ValueError("glossary_namespaces needs glossary: true")
+        return self
+
+    @model_validator(mode="after")
+    def _citation_prior_ranks_by_relevance(self) -> KnowledgeSearchInput:
+        if self.citation_prior > 0 and self.order == "recent":
+            raise ValueError(
+                "citation_prior reorders hits by relevance; it cannot be combined with "
+                'order: "recent"'
+            )
         return self
 
     @field_validator("source_classes")
