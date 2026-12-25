@@ -41,6 +41,7 @@ from dataclasses import dataclass, fields, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
+from server.auth.directory import code_entries_once
 from server.core import ch, grant_cache, label_scope, naming, pg, request_work, set_ids
 from server.core.background import gather_or_cancel
 from server.core.error_summary import error_summary
@@ -399,9 +400,11 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     if found is not None:
         request_work.note_admitted(found.shadows, label_scope.sql_admitted(found))
         return found
-    found = await _scope(org, targets, await _removals(org))
-    if targets is not None:
-        found = await _with_shadows(org, found)
+    # Each gate check below reads the configured code entries: derive them once per scope.
+    with code_entries_once():
+        found = await _scope(org, targets, await _removals(org))
+        if targets is not None:
+            found = await _with_shadows(org, found)
     memo[(org, targets)] = found
     request_work.note_admitted(found.shadows, label_scope.sql_admitted(found))
     log.debug(

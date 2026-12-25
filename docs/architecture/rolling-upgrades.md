@@ -19482,7 +19482,38 @@ in ClickHouse as before.
      column, which N-1 neither reads nor writes. `tests/unit/test_untrusted_fence.py`
      checks N's side; the mixed-version gate does not check this rule.
 
-811. **Over MCP a `knowledge.catalog` page and a `live.query` reply are measured as MCP
+811. **The copied text of rendered blocks, evidence bundles and instruction plans** (no
+     migration). On every transport, N's `memory.for_file` fences, in its
+     `rendered`, `documents_rendered` and `printed` lines, the words a check line quotes
+     and the term it suggests on a row of any class, and the decision text a mark's note
+     quotes, and names a copied document's `source_class` on each `document_marks[]` row;
+     N's `reader_block` fences a check line's words and suggested term, and a copied hit's
+     type, and N's `loom_search` prints the sentence that says what the markers mean
+     whenever its reader block fences text. A decision's `line` on N's `code.why`, `code.catch_up` and `code.review_brief`
+     fences them too and is cut to fit with them. N-1
+     serves those unfenced. A coding plugin's file hook compares a row's printed line to
+     leave out a line it already gave, so the first read from N after one from N-1 prints
+     such a row again. N's `memory.export_evidence` names a `source_class` on each chunk,
+     digest and typed link, and `loom export` on N writes it in each evidence and digest
+     file's `loom:` block, `''` for Loom's own; neither build's import reads it. N's
+     `memory.import_evidence` stores every chunk under a `source_url` that starts with
+     `okf:`: a source sent that does not is stored behind it, and a chunk sent with none
+     takes the default `source_trace`, `okf:import` on N and `okf-import` on N-1. N-1
+     stores the source as sent, so a chunk an N-1 replica imports while both serve can
+     keep a source with no mark, and an own export (`loom export --own`) carries it, as it
+     carries every such chunk written before N. A rollback leaves N's
+     `okf:` sources, which N-1 also reads as an import's mark. N's
+     `memory.instructions_plan` adds no memory whose class is `imported`, `external` or
+     empty, rewrites no line to such text and lists each in `copied`; N-1 adds and
+     rewrites them, so a plan from N-1 can still propose a copied rule while both serve,
+     which `memory.instructions_sync` records as for any line. The plugin's
+     `loom-instructions plan` prints each `copied` entry from 1.2.728 on; an older plugin
+     leaves them unprinted. Each new field is an addition an N-1 client ignores and an N
+     client reads as empty from N-1. Nothing else is stored, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+812. **Over MCP a `knowledge.catalog` page and a `live.query` reply are measured as MCP
      writes them** (no migration; no stored form, wire field or setting differs). Over
      MCP N measures each live operation's `example` on a catalogue card as the
      connection's listing names it, which through `loom_op` is 34 characters longer than
@@ -19499,11 +19530,9 @@ in ClickHouse as before.
      MCP N's `live.query` previews hold fewer rows than N-1's and the least budget it
      names for a call's first row is larger, where an N-1 reply sent whole (`explain`,
      the assistant toolset) can pass its budget and the transport drops a call with no
-     `next`. Over HTTP both builds measure a reply alike, except that N's share for a
-     routed call also leaves room for the clamp of the call's `reply_chars` and the
-     request's `degraded` notes. A catalogue cursor names the last entry served and a
-     `live.query` page reads its handle by offset, which both builds read alike, so the
-     pages N and N-1 serve in turn join. Nothing is stored, so a rollback needs no step.
+     `next`. Over HTTP both builds measure a reply alike. A catalogue cursor names the
+     last entry served and a `live.query` page reads its handle by offset, which both
+     builds read alike, so the pages N and N-1 serve in turn join. Nothing is stored, so a rollback needs no step.
      `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_budget.py` check
      N's side; the mixed-version gate does not check this rule.
 
