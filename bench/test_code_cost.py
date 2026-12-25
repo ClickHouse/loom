@@ -375,3 +375,15 @@ def test_bare_tools_and_a_mixed_comparison_fail_the_audit():
     ):
         assert not cost.treatment([(a, dict(e, **change))])["verified"]
     assert cost.treatment([(a, dict(e, arm="F", plugins=["clickhouse-loom"]))])["verified"]
+
+
+@pytest.mark.parametrize("prefix", [["mcp__second__"], " ", None])
+def test_an_invalid_comparator_prefix_cannot_lose_a_charge(prefix):
+    a = dict(session("A", calls=False), listed=["Read"])
+    tool = "mcp__second__read"
+    e = dict(session("E", paid=2), listed=[tool], tool_calls={tool: 1}, tool_prefix=prefix)
+    result = cost.report([a, e], "A", "E")
+    assert result["treatment"]["exceptions"] == {"comparison tools missing": 1}
+    group = result["groups"]["all"]["candidate"]
+    assert group["dollars"]["sum"] == 2
+    assert group["external_tool_sessions"] == 0

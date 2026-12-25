@@ -241,7 +241,9 @@ def stats(rows: list[Row]) -> Row:
     out["external_tool_sessions"] = sum(
         any(name.startswith(r["tool_prefix"]) for name in r["tool_calls"])
         for r in rows
-        if r.get("stream_complete") and r.get("tool_prefix")
+        if r.get("stream_complete")
+        and isinstance(r.get("tool_prefix"), str)
+        and r["tool_prefix"].strip()
     )
     out["observed_streams"] = sum(bool(r.get("stream_complete")) for r in rows)
     out["pointer_only"] = sum(
