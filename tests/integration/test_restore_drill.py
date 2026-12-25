@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import secrets
 import subprocess
 import time
 import uuid
@@ -42,6 +43,7 @@ from tests.integration._pg_database import copy_database, create_database, drop_
 from tests.integration._required_receipts import AGENT, token
 from tests.integration._resources import ch_client_from_env, unique_org
 from tests.integration._spawn import loom_server
+from tests.integration._vector_search import whole_scope
 
 pytestmark = [
     pytest.mark.recovery,
@@ -119,7 +121,7 @@ def production(request: pytest.FixtureRequest) -> Iterator[Production]:
     databases of its own, its workers on so the drainer fills the journal, once the
     journal's coverage starts a reconcile's margin before now: a backup taken earlier
     would replay from before the journal's first record."""
-    from server.cli.restore import margin
+    from server.core import pg
 
     authority = request.param
     database = f"loom_drill_{authority}"
@@ -128,6 +130,7 @@ def production(request: pytest.FixtureRequest) -> Iterator[Production]:
         "LOOM_CH_DATABASE": database,
         "LOOM_CH_TELEMETRY_DATABASE": f"{database}_telemetry",
         "LOOM_BACKGROUND_WORKERS": "on",
+        "LOOM_SEALING_SECRET": secrets.token_hex(32),
         "LOOM_BACKUP_DESTINATION": "disk:backups",
         "LOOM_JWT_KEYRING_REFRESH_SECONDS": "2",
         "LOOM_GOVERNANCE_JOURNAL_FAILURE_DOMAIN": "another zone",
@@ -147,7 +150,7 @@ def production(request: pytest.FixtureRequest) -> Iterator[Production]:
             loom_server(f"drill-{authority}", env, ready_timeout=_BOOT_S, processes=processes)
         )
         journal.first_key(env)
-        time.sleep(margin().total_seconds() + 5)
+        time.sleep(pg.write_margin().total_seconds() + 5)
         yield Production(authority, url, env, processes[0], cleanup, admin, name)
 
 
@@ -164,11 +167,11 @@ def _library(url: str, org: str) -> None:
 
     def chunked() -> bool:
         r = post(url, librarian, "knowledge.vector_search_status", at)
-        return r.status_code == 200 and r.json()["chunks_live"] == len(entries)
+        return r.status_code == 200 and whole_scope(r.json()).get("rows") == len(entries)
 
     wait_until(chunked, max_wait=_CHUNKED_S, interval=3, description="the library chunked")
     switched = ok(post(url, librarian, "knowledge.vector_search_set", {**at, "method": "hnsw"}))
-    assert switched["method"] == "hnsw", switched
+    assert whole_scope(switched)["configured"] == "hnsw", switched
 
 
 def _backup(env: dict[str, str]) -> dict[str, str]:
@@ -239,14 +242,11 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
             },
         )
     )
-    records = [
-        r.record_id
-        for r in journal.restrictive_since(
-            env, erased, client=ch_client_from_env, database=production.database
-        )
-    ]
-    assert records, "the erasure wrote no restrictive record"
-    journal.wait_held(env, records)
+    records = journal.restrictive_since(
+        env, erased, client=ch_client_from_env, database=production.database
+    )
+    assert sorted(r.kind for r in records) == ["erasure.receipt", "erasure.request"], records
+    journal.wait_held(env, [r.record_id for r in records])
 
     report_path = tmp_path / "drill.json"
     run = journal.cli(
@@ -273,7 +273,10 @@ def _drill_passes(production: Production, org: str, tmp_path: Path) -> dict[str,
     # under the Postgres authority, from the erasure ledger the Postgres copy holds.
     reconciled = json.loads(report_path.with_name("drill.json.reconcile.json").read_text())
     statuses = {r["record_id"]: r["status"] for r in reconciled["restrictive"]}
-    assert {statuses.get(r) for r in records} <= {"applied", "skipped"}, statuses
+    # The receipt is evidence for replay, so it has a count instead of a replay status.
+    assert reconciled["evidence"]["erasure.receipt"] == 1, reconciled
+    request = next(r for r in records if r.kind == "erasure.request")
+    assert statuses.get(request.record_id) in {"applied", "skipped"}, statuses
 
     recorded = journal.cli(env, "restore-drill", "record", f"--report={report_path}")
     assert recorded.returncode == 0, journal.output(recorded)

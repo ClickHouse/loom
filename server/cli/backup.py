@@ -886,6 +886,11 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             print(
                 f"would send: {structure_statement(copies, dest, restore_id=restore_id)}, {codecs}"
             )
+            if "loom.code_repos" in copies:
+                print(
+                    "would drop github_token_enc from the empty loom.code_repos if its copy "
+                    "lacks only that column"
+                )
             print(
                 "would exchange each table a migration sets the block-number columns on for "
                 "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
@@ -1107,8 +1112,8 @@ async def _take_backup_definitions(
     none did. Their definitions alone are restored into copies. A table the source kept
     without the block-number columns, which the restore's migrate created with them, is
     exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
-    the source did (`retention_state.lightweight_tables`). Every other table takes its
-    copy's TTL. The copies are dropped."""
+    the source did (`retention_state.lightweight_tables`). The repository mirror takes the
+    columns it had in the backup. Other tables take their copy's TTL. The copies are dropped."""
     from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides
 
@@ -1125,7 +1130,9 @@ async def _take_backup_definitions(
         params = {"db": database(), "tables": names}
         lacking = {f"loom.{r['name']}" for r in await ch.query_all(LACKING_SQL, params=params)}
         for table, copy in copies.items():
-            if copy in lacking:
+            if table == "loom.code_repos":
+                await _registry_layout(ch, copy)
+            elif copy in lacking:
                 await ch.execute(f"EXCHANGE TABLES {table} AND {copy}")
             elif ttl := await retention_overrides.current_ttl(ch, copy):
                 alter = f"ALTER TABLE {table} MODIFY TTL {ttl}"
@@ -1138,17 +1145,39 @@ async def _take_backup_definitions(
             await ch.execute(f"DROP TABLE IF EXISTS {copy} SYNC")
 
 
+async def _registry_layout(ch: Any, copy: str) -> None:
+    """A fresh migration creates the full registry. Under Postgres its first boot
+    rebuilds that table as a mirror without the fetch token. A backup can precede
+    that boot, so check the copy before changing the empty target."""
+    from server.core import pg_code_repos
+
+    rows = await ch.query_all(
+        "SELECT table, name FROM system.columns WHERE database = {db:String}"
+        " AND table IN ('code_repos', {copy:String})",
+        params={"db": database(), "copy": copy.removeprefix("loom.")},
+    )
+    target = {r["name"] for r in rows if r["table"] == "code_repos"}
+    saved = {r["name"] for r in rows if r["table"] != "code_repos"}
+    if saved and target - saved == {pg_code_repos.TOKEN} and saved < target:
+        await ch.execute(
+            "ALTER TABLE loom.code_repos DROP COLUMN github_token_enc", settings={"alter_sync": 2}
+        )
+
+
 def _reshaped(tables: list[str]) -> tuple[list[str], list[str]]:
     """The tables of `tables` whose definition a running deployment may change apart from
     the migrations, then those of them a migration sets the block-number columns on, which
     a table that held rows keeps its layout without (`server/core/schema/block_columns.py`).
-    The others are those whose TTL the retention settings set."""
+    The others are the Postgres registry mirror and the tables with a retention TTL."""
+    from server.core import pg
     from server.core.schema.block_columns import declared_tables
     from server.storage.retention_overrides import TARGETS
 
     layouts = {f"loom.{t}" for t in declared_tables()}
-    ttls = {t.table for t in TARGETS}
-    return [t for t in tables if t in layouts or t in ttls], [t for t in tables if t in layouts]
+    reshaped = layouts | {t.table for t in TARGETS}
+    if pg.enabled():
+        reshaped.add("loom.code_repos")
+    return [t for t in tables if t in reshaped], [t for t in tables if t in layouts]
 
 
 async def _restore_error(

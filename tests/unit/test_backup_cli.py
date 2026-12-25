@@ -91,6 +91,7 @@ class _CH:
         }
         self.ttls: dict[str, str] = {}  # the TTL of each table in the backup, by name
         self.lacking: set[str] = set()  # tables the backup holds without block-number columns
+        self.registry_copy = {"org", "namespace", "github_token_enc"}
         self.layout_reads: list[list[str]] = []  # the copies each read of their layout names
         self.ops: dict[str, tuple[str, str]] = {}
         self.tables: int | None = 0  # tables of the target database; None: no database
@@ -131,6 +132,16 @@ class _CH:
     async def query_all(self, sql: str, params: Any = None, settings: Any = None) -> list[Any]:
         self._in_session()
         self.reads.append(sql)
+        if "FROM system.columns" in sql and "copy" in params:
+            assert re.fullmatch(r"_restore_[0-9a-f]{12}_code_repos", params["copy"])
+            return [
+                {"name": name, "table": table}
+                for table, names in (
+                    ("code_repos", {"org", "namespace", "github_token_enc"}),
+                    (params["copy"], self.registry_copy),
+                )
+                for name in names
+            ]
         if sql == block_columns.LACKING_SQL:
             # A copy of a table's definition in the backup has the backup's layout.
             self.layout_reads.append(list(params["tables"]))
@@ -1277,6 +1288,41 @@ def test_a_table_kept_without_the_block_number_columns_restores_under_its_backup
     assert _shown(names) == ["_restore_<id>_memory", "_restore_<id>_memory_versions"]
 
 
+@pytest.mark.parametrize(
+    ("postgres", "omitted", "drop"),
+    [
+        (True, {"github_token_enc"}, True),
+        (True, set(), False),
+        (True, {"github_token_enc", "namespace"}, False),
+        (False, {"github_token_enc"}, False),
+    ],
+)
+def test_only_a_postgres_registry_mirror_restores_without_the_token_column(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, postgres: bool, omitted: set[str], drop: bool
+) -> None:
+    """The empty target loses just the column the mirror leaves out. A full registry
+    keeps it, and RESTORE still checks the definitions of all the other columns."""
+
+    async def existing(ch: Any) -> dict[str, str]:
+        return {"loom.code_repos": "ReplacingMergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    ch = offline.ch
+    ch.registry_copy -= omitted
+    path = _path("governance", 5)
+    assert backup.restore_groups([("governance", path)], apply=True) == 0
+    alter = "ALTER TABLE loom.code_repos DROP COLUMN github_token_enc"
+    sent = _shown(ch.sent)
+    assert (alter in sent) is drop
+    if drop:
+        assert sent.index("TRUNCATE TABLE loom.code_repos") < sent.index(alter)
+        restore = f"RESTORE TABLE loom.code_repos FROM Disk('backups', '{path}/')"
+        assert sent.index(alter) < sent.index(restore)
+        assert ch.settings[alter] == {"alter_sync": 2}
+    assert all("allow_different_table_def" not in sql for sql in ch.sent)
+
+
 def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1296,16 +1342,26 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "turn them on"
     )
     # The tables a running deployment reshapes: those the retention settings give a TTL,
-    # and those a migration sets the block-number columns on.
-    reshaped = {t.table for t in retention_overrides.TARGETS} | {
-        f"loom.{t}" for t in block_columns.declared_tables()
-    }
+    # the registry mirror and those a migration sets the block-number columns on.
+    reshaped = (
+        {"loom.code_repos"}
+        | {t.table for t in retention_overrides.TARGETS}
+        | {f"loom.{t}" for t in block_columns.declared_tables()}
+    )
     restores = [
         [
             "would send: RESTORE "
             + ", ".join(f"TABLE {t} AS loom._restore_<id>_{t[5:]}" for t in tables if t in reshaped)
             + f" FROM Disk('backups', '{path}/') SETTINGS id = "
             f"'loom-restore-{group}-<id>-structure', structure_only = 1 ASYNC, {coded}",
+            *(
+                [
+                    "would drop github_token_enc from the empty loom.code_repos if its copy "
+                    "lacks only that column"
+                ]
+                if "loom.code_repos" in tables
+                else []
+            ),
             "would exchange each table a migration sets the block-number columns on for its "
             "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
             "other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL <ttl>), then "
