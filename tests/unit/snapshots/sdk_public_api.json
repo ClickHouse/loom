@@ -4885,6 +4885,7 @@
         ],
         "register": [
           "owner_email",
+          "expected_owner_email",
           "description",
           "tags",
           "active",

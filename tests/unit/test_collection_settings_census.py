@@ -49,6 +49,7 @@ NAMESPACE_ONLY: dict[str, str] = {
     "classification": "restricts a registered namespace to a token that names it and a direct "
     "grant of the caller's own; a collection is admitted by its grants alone, before the "
     "restricted gate (authz.check_authorized), and namespace.register refuses its name",
+    "expected_owner_email": "only namespace.register can transfer a namespace to a new owner",
     "writer_proposals": "only a memory namespace accepts proposals to its shared memory "
     "under namespace.register's rule for writers and agents",
     "memory_protection": "memories in a collection, a personal one's chat memories included, "

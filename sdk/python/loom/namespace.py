@@ -35,6 +35,7 @@ class NamespaceClient:
         self,
         *,
         owner_email: str,
+        expected_owner_email: str | None = None,
         description: str | None = None,
         tags: list[str] | None = None,
         active: bool | None = None,
@@ -69,7 +70,9 @@ class NamespaceClient:
         person of the org: the subject they hold a grant or a namespace
         under, or an email verified for their account, which is stored as
         its login handle. A server that requires a token refuses any other
-        owner (422, `reason` `owner_unknown`).
+        owner (422, `reason` `owner_unknown`). Pass the owner from
+        `namespace.get` as `expected_owner_email` to refuse a save after
+        a transfer, including "" for an unowned namespace.
 
         A setting left None keeps the stored value, and a new namespace
         takes the server's default (private, active, no endpoints,
@@ -137,6 +140,7 @@ class NamespaceClient:
             "tag_registry": tag_registry or [],
         }
         optional = {
+            "expected_owner_email": expected_owner_email,
             "tags": tags,
             "description": description,
             "active": active,
