@@ -40,6 +40,10 @@ PREVIEW_DERIVED = "preview_derived"
 PREVIEW_IDS = "preview_ids"
 # The record's rows a saga copies before the namespace's marker.
 PREVIEW_ROWS = (PREVIEW_DOC, PREVIEW_RUNS, PREVIEW_DERIVED)
+# The state of a `preview_doc` row of one of the person's items behind a mirror line,
+# filed under the mirror with its run hashes beside it: the words the preview judged the
+# rows found through it by. No namespace's marker covers it, and no saga copies it.
+PREVIEW_MIRRORED = "mirror"
 # Beside the namespaces: one row (namespace and key '') with the person's hashes, the
 # namespaces the preview answered and each one's part of its hash, which a later call
 # adding rows reads; and one row per row the requester added from the identifier search,
@@ -557,6 +561,7 @@ __all__ = [
     "PREVIEW_DERIVED",
     "PREVIEW_DOC",
     "PREVIEW_IDS",
+    "PREVIEW_MIRRORED",
     "PREVIEW_NAMESPACE",
     "PREVIEW_PERSON",
     "PREVIEW_ROWS",

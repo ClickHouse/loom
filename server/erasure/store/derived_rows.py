@@ -2,8 +2,10 @@
 (docs/architecture/speaker-erasure.md, "Derived rows"): a document whose `derived_from`
 edge names an item (`loom.document_link_targets`), and a memory whose `derived_from` edge
 in `loom.operator_edges` points at an item's address, stored in the edge's namespace or
-in its derived shadow (a shadow row). Never a row's text and never a run's reads: a row
-that records only its run is not found.
+in its derived shadow (a shadow row), and a shadow row whose label set carries one of the
+person's mirrored items (`labelled_keys`: a per-item label entry is recorded provenance,
+as an edge is). Never a row's text and never a run's reads: a row that records only its
+run is not found.
 
 Every statement binds the org; a derived row may sit in any namespace of it, and the
 caller decides which it may list. The extractor's decisions are left out: the decision
@@ -17,7 +19,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
-from server.core.ch import sequential_reads
+from server.core.ch import decision_settings, sequential_reads
 from server.core.ch_params import chunks, chunks_multi, pair_widths
 from server.core.naming import shadow_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -201,6 +203,61 @@ async def memory_edges(
     return sorted(
         {MemoryEdge(str(r["namespace"]), str(r["from_key"]), str(r["to_key"])) for r in rows},
         key=lambda e: (e.namespace, e.memory_key, e.item_uri),
+    )
+
+
+# The rows of the shadows asked whose stored version carries one of the label sets asked,
+# by key and label set, in the sort key's order a page at a time from `after`.
+_LABELLED_KEYS = """
+    SELECT DISTINCT namespace, agent, user_id, session_id, memory_key, label_set_id
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace IN {shadows:Array(String)}
+      AND (namespace, label_set_id) IN {sets:Array(Tuple(String, UInt64))}
+      AND (namespace, agent, user_id, session_id, memory_key, label_set_id)
+          > {after:Tuple(String, String, String, String, String, UInt64)}
+    ORDER BY namespace, agent, user_id, session_id, memory_key, label_set_id
+    LIMIT {lim:UInt32}
+"""
+
+
+async def labelled_keys(
+    org: str,
+    sets: Sequence[tuple[str, int]],
+    *,
+    limit: int = FOUND_PAGE,
+    ch: _CHClient | None = None,
+) -> list[tuple[MemoryKey, int]]:
+    """(key, label set id) of every row of a shadow of `sets` ((shadow, label set id))
+    with a stored version that carries that set, read `limit` a page with sequential
+    consistency: the rows whose label carries an item, found as a `derived_from` edge
+    finds a memory. The extractor's decisions are left out."""
+    client = ch or _default_client()
+    out: list[tuple[MemoryKey, int]] = []
+    for part in chunks(sorted(set(sets))):
+        params = {"org": org, "shadows": sorted({s for s, _id in part}), "sets": part}
+        after: tuple[Any, ...] = ("", "", "", "", "", 0)
+        while True:
+            with sequential_reads():
+                rows = await client.query_all(
+                    _LABELLED_KEYS,
+                    params | {"after": after, "lim": limit},
+                    settings=decision_settings(),
+                )
+            found = [(_key(r), int(r["label_set_id"])) for r in rows]
+            out += [(k, i) for k, i in found if k[1:4] != (EXTRACTOR_AGENT, "-", "-")]
+            if len(rows) < limit:
+                break
+            after = (*found[-1][0], found[-1][1])
+    return out
+
+
+def _key(r: Mapping[str, Any]) -> MemoryKey:
+    return (
+        str(r["namespace"]),
+        str(r["agent"]),
+        str(r["user_id"]),
+        str(r["session_id"]),
+        str(r["memory_key"]),
     )
 
 
@@ -696,6 +753,7 @@ __all__ = [
     "memory_edges",
     "memory_heads",
     "memory_heads_at",
+    "labelled_keys",
     "memory_key_text",
     "memory_left_by_keys",
     "memory_versions",

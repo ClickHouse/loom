@@ -7,8 +7,8 @@ answers of each namespace where a row was erased or scrubbed are dropped, a held
 document is left
 to its hold with a wait row (erased whole at the release, losing its quoting revisions
 when kept, or only those up to the judged one when revised during the hold, its
-namespace's cached answers dropped then), a row whose sources were all left out is kept,
-one outside the reach is counted and left, a decision is counted once, the census skips
+namespace's cached answers dropped then), a row whose sources were all left out or sit
+only behind a mirror line is kept, one outside the reach is counted and left, a decision is counted once, the census skips
 held documents and counts an erased one by the removal that took it, the receipts of a
 list read their wait rows together, a withheld mirror receipt answers no derived field,
 and a confirmation of a preview holding a derived row in any state waits for the
@@ -755,6 +755,46 @@ async def test_a_per_item_row_left_outside_is_judged_per_item_by_a_later_confirm
     assert (item["action"], item["per_item"], item["line"]) == ("erase", True, MIRROR)
     assert m.tombstoned and run.counts["derived_erased_memory"] == 0
     assert speaker_derived.line_counts(run.counts) == {MIRROR: 1}
+
+
+COPY = "drive://acme/planning-copy"  # one of the person's items behind the mirror line
+
+
+def _copy_recorded(d: DerivedWorld, words: str) -> None:
+    """The copy under the erasure's id as a listed item of the mirror would be, its runs
+    holding `words`: what a judgement that took it for an erased source would erase by."""
+    d.world.item_store[(sw.ERASURE_ID, speaker_items.PREVIEW_DOC, MIRROR, COPY)] = (
+        speaker_items.dumps({"state": "mirror", "rev": 1, "matched": ["Ana Ruiz"]})
+    )
+    d.preview_runs(COPY, [words], ns=MIRROR)
+
+
+async def test_a_row_whose_sources_sit_only_behind_a_mirror_line_is_kept(
+    d: DerivedWorld,
+) -> None:
+    """The copies a person erasure leaves with their line are no source it erases, even
+    with the person's words recorded in them."""
+    run = _run(d)
+    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    _copy_recorded(d, SHIP)
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [(MIRROR, COPY)], state="per_item", line=MIRROR)
+    await speaker_derived.step(run)
+    item = d.items()[dw.memo_key(m)]
+    assert (item["action"], item["per_item"], item["line"]) == ("keep", True, MIRROR)
+    assert not m.tombstoned and speaker_derived.line_counts(run.counts) == {}
+    assert not any(c.startswith(("tombstone", "redact")) for c in d.calls)
+
+
+async def test_a_row_is_judged_against_its_listed_source_alone(d: DerivedWorld) -> None:
+    """The words it quotes are recorded only in the copy behind the mirror line: the listed
+    meeting it also names does not hold them, so it is kept."""
+    run = _run(d)
+    words = "The launch moves to the second week of March."
+    m = d.memo("notes/launch", f"Decided: {words}")
+    _copy_recorded(d, words)
+    d.preview_row(dw.memo_key(m), "memory", WIKI, [PLANNING, (MIRROR, COPY)])
+    await speaker_derived.step(run)
+    assert d.items()[dw.memo_key(m)]["action"] == "keep" and not m.tombstoned
 
 
 async def _held_per_item(d: DerivedWorld, line: str) -> tuple[Any, ...]:

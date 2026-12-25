@@ -47,7 +47,7 @@ from server.erasure.app import (
 )
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, steps_principals
+from server.erasure.store import census, derived_rows, steps_principals
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
@@ -83,7 +83,7 @@ from server.memory.app import (
     derived_erasure,
     run_reads,
 )
-from server.memory.store import MemoryRow, history, label_item_sets
+from server.memory.store import MemoryRow, history, label_item_sets, label_sets
 
 OFF = {"use_query_condition_cache": 0}
 
@@ -653,6 +653,17 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "item check mirror owners": lambda c: item_check.check("acme", [_LABEL_ITEM]),
     "label item sets holding an item": lambda c: label_item_sets.sets_holding(
         "acme", [_LABEL_ITEM]
+    ),
+    # From a person's items behind a mirror line to the label sets that carry them and the
+    # rows those label: what a person erasure finds as built from the items.
+    "label item sets with the items they hold": lambda c: label_item_sets.items_held(
+        "acme", [_LABEL_ITEM]
+    ),
+    "label sets carrying an item set": lambda c: label_sets.carrying("acme", [7]),
+    "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
+        "acme",
+        [("docs~derived", 7)],
+        ch=c,  # type: ignore[arg-type]
     ),
     # Whether a purge retired a set, which decides the id a write stores its items under.
     "label item set retired": lambda c: label_item_sets.retired("acme", 7),
