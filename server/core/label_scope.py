@@ -36,7 +36,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator,
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Any, Final, Literal, cast, get_args
+from typing import Any, Final, Literal, NamedTuple, cast, get_args
 
 from pydantic import BaseModel
 
@@ -329,7 +329,7 @@ class TargetGrants:
     which a write's removals read: the target's default label, whether the public reaches
     it, the namespaces granted to the public and to everyone in the org (org-readable code
     included), and those of the latter that are org-readable code, the rule a write
-    records for them. `GrantFacts` adds the incarnations a lapse reads."""
+    records for them."""
 
     target: str
     default_label: frozenset[str] = frozenset()
@@ -340,19 +340,11 @@ class TargetGrants:
 
 
 @dataclass(frozen=True, slots=True)
-class GrantFacts:
-    """What holds now for one target's removals: its default label, whether the public
-    reaches it, each removed namespace's incarnation (absent: 0), the removed namespaces
-    granted to the public and to everyone in the org (org-readable code included), and
-    those of the latter that are org-readable code, the rule a write records for them."""
+class GrantFacts(TargetGrants):
+    """What holds now for one target's removals: its `TargetGrants` over the removed
+    namespaces, and each one's incarnation (absent: 0), which a lapse reads too."""
 
-    target: str
-    default_label: frozenset[str] = frozenset()
-    public_reachable: bool = False
     incarnations: Mapping[str, int] = field(default_factory=dict)
-    granted_public: frozenset[str] = frozenset()
-    granted_everyone: frozenset[str] = frozenset()
-    org_readable: frozenset[str] = frozenset()
 
 
 def lapsed(entries: Iterable[Removal], facts: GrantFacts) -> frozenset[str]:
@@ -438,7 +430,21 @@ def target_grants(target: str, names: Iterable[str], p: Primitives) -> TargetGra
     everyone when it or an ancestor holds the grant; org-readable code counts as granted
     to everyone too. The public reaches the target by a grant of its own, or as a working
     namespace whose whole default label the public reaches."""
+    return _grants(TargetGrants, target, set(names), p)
+
+
+def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
+    """What the lapse rule reads for `target`'s removals of `names` under `p`: their
+    `target_grants`, and each one's incarnation."""
     wanted = set(names)
+    incarnations = MappingProxyType({n: p.incarnations.get(n, 0) for n in sorted(wanted)})
+    return _grants(GrantFacts, target, wanted, p, incarnations=incarnations)
+
+
+def _grants[G: TargetGrants](
+    kind: type[G], target: str, wanted: set[str], p: Primitives, **more: Any
+) -> G:
+    """`target_grants` as `kind`, with the fields `more` that `kind` adds."""
     public = _public(p)
     org_readable = p.org_readable & wanted
     everyone = {
@@ -450,29 +456,14 @@ def target_grants(target: str, names: Iterable[str], p: Primitives) -> TargetGra
     reachable = target in public or (
         target in p.working_for and bool(label) and public.issuperset(label)
     )
-    return TargetGrants(
+    return kind(
         target=target,
         default_label=frozenset(label),
         public_reachable=reachable,
         granted_public=public & wanted,
         granted_everyone=frozenset(everyone | org_readable),
         org_readable=org_readable,
-    )
-
-
-def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
-    """What the lapse rule reads for `target`'s removals of `names` under `p`: their
-    `target_grants`, and each one's incarnation."""
-    wanted = set(names)
-    g = target_grants(target, wanted, p)
-    return GrantFacts(
-        target=target,
-        default_label=g.default_label,
-        public_reachable=g.public_reachable,
-        incarnations=MappingProxyType({n: p.incarnations.get(n, 0) for n in sorted(wanted)}),
-        granted_public=g.granted_public,
-        granted_everyone=g.granted_everyone,
-        org_readable=g.org_readable,
+        **more,
     )
 
 
@@ -537,6 +528,17 @@ def newly_lapsed(
         if gone := [r for r in held if r.entry in now and r.entry not in was]:
             out[target] = gone
     return out
+
+
+class Withheld(NamedTuple):
+    """A target a change would hide rows in: the rows its newly lapsed entries hold, as
+    the summary estimates them over the target and its shadow (shadow rows the caller may
+    not read included), and whether every one of those entries was counted; an entry no
+    count has estimated yet adds nothing to `rows`, which is then a lower bound."""
+
+    target: str
+    rows: int
+    counted: bool
 
 
 @dataclass(frozen=True, slots=True)

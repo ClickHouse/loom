@@ -714,9 +714,16 @@ people's writes, so a person's copy there, a copy rule's among them, leaves the 
 namespace itself out; every other copy, a bot's among them, names it. A copy whose label
 holds a person's entry is that person's row, filed under the person as any such write is.
 A labelled copy is stored in the destination's shadow after its label set and removal
-entries are written, and supersedes the key's live version under the other name; a copy
-whose label cannot be stored is refused with the label rule's reason (`label_too_wide`,
-`derived_from_mirror`), the copy rule's refused item for a run.
+entries are written, and supersedes the key's live version under the other name. Before
+anything is written, a copy a caller asks for is refused where a live version of its key
+at its identity, under either name, is locked (423 `LOCKED`) or pinned (409
+`PINNED_CONFLICT`), naming nothing of one the caller is not served, and where a pinned row
+of another identity in the destination holds the key, as the caller's `memory.set` is; a
+copy rule's run writes over no live version but its own copy. A copy whose label cannot
+be stored is refused with the label rule's reason (`label_too_wide`,
+`derived_from_mirror`), the copy rule's refused item for a run. A call of
+`labels.label_for_copy` that names neither the caller nor a rule's owner labels the copy
+as a bot's, which names the source.
 
 ### The removal summary
 

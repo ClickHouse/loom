@@ -51,7 +51,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, fields, replace
 from itertools import batched
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth import reach
 from server.auth.directory import code_entries_once
@@ -67,6 +67,7 @@ from server.core.label_scope import (
     Removal,
     SummaryEntry,
     TargetGrants,
+    Withheld,
 )
 from server.core.listed_names import quoted_scope
 from server.core.logging_config import log_value
@@ -1048,12 +1049,19 @@ async def target_grants(org: str, target: str, names: Iterable[str]) -> TargetGr
 
 async def primitives(org: str, names: Iterable[str]) -> Primitives:
     """The org facts the lapse rule reads for `names`: what the grants and label settings
-    hold (`_grant_primitives`), and the incarnation of each of `names`, read by key.
-    Raises as `_grant_primitives` does, and `LabelStateUnavailable` when the incarnations
-    cannot be read."""
+    hold (`_grant_primitives`), and the incarnation of each of `names`, read by key beside
+    them. Raises as `_grant_primitives` does, and `LabelStateUnavailable` when the
+    incarnations cannot be read."""
     wanted = sorted(set(names))
-    p = await _grant_primitives(org, wanted)
-    return replace(p, incarnations=MappingProxyType(await _incarnations(org, wanted)))
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        _grant_primitives(org, wanted),
+        _incarnations(org, wanted),
+    )
+    p: Primitives
+    incarnations: dict[str, int]
+    p, incarnations = await gather_or_cancel(*reads)
+    return replace(p, incarnations=MappingProxyType(incarnations))
 
 
 async def _grant_primitives(org: str, names: Iterable[str]) -> Primitives:
@@ -1225,17 +1233,6 @@ async def newly_lapsing(org: str, change: GrantChange) -> dict[str, list[Removal
 # The targets one dry run lists, at most.
 # not a setting: a reply page bound
 LAPSE_PREVIEW_TARGETS_MAX: Final = 200
-
-
-class Withheld(NamedTuple):
-    """A target a change would hide rows in: the rows its newly lapsed entries hold, as
-    the summary estimates them over the target and its shadow (shadow rows the caller may
-    not read included), and whether every one of those entries was counted; an entry no
-    count has estimated yet adds nothing to `rows`, which is then a lower bound."""
-
-    target: str
-    rows: int
-    counted: bool
 
 
 async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], bool]:

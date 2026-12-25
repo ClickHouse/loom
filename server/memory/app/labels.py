@@ -47,6 +47,7 @@ from server.auth import aliases, machines, namespace_labels, own_namespace, reac
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import grant_cache, label_scope, naming, pg, request_work
 from server.core.background import bounded_gather, gather_or_cancel
+from server.core.error_summary import error_summary
 from server.core.errors import (
     DerivationPendingError,
     DerivationRequiredError,
@@ -846,7 +847,12 @@ async def _target_facts(
 
 
 async def label_for_copy(
-    org: str, src: Any, target: str, *, shared_by: WriteContext | None = None, owner: str = ""
+    org: str,
+    src: Any,
+    target: str,
+    *,
+    shared_by: WriteContext | None = None,
+    owner: str | None = None,
 ) -> LabelSet:
     """The label of a copy of the stored row `src` into `target`, under the removal rules
     that hold for `target` now: a removal `src` carries, lapsed or not, stays in the
@@ -856,10 +862,12 @@ async def label_for_copy(
     caller asked for (`memory.copy_to`, `memory.cross_promote`) is the caller's
     (`shared_by`), under its writer rules. A copy rule's copy is its owner's, the person
     on whose standing the rule runs (`owner`, their subject): it is labelled as that
-    person's `memory.copy_to` would be. Either way the target's facts are read as the
-    writer's `memory.set` reads them. A person's own reach stands in for what it reads
-    where the target does not label people's writes, so the source namespace itself stays
-    out of a person's copy there; every other copy passes it on as a read of it does
+    person's `memory.copy_to` would be. A call that names neither labels the copy as a
+    bot's, which names the source; one that names both, or an empty owner, raises
+    `ValueError`. Either way the target's facts are read as the writer's `memory.set`
+    reads them. A person's own reach stands in for what it
+    reads where the target does not label people's writes, so the source namespace itself
+    stays out of a person's copy there; every other copy passes it on as a read of it does
     (`run_reads.served_entries`). What a reader of the row needs beside it always travels:
     the source's default label and everything `src` carries (`evidence_of`). Raises 422
     `label_too_wide` or `derived_from_mirror` for a label that cannot be stored, 503
@@ -867,13 +875,26 @@ async def label_for_copy(
     `rollout_incomplete` until every build stores what the label needs. The writer rule
     and kind go on the call's ledger row, as `label_for_write` puts them. With auth off
     the one user reads every namespace, so no copy is labelled, as no write is."""
+    if owner == "" or (owner is not None and shared_by is not None):
+        raise ValueError("a copy names one writer: the caller, or a copy rule owner's subject")
     if not settings.auth_actually_required():
         return LabelSet((), (), "person", "person")
-    p: Principal | None
-    if shared_by is None:
-        p, person = Principal(owner, "", "", "person", "person", "", "", ""), owner
-    else:
+    p: Principal | None = None
+    person = ""
+    if shared_by is not None:
         p, person = shared_by.principal, _person_writer(shared_by)
+    elif owner is not None:
+        p = Principal(
+            subject=owner,
+            act="",
+            impersonated_by="",
+            rule="person",
+            kind="person",
+            family="",
+            token_id="",
+            delegator="",
+        )
+        person = owner
     by_person = p is not None and p.rule == "person"
     source = naming.target_of(str(src.namespace))
     try:
@@ -1005,8 +1026,24 @@ async def record_pair(
 
 
 # The source_trace of the tombstone a keyed write or a copy leaves on its key's version
-# under the other name (`handlers.tombstone_unannounced`).
+# under the other name (`supersede_other_name`).
 SUPERSEDED_TRACE: Final = "superseded:label"
+
+
+async def supersede_other_name(rows: Sequence[MemoryRow], op: str) -> None:
+    """Tombstone `rows`, a key's live versions under the other name than the row a keyed
+    write or a copy by `op` stored, with their vectors and chunks
+    (`handlers.tombstone_unannounced`, `SUPERSEDED_TRACE`): the key lives on in that row,
+    so nothing else derived from it goes. A failure is logged and left: the row stands,
+    and reads resolve the two names by the served version."""
+    if not rows:
+        return
+    from server.memory.app.handlers import tombstone_unannounced
+
+    try:
+        await tombstone_unannounced(rows, trace=SUPERSEDED_TRACE, op=op, superseded=True)
+    except Exception as e:  # noqa: BLE001 — the stored row stands; reads resolve the pair
+        log.warning("%s: a version under the other name was left: %s", op, error_summary(e))
 
 
 # The label sets and removal entries this process stored or found live, so a later write

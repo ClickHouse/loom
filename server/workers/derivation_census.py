@@ -100,8 +100,10 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
         "namespace_reminder": ("no_content", "writes reminder tasks"),
         "copy_rule_runs": (
             "union",
-            "copies a rule's source rows, read in the source namespace, each labelled from "
-            "the row it copies: its namespace, its label and the removals it carries",
+            "copies a rule's source rows, read in the source namespace, each labelled as its "
+            "owner's write citing the row (labels.label_for_copy): its label, the removals it "
+            "carries and its namespace's default label, with the namespace itself unless the "
+            "owner's reach stands in for it",
         ),
         "label_upkeep": (
             "no_content",

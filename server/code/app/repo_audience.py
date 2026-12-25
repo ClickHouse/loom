@@ -247,7 +247,7 @@ async def withheld(org: str, namespace: str, change: Change) -> tuple[list[Withh
         return [], False
     lapse = GrantChange("audience", namespace, audience_public=public)
     listed, cut = await namespace_labels.lapse_preview(org, lapse)
-    return [WithheldTarget(namespace=w.target, rows=w.rows, counted=w.counted) for w in listed], cut
+    return [WithheldTarget.of(w) for w in listed], cut
 
 
 def preview_hash(

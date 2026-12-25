@@ -12,13 +12,15 @@ the namespaces it no longer names the same way, and so does a grant to the publi
 seeded in the store since no op writes one, or, where `t` is a repository, audience grants
 that name the public, whose dry run lists `t`. Where the source is a repository whose
 audience grants name the public, the write stores a `public` removal of it, and dropping
-`public` there lapses it the same way. A revoke dry run lists `t`, leaves no trace
-of a place its caller does not read and changes nothing. A revision, a copy and a merge
-with an unlabelled row keep the removal, so the change hides them too, and a copy carries
-the source's default label.
+`public` there lapses it the same way; so does a revoke of a grant to the public on a
+collection `n`, seeded in the store, and restricting a repository `n` the deployment
+configures org-readable, on a server started with that configuration, which clears its
+org readability. A revoke dry run lists `t`, leaves no trace of a place its caller does
+not read and changes nothing. A revision, a copy and a merge with an unlabelled row keep
+the removal, so the change hides them too, and a copy carries the source's default label.
 
-Nothing here drives a revoke of a grant to the public or a failed summary read: the unit
-tests cover those (`tests/unit/test_label_lapse.py`).
+Nothing here drives a failed summary read: the unit tests cover it
+(`tests/unit/test_label_lapse.py`).
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST, on a server that does not require sign-in
 (it labels no write), and under the Postgres authority, whose heads the ClickHouse reads
@@ -27,9 +29,12 @@ of the stored row do not reach.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,6 +58,10 @@ _MEMORY = frozenset({"loom.memory", "loom.memory_embeddings"})
 _POLL_S = float(os.environ.get("LOOM_ACL_WATERMARK_POLL_SECONDS", "1")) + 5.0
 # A label setting written to the store binds within one grant cache TTL, and a read.
 _ADOPTED_S = float(os.environ.get("LOOM_GRANT_CACHE_TTL_SECONDS", "10")) + 5.0
+# The registry read interval of the server `_readable_world` starts; a repository's access
+# change binds it within one interval, and a read.
+_REGISTRY_REFRESH_S = 2
+_REGISTRY_S = _REGISTRY_REFRESH_S + 5.0
 
 
 def _at(org: str, namespace: str) -> dict[str, Any]:
@@ -229,8 +238,6 @@ def _repository(org: str, namespace: str, roles: dict[str, str]) -> None:
 
     async def register() -> None:
         from server.code.app.index import repo_registry
-        from server.core.datetimes import naive_utc_now
-        from server.identity.store import grants
 
         await repo_registry.insert_entry(
             org=org,
@@ -244,23 +251,75 @@ def _repository(org: str, namespace: str, roles: dict[str, str]) -> None:
             exclude=[],
             created_by="label-lapse-suite",
         )
-        for subject, role in roles.items():
-            await grants.insert_row(
-                {
-                    "org": org,
-                    "namespace": namespace,
-                    "subject": subject,
-                    "role": role,
-                    "granted_at": naive_utc_now().replace(microsecond=0),
-                    "granted_by": "label-lapse-suite",
-                    "revoked_at": None,
-                    "version": 1,
-                    "status": "active",
-                }
-            )
+        await _grant_rows(org, namespace, roles)
 
     _in_process.run(register)
     registry_change_adopted(time.monotonic())
+
+
+async def _grant_rows(org: str, namespace: str, roles: dict[str, str]) -> None:
+    """A live grant on `namespace` for each subject of `roles`, written to the store, as a
+    code namespace takes its grants."""
+    from server.core.datetimes import naive_utc_now
+    from server.identity.store import grants
+
+    for subject, role in roles.items():
+        await grants.insert_row(
+            {
+                "org": org,
+                "namespace": namespace,
+                "subject": subject,
+                "role": role,
+                "granted_at": naive_utc_now().replace(microsecond=0),
+                "granted_by": "label-lapse-suite",
+                "revoked_at": None,
+                "version": 1,
+                "status": "active",
+            }
+        )
+
+
+def _public_world(base: str, mint: Any, ch_client: Any) -> World:
+    """`n` is a collection granted to the public, seeded in the store, so a bot's write
+    into `t` from a memory of `n` stores a removal of `n` under `public`; the owner, who
+    created `n`, and the bot hold grants on `n`, and `lacking` reads `t` alone."""
+    needs_sign_in(base)
+    _skip_under_postgres(base)
+    org, tag = unique_org("label-lapse-public"), uuid.uuid4().hex[:6]
+    n, t, owner_subject = f"col-n-{tag}", f"t-{tag}", f"owner-{tag}"
+    owner = mint(org=org, namespaces=["*"], roles=["admin", "org_admin"], subject=owner_subject)
+    ok(base, owner, "collection.create", {"org": org, "namespace": n, "parent": ""})
+    grant = {"org": org, "namespace": n, "subject": f"bot-{tag}", "role": "writer"}
+    ok(base, owner, "grants.create", grant)
+    _grant_public(ch_client, org, n)
+    # No watermark moves: the seeded grant binds every process within a grant cache TTL.
+    time.sleep(_ADOPTED_S)
+    return _written(base, mint, ch_client, org, tag, n, t, owner_subject, owner, rule="public")
+
+
+@contextmanager
+def _readable_world(base: str, mint: Any, ch_client: Any) -> Iterator[World]:
+    """`n` is a repository's trunk the deployment configures org-readable, served by a
+    server of its own started with that configuration, so a bot's write into `t` from a
+    memory of `n` stores a removal of `n` under `org_readable`; the owner and the bot hold
+    grants on `n`, and `lacking` reads `t` alone."""
+    needs_sign_in(base)
+    _skip_under_postgres(base)
+    org, tag = unique_org("label-lapse-readable"), uuid.uuid4().hex[:6]
+    n, t, owner_subject = f"code-n-{tag}", f"t-{tag}", f"owner-{tag}"
+    entry = {"org": org, "namespace": n, "repo": f"acme/{n}", "indexer": "external"}
+    env = {
+        "LOOM_AUTH_REQUIRED": "true",
+        "LOOM_CODE_REPOS_JSON": json.dumps([{**entry, "org_readable": True}]),
+        "LOOM_CODE_REPOS_REFRESH_SECONDS": str(_REGISTRY_REFRESH_S),
+    }
+    roles = {owner_subject: "admin", f"bot-{tag}": "writer"}
+    _in_process.run(lambda: _grant_rows(org, n, roles))
+    with loom_server("label-lapse-readable", env) as served:
+        owner = mint(org=org, namespaces=["*"], roles=["admin", "org_admin"], subject=owner_subject)
+        yield _written(
+            served, mint, ch_client, org, tag, n, t, owner_subject, owner, rule="org_readable"
+        )
 
 
 def _grant_public(ch_client: Any, org: str, namespace: str) -> None:
@@ -286,8 +345,8 @@ def _set_audience(
     return preview
 
 
-def _revoke(w: World, *, base: str = "") -> None:
-    revoke = {"org": w.org, "namespace": w.n, "subject": "everyone"}
+def _revoke(w: World, *, base: str = "", subject: str = "everyone") -> None:
+    revoke = {"org": w.org, "namespace": w.n, "subject": subject}
     assert ok(base or w.base, w.owner, "grants.revoke", revoke)["revoked"] is True
 
 
@@ -351,7 +410,7 @@ def _labelled_world(base: str, mint: Any, ch_client: Any) -> World:
     n, t = f"n-{tag}", f"t-{tag}"
     writer = mint(org=org, namespaces=[t, n], roles=["writer"], subject=f"bot-{tag}")
     lacking = mint(org=org, namespaces=[t], roles=["viewer"], subject=f"r-{tag}")
-    _label(ch_client, org, t, [n])
+    _label(org, t, [n])
     wait_until(
         lambda: post(base, lacking, "memory.list", _at(org, t)).status_code == 403,
         max_wait=_ADOPTED_S,
@@ -379,9 +438,9 @@ def _labelled_world(base: str, mint: Any, ch_client: Any) -> World:
     )
 
 
-def _clear_label(w: World, ch_client: Any) -> None:
+def _clear_label(w: World) -> None:
     """Clear `t`'s default label, and wait until `lacking` may read `t`."""
-    _label(ch_client, w.org, w.t, [])
+    _label(w.org, w.t, [])
     wait_until(
         lambda: post(w.base, w.lacking, "memory.list", _at(w.org, w.t)).status_code == 200,
         max_wait=_ADOPTED_S,
@@ -389,25 +448,44 @@ def _clear_label(w: World, ch_client: Any) -> None:
     )
 
 
-# The changes an op makes that lapse a removal: a revoke of `everyone` on `n`, a detach of
-# `n` from the parent granted to everyone, a cleared default label on `t`, and `public`
-# dropped from the audience grants of the repository `n`.
-LAPSES = ("revoke", "detach", "narrowed_label", "audience_dropped")
+# The changes that lapse a removal: a revoke of `everyone` on `n`, a detach of `n` from the
+# parent granted to everyone, a cleared default label on `t`, `public` dropped from the
+# audience grants of the repository `n`, a revoke of the grant to the public on `n`, a
+# grant to the public on the collection `t`, seeded in the store, and the repository `n`
+# restricted, which clears the org readability its deployment entry gave it.
+LAPSES = (
+    "revoke",
+    "detach",
+    "narrowed_label",
+    "audience_dropped",
+    "public_revoke",
+    "public_target",
+    "readable_cleared",
+)
 
 
-def lapsed_world(change: str, base: str, mint: Any, ch_client: Any) -> World:
-    """The world `change` starts from (`LAPSES`), before the change."""
-    if change == "narrowed_label":
-        return _labelled_world(base, mint, ch_client)
-    if change == "audience_dropped":
-        return _audience_world(base, mint, ch_client)
-    return _world(base, mint, ch_client, parent=change == "detach")
+@contextmanager
+def lapsed_world(change: str, base: str, mint: Any, ch_client: Any) -> Iterator[World]:
+    """The world `change` starts from (`LAPSES`), before the change, served by a server of
+    its own where `n` needs a deployment configuration."""
+    if change == "readable_cleared":
+        with _readable_world(base, mint, ch_client) as w:
+            yield w
+    elif change == "narrowed_label":
+        yield _labelled_world(base, mint, ch_client)
+    elif change == "audience_dropped":
+        yield _audience_world(base, mint, ch_client)
+    elif change == "public_revoke":
+        yield _public_world(base, mint, ch_client)
+    else:
+        parent, collection = change == "detach", change == "public_target"
+        yield _world(base, mint, ch_client, parent=parent, collection=collection)
 
 
 def lapse(change: str, w: World, ch_client: Any) -> float:
     """Make `change` (`LAPSES`) in `w`; the seconds it may take to bind every process."""
-    if change == "revoke":
-        _revoke(w)
+    if change in ("revoke", "public_revoke"):
+        _revoke(w, subject="everyone" if change == "revoke" else "public")
         return _POLL_S
     if change == "detach":
         moved = ok(w.base, w.owner, "collection.move", {"org": w.org, "namespace": w.n})
@@ -417,7 +495,14 @@ def lapse(change: str, w: World, ch_client: Any) -> float:
         preview = _set_audience(w.base, w.owner, w.org, w.n, [])
         assert [p["namespace"] for p in preview["withheld"]] == [w.t], preview
         return _POLL_S
-    _clear_label(w, ch_client)
+    if change == "public_target":
+        _grant_public(ch_client, w.org, w.t)
+        return _ADOPTED_S
+    if change == "readable_cleared":
+        restrict = {"org": w.org, "namespace": w.n, "classification": "restricted"}
+        ok(w.base, w.owner, "code.repo.set_access", restrict)
+        return _REGISTRY_S
+    _clear_label(w)
     return _ADOPTED_S
 
 
@@ -429,7 +514,7 @@ def test_narrowing_a_default_label_hides_the_rows_written_from_what_it_named(
     reader of `t` who cannot read `n`, or hides it from one who can."""
     w = _labelled_world(control_plane_url, mint_test_token, ch_client)
     assert w.listed(w.holding)
-    _clear_label(w, ch_client)
+    _clear_label(w)
     _hidden_in_place(w, ch_client, within=_ADOPTED_S)
 
 
@@ -480,6 +565,31 @@ def test_dropping_the_public_audience_of_the_source_repository_hides_the_rows(
     w = _audience_world(control_plane_url, mint_test_token, ch_client)
     assert w.listed(w.lacking) and w.listed(w.holding)
     _hidden_in_place(w, ch_client, within=lapse("audience_dropped", w, ch_client))
+
+
+def test_revoking_the_public_grant_hides_the_rows_written_from_the_collection(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`n` is a collection granted to the public, and a bot's row in `t` written from `n`
+    carries a removal of `n` under `public`. Fails when revoking that grant leaves the row
+    served to a reader of `t` who cannot read `n`, hides it from one who can, or moves
+    it."""
+    w = _public_world(control_plane_url, mint_test_token, ch_client)
+    assert w.listed(w.lacking) and w.listed(w.holding)
+    _hidden_in_place(w, ch_client, within=lapse("public_revoke", w, ch_client))
+
+
+def test_restricting_an_org_readable_repository_hides_the_rows(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """`n` is a repository the deployment configures org-readable, and a bot's row in `t`
+    written from `n` carries a removal of `n` under `org_readable`. Fails when restricting
+    the repository, which clears its org readability, leaves the row served to a reader
+    of `t` who cannot read `n` past the next registry read, hides it from one who can, or
+    moves it."""
+    with _readable_world(control_plane_url, mint_test_token, ch_client) as w:
+        assert w.listed(w.lacking) and w.listed(w.holding)
+        _hidden_in_place(w, ch_client, within=lapse("readable_cleared", w, ch_client))
 
 
 def test_every_replica_hides_the_rows_within_a_poll(
@@ -651,7 +761,7 @@ def test_a_copy_carries_its_source_s_default_label(
     holding = mint_test_token(org=org, namespaces=[d, k], roles=["viewer"], subject=f"hd-{tag}")
     source = {**_at(org, s), "memory_key": _KEY, "value": _TEXT, "labels": []}
     ok(control_plane_url, copier, "memory.set", source)
-    _label(ch_client, org, s, [k])
+    _label(org, s, [k])
     wait_until(
         lambda: post(control_plane_url, reader_s, "memory.list", _at(org, s)).status_code == 403,
         max_wait=_ADOPTED_S,

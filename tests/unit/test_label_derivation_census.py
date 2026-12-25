@@ -479,16 +479,19 @@ DERIVES: dict[str, str] = {
         "so the shared copy names nothing its row did not"
     ),
     "memory.copy_to": (
-        "carries:a copy is labelled from the row it copies (labels.label_for_copy): its "
-        "namespace, its label and the removals it carries"
+        "carries:a copy is labelled as its writer's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless a person's reach stands in for it"
     ),
     "memory.copy_rule.run": (
-        "carries:each copy is labelled from the row it copies (labels.label_for_copy): its "
-        "namespace, its label and the removals it carries"
+        "carries:each copy is labelled as its owner's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless the owner's reach stands in for it"
     ),
     "memory.cross_promote": (
-        "carries:a copy is labelled from the row it copies (labels.label_for_copy): its "
-        "namespace, its label and the removals it carries"
+        "carries:a copy is labelled as its writer's write citing the row "
+        "(labels.label_for_copy): its label, the removals it carries and its namespace's "
+        "default label, with the namespace itself unless a person's reach stands in for it"
     ),
     "procedure.fork": (
         "unlabelled:adopts a procedure from another namespace with no label; a source with a default label is refused"

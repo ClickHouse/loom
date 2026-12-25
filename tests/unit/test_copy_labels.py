@@ -5,7 +5,8 @@ is labelled as its writer's write: a caller's (`memory.copy_to`, `memory.cross_p
 or a copy rule's owner's. A person's leaves the source namespace itself out where the
 target does not label people's writes, as its `memory.set` would, and every other copy
 names it. It is stored as a labelled write is: a copy whose label holds a person's entry
-is that person's row.
+is that person's row, and a version of its key that is locked or pinned, under either
+name, refuses it before anything is written.
 
 The world: `t`'s default label is `k`; a row of `t` is copied into `u`; `n` is granted to
 everyone in the org."""
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.auth import namespace_labels, personal_namespace
 from server.auth.namespace_labels import NamespaceLabelFacts
@@ -27,7 +29,11 @@ from server.core.principals import PERSONAL_PREFIX
 from server.memory.app import copy_ops, copy_rules, labels, run_reads
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.labels import LabelSet, Pair, Principal
+from server.memory.store import conflict_candidates
+from server.memory.store.conflict_candidates import PinnedHolder
 from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit import test_copy_embeds_in_the_call as embeds
+from tests.unit.test_copy_embeds_in_the_call import writes  # noqa: F401 — fixture reuse
 from tests.unit.test_rmt_write_is_typed import _every_column_row
 
 ORG = "acme"
@@ -221,6 +227,18 @@ async def test_a_copy_rules_copy_is_labelled_as_its_owners(
     assert label.entries == tuple(sorted(("k#0", f"{mine.namespace}#0")))
 
 
+async def test_a_copy_that_names_no_writer_is_labelled_as_a_bots(world: Any) -> None:
+    """Fails when a copy whose caller names neither the caller nor a rule's owner is
+    labelled as a person's, which leaves the source namespace out where the target does
+    not label people's writes and serves the row to every reader of the target; or when a
+    call that names an empty owner, or both writers, is answered with a label."""
+    label = await labels.label_for_copy(ORG, _row(), "u")
+    assert (label.entries, label.writer_rule) == (("k#0", "t#0"), "bot")
+    for ambiguous in ({"owner": ""}, {"owner": "carol", "shared_by": _caller(_PERSON)}):
+        with pytest.raises(ValueError, match="one writer"):
+            await labels.label_for_copy(ORG, _row(), "u", **ambiguous)
+
+
 async def test_a_callers_copy_with_no_writer_bound_is_labelled_as_a_bots(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -238,15 +256,18 @@ async def test_a_callers_copy_with_no_writer_bound_is_labelled_as_a_bots(
 def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """`_shared_row`'s writes and reads: the label state it records, and the identity it
     reads the key's versions at, whose live version under the other name it supersedes."""
-    other = SimpleNamespace(namespace="u", memory_key="k2")
-    seen: dict[str, list[Any]] = {"recorded": [], "read_at": [], "live": [other]}
+    other = SimpleNamespace(namespace="u", memory_key="k2", pinned=False, memory_id="m-u")
+    seen: dict[str, list[Any]] = {"recorded": [], "read_at": [], "live": [other], "hidden": []}
 
     async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
         seen["recorded"].append((target, label))
 
     async def key_pair(identity: Any, key: str, **_: Any) -> Pair[Any]:
         seen["read_at"].append((identity.namespace, identity.agent, identity.user_id, key))
-        return Pair(served=other, hidden=(), live=(other,))
+        live, hidden = tuple(seen["live"]), tuple(seen["hidden"])
+        return Pair(
+            served=next((r for r in live if r not in hidden), None), hidden=hidden, live=live
+        )
 
     monkeypatch.setattr(labels, "record_write", record_write)
     monkeypatch.setattr(labels, "key_pair", key_pair)
@@ -267,6 +288,8 @@ def _fields(src: Any) -> dict[str, Any]:
         "from_memory_id": src.memory_id,
         "from_namespace": src.namespace,
         "actor": "human:carol",
+        "op": "memory.copy_to",
+        "ch": None,
     }
 
 
@@ -308,6 +331,118 @@ async def test_a_bot_copy_of_a_persons_row_is_filed_under_the_person(
     row, _ = await copy_ops._shared_row(src, label, user, **_fields(src))
     assert (row["namespace"], row["user_id"]) == (shadow_of("u"), "p")
     assert stored["read_at"] == [("u", "-", "p", "k2")]
+
+
+def _version(namespace: str, **columns: Any) -> SimpleNamespace:
+    """A live version of the copy's key at its identity, under `namespace`."""
+    return SimpleNamespace(
+        **{"namespace": namespace, "memory_key": "k2", "memory_id": f"m-{namespace}"}
+        | {"pinned": False, "lock_mode": "", "lock_until": None, **columns}
+    )
+
+
+_LABELLED = LabelSet(("k#0",), (), "person", "person")
+
+
+@pytest.mark.parametrize(
+    ("label", "held", "status"),
+    [
+        # A labelled copy, stored in the shadow, over the target's pinned version.
+        (_LABELLED, _version("u", pinned=True), 409),
+        (_LABELLED, _version("u", lock_mode="read_only"), 423),
+        # An unlabelled copy, stored in the target, over the shadow's.
+        (None, _version(shadow_of("u"), pinned=True), 409),
+        (None, _version(shadow_of("u"), lock_mode="read_only"), 423),
+    ],
+    ids=["pinned_target", "locked_target", "pinned_shadow", "locked_shadow"],
+)
+@pytest.mark.parametrize("served", [True, False], ids=["served", "hidden"])
+async def test_a_copy_over_a_held_version_under_either_name_is_refused(
+    stored: dict[str, list[Any]], label: LabelSet | None, held: Any, status: int, served: bool
+) -> None:
+    """Fails when a copy is stored over a version of its key at its identity that is
+    pinned or locked, under the name it is stored in or the other one, which the write
+    would supersede unpinned or unlocked; when its label state is written first; or when
+    the refusal names a version the caller is not served."""
+    src = _every_column_row()
+    stored["live"], stored["hidden"] = [held], [] if served else [held]
+    with pytest.raises(HTTPException) as refused:
+        await copy_ops._shared_row(src, label, "-", **_fields(src))
+    assert refused.value.status_code == status and stored["recorded"] == []
+    assert (held.memory_id in str(refused.value.detail)) is served
+
+
+@pytest.mark.pinned_holders
+async def test_a_labelled_copy_beside_a_pinned_row_of_the_target_is_refused(
+    stored: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy stored in the shadow is judged against the shadow's pinned rows
+    alone: a pinned row of another identity in the target holds the key, as it does for
+    the caller's `memory.set` of the same text."""
+    looked_in: list[str] = []
+
+    async def holders(ch: Any, writer: Any, keys: Any, scope_ids: Any, **_: Any) -> Any:
+        looked_in.append(writer.namespace)
+        if writer.namespace != "u":
+            return {}
+        [key], [scope_id] = keys, scope_ids
+        holder = PinnedHolder(
+            scope_id=scope_id,
+            memory_id="m-pin",
+            user_id="-",
+            session_id="-",
+            content_sha256="0" * 64,
+            own=False,
+        )
+        return {(key, scope_id): holder}
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    stored["live"] = []
+    src = _every_column_row()
+    with pytest.raises(HTTPException) as refused:
+        await copy_ops._shared_row(src, _LABELLED, "-", **_fields(src))
+    assert refused.value.status_code == 409 and looked_in == ["u"]
+    assert stored["recorded"] == []
+
+
+@pytest.mark.usefixtures("writes")
+@pytest.mark.parametrize("copy", embeds.COPIES, ids=["copy_to", "cross_promote"])
+async def test_a_labelled_copy_over_a_pinned_row_at_its_identity_tombstones_nothing(
+    copy: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a caller's copy whose label stores it in `b`'s shadow lands over `b`'s
+    pinned unlabelled version at the same identity: the copy would be stored and the
+    pinned version tombstoned as superseded, where an unlabelled copy is refused."""
+    pinned = embeds._row("b", pinned=True)
+    written: list[Any] = []
+    recorded: list[Any] = []
+    superseded: list[Any] = []
+
+    async def write_copy(row: Any, value: Any, **_: Any) -> bool:
+        written.append(row)
+        return True
+
+    async def labelled(*_: Any) -> tuple[LabelSet, str]:
+        return _LABELLED, "-"
+
+    async def versions(*_: Any, **__: Any) -> Pair[Any]:
+        return Pair(pinned, (), (pinned,))
+
+    async def record_write(*args: Any, **_: Any) -> None:
+        recorded.append(args)
+
+    async def supersede(rows: Any, op: str) -> None:
+        superseded.extend(rows)
+
+    monkeypatch.setattr(copy_ops, "_shared_label", labelled)
+    monkeypatch.setattr(labels, "key_pair", versions)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(copy_ops, "_write_copy", write_copy)
+    with pytest.raises(HTTPException) as refused:
+        await copy()
+    assert refused.value.status_code == 409
+    assert (written, recorded, superseded) == ([], [], [])
 
 
 async def test_a_label_too_wide_copy_is_refused_by_its_reason(

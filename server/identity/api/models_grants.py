@@ -9,7 +9,7 @@ that lead to one; `ops_grants.py` declares each op and the role it needs.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -17,6 +17,9 @@ from server.core.field_classes import CLASS_PATTERN, MAX_GRANT_CLASSES
 from server.operations.base import LEDGER_HIDDEN, GrantRoleStr
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
+
+if TYPE_CHECKING:
+    from server.core.label_scope import Withheld
 
 GrantStatusStr = Literal["active", "pending"]
 FieldClassName = Annotated[str, Field(pattern=CLASS_PATTERN, max_length=64)]
@@ -202,6 +205,11 @@ class WithheldTarget(BaseModel):
     # False while one of the place's entries has not been counted yet: `rows` is then a
     # lower bound.
     counted: bool = True
+
+    @classmethod
+    def of(cls, place: Withheld) -> WithheldTarget:
+        """The wire form of a place a lapse preview lists (`namespace_labels.lapse_preview`)."""
+        return cls(namespace=place.target, rows=place.rows, counted=place.counted)
 
 
 class GrantsRevokeOutput(BaseModel):

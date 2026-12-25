@@ -24,7 +24,7 @@ from server.code.app import repo_audience
 from server.core import grant_cache
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.grant_cache import GrantMap
-from server.core.label_scope import GrantChange, Primitives, Removal
+from server.core.label_scope import GrantChange, Primitives, Removal, Withheld
 from server.core.principals import EVERYONE, PUBLIC
 from server.identity.api.models_grants import GrantsRevokeInput, WithheldTarget
 from server.identity.app import grants, token_grants
@@ -265,7 +265,7 @@ async def test_an_audience_change_previews_only_a_change_of_public(
 
     async def preview(org: str, change: GrantChange) -> Any:
         asked.append(change)
-        return [namespace_labels.Withheld("t1", 4, False)], True
+        return [Withheld("t1", 4, False)], True
 
     monkeypatch.setattr(namespace_labels, "lapse_preview", preview)
 
