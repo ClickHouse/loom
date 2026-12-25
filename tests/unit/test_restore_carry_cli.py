@@ -2912,7 +2912,16 @@ def test_deletes_of_one_key_under_both_names_tombstone_each_version_once(
     assert restore_carry._OTHER_NAME not in out
 
 
-@pytest.mark.parametrize("held", ["no row", "the store's tombstone"])
+def _other_name_search_rows(ch: RecordingCH | None = None) -> RecordingCH:
+    """A copy whose search rows of the key under the derived shadow are live below the
+    delete's version, its route first: `_copy`'s answers none."""
+    ch = ch or RecordingCH()
+    row = {"namespace": "n~derived", "agent": "a", "user_id": "u1", "session_id": "-"}
+    ch.on("AS lowest FROM loom.memory_embeddings", [row | {"memory_key": "k1", "lowest": 5}])
+    return _copy(ch)
+
+
+@pytest.mark.parametrize("held", ["no row", "the store's tombstone", "a later head"])
 def test_a_memory_delete_retires_the_rows_of_its_version_under_the_other_name(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -2920,39 +2929,40 @@ def test_a_memory_delete_retires_the_rows_of_its_version_under_the_other_name(
     held: str,
 ) -> None:
     """The store's memory.delete retired the search rows and chunks of the key's version
-    under the other name with it. A copy that holds no row of that version, or the store's
-    tombstone of it, beside its search rows, which a backup that copied them before the
-    delete holds, has them retired as a delete of a key the copy holds no row of, within
-    the delete's version and time: no record or run, which the key's own carry retires,
-    and no summary."""
+    under the other name with it. A copy that holds no row of that version, the store's
+    tombstone of it, or a later write there, beside its search rows, which a backup that
+    copied them before the delete holds, has them retired as a delete of a key the copy
+    holds no row of, within the delete's version and time, a later head keeping its own:
+    no record or run, which the key's own carry retires, and no summary. The removal names
+    the store's tombstone's id beside the key's."""
+    from server.core import governance_journal
     from server.memory.app import handlers
     from server.memory.app.handlers import DELETED_LABEL_TRACE
 
-    ch = RecordingCH()  # its route first: `_copy`'s answers no search row
-    ch.on(
-        "AS lowest FROM loom.memory_embeddings",
-        [
-            {
-                "namespace": "n~derived",
-                "agent": "a",
-                "user_id": "u1",
-                "session_id": "-",
-                "memory_key": "k1",
-                "lowest": 5,
-            }
-        ],
-    )
-    copy = _Copy(monkeypatch, _copy(ch))
+    copy = _Copy(monkeypatch, _other_name_search_rows())
     retired: list[tuple[Any, ...]] = []
+    bodies: list[Any] = []
+    removal = governance_journal.removal
 
     async def retire_headless(key: Any, types: Any, **kwargs: Any) -> int:
         retired.append((key, types, kwargs))
         return 3
 
+    def recorded(path: str, **kwargs: Any) -> Any:
+        bodies.append(kwargs["body"])
+        return removal(path, **kwargs)
+
     monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    monkeypatch.setattr(governance_journal, "removal", recorded)
     copy.heads = {"k1": _head(1)}
-    if held != "no row":
-        copy.shadowed = {"k1": _head(9, tombstoned=True, source_trace=DELETED_LABEL_TRACE)}
+    other = None
+    if held == "the store's tombstone":
+        other = _head(9, tombstoned=True, source_trace=DELETED_LABEL_TRACE)
+    elif held == "a later head":
+        other = _head(15)
+    if other is not None:
+        other.memory_id = "m-s1"
+        copy.shadowed = {"k1": other}
     path = _record(tmp_path, _delete(AFTER, "k1", 10))
     assert _run(path, apply=True, ch=copy.ch) == 0
     out = capsys.readouterr().out
@@ -2966,8 +2976,97 @@ def test_a_memory_delete_retires_the_rows_of_its_version_under_the_other_name(
         "summaries": False,
         "apply": True,
     }
+    assert kwargs["head"] is (other if held == "a later head" else None)
     assert copy.names() == ["memory.delete"]  # the key's own head, tombstoned
     assert f"v10 at {_iso(AFTER)}: issued, and {restore_carry._OTHER_ROWS}\n" in out
+    assert bodies[0] == {"ids": ["m-k1"] if other is None else ["m-k1", "m-s1"]}
+
+
+def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A tombstoned summary built from the key with a live search row is the key's own
+    carry's to retire, read under both names: it is no row of the other name's version,
+    and the carry there writes nothing."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+
+    ch = RecordingCH()
+    summary = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+    ch.on(
+        "FROM loom.memory FINAL ARRAY JOIN",
+        [summary | {"memory_key": "s", "version": 9, "source": "src:k1"}],
+    )
+    copy = _Copy(monkeypatch, _copy(ch))
+
+    async def live(keys: Any, **_: Any) -> list[dict[str, Any]]:
+        return [summary | {"org": "o", "memory_key": "s", "version": 3}]
+
+    async def retire_headless(key: Any, types: Any, **kwargs: Any) -> int:
+        retired.append(key)
+        return 0
+
+    retired: list[Any] = []
+    monkeypatch.setattr(memory_repo, "live_rows_for_keys", live)
+    monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    copy.heads = {"k1": _head(1)}
+    assert _run(_record(tmp_path, _delete(AFTER, "k1", 10)), apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert retired == [], out
+    assert f"v10 at {_iso(AFTER)}: issued\n" in out
+
+
+def test_an_earlier_apply_s_tombstone_under_the_other_name_is_finished(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The record proves a memory.delete of the key under the shadow at v100 and a later
+    one under the namespace at v300, the shadow written again at v200 in between. An
+    earlier apply tombstoned the shadow's v200 for the later delete and stopped: the next
+    finishes it, though the record also proves a delete of the shadow's key, which is
+    earlier and removed no version that late."""
+    from server.memory.app import handlers
+
+    copy = _Copy(monkeypatch, _copy())
+    trace = f"restore-carry:{_iso(NOW)}@300/200/semantic:300:{DELETED_AT}/:{DELETED_AT}"
+    shadow = _head(201, tombstoned=True, source_trace=trace)
+    finished: list[Any] = []
+
+    async def retire_tombstoned(head: Any, **kwargs: Any) -> None:
+        finished.append(head)
+
+    monkeypatch.setattr(handlers, "retire_tombstoned", retire_tombstoned)
+    copy.heads, copy.shadowed = {"k1": _head(1)}, {"k1": shadow}
+    earlier = _delete(AFTER, "k1", 100) | {"namespace": "n~derived"}
+    path = _record(tmp_path, earlier, _delete(AFTER, "k1", 300))
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert finished == [shadow], out
+    assert copy.names() == ["memory.delete"], out  # the namespace's head, tombstoned
+
+
+def test_a_failed_tombstone_under_the_other_name_fails_that_key_s_entry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The other-name carry's tombstone of the shadow's v7, between the shadow key's own
+    delete at v5 and the namespace key's at v10, fails: the shadow key's entry, whose head
+    may have moved since the batch's read, fails too, and the next run carries both."""
+    from server.memory.app import handlers
+
+    copy = _Copy(monkeypatch, _copy())
+    main, shadow = _head(1), _head(7)
+
+    async def carry_tombstone(head: Any, **kwargs: Any) -> None:
+        if head is shadow:
+            raise RuntimeError("stopped before the tombstone")
+
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    copy.heads, copy.shadowed = {"k1": main}, {"k1": shadow}
+    own = _delete(AFTER, "k1", 5) | {"namespace": "n~derived"}
+    path = _record(tmp_path, _delete(AFTER, "k1", 10), own)
+    assert _run(path, apply=True, ch=copy.ch) == 1
+    out = capsys.readouterr().out
+    line = next(x for x in out.splitlines() if "n~derived m-k1 v5 " in x)
+    assert line.endswith("failed: an earlier entry of the key failed; run again"), out
 
 
 def test_a_sweep_is_audited_once_every_tombstone_of_it_this_run_wrote_stands(
