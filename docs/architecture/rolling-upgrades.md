@@ -19564,7 +19564,7 @@ in ClickHouse as before.
      memory. `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-815. **Typed records, their conflicts and recalled turns store their class**
+818. **Typed records, their conflicts and recalled turns store their class**
      (`409_record_turn_source_class.sql`, Postgres `162_record_source_class.sql`). Both
      add a `source_class` column, '' by default: to `loom.memory_records`,
      `loom.memory_record_versions` (with `memory_record_versions_mv`),
