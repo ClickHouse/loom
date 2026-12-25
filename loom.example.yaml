@@ -303,7 +303,8 @@ settings:
   # migrate_view_drain_timeout_s: 900
 
   # Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit
-  # reads, the labelled tables' full reads) waits; past it the line fails. [restart]
+  # reads, the labelled tables' full reads, the working-memory blocks stored in a
+  # shadow) waits; past it the line fails. [restart]
   # doctor_rollback_scan_timeout_s: 600.0
 
   # --- vector search ---

@@ -2369,13 +2369,14 @@ canonical registrant, exact selectors, items, credential hash, verified Workspac
 customer and source generation. Workers recheck that authority after provider and
 model waits and under the source lease. The process that runs the workers reads the
 signing keyring and the revocation list at its start and keeps both current, whether it
-also serves requests or is the workers' own process; a turn that starts while either is
-unread or older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` is refused, and the next
-pass tries again; `loom knowledge sync` reads neither at its start, so a crawl source's
-turn is refused there. An indexed read uses the same local approval
-without opening a credential or contacting Google. Only a complete union listing stamped
-with the source generation admits copies; updating a registration cannot reuse its old
-listing. A check reports delegation standing without document titles or counts.
+also serves requests or is the workers' own process, and `loom knowledge sync` reads
+both before its pass and keeps both current while it runs; a turn that starts while
+either is unread or older than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` is refused, and
+the next pass, or the next run of the command, tries again. An indexed read uses the
+same local approval without opening a credential or contacting Google. Only a complete
+union listing stamped with the source generation admits copies; updating a registration
+cannot reuse its old listing. A check reports delegation standing without document
+titles or counts.
 
 An approval lasts as long as the credential that registered it: it ends when that
 token expires, when its session or subject is revoked, or when its signing key

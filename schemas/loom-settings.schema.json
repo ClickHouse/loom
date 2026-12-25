@@ -3374,7 +3374,7 @@
           "default": 600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit reads, the labelled tables' full reads) waits; past it the line fails."
+          "description": "Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit reads, the labelled tables' full reads, the working-memory blocks stored in a shadow) waits; past it the line fails."
         },
         "document_blob_gc_enabled": {
           "default": true,

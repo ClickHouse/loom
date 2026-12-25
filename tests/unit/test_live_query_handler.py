@@ -845,7 +845,9 @@ async def test_each_router_runs_under_its_share_of_the_reply_budget(
         await query.handle_live_query(request)
     finally:
         request_id_var.reset(token)
-    envelope = query._envelope_chars("req-share", ["c0", "c1", "x", "c3"], request.calls, [])
+    envelope = query._envelope_chars(
+        "req-share", ["c0", "c1", "x", "c3"], request.calls, [], ReplyBudget(chars=10_000)
+    )
     share = (10_000 - envelope) // 4
     assert 0 < share < 10_000 // 4
     assert shares == [share, share, None, None]

@@ -1,6 +1,7 @@
 """Pure statement builders and worker passes outside the search path:
 reconcile / sweep / usage-fold workers, the recall builder, the
-integrity and census constants, the response cache, the admin readers."""
+integrity and census constants, the response cache, the admin readers,
+the instance export's shadow probe."""
 
 from __future__ import annotations
 
@@ -478,6 +479,14 @@ async def _authority_record(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await pg_profile._ch_record(ch)
     await pg_profile._ch_holds_memory(ch)
+
+
+async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The instance export's probe of a namespace's derived shadow: one live memory, one
+    live document and one deletion refusal."""
+    from server.cli import instance_export
+
+    await instance_export.refuse_labelled_shadows(ch, {ORG: [NS]})
 
 
 async def _offload_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1210,6 +1219,7 @@ def cases() -> list[Case]:
             {"bare": (False, True)},
         ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
+        Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
         Case(
             "workers.conflict_resolver",
             "server.memory.store.conflict_resolver",

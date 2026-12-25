@@ -98,6 +98,7 @@ from server.memory.app.past_time import (
 )
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import CHANGE_KINDS
+from server.memory.domain.provenance import fenced_class
 from server.memory.store import past_time as store
 from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, KeyId
 
@@ -218,10 +219,12 @@ async def _served(
     now: datetime,
 ) -> list[ChangedKey]:
     """The keys of `page` a read by key would serve, by the head check `memory.history`
-    applies to each key it lists (`head_verdict`): one statement reads their heads and
-    bounds inside the request's read scope and label condition, the heads from the
-    Postgres authority under it. The statement that named the page applied the same
-    check to ClickHouse's heads, so this one leaves a key out only when the two differ."""
+    applies to each key it lists (`head_verdict`), reading their heads and bounds inside
+    the request's read scope and label condition (`store.bounds_and_heads`): one
+    statement on ClickHouse, and under the Postgres authority the bounds from
+    ClickHouse's history and the heads from the authority in a second. The statement
+    that named the page applied the same check to ClickHouse's heads, so this one leaves
+    a key out only when the two differ."""
     if not page.keys:
         return []
     bounds, heads, _ = await store.bounds_and_heads(
@@ -255,7 +258,10 @@ async def _read(
     and the counts are of one history. The counts are the first page's unless a fence
     holds a user or the extractor, when they are counted again without those keys, or a
     retention window is in force, when they are counted again at this page's now,
-    without the keys whose deadline has passed since the first page."""
+    without the keys whose deadline has passed since the first page. With neither, a
+    `high` key whose own expiry passes after the first page stays in the counts, and in
+    the `cut` gap, though no later page lists it: each page's head check judges that
+    expiry at its own now."""
     scope = request_scope()
     fence = Fence()
     for _ in range(_PAGE_READINGS_MAX):
@@ -280,6 +286,7 @@ async def _read(
             served = [] if page is None else await _served(input, page, fenced, window, now)
             fenced_any = fence.users or fence.extractor
             if position is not None and not fenced_any and query.retention_days is None:
+                # A high key whose own expiry passed since the first page stays counted.
                 counts = position.counts
             else:
                 counts = await store.change_counts(fenced, scope=scope)
@@ -343,7 +350,7 @@ def _change(row: ChangedKey) -> MemoryChange:
         recorded_after=recorded_after,
         changed_at=recorded_after if retired_at is None else max(recorded_after, retired_at),
         actor=row.actor,
-        source_class=row.source_class,
+        source_class=fenced_class(row.source_class),
         source_trace=trace_body(row.source_trace),
         text_changed=row.text_changed,
         versions_in_window=row.versions_in_window,

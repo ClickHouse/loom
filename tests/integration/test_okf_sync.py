@@ -1170,15 +1170,16 @@ def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_
     assert named == (["sess-deleted:0"], ["sess-deleted"])
 
 
-def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_keeps_its_source(
+def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_a_held_chunk_keeps_its_source(
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
     """A bundle carries two raw chunks: one whose source its writer named, one stored
-    with the default source. The target holds a chunk of its own, of another session.
-    After one import and after two, the target serves each copy once, under the import's
-    agent, with `source_url` `okf:` and the path of its file in the bundle and every other
-    field as the source serves it, and its own chunk as it was written. An export of the
-    target then writes the mark in each copy's file and the own chunk's source in its
+    with the default source. Each is stored under a source that reads as imported, its
+    writer's behind `okf:`. The target holds a chunk of another session. After one import
+    and after two, the target serves each copy once, under the import's agent, with
+    `source_url` `okf:` and the path of its file in the bundle and every other field as
+    the source serves it, and the chunk it held as it was written. An export of the
+    target then writes the mark in each copy's file and the held chunk's source in its
     file."""
     url = control_plane_url
     ns = f"okf-mark-{uuid.uuid4().hex[:6]}"
@@ -1192,7 +1193,7 @@ def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_kee
     sent = [{**named, "source_url": "transcript:sess-named"}, plain]
     at_source = {"namespace": ns, "agent": "writer-a", "chunks": sent}
     assert _op(url, seed, SRC_ORG, "memory.import_evidence", at_source)["chunks_written"] == 2
-    own = {"session_id": "sess-own", "content": "A note this Loom wrote about the harbour."}
+    own = {"session_id": "sess-own", "content": "A note the target holds about the harbour."}
     at_target = {"namespace": ns, "agent": "local", "chunks": [own | {"source_url": "notes:own"}]}
     assert _op(url, writer, DST_ORG, "memory.import_evidence", at_target)["chunks_written"] == 1
 
@@ -1204,9 +1205,10 @@ def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_kee
 
     origin = served(seed, SRC_ORG)
     sources = {session: c["source_url"] for session, c in origin.items()}
-    assert sources == {"sess-named": "transcript:sess-named", "sess-plain": "okf-import"}
+    assert sources == {"sess-named": "okf:transcript:sess-named", "sess-plain": "okf:import"}
     before = served(writer, DST_ORG)
-    assert (before["sess-own"]["agent"], before["sess-own"]["source_url"]) == ("local", "notes:own")
+    held = (before["sess-own"]["agent"], before["sess-own"]["source_url"])
+    assert held == ("local", "okf:notes:own")
     bundle = tmp_path / "bundle"
     _loom(url, seed, "export", "--org", SRC_ORG, "--namespace", ns, "--out", str(bundle))
     files = {
@@ -1231,7 +1233,7 @@ def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_kee
     back = tmp_path / "back"
     _loom(url, writer, "export", "--org", DST_ORG, "--namespace", ns, "--out", str(back))
     exported, _digests = okf_ev.parse_files(okf_lint.read_bundle(back))
-    assert {c.session_id: c.source_url for c in exported} == marks | {"sess-own": "notes:own"}
+    assert {c.session_id: c.source_url for c in exported} == marks | {"sess-own": "okf:notes:own"}
 
 
 @pytest.mark.parametrize("users", [("-",), ("ana", "ben")], ids=["one user", "two users"])
@@ -1399,8 +1401,9 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
     """Two tenants stand for two machines, each with rows of its own, one of them under a
-    key both hold, dev-a with a raw chunk and two session digests, one of a named session
-    and one of the default session, and dev-b with a digest of the default session.
+    key both hold, dev-a with a raw chunk an import wrote, which an own export leaves
+    home, and two session digests, one of a named session and one of the default
+    session, and dev-b with a digest of the default session.
     Round 1: dev-a exports; dev-b exports, then imports dev-a's folder and exports.
     Round 2: dev-a imports dev-b's folder. Round 3: nothing changed.
     Fails when a machine does not end with its own rows and one copy of each of the
@@ -1445,8 +1448,10 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
 
     # Round 1: dev-b has no folder yet, so dev-a's run is its export alone.
     skipped, exported = a.turn(b)
-    assert skipped == "" and "wrote 3 concepts, 1 raw chunks, 2 session digests, " in exported
+    assert skipped == "" and "wrote 3 concepts, 0 raw chunks, 2 session digests, " in exported
     assert "removed), 0 rows left out as copies (--own)" in exported
+    chunk_home = "1 raw chunk(s) an import wrote or memory.set derived from a value"
+    assert f"  --own left out {chunk_home}" in exported.splitlines()
     # Before dev-b has imported anything, its own export carries its digest.
     b_digest = b.folder() / "digests" / "untitled.md"
     assert "wrote 2 concepts, 0 raw chunks, 1 session digests, " in b.export_own()
@@ -1457,7 +1462,7 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     # its agent, so it sends the default session's digest, which the target embeds and
     # stores beside the copy it repeats, and does not send the named session's.
     evidence = (
-        "  evidence: 1/1 raw chunks (1 links), "
+        "  evidence: 0/0 raw chunks (0 links), "
         "1/2 session digests re-embedded by the server, 1 digest(s) not sent"
     )
     assert [line for line in imported.splitlines() if line.startswith("  evidence: ")] == [evidence]
@@ -1469,10 +1474,7 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     assert "wrote 2 concepts, 0 raw chunks, 0 session digests, " in exported
     assert not b_digest.exists()
     assert "removed), 3 rows left out as copies (--own)" in exported
-    left = (
-        "  --own left out 1 raw chunk(s) an import wrote or memory.set derived from a value, "
-        "1 session digest(s) not built from this Loom's own rows alone"
-    )
+    left = "  --own left out 1 session digest(s) not built from this Loom's own rows alone"
     assert left in exported.splitlines()
 
     # Round 2: dev-a takes dev-b's rows, and dev-b finds nothing new in dev-a's folder.
@@ -1501,14 +1503,11 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
         assert theirs["source_trace"] == "okf:semantic/shared.md"
     assert a.concepts() == ["semantic/a-fact.md", "semantic/a-talk.md", "semantic/shared.md"]
     assert b.concepts() == ["semantic/b-fact.md", "semantic/shared.md"]
-    # dev-a's chunk is on dev-a once, as it was written; dev-b holds it with an import's
-    # mark, and dev-b's folder holds no evidence.
+    # dev-a's chunk is on dev-a once, under the source the import stored; dev-b holds
+    # none, and dev-b's folder holds no evidence.
     served = {m.name: m.op("memory.export_evidence")["chunks"] for m in (a, b)}
     sources = {name: [(c["agent"], c["source_url"]) for c in page] for name, page in served.items()}
-    assert sources == {
-        "dev-a": [("ana", "transcript:sess-a")],
-        "dev-b": [("okf-dev-a", "okf:evidence/sess-a/00000.md")],
-    }
+    assert sources == {"dev-a": [("ana", "okf:transcript:sess-a")], "dev-b": []}
     assert okf_ev.parse_files(okf_lint.read_bundle(b.folder())) == ([], [])
     # dev-a's two digests are in dev-a's folder and stored on dev-a. dev-b stores the
     # default session's, once, under the import's agent.
@@ -1533,7 +1532,7 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
         assert ", 0 pruned" in imported
         assert "(0 new files, " in exported
         assert f", 0 removed), {copies} rows left out as copies (--own)" in exported
-    # The last import, dev-b's, sent dev-a's chunk and the default session's digest again.
+    # The last import, dev-b's, sent the default session's digest again.
     assert evidence in imported.splitlines()
     after, versions_after, days_after = state()
     assert versions_after == versions
