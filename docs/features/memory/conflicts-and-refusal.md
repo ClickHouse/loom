@@ -259,6 +259,10 @@ Who waits:
 - The save tools a model or a flow calls over HTTP send `wait_for_verdict` for the same
   reason: `loom_remember` of the SDKs and the Hermes provider, Remember of the Dify plugin
   and the n8n node, and the save action of the Langflow component.
+- So do the memory stores the SDKs give an agent framework, since its caller cannot pass
+  the argument and may search right after a save: the LangGraph stores' `put`, the Strands
+  stores' and AutoGen memory's `add`, the Google ADK service's `add_memory` and the CrewAI
+  memory's `remember`.
 - The saves that tell a person what Loom did with the text send it too: **Add memory** in
   the dashboard, and in the coding plugins `loom: save "<sentence>"` and a memory rewritten
   in "review Loom memories", which stays waiting when its new text is refused.
@@ -289,7 +293,10 @@ A row replaced, retired or deleted before its search document is stored is owed 
 more. A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
 `LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before then, or a process
 that stops first, leaves the row to the embedding worker, which embeds it with no verdict; a
-later write close to it is judged against it. A step that fails records a `set.verdict` drop
+later write close to it is judged against it. After a hard stop, or while ClickHouse is down,
+nothing queues the row, so the worker takes it once it is older than
+`LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then `memory.get`
+reads it and `memory.search` does not find it. A step that fails records a `set.verdict` drop
 (`step_failed`), and one cancelled at shutdown records one too (`cancelled`) ([ingest
 drops](../../operations/maintenance.md#memory-ingest-drops)).
 
