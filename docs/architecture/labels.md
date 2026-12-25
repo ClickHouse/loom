@@ -1017,12 +1017,11 @@ not, and stores nothing; every stored write a label was computed for answers
 `label_checked: true`. Each such refusal is counted (`loom.write.derivation_missing{op,
 outcome}`, outcome `refused`), and the call's ledger row names the writer rule and kind
 that refused it. Every stable op that labels what it stores is at contract 2, the contract
-that refuses such a write and answers no `label_unchecked_reason`
-([stable contracts](../reference/operations.md#stable-contracts)). A record, label state,
-grant or item that cannot be read refuses the write 503 `BACKEND_UNAVAILABLE` with reason
-`derivation_pending`, retryable after 5 seconds. A person's run that lost reads refuses it
-with the same reason, but only a new run passes it: it sends no `Retry-After` and is
-classed `configuration`, so no SDK resends it.
+that refuses such a write ([stable contracts](../reference/operations.md#stable-contracts)).
+A record, label state, grant or item that cannot be read refuses the write 503
+`BACKEND_UNAVAILABLE` with reason `derivation_pending`, retryable after 5 seconds. A
+person's run that lost reads refuses it with the same reason, but only a new run passes
+it: it sends no `Retry-After` and is classed `configuration`, so no SDK resends it.
 
 For a bot, the label reads one statement for each level of its run's chain and one for its
 token run, without the run's begin row or incomplete markers. A person's write into a

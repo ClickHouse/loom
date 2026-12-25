@@ -486,6 +486,11 @@ def mint_token_via_container(
     return token[0], ""
 
 
+# Each snippet's write sends `labels: []`, which says its value comes from outside Loom: with
+# auth on, the token `loom up` mints is a bot's, and a bot's write that read nothing first
+# and declares nothing is refused 422 `derivation_required`.
+
+
 def _sdk_snippet(base_url: str, org: str, namespace: str, *, with_token: bool) -> str:
     key_arg = ', api_key=os.environ["LOOM_API_KEY"]' if with_token else ""
     imports = "import asyncio, os" if with_token else "import asyncio"
@@ -498,7 +503,8 @@ def _sdk_snippet(base_url: str, org: str, namespace: str, *, with_token: bool) -
             f'        async with Agent(org="{org}", namespace="{namespace}", agent="quickstart",',
             f'                         base_url="{base_url}"{key_arg}) as a:',
             '            await a.memory.set("deploy_window", "Tue and Thu only; never Friday.",',
-            "                               wait_for_verdict=True)  # a search finds it at once",
+            "                               wait_for_verdict=True,  # a search finds it at once",
+            "                               labels=[])",
             '            for hit in await a.memory.search("when can we deploy?"):',
             "                print(hit.content_excerpt)",
             "",
@@ -516,6 +522,7 @@ def _curl_snippet(base_url: str, org: str, namespace: str, *, with_token: bool) 
             "agent": "quickstart",
             "memory_key": "deploy_window",
             "value": "Tue and Thu only; never Friday.",
+            "labels": [],
         }
     )
     return (

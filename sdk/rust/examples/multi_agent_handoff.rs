@@ -80,9 +80,11 @@ async fn run() -> Result<()> {
             .ok_or("Missing task number")?;
         let square = number.checked_mul(number).ok_or("Calculation overflow")?;
         let value = json!({"task_id": task_id, "result": format!("{number} squared is {square}")});
+        // The worker read no memory for it: an empty `labels` declares the value derived
+        // from nothing in Loom, which a bot's write that read nothing must do.
         let written = common::write_owned(
             &worker,
-            MemorySetInput::new(&key, value.clone()),
+            MemorySetInput::new(&key, value.clone()).labels(Vec::<String>::new()),
             &mut owned,
         )
         .await?;

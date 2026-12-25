@@ -28,10 +28,12 @@ a sync helper.
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import secrets
 import time
+import typing
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -102,11 +104,29 @@ async def past_admission_contention(
     return await send()
 
 
-# The writes a bot that read nothing must declare (`labels`, or what the content derives
-# from), and the bulk writes whose entries each declare.
-_DECLARING_WRITES = frozenset({"memory.set", "working_memory.set", "knowledge.upsert"})
-_DECLARING_ENTRIES = frozenset({"memory.bulk_set", "knowledge.bulk_add"})
+# What a write may declare its content derives from: any one of them is a declaration.
 _DECLARATIONS = ("labels", "derived_from", "derived_from_run")
+
+
+@functools.cache
+def _declaring_ops() -> tuple[frozenset[str], frozenset[str]]:
+    """The ops that compute a write's label from its request's declaration, and those
+    that compute one for each bulk entry from the entry's: from the registry."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    writes: set[str] = set()
+    bulk: set[str] = set()
+    for op in ALL_OPERATIONS:
+        if not op.stores_content:
+            continue
+        fields = op.input_model.model_fields
+        if "labels" in fields:
+            writes.add(op.name)
+            continue
+        (entry,) = typing.get_args(fields["entries"].annotation)
+        if "labels" in entry.model_fields:
+            bulk.add(op.name)
+    return frozenset(writes), frozenset(bulk)
 
 
 def from_outside(op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -119,11 +139,11 @@ def from_outside(op: str, body: dict[str, Any]) -> dict[str, Any]:
     def declared(item: dict[str, Any]) -> dict[str, Any]:
         return item if any(k in item for k in _DECLARATIONS) else {**item, "labels": []}
 
-    if op in _DECLARING_WRITES:
+    writes, bulk = _declaring_ops()
+    if op in writes:
         return declared(body)
-    entries = body.get("entries")
-    if op in _DECLARING_ENTRIES and isinstance(entries, list):
-        return {**body, "entries": [declared(e) if isinstance(e, dict) else e for e in entries]}
+    if op in bulk:
+        return {**body, "entries": [declared(e) for e in body["entries"]]}
     return body
 
 

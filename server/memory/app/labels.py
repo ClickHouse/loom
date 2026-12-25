@@ -441,9 +441,9 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
         if out.reason == "derivation_pending":
             raise DerivationPendingError(RUN_INCOMPLETE_TEXT, run_incomplete=True)
         if out.reason == "derivation_required":
-            if not out.namespaces:
-                # The write declared nothing and its runs read nothing: the call's ledger
-                # row names the rule that refused it.
+            if not out.namespaces and p.rule == "bot" and not declared.complete:
+                # A bot's write that declared nothing and whose runs read nothing: the
+                # call's ledger row names the rule that refused it.
                 request_work.note_writer(p.rule, p.kind)
                 metrics.count_write_derivation_missing(ctx.op.name)
             raise _derivation_refused(out, _derivation_fields(ctx.op))

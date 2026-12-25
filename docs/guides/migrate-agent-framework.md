@@ -119,9 +119,10 @@ bot that imports gives each row `labels: []`, content from outside Loom. Then:
 4. `loom memory consolidate --apply <file> --only <hash>` merges the clusters chosen by
    their hash through `memory.consolidate_apply`.
 
-`memory.import` computes no label: every row is stored unlabelled and served to every
-reader of the namespace (step 12), so import a store into a namespace whose readers may
-read everything its memories were drawn from. Do not store every report the framework
+`memory.import` computes each row's label as `memory.set` computes a write's (step 12):
+a row sent with `labels: []` is stored unlabelled and served to every reader of the
+namespace, so import a store into a namespace whose readers may read everything its
+memories were drawn from. Do not store every report the framework
 writes as memory: a report is a document (step 6).
 
 **Surface:** `loom memory import` and `loom memory consolidate` (`memory.import`,
@@ -297,13 +298,14 @@ these helpers and the imports.
 
 Six writes compute a label: `memory.set`, `memory.pin`, `knowledge.upsert` and the
 working-memory writes `working_memory.set`, `working_memory.append` and
-`working_memory.replace`. A bot's write through one of them carries the namespaces of what
-its run read, so the row is served only to readers of all of them
+`working_memory.replace`; `memory.bulk_set`, `memory.import` and `knowledge.bulk_add`
+compute one for each entry. A bot's write through one of them carries the namespaces of
+what its run read, so the row is served only to readers of all of them
 ([labelling a write from its run](../features/runs.md#labelling-a-write-from-its-run)).
-Every other write of content, such as `memory.import`, `memory.bulk_set` or
-`knowledge.add`, is stored unlabelled and served to every reader of the target
+Every other write of content, such as `knowledge.add`, is stored unlabelled and served to
+every reader of the target
 ([declaring what a write came from](headless-bots.md#declaring-what-a-write-came-from)),
-so a bot writes what it derived from Loom reads through them.
+so a bot writes what it derived from Loom reads through the writes that compute a label.
 
 - Begin one run per workflow run with `run.begin`, never one per token, and pass
   `parent_run` to the `run.begin` of each stage started as a new process.
@@ -341,8 +343,7 @@ A refused write stores nothing:
 
 - 422 with reason `derivation_required`, `derivation_unknown`, `label_too_wide`,
   `label_shadow`, `label_person` or `label_alias` is a bug in what the write declares:
-  alert, and never send it again as it is. `memory.set` stores one such write instead
-  (below).
+  alert, and never send it again as it is.
 - 422 with reason `derived_from_mirror` means the content may not be stored: its label
   would name a mirrored source's items.
 - 503 with reason `run_label_unavailable` or `derivation_pending`, and
@@ -357,8 +358,9 @@ refused `run.begin` or read is sent again after `Retry-After` too.
 
 A bot's write that declares nothing after reading nothing is refused 422
 `derivation_required` by `memory.set`, `memory.pin`, `knowledge.upsert` and the
-working-memory writes, stable or not; nothing is stored. `labels: []` after the run read
-another namespace is refused the same way.
+working-memory writes, stable or not, and such an entry of a bulk write on its own result;
+nothing is stored. `labels: []` after the run read another namespace is refused the same
+way.
 
 A workflow of two stages, each its own process, labels what both write with what the
 first read:
@@ -540,6 +542,7 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `memory.set`                     | op      | `loom_memory_set`     | 12          |
 | `memory.pin`                     | op      | `loom_op`             | 12          |
 | `memory.bulk_set`                | op      | —                     | 12          |
+| `knowledge.bulk_add`             | op      | `loom_op`             | 12          |
 | `memory.link`                    | op      | `loom_op`             | 12          |
 | `knowledge.add`                  | op      | `loom_op`             | 12          |
 | `working_memory.set`             | op      | `loom_op`             | 12          |

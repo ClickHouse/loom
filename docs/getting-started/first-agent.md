@@ -242,6 +242,7 @@ const bot = new Agent("dev", "local", "support-bot", {
 await bot.remember("support/pref/seat", "Prefers an aisle seat on long flights.", {
   userId: USER,
   tags: ["travel"],
+  labels: [], // told by the user, not read through Loom
   wait_for_verdict: true, // so the search below finds it
 });
 

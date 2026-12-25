@@ -3,9 +3,11 @@ under test (LOOM_BASE_URL), which requires sign-in: each step asserts what its s
 shows, and the test ends on the journey's outcome.
 
 A workflow bot imports the memory store another system exported, then writes at the end
-of a run what that run read, and a later run recalls both: the import holds back the
-credential the export carried, a replayed write stores one row, and a write that declares
-nothing after reading nothing is refused.
+of a run what that run read, and a later run recalls both, each once and inside the
+pack's data fence: the import holds back the credential the export carried, a replayed
+write stores one row, and a write that declares nothing after reading nothing is refused.
+A run that reads for a person writes a note only a run continuing it for that person
+reads back: a read for the person's group and a read for no audience do not return it.
 
 An engineer's own coding agent works on the `coding+context` listing
 (`_coding_context_session`): it reads the two namespaces its token names and the
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -37,12 +40,13 @@ import jwt as pyjwt
 import pytest
 
 from server.core.naming import shadow_of, target_of
+from tests.integration._audience_world import person_accounts, scim_group, without_request_id
 from tests.integration._coding_context_session import TOOLSET, Reach, Session, agent_token
 from tests.integration._coding_context_session import reach as reach  # the fixture
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import auth_on_sync, ch_target, unique_org
 from tests.integration.label_world import assert_derivation_required
-from tests.integration.test_memory_import_cli import _VECTORS, _column, _value
+from tests.integration.test_memory_import_cli import _VECTORS, _column, _key, _value
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs"
@@ -51,6 +55,11 @@ AGENT = "workflow"
 DISTINCT = 448
 SECRET_ROW = 7
 OLDEST = "2025-01-01T08:00:00Z"
+# The person a run of the workflow reads and writes for.
+PERSON = "p1"
+# A section's tag around its body fenced as data (`<<data <section> <nonce>>>`): the
+# section's name, the nonce and the body.
+_FENCED = re.compile(r"<(\w+)>\n<<data \1 ([0-9a-f]{8})>>\n(.*?)\n<</data \2>>\n</\1>", re.S)
 # What the engineer's agent reads in R, and the rule the engineer saves at the end.
 READ_KEY = "release-train"
 SAID = "Release notes go out with every train"
@@ -152,6 +161,7 @@ def test_a_workflow_imports_its_memory_store_writes_at_run_end_and_recalls_both(
     url = control_plane_url
     _requires_sign_in(url)
     org, w = unique_org("journey-import"), f"work-{uuid.uuid4().hex[:6]}"
+    person_accounts(ch_client, org, PERSON)
     subject = f"sa:x-{uuid.uuid4().hex[:6]}"
 
     def bot_token() -> str:
@@ -222,9 +232,11 @@ def test_a_workflow_imports_its_memory_store_writes_at_run_end_and_recalls_both(
     run = str(_ok(url, x, "run.begin", {**scope, "goal": "recap the week"})["run_id"])
     word = rows[3]["value"].split()[0]
 
-    def searched(run_id: str, **more: Any) -> dict[str, Any] | None:
+    def searched(
+        run_id: str, headers: dict[str, str] | None = None, **more: Any
+    ) -> dict[str, Any] | None:
         body = {**scope, "query": word, "search_mode": "lexical", "top_k": 20, **more}
-        out = _ok(url, x, "memory.search", body, **{"X-Loom-Run-Id": run_id})
+        out = _ok(url, x, "memory.search", body, **{"X-Loom-Run-Id": run_id, **(headers or {})})
         return out if out.get("results") else None
 
     assert wait_until(lambda: searched(run), max_wait=60.0, description="the imported rows")
@@ -254,15 +266,75 @@ def test_a_workflow_imports_its_memory_store_writes_at_run_end_and_recalls_both(
     pack = _ok(url, x, "context.pack", {**scope, "query": word}, **{"X-Loom-Run-Id": later})
     packed = json.dumps(pack)
     assert recap in packed, pack.get("partial_reason")
-    assert any(r["value"] in packed for r in rows[:DISTINCT] if r["value"] != secret)
+    kept = [r["value"] for r in rows[:DISTINCT] if r["value"] != secret]
+    assert any(value in packed for value in kept)
+    # The pack cites each memory of w once, the recap and imported ones among them; a
+    # section that holds an imported memory holds text copied from outside Loom, and its
+    # body, the recap's line with it, sits inside the section's data fence.
+    meta = pack["section_meta"]
+    cited = [c for m in meta.values() for c in m.get("citations") or [] if c.startswith("memory:")]
+    assert len(cited) == len(set(cited)) and f"memory:{w}/recap/week" in cited, cited
+    imported = {f"memory:{w}/{_key(value)}" for value in kept}
+    held = [name for name, m in meta.items() if imported & set(m.get("citations") or [])]
+    assert held and all(meta[name].get("copied") is True for name in held), meta
+    fenced = {m[1]: m[3] for m in _FENCED.finditer(pack["rendered"])}
+    assert set(held) <= set(fenced), (held, list(fenced))
+    inside = "".join(fenced[name] for name in held)
+    assert recap in inside and any(value in inside for value in kept), inside[:600]
 
     # Step 5: the credential is in neither answer, and no stored value of w holds it.
     for answer in (json.dumps(found), packed):
         assert not any(s in answer for s in case["secret"])
     where = " AND multiSearchAny(value, {s:Array(String)})"
     assert _count(ch_client, org, w, where, s=list(case["secret"])) == 0
-    # Outcome: the imported and the new memories return deduplicated, dated as the export
-    # dated them, and the import screened the credential out.
+
+    # Step 6: a run reads w under the audience of the person p1, who reads w, and writes a
+    # note its read labels with the person entry; a run that continues it reads the note
+    # back for p1, and a read for the group G, whose one member is p1, and a read of w for
+    # no audience answer as for a note never written. The note is a document: a read for
+    # an audience serves shared memories alone, never a row of one user.
+    admin = mint_test_token(org=org, namespaces=[w], roles=["admin"], subject="sa:journey-ops")
+    viewer = {"org": org, "namespace": w, "subject": PERSON, "role": "viewer"}
+    _ok(url, admin, "grants.create", viewer)
+    acl_change_adopted()
+    group = f"g{uuid.uuid4().hex[:6]}"
+    idp = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject="journey-idp")
+    scim_group(url, idp, group, PERSON)
+    for_p1 = {"X-Loom-Audience": f"user:{PERSON}"}
+    stage = str(_ok(url, x, "run.begin", {**scope, "goal": "brief p1"}, **for_p1)["run_id"])
+    read = wait_until(
+        lambda: searched(stage, headers=for_p1), max_wait=60.0, description="w read for p1"
+    )
+    assert read["audience"] == f"user:{PERSON}", read
+    at = {"org": org, "namespace": w}
+    doc = f"notes/{PERSON}-{uuid.uuid4().hex[:6]}.md"
+    never = f"notes/never-{uuid.uuid4().hex[:6]}.md"
+    note = {**at, "source_uri": doc, "content": f"# For {PERSON}\n\n{recap}\n"}
+    wrote = _ok(url, x, "knowledge.upsert", note, **{"X-Loom-Run-Id": stage})
+    assert (wrote["label_checked"], wrote["input_namespaces"]) == (
+        True,
+        [f"user:{PERSON}/{subject}"],
+    ), wrote
+    begun = {**scope, "goal": "follow up for p1", "parent_run": stage}
+    follow = _ok(url, x, "run.begin", begun, **for_p1)
+    assert follow["parent_run"] == stage, follow
+
+    def listed(**headers: str) -> set[str]:
+        return {d["source_uri"] for d in _ok(url, x, "knowledge.list", at, **headers)["rows"]}
+
+    for_follow = {"X-Loom-Run-Id": str(follow["run_id"]), **for_p1}
+    wait_until(lambda: doc in listed(**for_follow), max_wait=60.0, description="the note")
+    assert doc not in listed()
+    for audience in ({"X-Loom-Audience": f"group:{group}"}, {}):
+        held_note = _post(url, x, "knowledge.get", {**at, "source_uri": doc}, **audience)
+        missing = _post(url, x, "knowledge.get", {**at, "source_uri": never}, **audience)
+        assert held_note.status_code == missing.status_code, held_note.text[:300]
+        assert recap not in held_note.text, held_note.text[:300]
+        seen = json.dumps(without_request_id(held_note)).replace(doc, never)
+        assert seen == json.dumps(without_request_id(missing)), (seen, missing.text[:300])
+    # Outcome: the imported and the new memories return deduplicated and fenced, dated as
+    # the export dated them, the import screened the credential out, and a note for p1 is
+    # read back for p1 alone.
 
 
 # ---- an engineer's coding agent reads and writes within the engineer's own grants ----
