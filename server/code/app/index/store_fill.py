@@ -54,6 +54,7 @@ from server.code.store.index import content_store
 from server.code.store.index.base import _fenced
 from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
 from server.code.store.index.rows import version_now
+from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.vectors.code_tables import mapping
 
@@ -100,21 +101,24 @@ async def fill_when_owed(cfg: Any, repo: Any, budget: PassBudget) -> None:
     twins = [label for label in mapping() if is_prefix_twin(label)]
     tables = content_store.own_tables()
     try:
-        # A hint, never an input: the copy starts from what the claim reads.
-        if not await repo.get_state(org, ns, "git_head") or int(
-            await repo.get_state(org, ns, MARKER_KEY) or 0
-        ) >= await _newest(repo, org, ns, tables):
-            return
-        async with grants.granted(
-            org,
-            ns,
-            copy_lease_name(org, ns),
-            lambda: _conditions(cfg, repo),
-            _refusal,
-            fence=False,  # the copy renews it and fences each batch itself
-            renew=False,
-        ) as grant:
-            await _copy(cfg, repo, grant.lease, budget, tables, twins, grant.values.marker)
+        # The marker would pass a row a lagging replica does not have yet, and no later pass
+        # would copy it.
+        with sequential_reads():
+            # A hint, never an input: the copy starts from what the claim reads.
+            if not await repo.get_state(org, ns, "git_head") or int(
+                await repo.get_state(org, ns, MARKER_KEY) or 0
+            ) >= await _newest(repo, org, ns, tables):
+                return
+            async with grants.granted(
+                org,
+                ns,
+                copy_lease_name(org, ns),
+                lambda: _conditions(cfg, repo),
+                _refusal,
+                fence=False,  # the copy renews it and fences each batch itself
+                renew=False,
+            ) as grant:
+                await _copy(cfg, repo, grant.lease, budget, tables, twins, grant.values.marker)
     except EntryLockHeld:
         logger.info("%s/%s is being copied or changed elsewhere; the copy goes on later", org, ns)
     except grants.Refused as refused:

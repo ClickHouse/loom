@@ -72,6 +72,9 @@ _TABLES: tuple[tuple[str, Callable[[dict[str, Any]], str]], ...] = (
 # watermark per process, wherever the supervisor runs the pass.
 _watermark: dict[str, int] = {}
 _full_scan_at: float = 0.0
+# The tables whose scan from version 0 ran out of its scans before it met a stub to
+# embed: the next pass goes on from the watermark, or it would read the same pages.
+_full_scan_cut: set[str] = set()
 # The (org, namespace) pairs whose chunks this process embedded since their
 # counts and coverage rows were last republished.
 _unpublished: set[tuple[str, str]] = set()
@@ -271,6 +274,8 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
         return
     waiting, released = _release_key_refused()
     result.full_scan = _full_scan_due() or released
+    if released:  # their stubs are below the watermark of a scan that was cut
+        _full_scan_cut.clear()
     # A namespace being erased is not scanned either: a row written after the purge
     # would fail the erasure's residue check.
     repos = [
@@ -423,6 +428,10 @@ async def _recover_table(
         rows, page_floor, ended = await _live_page(
             table, scanned, repo, embedder, max_attempts, result, floor=floor
         )
+        if (from_zero or table in _full_scan_cut) and not rows and not ended:
+            _full_scan_cut.add(table)
+        else:
+            _full_scan_cut.discard(table)
         call = await _embed_rows(
             repo,
             table,
@@ -436,7 +445,8 @@ async def _recover_table(
         )
         return call, page_floor, ended
 
-    call, first, ended = await embed_page(repos, 0 if from_zero else int(_watermark.get(table, 0)))
+    zero = from_zero and table not in _full_scan_cut
+    call, first, ended = await embed_page(repos, 0 if zero else int(_watermark.get(table, 0)))
     embedded = call.embedded
     # The page left stubs the provider did not answer, and it answered no call since a
     # probe went unanswered: the outage of the orgs set aside, at least.
@@ -462,9 +472,10 @@ async def _live_page(
     *,
     floor: int,
 ) -> tuple[list[dict[str, Any]], int, bool]:
-    """The live stubs of the first page above `floor` that holds any, chaining past pages
-    of superseded stub versions, the floor of the scan that read them, and whether the
-    backlog ended there; the table's watermark ends at the newest version read."""
+    """The live stubs of the first page above `floor` that holds any to embed (`_sendable`),
+    chaining past pages of superseded stub versions and of stubs no branch may have
+    embedded, the floor of the scan that read them, and whether the backlog ended there;
+    the table's watermark ends at the newest version read."""
     page_floor = floor
     ended = False
     limit = _batch() * max(1, len(repos))
@@ -512,6 +523,7 @@ async def _live_page(
                     table, embedder.model_name, live[i : i + _KEYS_PER_READ], max_attempts
                 )
             )
+        rows = await _sendable(repo, table, rows)
         ended = len(keys) < limit
         if rows or ended:
             break  # live work found, or the backlog is exhausted
@@ -613,7 +625,6 @@ async def _embed_rows(
     if not rows:
         return EmbedCall(0, [])
     from server.code.app.index.embed_text import clip_for_embedding
-    from server.code.domain.index.repos import content_store_of
 
     replacements: list[dict[str, Any]] = []
     embedded = 0
@@ -625,21 +636,11 @@ async def _embed_rows(
     for (org, ns), whole in calls.order(groups):
         if not org_registry.takes_work(org, refused):  # its stubs wait, attempts untouched
             continue
-        if table == "code_chunks" and not is_store_name(ns) and content_store_of(org, ns):
-            # A shared branch's chunks are its store's: what its own name holds is the copy of
-            # a pin that did not finish, whatever its member rows say.
-            unsent += whole
+        kept = await _sendable(repo, table, whole)
+        sent = {id(r) for r in kept}
+        unsent += [r for r in whole if id(r) not in sent]
+        if not (whole := kept):
             continue
-        if is_store_name(ns):
-            # Text no branch that is not being erased names (its last member was deleted or
-            # is being erased, the freeing has not run) is not sent; the check is made again
-            # under the store's lease before the insert.
-            kept, _branches = await _named(repo, org, ns, whole)
-            named = {id(r) for r in kept}
-            unsent += [r for r in whole if id(r) not in named]
-            whole = kept
-            if not whole:
-                continue
         set_worker_identity("code_embed_recovery", org=org, namespace=ns)
         pass_context.set_namespace(ns)
         batch = _batch()
@@ -670,6 +671,26 @@ async def _embed_rows(
     )
 
 
+async def _sendable(repo: Any, table: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The `rows` whose text may be sent to the provider. Left out: text of a store that no
+    branch that is configured and not being erased names (its last member was deleted or is
+    being erased, the freeing has not run), checked again under the store's lease before the
+    insert; and what a shared branch's own name holds, the copy of a pin that did not
+    finish, whatever its member rows say."""
+    from server.code.domain.index.repos import content_store_of
+
+    if table != "code_chunks":
+        return rows
+    kept: list[dict[str, Any]] = []
+    for org, ns in dict.fromkeys((str(r["org"]), str(r["namespace"])) for r in rows):
+        group = [r for r in rows if (str(r["org"]), str(r["namespace"])) == (org, ns)]
+        if is_store_name(ns):
+            kept += (await _named(repo, org, ns, group))[0]
+        elif not content_store_of(org, ns):
+            kept += group
+    return kept
+
+
 async def _eligible(org: str, store: str) -> set[str]:
     """The branches whose chunk content `store` holds that are not being erased: the shared
     ones, and the indexes with rows of their own that the repository holds in it
@@ -693,7 +714,9 @@ async def _named(
     change are theirs. Whether a stub is embedded is the store row's, as ranked
     (`content_store.ranked_version`): a branch's exclusions decide only what its own ingest
     marks."""
-    named = await content_store.naming_branches(repo, org, rows, await _eligible(org, store))
+    branches = await _eligible(org, store)
+    with sequential_reads():  # a lagging replica must not leave out the chunks of a new member
+        named = await content_store.naming_branches(repo, org, rows, branches)
     kept = [r for r in rows if content_store.row_key(r) in named]
     return kept, {
         ns

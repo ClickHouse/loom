@@ -23,6 +23,7 @@ from server.code.store.index import CodeRepo, content_store
 from server.code.store.index.prefix_twin import fill_twin, is_prefix_twin
 from server.core import ch as ch_core
 from server.core import governance_journal
+from server.core.ch import sequential_reads
 from server.core.errors import ValidationError
 from server.core.listed_names import quoted_name
 from server.core.vectors.code_tables import mapping
@@ -38,8 +39,6 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
     already is only marked: nothing is copied. `NotBuilt`, or `EntryLockHeld` while a pass
     holds the branch or the store. The request's `cfg` is what its caller read before the locks: the
     registry row read under them decides (`_live_store`), and the copy is bound to its store."""
-    from server.embedding.embedder import get_embedder
-
     ch = ch or ch_core.get_client()
     repo = CodeRepo(ch)
     org, ns = cfg.org, cfg.namespace
@@ -59,6 +58,9 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
         if not store:  # rows of its own: nothing to copy
             await _publish(cfg, ch, repo, store)
             return 0
+        # What the copy reads was written by a pass whose lease this pin waited for, maybe
+        # through another replica: one that lags would leave its chunks out of the copy.
+        held.enter_context(sequential_reads())
         async with pass_lease("code_store", org, store):
             # A shared branch holds no chunk rows of its own: those it has are what an earlier
             # try cut short copied, and a commit may have deleted a chunk since. They go
@@ -73,9 +75,7 @@ async def pin(cfg: Any, *, ch: Any | None = None) -> int:
                     await content_store.drop_chunk_rows(repo, org, ns, table)
             for table in tables:
                 copied += await content_store.own_chunk_rows(repo, org, ns, table, store)
-            await content_store.own_tombstones(
-                repo, org, ns, store, lambda: get_embedder().model_name
-            )
+            await content_store.own_tombstones(repo, org, ns)
             for label in twins:  # widths of one model may share a physical table
                 await fill_twin(ch, org, ns, label)
             await _publish(cfg, ch, repo, store)

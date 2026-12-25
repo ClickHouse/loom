@@ -164,9 +164,14 @@ async def _held_refresh_lease(stack: contextlib.AsyncExitStack, org: str, ns: st
 
 
 def _refresh_lease_lost(e: Exception) -> int:
-    """The exit of a command that lost the refresh lease `_held_refresh_lease` took."""
+    """The exit of a command that lost the refresh lease `_held_refresh_lease` took
+    (`leases.LeaseLost`), or the claim of a shared branch (`EntryLockLost`, whose text says
+    so itself)."""
+    from server.core.leases import LeaseLost
+
+    lost = f"the lease {e} was lost" if isinstance(e, LeaseLost) else str(e)
     print(
-        f"the lease {e} was lost, so another process may index the entry now: the run "
+        f"{lost}, so another process may index the entry now: the run "
         "stopped; run it again to resume",
         file=sys.stderr,
     )

@@ -59,7 +59,9 @@ async def test_every_read_of_a_mapped_models_chunks_names_its_table(mapped) -> N
     reads = await _reads(MAPPED)
     assert len(reads) == 6
     assert all(f"FROM {TABLE}" in q for q in reads)
-    assert not any("FROM loom.code_chunks " in q for q in reads)
+    # A pin's retirements carry no model and are in the default table: three reads take them too.
+    default = [q for q in reads if "FROM loom.code_chunks " in q]
+    assert len(default) == 3 and all("embedding_model = ''" in q for q in default)
 
 
 @pytest.mark.asyncio

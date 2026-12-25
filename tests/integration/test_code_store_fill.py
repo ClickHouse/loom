@@ -133,6 +133,21 @@ async def test_the_first_shared_branch_finds_the_existing_index_held_in_the_stor
     assert await repo.get_state(org, "own", store_fill.MARKER_KEY) != ""
 
 
+async def test_the_copy_reads_the_index_with_sequential_consistency(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row a lagging replica does not have yet would stay behind the marker for good."""
+    from tests.integration.test_code_pin import lagging_replica
+
+    repo, org, store, own, _entries = env
+    await repo.insert_rows("code_chunks", [_own(org, "a.py", "f", "alpha")])
+    with monkeypatch.context() as lagging:
+        behind = lagging_replica(lagging)
+        await store_fill.fill_when_owed(own, repo, pass_budget())
+    assert behind == []
+    assert await _store_rows(repo, org, store) == {"alpha": 3072}
+
+
 async def test_a_commit_that_adds_moves_and_deletes_chunks_follows(env: Any) -> None:
     repo, org, store, own, _entries = env
     alpha, beta = _own(org, "a.py", "f", "alpha"), _own(org, "a.py", "g", "beta", start=5)

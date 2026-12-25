@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
+from server.code.store.index.base import _fenced
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
 
@@ -54,7 +55,8 @@ async def fill_twin(ch: Any, org: str, ns: str, label: str) -> int:
     dim, base = parsed
     table = code_vector_table(label)
     params = {"org": org, "ns": ns, "label": label, "base": base, "dim": dim}
-    await ch.execute(fill_sql(table, dim, code_vector_table(base)), params)
+    with _fenced():  # no attempt once a claim the caller holds is lost
+        await ch.execute(fill_sql(table, dim, code_vector_table(base)), params)
     row = await ch.query_one(
         f"""
         SELECT count() AS n FROM {table} FINAL

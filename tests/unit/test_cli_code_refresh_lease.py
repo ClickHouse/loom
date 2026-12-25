@@ -253,6 +253,70 @@ def _reconcile_harness(
     return seen
 
 
+@pytest.mark.parametrize("command", ["backfill", "backfill embed", "heal", "reembed", "describe"])
+def test_a_command_that_loses_the_claim_of_a_shared_branch_exits_1_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """The claim of a shared branch raises `EntryLockLost`, not `LeaseLost`: each command that
+    takes it stops with the message of a lost refresh lease."""
+    from unittest.mock import AsyncMock
+
+    from server.code.app.index import reembed_model
+    from server.code.app.index.entry_lock import EntryLockLost
+
+    @contextlib.asynccontextmanager
+    async def lost(_org: str, _ns: str) -> AsyncIterator[Any]:
+        yield SimpleNamespace(values="")
+        raise EntryLockLost(f"entry lease {_NAME} lost")
+
+    if command.startswith("backfill"):
+        _harness(monkeypatch, tmp_path, _PATHS)
+        monkeypatch.setattr(code_backfill, "_backfill_embed", AsyncMock(return_value=0))
+        monkeypatch.setattr(code_backfill, "_fake_embedder_refusal", lambda *_a, **_k: "")
+    elif command == "heal":
+        _reconcile_harness(monkeypatch, tmp_path, ["a.py"], {})
+    monkeypatch.setattr(code_backfill, "branch_claim", lost)
+    monkeypatch.setattr(code_maintenance, "branch_claim", lost)
+    args = argparse.Namespace(
+        org="acme",
+        namespace="code-x",
+        prefix="",
+        suffix="",
+        batch=1,
+        source_model="m",
+        embedding_model="fake-ngram-256",
+        top_pct=100,
+        concurrency=1,
+        limit=0,
+        max_usd=0,
+    )
+    if command in ("reembed", "describe"):
+        model = SimpleNamespace(model_name="m", dim=2, model="m")
+        repo = SimpleNamespace(
+            top_summaries=AsyncMock(return_value=[]), live_paths_under=AsyncMock(return_value=[])
+        )
+        monkeypatch.setattr(code_maintenance, "connect_code_plane", AsyncMock())
+        monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+        monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: repo)
+        monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: model)
+        monkeypatch.setattr("server.embedding.embedder.get_secondary_embedder", lambda _m: model)
+        monkeypatch.setattr("server.llm.client.get_llm_client", lambda: model)
+        monkeypatch.setattr("server.llm.client.llm_is_fake", lambda: False)
+        monkeypatch.setattr(reembed_model, "reembed_namespace", AsyncMock())
+        run = getattr(code_maintenance, f"_{command}")
+        assert asyncio.run(run(args)) == 1
+    elif command == "heal":
+        assert _reconcile() == 1
+    else:
+        assert _backfill(**({"phase": "embed"} if "embed" in command else {})) == 1
+    err = capsys.readouterr().err
+    assert f"entry lease {_NAME} lost, so another process" in err
+    assert "run it again to resume" in err
+
+
 def _reconcile(heal: bool = True) -> int:
     args = argparse.Namespace(
         org="acme", namespace="code-x", heal=heal, no_fetch=False, max_commits=10, show=0, limit=0

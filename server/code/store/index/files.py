@@ -40,17 +40,36 @@ def _chunk_table(embedding_model: str) -> str:
     return code_vector_table(embedding_model)
 
 
-def _own_chunk_rows(org: str, ns: str, embedding_model: str) -> tuple[str, str]:
-    """The table that holds the chunk rows `ns` owns under `embedding_model`, and the model
-    they carry: the chunk table's for a branch with rows of its own; for a shared branch its
-    member rows, read as they stand, not through the store's content, which the freeing deletes
-    while the member row (a retirement, a repair's evidence) stays. A member row carries no
-    model (`content_store.NO_MODEL`): it holds the chunk for every model."""
-    from server.code.store.index import content_store
+# Of the rows `_own_chunk_rows` names, those of the model or of none.
+_OWN_MODEL = "embedding_model IN ({model:String}, '')"
 
+
+def _own_chunk_rows(org: str, ns: str, embedding_model: str, *, final: bool = False) -> str:
+    """The FROM source of the chunk rows `ns` owns under `embedding_model` (`_OWN_MODEL`): the
+    chunk table's for a branch with rows of its own; for a shared branch its member rows, read
+    as they stand, not through the store's content, which the freeing deletes while the member
+    row (a retirement, a repair's evidence) stays. A member row carries no model
+    (`content_store.NO_MODEL`): it holds the chunk for every model, and so do the retirements a
+    pin wrote from them (`content_store.own_tombstones`), which are in `loom.code_chunks`
+    whatever table the model is mapped to."""
+    from server.code.store.index import content_store
+    from server.core.vectors.code_tables import DEFAULT_TABLE
+
+    read = " FINAL" if final else ""
     if content_store.chunk_source(org, ns).shared:
-        return "loom.code_chunk_members", content_store.NO_MODEL
-    return _chunk_table(embedding_model), embedding_model
+        return f"loom.code_chunk_members{read}"
+    table = _chunk_table(embedding_model)
+    if table == DEFAULT_TABLE:
+        return f"{table}{read}"
+    own = (
+        "SELECT org, namespace, embedding_model, path, chunk_id, indexed_commit, tombstoned_at,"
+        " version FROM {} WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        " AND embedding_model = {}"
+    )
+    return (
+        f"({own.format(table + read, '{model:String}')}"
+        f" UNION ALL {own.format(DEFAULT_TABLE + read, repr(content_store.NO_MODEL))})"
+    )
 
 
 class FilesMixin(CodeRepoBase):
@@ -138,10 +157,9 @@ class FilesMixin(CodeRepoBase):
         without `FINAL`: the newest version of a row that changed is newer than `version`,
         whether or not its older ones are merged away. What `loom code ship` adds to a
         delta."""
-        chunks, model = _own_chunk_rows(org, ns, embedding_model)
         tables = {
             "loom.code_files": "",
-            chunks: "AND embedding_model = {model:String}",
+            _own_chunk_rows(org, ns, embedding_model): f"AND {_OWN_MODEL}",
             "loom.code_symbols": "AND tier = {tier:String}",
             "loom.code_edges": "AND tier = {tier:String}",
             "loom.code_call_sites_unresolved": "",
@@ -156,7 +174,7 @@ class FilesMixin(CodeRepoBase):
         )
         rows = await self._ch.query_all(
             f"SELECT DISTINCT path FROM ({legs}) ORDER BY path",
-            {"org": org, "ns": ns, "version": version, "model": model, "tier": tier},
+            {"org": org, "ns": ns, "version": version, "model": embedding_model, "tier": tier},
         )
         return [str(r["path"]) for r in rows]
 
@@ -747,10 +765,10 @@ class FilesMixin(CodeRepoBase):
         fence. The branch diff also re-reads its definition rows and tests them against
         the pinned Git tree. The symbol scan covers the namespace's tree-sitter key range.
         A receipt of a shared branch's member row carries no model (`content_store.NO_MODEL`):
-        it settles the chunk's retirement under every model, also after a pin wrote the
-        retirement as tombstones of the branch's own rows (`content_store.own_tombstones`).
+        it settles the chunk's retirement, also after a pin wrote the retirement as a
+        tombstone of the branch's own rows (`content_store.own_tombstones`).
         """
-        table, model = _own_chunk_rows(org, ns, embedding_model)
+        table = _own_chunk_rows(org, ns, embedding_model)
         mark = await self._ch.query_one(
             """
             SELECT max(version) AS v FROM loom.code_index_state
@@ -793,14 +811,14 @@ class FilesMixin(CodeRepoBase):
                    ON e.path = t.path AND e.version = t.version
                    AND e.source = 'code_chunks' AND e.row_id = toString(t.chunk_id)
                  WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
-                   AND t.embedding_model = {{model:String}}
+                   AND t.{_OWN_MODEL}
                    AND startsWith(t.path, {{prefix:String}}) AND {unsettled}) AS n
             """,
             {
                 "org": org,
                 "ns": ns,
                 "prefix": prefix,
-                "model": model,
+                "model": embedding_model,
                 "head": head,
                 "v": int((mark or {}).get("v") or 0),
             },
@@ -816,16 +834,16 @@ class FilesMixin(CodeRepoBase):
         chunks too: a settled file can have chunks without a definition tag. Requiring a
         tombstone distinguishes a retired cohort from a model this path never populated.
         """
-        table, model = _own_chunk_rows(org, ns, embedding_model)
+        table = _own_chunk_rows(org, ns, embedding_model, final=True)
         for batch in _batched(sorted(set(paths)), 500):
             row = await self.chunk_query_one(
                 org,
                 ns,
                 f"""
                 SELECT path
-                FROM {table} FINAL
+                FROM {table}
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND embedding_model = {{model:String}}
+                  AND {_OWN_MODEL}
                   AND path IN {{paths:Array(String)}}
                   AND path IN (
                       SELECT path FROM loom.code_files FINAL
@@ -837,7 +855,7 @@ class FilesMixin(CodeRepoBase):
                 HAVING countIf(tombstoned_at IS NULL) = 0
                 LIMIT 1
                 """,
-                {"org": org, "ns": ns, "model": model, "paths": batch},
+                {"org": org, "ns": ns, "model": embedding_model, "paths": batch},
             )
             if row:
                 return True

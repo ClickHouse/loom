@@ -20,7 +20,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import re
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -279,50 +279,36 @@ async def own_chunk_rows(repo: Any, org: str, ns: str, table: str, store: str) -
     return n
 
 
-async def own_tombstones(
-    repo: Any, org: str, ns: str, store: str, served: Callable[[], str]
-) -> int:
-    """Write the retirements `ns`'s member rows hold as chunk tombstones of its own, read as
-    the member rows stand, not through the store's content, which the freeing deletes while
-    the retirement stays: the retirements of an interrupted repair (`rows_after_head`,
-    `has_retired_file_chunks`) are the same ones after the branch is given rows of its own.
-    `served` gives the label of the served model, asked for a branch with a retirement alone.
-    The tombstones written."""
+async def own_tombstones(repo: Any, org: str, ns: str) -> int:
+    """Write the retirements `ns`'s member rows hold of a repair that did not finish as chunk
+    tombstones of its own, so that the branch reads as unfinished after it is given rows of
+    its own too (`rows_after_head`, `has_retired_file_chunks`): those written after its head,
+    and those of a path with no live chunk left. They are read as the member rows stand, not
+    through the store's content, which the freeing deletes while the retirement stays, and
+    keep the member row's `NO_MODEL`: they are read under whatever model is served. The
+    tombstones written."""
     members = await repo._ch.query_all(
         "SELECT * REPLACE (toString(indexed_commit) AS indexed_commit)"
         " FROM loom.code_chunk_members FINAL WHERE org = {org:String}"
-        " AND namespace = {ns:String} AND tombstoned_at IS NOT NULL",
+        " AND namespace = {ns:String} AND tombstoned_at IS NOT NULL"
+        " AND (version > (SELECT max(version) FROM loom.code_index_state"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND state_key = 'git_head')"
+        " OR path NOT IN (SELECT path FROM loom.code_chunk_members FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL))",
         {"org": org, "ns": ns},
     )
     keep = ("org", "namespace", "path", *MEMBER_COLUMNS, *_RETIRED_COLUMNS)
-    models = await _store_models(repo, org, store, served()) if members else []
     rows = [
         build_row(
             "code_chunks",
             chunk_id=str(m["chunk_id"]),
-            embedding_model=model,
+            embedding_model=NO_MODEL,
             **{c: m[c] for c in keep},
         )
         for m in members
-        for model in models
     ]
     await repo.insert_rows("code_chunks", rows)
     return len(rows)
-
-
-async def _store_models(repo: Any, org: str, store: str, served: str) -> list[str]:
-    """The `served` model and those of `store`'s rows, prefix twins left out: a member row carries
-    no model, so its retirement is one under each model the branch may be read by, also one the
-    branch has no live row of any more."""
-    found = {served}
-    for table in own_tables():
-        rows = await repo._ch.query_all(
-            f"SELECT DISTINCT embedding_model FROM {table} WHERE org = {{org:String}}"
-            " AND namespace = {store:String} AND embedding_model NOT IN {twins:Array(String)}",
-            {"org": org, "store": store, "twins": twin_labels()},
-        )
-        found |= {str(r["embedding_model"]) for r in rows}
-    return sorted(found)
 
 
 async def drop_chunk_rows(repo: Any, org: str, ns: str, table: str) -> None:

@@ -31,6 +31,7 @@ from server.cli.code_run import (
     _repo_cfg,
     code_command,
 )
+from server.code.app.index.entry_lock import EntryLockLost
 from server.code.app.index.grants import branch_claim
 from server.code.store.index import content_store
 from server.code.store.index.repair_evidence import capture_repair
@@ -467,7 +468,7 @@ async def _backfill(args: argparse.Namespace) -> int:
     try:
         async with contextlib.AsyncExitStack() as stack:
             return await _backfill_run(args, stack)
-    except leases.LeaseLost as e:
+    except (leases.LeaseLost, EntryLockLost) as e:
         return _refresh_lease_lost(e)
 
 

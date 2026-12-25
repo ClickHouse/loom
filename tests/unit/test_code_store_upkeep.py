@@ -195,6 +195,60 @@ async def test_a_replacement_row_goes_to_the_store_only_when_a_member_row_names_
     assert inserted.landed == {("o", "b")}, "the branch that names the vector, no other"
 
 
+@pytest.mark.parametrize("ahead", [1, embed_recovery._MAX_SCANS_PER_TABLE + 1])
+async def test_stubs_no_configured_branch_names_do_not_hold_back_the_ones_behind_them(
+    monkeypatch: pytest.MonkeyPatch, ahead: int
+) -> None:
+    """A branch that left the configuration still names `ahead` stubs, older than the one the
+    configured branch names, and a page holds one. Every pass scans from version 0: it goes on
+    past their pages, and past more of them than a pass scans, the next pass goes on from
+    there."""
+    from contextlib import asynccontextmanager
+
+    from server.code.store import index as code_store
+    from server.embedding import embedder as embedders
+    from server.settings import settings
+    from tests.unit.test_workers_poll_the_work import _chunk_stub, _Embedder, _FakeCodeRepo
+
+    b = SimpleNamespace(
+        org="o", namespace="b", content_store=STORE, embed_reuse_from="", embed_exclude=()
+    )
+    wanted = _chunk_stub(STORE, 200, 200)
+    repo = _FakeCodeRepo(
+        {"code_chunks": [*(_chunk_stub(STORE, i, 100 + i) for i in range(ahead)), wanted]}
+    )
+
+    async def naming_branches(_repo: Any, _org: str, rows: Any, branches: Any) -> Any:
+        assert list(branches) == ["b"]
+        return {r["chunk_id"]: {"b"} for r in rows if r["chunk_id"] == wanted["chunk_id"]}
+
+    @asynccontextmanager
+    async def holding(_lease: Any) -> Any:
+        yield
+
+    monkeypatch.setattr(repos, "configured_repos", lambda: [b])
+    monkeypatch.setitem(repos._content_stores, ("o", "b"), STORE)
+    monkeypatch.setattr(content_store, "naming_branches", naming_branches)
+    monkeypatch.setattr(entry_lock, "take_claim", AsyncMock())
+    monkeypatch.setattr(entry_lock, "holding", holding)
+    monkeypatch.setattr(code_store, "CodeRepo", lambda: repo)
+    monkeypatch.setattr(embedders, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(settings, "code_embed_recovery_batch", 1)
+    monkeypatch.setattr(settings, "code_embed_recovery_full_scan_seconds", 0)
+    monkeypatch.setattr(embed_recovery, "_watermark", {})
+    monkeypatch.setattr(embed_recovery, "_full_scan_cut", set())
+    monkeypatch.setattr(embed_recovery, "_unpublished", set())
+
+    embedded = [(await embed_recovery.run_pass()).chunks_embedded]
+    if ahead > 1:
+        assert embedded == [0], "the pages of one pass"
+        embedded = [(await embed_recovery.run_pass()).chunks_embedded]
+
+    assert embedded == [1]
+    assert [r["chunk_id"] for _t, rows in repo.inserted for r in rows] == [wanted["chunk_id"]]
+    assert embed_recovery._full_scan_cut == set(), "the next pass scans from version 0 again"
+
+
 def _shared(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """An entry that shares its repository's store, by the snapshot."""
     monkeypatch.setitem(repos._content_stores, ("o", "n"), STORE)

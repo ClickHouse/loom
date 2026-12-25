@@ -28,6 +28,7 @@ from server.cli.code_run import (
     _require_token,
     code_command,
 )
+from server.code.app.index.entry_lock import EntryLockLost
 from server.code.app.index.grants import branch_claim
 
 if TYPE_CHECKING:
@@ -156,7 +157,7 @@ async def _reconcile(args: argparse.Namespace) -> int:
             if held is None and not await _held_refresh_lease(stack, cfg.org, cfg.namespace):
                 return 1
             return await _heal_stale(repo, cfg, args, embedder)
-    except leases.LeaseLost as e:
+    except (leases.LeaseLost, EntryLockLost) as e:
         return _refresh_lease_lost(e)
 
 
@@ -312,17 +313,20 @@ async def _reembed(args: argparse.Namespace) -> int:
 
     # The claim of a shared branch, for the run: its rows are written by the route the claim
     # read, and a pin waits until the run ends.
-    async with branch_claim(org, ns):
-        stats = await reembed_namespace(
-            CodeRepo(),
-            org,
-            ns,
-            source_model=source,
-            embedder=embedder,
-            path_prefix=args.prefix,
-            batch_rows=args.batch,
-            progress=progress,
-        )
+    try:
+        async with branch_claim(org, ns):
+            stats = await reembed_namespace(
+                CodeRepo(),
+                org,
+                ns,
+                source_model=source,
+                embedder=embedder,
+                path_prefix=args.prefix,
+                batch_rows=args.batch,
+                progress=progress,
+            )
+    except EntryLockLost as e:
+        return _refresh_lease_lost(e)
     print(
         f"done: rows_written={stats.rows_written} rows_skipped={stats.rows_skipped} "
         f"paths={stats.paths_seen} embed={stats.embed_seconds:.1f}s "
@@ -829,8 +833,11 @@ async def _describe(args: argparse.Namespace) -> int:
             card = await _card_for(repo, org, ns, embedder.model_name, path, True)
         await asyncio.gather(*(_one(path, r, card) for r in pending))
 
-    async with branch_claim(org, ns):
-        await asyncio.gather(*(_file(p) for p in target_paths))
+    try:
+        async with branch_claim(org, ns):
+            await asyncio.gather(*(_file(p) for p in target_paths))
+    except EntryLockLost as e:
+        return _refresh_lease_lost(e)
     print(run.summary())
     await _compact_after_bulk(run.described, embedder.model_name)
     _note(

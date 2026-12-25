@@ -419,18 +419,23 @@ async def test_free_org_frees_a_mapped_table_whose_name_is_no_code_table(
         await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
 
 
+@pytest.mark.parametrize("db", ["loom", "another database"])
 async def test_a_pin_copy_in_a_mapped_table_is_purged_with_its_namespace(
-    repo: Any, monkeypatch: pytest.MonkeyPatch
+    repo: Any, monkeypatch: pytest.MonkeyPatch, db: str
 ) -> None:
-    """A pin copies a branch's chunks into the table its model maps to, whatever its name: the
-    purge of the branch's namespace lists that table, so the copy goes with the namespace."""
+    """A pin copies a branch's chunks into the table its model maps to, whatever its name and
+    its database: the purge of the branch's namespace lists that table, so the copy goes with
+    the namespace."""
     import json
 
     from server.code.app.index import retire
     from server.core.vectors import code_tables
     from server.settings import settings
 
-    table = f"loom.alt_chunks_review_{ORG[-8:].replace('-', '_')}"
+    if db != "loom":
+        db = f"alt_{ORG[-8:]}"
+        await repo._ch.execute(f"CREATE DATABASE {db}")
+    table = f"{db}.alt_chunks_review_{ORG[-8:]}"
     await live.chunk_clone(repo._ch, table, coded=False)
     monkeypatch.setattr(
         settings, "code_vector_tables", json.dumps({MODEL: {"table": table, "dim": 0}})
@@ -440,9 +445,12 @@ async def test_a_pin_copy_in_a_mapped_table_is_purged_with_its_namespace(
         await write_chunk_rows(repo, ORG, A, new=[_row(A, 0, "a.py", 1, "zero")])
         assert await content_store.own_chunk_rows(repo, ORG, A, table, STORE) == 1
         assert table in await retire.code_tables_keyed_by_namespace(repo._ch)
+        assert table in await store_sweep.store_tables(repo._ch)
     finally:
         code_tables.reset()
         await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+        if db != "loom":
+            await repo._ch.execute(f"DROP DATABASE {db}")
 
 
 async def test_a_freed_chunk_takes_its_lexical_statistics_with_it(repo: Any) -> None:

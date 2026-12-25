@@ -83,9 +83,6 @@ _CLASSIFIED: dict[str, str] = {
     "server/code/store/index/content_store.py:naming_branches": (
         "reads the member rows of the branches it is given that name the store rows it is given"
     ),
-    "server/code/store/index/content_store.py:_store_models": (
-        "reads the models of the store's rows, under which a pin writes a branch's retirements"
-    ),
     "server/code/store/index/content_store.py:own_tombstones": (
         "reads the branch's member retirements as they stand and writes them as chunk "
         "tombstones of its own, for a pin"

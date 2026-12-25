@@ -430,20 +430,45 @@ async def test_a_pin_keeps_the_retirements_of_an_interrupted_repair(pin_env: Any
     assert {str(r["chunk_id"]) for r in rows} == {IDS[1]}
 
 
-@pytest.mark.parametrize("left", ["b.py under the old model", "nothing"])
+@pytest.mark.parametrize(
+    "left",
+    [
+        "b.py under the old model",
+        "nothing",
+        "nothing, and the store is freed",
+        "nothing, and the old model's mapping is removed for the pin",
+    ],
+)
 async def test_a_pin_keeps_a_retirement_under_a_model_with_no_live_row_left(
     pin_env: Any, left: str
 ) -> None:
     """A repair cut short retired `a.py`, and the branch has no live chunk left under the served
-    model, or none at all: after the pin each model still reads the retirement."""
+    model, or none at all, also none in the store: after the pin each model still reads the
+    retirement, one whose mapping was away during the pin included."""
+    import json
+
+    from server.code.app.index import store_sweep
     from server.code.store.index.rows import build_row
+    from server.core.vectors import code_tables
+    from server.settings import settings
 
     repo, cfg, _written, monkeypatch = pin_env
     ns, head, old = cfg.namespace, "a" * 40, "old-model"
     monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
-    a = {**_row(ns, 0, "a.py", 1, "zero"), "version": BEFORE_HEAD}
+    unmapped, table = "mapping" in left, f"loom.code_chunks_old_{TAG}"
+
+    def map_old(on: bool) -> None:
+        tables = {old: {"table": table, "dim": 0}} if on else {}
+        monkeypatch.setattr(settings, "code_vector_tables", json.dumps(tables))
+        code_tables.reset()
+
+    if unmapped:
+        await chunk_clone(repo._ch, table, coded=False)
+        map_old(True)
+    own = str(uuid.uuid4())  # no other test's member row names it, so the freeing takes it
+    a = {**_row(ns, 0, "a.py", 1, "zero"), "chunk_id": own, "version": BEFORE_HEAD}
     b = {**_row(ns, 1, "b.py", 1, "one"), "version": BEFORE_HEAD, "embedding_model": old}
-    second = b if left != "nothing" else {**a, "embedding_model": old}
+    second = b if left.startswith("b.py") else {**a, "embedding_model": old}
     await write_chunk_rows(repo, ORG, ns, new=[a, second])
     await repo.insert_rows(
         "code_files",
@@ -475,14 +500,113 @@ async def test_a_pin_keeps_a_retirement_under_a_model_with_no_live_row_left(
         repo,
         ORG,
         ns,
-        gone=retired_after_head("code_chunk_members", await _members(repo, ns, IDS[0])),
+        gone=retired_after_head("code_chunk_members", await _members(repo, ns, own)),
     )
     assert await evidence() == {MODEL: owed, old: owed}
+
+    if "freed" in left:
+        await store_sweep.free_store(ORG, STORE)
+        assert await evidence() == {MODEL: owed, old: owed}
+    if unmapped:
+        map_old(False)
+    try:
+        await store_pin.pin(cfg)
+        monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
+        if unmapped:
+            map_old(True)
+        assert await evidence() == {MODEL: owed, old: owed}
+    finally:
+        monkeypatch.setattr(settings, "code_vector_tables", "")
+        code_tables.reset()
+        await repo._ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+async def test_a_pin_leaves_a_finished_retirement_behind(pin_env: Any) -> None:
+    """A chunk retired before the head, of a file that has other chunks, is no evidence: the
+    pinned branch reads as finished under a model that has no row of the file yet, as an index
+    with rows of its own does."""
+    from server.code.store.index.rows import build_row
+
+    repo, cfg, _written, monkeypatch = pin_env
+    ns, head = cfg.namespace, "a" * 40
+    monkeypatch.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    kept, retired = (
+        {**_row(ns, i, "a.py", 1 + 4 * i, t), "version": BEFORE_HEAD}
+        for i, t in enumerate(["zero", "one"])
+    )
+    await write_chunk_rows(repo, ORG, ns, new=[kept, retired])
+    (member,) = await _members(repo, ns, IDS[1])
+    gone = {**CodeRepo.tombstone_of("code_chunk_members", member), "version": BEFORE_HEAD + 1}
+    await write_chunk_rows(repo, ORG, ns, gone=[gone])
+    file = {"path": "a.py", "chunk_count": 1, "indexed_commit": head, "version": BEFORE_HEAD}
+    await repo.insert_rows("code_files", [build_row("code_files", org=ORG, namespace=ns, **file)])
 
     await store_pin.pin(cfg)
     monkeypatch.setitem(repos._content_stores, (ORG, ns), "")
 
-    assert await evidence() == {MODEL: owed, old: owed}
+    for model in (MODEL, "next-model"):
+        assert not await repo.rows_after_head(ORG, ns, head, "", model)
+        assert not await repo.has_retired_file_chunks(ORG, ns, ("a.py",), model)
+
+
+async def test_a_pin_reads_what_it_copies_with_sequential_consistency(pin_env: Any) -> None:
+    """On a replica that has not received the branch's rows yet, a read without sequential
+    consistency finds none: the pin counts, copies, retires and fills the twin with it, so what
+    it publishes is whole."""
+    import json
+
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    repo, cfg, written, mp = pin_env
+    ns = cfg.namespace
+    mp.setattr(reg, "live_row", AsyncMock(return_value=_live(ns)))
+    twin = {f"prefix:3:{MODEL}": {"table": "loom.code_chunks_prefix", "dim": 3}}
+    mp.setattr(settings, "code_vector_tables", json.dumps(twin))
+    code_tables.reset()
+    try:
+        kept, retired = _row(ns, 0, "a.py", 1, "zero"), _row(ns, 1, "a.py", 5, "one")
+        await write_chunk_rows(repo, ORG, ns, new=[kept, retired])
+        gone = retired_after_head("code_chunk_members", await _members(repo, ns, IDS[1]))
+        await write_chunk_rows(repo, ORG, ns, gone=gone)
+        with mp.context() as lagging:
+            behind = lagging_replica(lagging)
+            assert await store_pin.pin(cfg) == 1
+        assert behind == []
+        assert written[0]["pinned"] == 1
+    finally:
+        code_tables.reset()
+
+
+def lagging_replica(mp: pytest.MonkeyPatch) -> list[str]:
+    """The client on a replica without the chunk rows: a read of them that does not ask for
+    sequential consistency finds nothing, and is listed."""
+    from server.core.ch import CHClient, sequential_reads_active
+
+    behind: list[str] = []
+
+    def lags(sql: str) -> bool:
+        reads = any(f"FROM loom.code_chunk{t}" in sql for t in ("s", "_members"))
+        if reads and not sql.startswith("DELETE") and not sequential_reads_active():
+            behind.append(sql)
+            return True
+        return False
+
+    one, every, execute = CHClient.query_one, CHClient.query_all, CHClient.execute
+
+    async def query_one(self: Any, sql: str, *a: Any, **k: Any) -> Any:
+        return {"n": 0, "v": 0} if lags(sql) else await one(self, sql, *a, **k)
+
+    async def query_all(self: Any, sql: str, *a: Any, **k: Any) -> Any:
+        return [] if lags(sql) else await every(self, sql, *a, **k)
+
+    async def run(self: Any, sql: str, *a: Any, **k: Any) -> Any:
+        return 0 if lags(sql) else await execute(self, sql, *a, **k)
+
+    mp.setattr(CHClient, "query_one", query_one)
+    mp.setattr(CHClient, "query_all", query_all)
+    mp.setattr(CHClient, "execute", run)
+    return behind
 
 
 async def _members(repo: Any, ns: str, chunk_id: str) -> list[dict[str, Any]]:

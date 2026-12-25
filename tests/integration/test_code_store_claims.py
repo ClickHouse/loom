@@ -190,6 +190,33 @@ async def _pin_loses_its_claim_as_it_clears_an_earlier_copy(s: Any) -> None:
     assert await _count(s, "code_chunks", "shared") == 1, "the next holder's rows may be these"
 
 
+async def _pin_loses_its_claim_before_it_fills_the_twin(s: Any) -> None:
+    import json
+
+    from server.core.vectors import code_tables
+
+    twin = {f"prefix:3:{MODEL}": {"table": "loom.code_chunks_prefix", "dim": 3}}
+    s.mp.setattr(settings, "code_vector_tables", json.dumps(twin))
+    code_tables.reset()
+    try:
+        await _put(s)
+        retire = content_store.own_tombstones
+
+        async def losing(*args: Any, **kwargs: Any) -> int:
+            written = await retire(*args, **kwargs)
+            _lose(s.held)  # after the last write before the fill
+            return written
+
+        s.mp.setattr(content_store, "own_tombstones", losing)
+        with pytest.raises(EntryLockLost):
+            await store_pin.pin(s.shared)
+        assert await _count(s, "code_chunks_prefix", s.store) == 1, "the write filled the store's"
+        assert await _count(s, "code_chunks_prefix", "shared") == 0, "no twin row after the loss"
+        assert s.published == []
+    finally:
+        code_tables.reset()
+
+
 async def _freeing_loses_its_claim_as_it_deletes(s: Any) -> None:
     await s.repo.insert_rows("code_chunks", [_own(s.org, "a.py", "f", "alpha", ns=s.store)])
     _registry_of(s.mp, s.org, {})
@@ -257,6 +284,7 @@ LOST: dict[str, Driver] = {
     "pin": _pin_loses_its_claim,
     "pin, at its publication": _pin_loses_its_claim_as_it_reads_the_row_it_publishes,
     "pin, as it clears an earlier copy": _pin_loses_its_claim_as_it_clears_an_earlier_copy,
+    "pin, before it fills a prefix twin": _pin_loses_its_claim_before_it_fills_the_twin,
     "the freeing, as it deletes": _freeing_loses_its_claim_as_it_deletes,
     "a writer of the branch (backfill, re-embed, describe, heal)": _writer_loses_its_claim,
     "the freeing's claim on a branch": _freeing_loses_a_branchs_claim,

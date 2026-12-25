@@ -18,8 +18,17 @@ import json
 import re
 from functools import lru_cache
 
+from server.core.ch_names import SCHEMA, logical
+
 DEFAULT_TABLE = "loom.code_chunks"
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?")
+
+
+def _spelled(table: str) -> str:
+    """`table` as Loom's statements name it: a bare name, and one under the configured
+    database's own name, are tables of the schema (`loom.x`), so one table has one name."""
+    db, _, name = table.rpartition(".")
+    return f"{logical(db or SCHEMA)}.{name}"
 
 
 @lru_cache(maxsize=8)
@@ -38,9 +47,7 @@ def _parse(raw: str) -> dict[str, tuple[str, int]]:
             table, dim = str(spec.get("table") or ""), int(spec.get("dim") or 0)
         if not _IDENT.fullmatch(table):
             raise ValueError(f"LOOM_CODE_VECTOR_TABLES[{label!r}]: bad table name {table!r}")
-        if "." not in table:
-            table = f"loom.{table}"
-        out[str(label)] = (table, dim)
+        out[str(label)] = (_spelled(table), dim)
     return out
 
 
@@ -63,8 +70,7 @@ def code_vector_table(label: str) -> str:
 def vector_dim_for_table(table: str, *, raw: str | None = None) -> int:
     """The vector width a mapped table's codec demands, 0 when unmapped (the
     served model's `embedding_dim` applies)."""
-    if "." not in table:
-        table = f"loom.{table}"
+    table = _spelled(table)
     labels = _mapping() if raw is None else _parse(raw)
     for t, dim in labels.values():
         if t == table:
@@ -73,8 +79,7 @@ def vector_dim_for_table(table: str, *, raw: str | None = None) -> int:
 
 
 def is_chunks_table(table: str) -> bool:
-    if "." not in table:
-        table = f"loom.{table}"
+    table = _spelled(table)
     return table == DEFAULT_TABLE or any(t == table for t, _ in _mapping().values())
 
 

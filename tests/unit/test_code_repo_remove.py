@@ -97,6 +97,47 @@ async def test_the_scan_names_every_code_table_with_a_namespace_axis_except_tele
     assert ch.executed == []  # the scan reads system.columns; the saga mutates
 
 
+@pytest.mark.asyncio
+async def test_the_scan_names_a_mapped_table_spelled_with_the_configured_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`analytics.alt_chunks`, where Loom's database is `analytics`, is the schema's table
+    `alt_chunks`: the scan asks for it by database and name and lists it as Loom names it, and
+    so do the tables a pin and a freeing read, once."""
+    from server.code.app.index import store_sweep
+    from server.core.vectors import code_tables
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_database", "analytics")
+    mapped = json.dumps({"big": {"table": "analytics.alt_chunks", "dim": 8}})
+    monkeypatch.setattr(settings, "code_vector_tables", mapped)
+    code_tables.reset()
+    asked: list[Any] = []
+
+    class _Analytics(_CH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+            if "groupUniqArray" not in sql:
+                return []
+            asked.append((params or {})["mapped"])
+            # as ClickHouse answers: a table of the schema that is mapped, by its own name
+            return [
+                {"database": db, "table": name, "cols": ["org", "namespace"]}
+                for db, name in asked[-1]
+                if (db, name) == ("analytics", "alt_chunks")
+            ]
+
+    try:
+        assert await retire.code_tables_keyed_by_namespace(_Analytics()) == ["loom.alt_chunks"]
+        assert asked == [[("analytics", "code_chunks"), ("analytics", "alt_chunks")]]
+        assert await store_sweep.store_tables(_Analytics()) == [
+            "loom.alt_chunks",
+            "loom.code_chunks",
+        ]
+        assert code_tables.vector_dim_for_table("analytics.alt_chunks") == 8
+    finally:
+        code_tables.reset()
+
+
 def test_mirror_is_kept_while_another_branch_uses_it() -> None:
     a = SimpleNamespace(org=ORG, namespace="code-w", git_dir="/x/w.git")
     b = SimpleNamespace(org=ORG, namespace="code-w-1-2", git_dir="/x/w.git")

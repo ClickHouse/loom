@@ -24,6 +24,7 @@ from typing import Any
 
 from server.code.domain.index.repos import externally_indexed
 from server.code.store.index.content_store import chunk_tables
+from server.core.ch_names import SCHEMA, database, logical, split_table
 
 logger = logging.getLogger("loom.code_index.retire")
 
@@ -58,32 +59,33 @@ async def code_tables_keyed_by_namespace(ch: Any) -> list[str]:
     table a refreshable view replaces whole: a mutation on it never finishes (the
     refresh exchanges the table under it), and its rows are derived from tables purged
     here, so `refresh_code_views` rebuilds it without them."""
+    mapped = [split_table(t) for t in chunk_tables()]
     rows = await ch.query_all(
         f"""
-        SELECT table, groupUniqArray(name) AS cols
+        SELECT database, table, groupUniqArray(name) AS cols
         FROM system.columns
-        WHERE database = currentDatabase()
-          AND (table LIKE 'code\\_%' OR table IN {{mapped:Array(String)}})
-          AND table IN (
-            SELECT name FROM system.tables
-            WHERE database = currentDatabase() AND engine NOT LIKE '%View%'
+        WHERE (database = currentDatabase() AND table LIKE 'code\\_%'
+               OR (database, table) IN {{mapped:Array(Tuple(String, String))}})
+          AND (database, table) IN (
+            SELECT database, name FROM system.tables
+            WHERE database IN {{databases:Array(String)}} AND engine NOT LIKE '%View%'
           )
-          AND table NOT IN (
-            SELECT extract(create_table_query, '{_REFRESH_TARGET}')
+          AND (database, table) NOT IN (
+            SELECT database, extract(create_table_query, '{_REFRESH_TARGET}')
             FROM system.tables
             WHERE database = currentDatabase() AND engine = 'MaterializedView'
               AND match(create_table_query, '{_REFRESH_TARGET}')
               AND NOT match(create_table_query, '{_REFRESH_APPEND}')
           )
-        GROUP BY table
-        ORDER BY table
+        GROUP BY database, table
+        ORDER BY database, table
         """,
-        {"mapped": [t.removeprefix("loom.") for t in chunk_tables()]},
+        {"mapped": mapped, "databases": sorted({database(), *(db for db, _ in mapped)})},
     )
     out: list[str] = []
     for r in rows:
         cols = set(r.get("cols") or [])
-        full = f"loom.{r['table']}"
+        full = f"{logical(str(r.get('database') or SCHEMA))}.{r['table']}"
         if {"org", "namespace"} <= cols and full not in KEEP_TABLES and full != "loom.code_repos":
             out.append(full)
     return out
