@@ -6072,8 +6072,9 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
     it holds at the same version is not, and neither is the head of a document whose
     privacy removal record reads `purged`: one that carries the document id the record
     names, and one the record does not name that was committed before the record entered
-    that state. Of those held it lists the ones no hold covers. The next page starts after
-    the last key of the one before."""
+    that state. A head a record matches that was written above the version the record
+    holds is held as any other. Of those held it lists the ones no hold covers. The next
+    page starts after the last key of the one before."""
     from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.store import pg_documents
 
@@ -6099,10 +6100,17 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
     async def purged_heads(org: str, ns: str, found: Any) -> dict[str, tuple[int, bool, bool]]:
         asked.append((org, ns, sorted(found)))
         # The record names the head at kb://c; the one at kb://d carries another id. Each
-        # was committed before its record, which holds no version, entered `purged`.
-        return {"kb://c": (1, True, True), "kb://d": (4, False, True)}
+        # was committed before its record, which holds no version, entered `purged`. The
+        # head at kb://b stands above the version its record holds.
+        matched = {
+            "kb://b": (3, False, False),
+            "kb://c": (1, True, True),
+            "kb://d": (4, False, True),
+        }
+        return {uri: matched[uri] for uri, _, _, _ in found}
 
-    hashes = {address_sha256(u): u for u in ("kb://c", "kb://d")}
+    below = {"kb://b": 2, "kb://c": 0, "kb://d": 0}
+    hashes = {address_sha256(u): u for u in below}
     newest_of: list[Any] = []
 
     class _Documents:
@@ -6116,7 +6124,7 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
                     "namespace": n,
                     "address_sha256": a,
                     "doc_id": "d-1",
-                    "below": 0,
+                    "below": below[hashes[a]],
                     "purged_at": at,
                 }
                 for o, n, a in params["at"]
@@ -6137,8 +6145,12 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
     assert behind == knowledge_reconcile.Behind(1, [])
     assert uncovered_asked == [("o", "n", "kb://b")]
     assert held_docs == [("o", "n", "kb://b")]
-    assert asked == [("o", "n", [("kb://c", "d-1", 0, at), ("kb://d", "d-1", 0, at)])]
-    # Each page's heads, then the newest version of the head no record names.
+    assert asked == [
+        ("o", "n", [("kb://b", "d-1", 2, at)]),
+        ("o", "n", [("kb://c", "d-1", 0, at), ("kb://d", "d-1", 0, at)]),
+    ]
+    # Each page's heads, then the newest version of the one head that is `timed` and not
+    # `named`: ClickHouse is not asked about the head at kb://b.
     assert newest_of == [["kb://a", "kb://b"], ["kb://c", "kb://d"], ["kb://d"]]
     assert doc_afters == [None, ("o", "n", "kb://b"), ("o", "n", "kb://d")]
 
