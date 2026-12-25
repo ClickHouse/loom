@@ -15,11 +15,12 @@ connection, `readonly` or grant check runs no further one: a later check would r
 user no turn reads with.
 
 A profile of objects (`body_format: object`) is checked further: its hosts and its
-credential file (`object_endpoint`), then the objects of its `--rows` newest rows, or of
-the rows each `--row` names, each read whole through the reader a turn reads with and
-checked against its row, while the bytes read stay within `--max-bytes`
-(`object_rows`). That check prints one line, with an indented line under it for each
-row that failed, naming the row's id and why; the closing line counts the check once.
+credential file (`object_endpoint`), then the objects of its `--rows` newest current
+rows, or of the rows each `--row` names, each read whole through the reader a turn reads
+with and checked against its row, while the bytes read stay within `--max-bytes` and
+the checks' time lasts (`object_rows`). That check prints one line, with an indented line
+under it for each row that failed, naming the row's id and why; the closing line counts
+the check once.
 
 A table with a container column is checked over one item, `--item` or the profile's
 first. No line holds a row's value but a failed row's id, a user's name or a
@@ -58,7 +59,8 @@ _DESCRIPTION: Final = (
     "that a manifest's rows match their objects: one PASS, FAIL or INFO line a check. Exit "
     "0 when no check fails, 1 when one does, 2 when the profile cannot be read."
 )
-# The seconds the checks may take together, besides the reads of a manifest's objects.
+# The seconds the checks may take together, besides the reads of a manifest's objects:
+# the rows `object_rows` has not reached by then are counted as not fetched.
 CHECK_SECONDS: Final = 120
 _NOT_TABLE: Final = "table-check reads a table profile"
 

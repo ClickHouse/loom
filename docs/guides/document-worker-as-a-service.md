@@ -1738,9 +1738,10 @@ changes. Once the cause is fixed, `knowledge.source.sync_now` with `full` sends 
 refused row again, as the next full listing does.
 
 A store that writes some character of a key otherwise than the worker in the signed path
-answers `SignatureDoesNotMatch` for that object alone. Once the store has served a read
-the credential signed during the turn, the code counts the row `object_refused`. Before
-that, a key with a character other than letters, digits, `.`, `_`, `-` and `/` is handled
+answers `SignatureDoesNotMatch` for that object alone. Once the store has taken a read
+the credential signed during the turn, by serving it or by refusing it with a code other
+than those above, such as `NoSuchKey` or `AccessDenied`, the code counts the row
+`object_refused`. Before that, a key with a character other than letters, digits, `.`, `_`, `-` and `/` is handled
 as a file the turn has no time for: at a row before which the turn spent none of its
 uploads and committed nothing, it counts `object_refused`, and the turn commits its place
 past the row and goes on. Otherwise the turn ends `needs_reconnect` at the row, and the
@@ -1758,7 +1759,8 @@ passes the row.
 For a profile of objects, [`table-check`](#check-the-table) checks the objects too, after
 the table's checks. `object_endpoint` resolves each host the turn asks, as a turn does,
 and reads the credential file. `object_rows` reads the 20 newest current rows (`--rows`,
-1 to 10,000), or the rows each `--row <id>` names, checks each row's object columns and
+1 to 10,000), passing over each row a turn would not copy because it is marked deleted
+or private, or the rows each `--row <id>` names. It checks each row's object columns and
 buckets as a turn does, and reads its object whole through the same signed reads,
 checked against the row's size and SHA-256. It reads at most 1 GiB of objects
 (`--max-bytes`), and skips each row whose object would take it past that bound. A row
@@ -1783,10 +1785,12 @@ The reasons are `size differs`, `sha256 differs`, `served encoded`, `missing` (4
 `refused by the bucket` (any other refusal of the object), `outside the buckets`,
 `invalid <column>`, `no current row` for a `--row` the table holds no current row of,
 and a turn's error code, such as `upstream_unavailable` or `reconnect_required`, for a
-read that failed as a turn's would. A check whose bound left every row unread prints
-`INFO object_rows: <n> rows not fetched: past --max-bytes <bound>` and counts neither
-way. The checks have two minutes, plus the time `--max-bytes` takes at 4 MiB a second,
-the slowest read a turn plans for: a read still going then fails with `timeout`.
+read that failed as a turn's would. The checks have two minutes, plus the time
+`--max-bytes` takes at 4 MiB a second, the slowest read a turn plans for. The rows
+checked by then are reported, and the rest, a read still going among them, count as
+`<n> rows not fetched: out of time`. A check that left every row unread, for the bound
+or for the time, prints `INFO object_rows: <n> rows not fetched: past --max-bytes
+<bound>` or `out of time`, and counts neither way.
 
 ## Documents an owner's service pushes
 

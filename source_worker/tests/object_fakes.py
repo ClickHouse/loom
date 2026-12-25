@@ -4,6 +4,7 @@ the objects it holds, and keeps every request."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
 import json
@@ -80,6 +81,8 @@ class Bucket(httpx.AsyncBaseTransport):
         self.instead: dict[tuple[str, str], httpx.Response] = {}
         # A `Content-Length` sent in place of the body's own, by bucket and key.
         self.lengths: dict[tuple[str, str], str] = {}
+        # The objects whose GET is answered only after a minute, by bucket and key.
+        self.stalled: set[tuple[str, str]] = set()
         # The bytes one chunk of a body holds, and the bytes of bodies that were read.
         self.chunk = 64 * 1024
         self.read = 0
@@ -109,6 +112,8 @@ class Bucket(httpx.AsyncBaseTransport):
         assert request.method == "GET"
         assert request.headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=")
         named = self._named(request)
+        if named in self.stalled:
+            await asyncio.sleep(60)
         if named in self.instead:
             return self.instead[named]
         data = self.objects.get(named)

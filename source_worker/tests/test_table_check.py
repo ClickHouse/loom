@@ -644,39 +644,110 @@ def test_the_byte_bound_leaves_a_larger_object_unread_and_counts_neither_way(
     ]
 
 
-def test_the_rows_checked_are_the_newest_or_those_named(
+def test_the_rows_checked_are_the_newest_current_or_those_named(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     password: Path,
     tmp_path: Path,
 ) -> None:
-    """Fails when `--rows` reads other rows than the newest, a row marked deleted is
-    checked among them, `--row` reads another row than it names, or an id it names that
+    """Fails when `--rows` checks fewer than the newest current rows while older ones
+    are left, checks a row marked deleted or an older row of its id, reads its sample
+    one statement a row, `--row` reads another row than it names, or an id it names that
     is no current row passes."""
     store = Bucket()
-    rows = _clean(store, 3)
-    rows[2].deleted = 1
-    held = {**_manifest(password, credential(tmp_path / "objects.json")), "deletion_mode": "column"}
+    rows = _clean(store, 4)
+    rows[3].deleted = 1
+    # An older row of the deleted id, which a table not read FINAL still holds.
+    rows.append(_object_row("row-4", START_MS, "calls/week-1.pdf", b"the deck of week 1"))
+    key_file = credential(tmp_path / "objects.json")
+    held = {**_manifest(password, key_file), "deletion_mode": "column", "page_rows": 1}
     held["columns"]["deleted"] = "deleted"
 
-    code, lines, _ = _check(monkeypatch, capsys, Table(rows), held, "--rows", "2", store=store)
+    def checked(*arguments: str) -> tuple[list[str], list[str], Table]:
+        table = Table(rows)
+        store.requests.clear()
+        _, lines, _ = _check(monkeypatch, capsys, table, held, *arguments, store=store)
+        return lines, [request.url.path.rsplit("/", 1)[-1] for request in store.requests], table
 
-    assert (code, lines[-2]) == (0, "PASS object_rows: 1 row matches its object (18 B read)")
-    assert [request.url.path.rsplit("/", 1)[-1] for request in store.requests] == ["week-2.pdf"]
+    lines, read, table = checked("--rows", "1")
 
-    store.requests.clear()
-    named = ("--row", "row-1", "--row", "row-9")
-    code, lines, _ = _check(monkeypatch, capsys, Table(rows), held, *named, store=store)
+    assert lines[-2] == "PASS object_rows: 1 row matches its object (18 B read)"
+    assert read == ["week-3.pdf"] and table.kinds().count("walk") == 2
 
-    assert (code, lines[-3:]) == (
+    lines, read, table = checked("--rows", "2")
+
+    assert lines[-2] == "PASS object_rows: 2 rows match their objects (36 B read)"
+    assert read == ["week-3.pdf", "week-2.pdf"]
+    assert table.kinds().count("walk") == 3 and table.kinds().count("objects") == 1
+
+    lines, read, _ = checked("--rows", "9")
+
+    assert lines[-2] == "PASS object_rows: 3 rows match their objects (54 B read)"
+    assert read == ["week-3.pdf", "week-2.pdf", "week-1.pdf"]
+
+    lines, read, _ = checked("--row", "row-1", "--row", "row-4", "--row", "row-9")
+
+    assert lines[-4:-1] == [
+        "FAIL object_rows: 2 of 3 rows failed",
+        "    row-4: no current row",
+        "    row-9: no current row",
+    ]
+    assert read == ["week-1.pdf"]
+
+
+def test_a_large_sample_is_read_a_batch_of_rows_a_statement(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when the sampled rows are read one statement a row, or a statement asks for
+    more rows than its answer can hold."""
+    store = Bucket()
+    table = Table(_clean(store, 40))
+    held = _manifest(password, credential(tmp_path / "objects.json"))
+
+    code, lines, _ = _check(monkeypatch, capsys, table, held, "--rows", "40", store=store)
+
+    assert (code, lines[-2]) == (0, "PASS object_rows: 40 rows match their objects (751 B read)")
+    asked = [sum(name.startswith("id_") for name in values) for values in table.of("objects")]
+    assert asked == [table_reader.SAMPLE_BATCH_ROWS, 40 - table_reader.SAMPLE_BATCH_ROWS]
+    assert "object" not in table.kinds() and len(store.requests) == 40
+
+
+def test_rows_left_when_the_time_runs_out_are_counted_beside_those_judged(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    password: Path,
+    tmp_path: Path,
+) -> None:
+    """Fails when an object read the check's deadline cuts is judged, or when the rows
+    judged before it, a failed one among them, are lost to a bare timeout."""
+    store = Bucket()
+    rows = _clean(store, 5)
+    store.put("calls/week-5.pdf", b"the deck of week 6")
+    store.stalled.add(("team-recordings", "calls/week-3.pdf"))
+    held = _manifest(password, credential(tmp_path / "objects.json"))
+    monkeypatch.setattr(table_check, "CHECK_SECONDS", 1)
+
+    code, lines, _ = _check(
+        monkeypatch, capsys, Table(rows), held, "--max-bytes", "1024", store=store
+    )
+
+    assert (code, lines[-4:]) == (
         1,
         [
-            "FAIL object_rows: 1 of 2 rows failed",
-            "    row-9: no current row",
-            "table-check: 9 passed, 1 failed",
+            _ENDPOINT_PASSED,
+            "FAIL object_rows: 1 of 2 rows failed; 3 rows not fetched: out of time",
+            "    row-5: sha256 differs",
+            "table-check: 10 passed, 1 failed",
         ],
     )
-    assert [request.url.path.rsplit("/", 1)[-1] for request in store.requests] == ["week-1.pdf"]
+    assert [request.url.path.rsplit("/", 1)[-1] for request in store.requests] == [
+        "week-5.pdf",
+        "week-4.pdf",
+        "week-3.pdf",
+    ]
 
 
 @pytest.mark.parametrize("fault", ["credential", "address"])
@@ -720,3 +791,20 @@ def test_an_object_line_and_its_details_are_counted_once() -> None:
         "FAIL object_rows: 1 of 1 row failed",
         "    row-\\x1b[2J: missing",
     ]
+
+
+def test_rows_not_fetched_are_named_and_count_neither_way_alone() -> None:
+    """Fails when the rows the byte bound or the check's time left are not named, or
+    when a check that judged no row passes or fails."""
+    found = table_kit.judge_object_rows(0, [], 2, 0, 1024, late=3)
+    assert (found.status, found.text) == (
+        "INFO",
+        "2 rows not fetched: past --max-bytes 1 KiB; 3 rows not fetched: out of time",
+    )
+    found = table_kit.judge_object_rows(1, [], 0, 18, 1024, late=1)
+    assert (found.status, found.text) == (
+        "PASS",
+        "1 row matches its object (18 B read); 1 row not fetched: out of time",
+    )
+    found = table_kit.judge_object_rows(0, [], 0, 0, 1024)
+    assert (found.status, found.text) == ("INFO", "the table has no current row to check")

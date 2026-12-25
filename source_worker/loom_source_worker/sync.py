@@ -197,8 +197,9 @@ after it (`Listed.checkpoint`) and goes on, and the next turn starts past it.
 - No time left for the file ends the turn `partial`; a passed file counts `too_large`.
 - A put that names the file's upload answered `extractor_unavailable`, as for a file the
   extractor never finishes, ends the turn `internal`; a passed file counts `failed`.
-- A read the store refuses for its signature before it served any read the credential
-  signed ends the turn `reconnect_required`, as a wrong secret does; a passed file counts
+- A read the store refuses for its signature before it took any read the credential
+  signed, by serving it or by refusing it with a code other than the signing's, ends the
+  turn `reconnect_required`, as a wrong secret does; a passed file counts
   `object_refused`. A store that writes a key's path otherwise than the signer refuses
   that key alone, so only a key with a character other than letters, digits, `.`, `_`,
   `-` and `/` is passed.
@@ -2453,8 +2454,8 @@ class _Turn(_Paced):
         caller acts on; '' for a put the server refused for this one document. A put
         answered `stored`, or one that names an upload answered `queued`, spends one of
         the turn's uploads. `extractor_unavailable` ends the turn at the file, as a server
-        busy for now does, or passes the file at `checkpoint`, which only the put that
-        names its upload gives (`_give_up`)."""
+        busy for now does; the put that names the file's upload may pass the file at
+        `checkpoint` instead (`_give_up`)."""
         sent = "upload_id" in arguments
         send = functools.partial(self._loom.put, timeout_s=timeout_s)
         try:
@@ -2471,8 +2472,11 @@ class _Turn(_Paced):
             # upload each file after it for nothing, and commit the cursor past rows an
             # incremental listing does not name again. A file the extractor never
             # finishes is answered so at each turn, so a turn that reached it first
-            # passes it.
-            self._give_up("failed", LoomError(_NO_EXTRACTOR), checkpoint)
+            # passes it. The probe sent before the upload carries no file the extractor
+            # could fail on, so it passes nothing.
+            if sent:
+                self._give_up("failed", LoomError(_NO_EXTRACTOR), checkpoint)
+            raise LoomError(_NO_EXTRACTOR)
         self._count_put(status, _ORIGINAL_COUNTED)
         if status == "stored" or (sent and status == "queued"):
             # The next turn sends neither file again: a copy at its revision is not put,

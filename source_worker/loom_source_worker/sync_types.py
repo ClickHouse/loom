@@ -257,8 +257,9 @@ class ObjectRefused(Exception):
 
 
 class SignatureRefused(ObjectRefused):
-    """The store refused the signature of a read before the turn's credential signed any
-    read it served: a wrong secret, which every read gets, or a key whose path the store
+    """The store refused the signature of a read before it took any read the turn's
+    credential signed, by serving it or by refusing it with a code other than the
+    signing's: a wrong secret, which every read gets, or a key whose path the store
     writes otherwise than the signer, which only that key's reads get."""
 
 

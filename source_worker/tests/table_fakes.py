@@ -14,7 +14,7 @@ from typing import Any
 
 import httpx
 from loom_source_worker.field_profile import FieldsSpec
-from loom_source_worker.readers.table import MAX_ID_BYTES, TableSource
+from loom_source_worker.readers.table import MAX_ID_BYTES, SAMPLE_BATCH_ROWS, TableSource
 from loom_source_worker.readers.table_contract import ACCESS_COLUMNS
 from loom_source_worker.service_backend import Profile, parse_profile
 from loom_source_worker.sync_binding import SyncBinding
@@ -343,7 +343,7 @@ class Table(httpx.AsyncBaseTransport):
         if " AS stale" in statement:
             return "stale"
         if " AS object_uri" in statement:
-            return "object"
+            return "objects" if " LIMIT 1 BY " in statement else "object"
         if " AS too_large" in statement:
             return "body"
         if "1 AS found" in statement:
@@ -596,6 +596,18 @@ class Table(httpx.AsyncBaseTransport):
         if " AS derived_from_run" in statement:
             answer["derived_from_run"] = row.run
         return [answer]
+
+    def _objects(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        """The newest row of the item of each asked id, `id_<n>`, as a manifest row's read
+        answers it, with its id."""
+        asked = {name: value for name, value in values.items() if name.startswith("id_")}
+        assert all(f"{{{name}:String}}" in statement for name in asked), statement
+        assert len(asked) <= SAMPLE_BATCH_ROWS, asked
+        return [
+            {"id": key, **answer}
+            for key in sorted(set(asked.values()))
+            for answer in self._object(statement, {**values, "id": key})
+        ]
 
     def _marks(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         row = self._one(values)

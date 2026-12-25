@@ -81,7 +81,7 @@ import logging
 import re
 import socket
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
@@ -175,9 +175,10 @@ MAX_TAGS = 32
 MAX_TAG_CHARS = 64
 RESERVED_TAG_PREFIXES = ("source:", "source-id:", "source-kind:")
 # The ids one `still_held` statement names at most, under the 1,000 fields of a URL a
-# ClickHouse server reads by default, and the characters of URL query their parameters
-# take at most, as `_send` encodes them: the HTTP client refuses a query over 65,536,
-# and the item's parameter and the statement's limits take less than the rest.
+# ClickHouse server reads by default, and the characters of URL query their parameters,
+# or a sample statement's, take at most, as `_send` encodes them: the HTTP client refuses
+# a query over 65,536, and the item's parameter and the statement's limits take less
+# than the rest.
 HELD_IDS = 500
 HELD_QUERY_CHARS = 32 * 1024
 # The longest `links` text a row's links are read from, in bytes.
@@ -209,6 +210,9 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 SAMPLE_ROWS = 20
 MAX_SAMPLE_ROWS = 10_000
 SAMPLE_BYTES = 1024**3
+# The sampled rows one statement reads at most: their participants, each at most
+# MAX_PARTICIPANTS_BYTES, take at most half of MAX_RESULT_BYTES.
+SAMPLE_BATCH_ROWS = 32
 # How each way an object differs from its row reads in `table-check`'s detail line.
 _DIFFERS = {"size": "size differs", "sha256": "sha256 differs", "encoding": "served encoded"}
 # The columns of an object row, which a text profile maps none of.
@@ -574,6 +578,13 @@ class _Statements:
         # The newest row of the key: a table that is not read `FINAL` may hold a row twice.
         one = f"FROM {table} WHERE {key} = {{id:String}}{inside} ORDER BY {at} DESC LIMIT 1"
         self.body = f"SELECT {', '.join(read)} {one} FORMAT JSON"
+        # The newest row of the item of each id `table-check` samples, as `body` reads
+        # one, with its id: the text before the ids' parameters and after them.
+        sampled = ", ".join([f"{key} AS id", *read])
+        self._bodies = (
+            f"SELECT {sampled} FROM {table} WHERE {key} IN (",
+            f"){inside} ORDER BY {at} DESC LIMIT 1 BY {key} FORMAT JSON",
+        )
         self.marks = f"SELECT {', '.join(['1 AS found', *marks])} {one} FORMAT JSON"
         self.stale = ""
         if columns.fresh_until:
@@ -615,8 +626,37 @@ class _Statements:
     def held(self, count: int) -> str:
         """The statement that answers, for each of `count` ids, the parameters
         `{id_0:String}` on, the newest row of the item that holds it, with its marks."""
-        start, end = self._held
-        return start + ", ".join(f"{{id_{n}:String}}" for n in range(count)) + end
+        return _with_ids(self._held, count)
+
+    def bodies(self, count: int) -> str:
+        """The statement that answers, for each of `count` ids, the parameters
+        `{id_0:String}` on, the newest row of the item that holds it as `body` reads it,
+        with its id."""
+        return _with_ids(self._bodies, count)
+
+
+def _with_ids(around: tuple[str, str], count: int) -> str:
+    """The statement whose text before its ids and after them `around` holds, naming
+    the parameters of `count` ids, `{id_0:String}` on."""
+    start, end = around
+    return start + ", ".join(f"{{id_{n}:String}}" for n in range(count)) + end
+
+
+def _id_batches(ids: Iterable[str], most: int) -> Iterator[list[str]]:
+    """`ids` in order, in batches of one statement each: at most `most` ids, whose
+    parameters take at most HELD_QUERY_CHARS of the URL."""
+    batch: list[str] = []
+    size = 0
+    for one in ids:
+        # The parameter as `_send` encodes it, under the longest name, with its "&".
+        chars = len(urlencode([_parameter(f"id_{most}", one)])) + 1
+        if batch and (len(batch) == most or size + chars > HELD_QUERY_CHARS):
+            yield batch
+            batch, size = [], 0
+        batch.append(one)
+        size += chars
+    if batch:
+        yield batch
 
 
 def _object_columns(
@@ -1733,18 +1773,7 @@ class TableReader:
         """`document_ids` in order, in batches of one `still_held` statement each: at
         most HELD_IDS ids, whose parameters take at most HELD_QUERY_CHARS of the URL. A
         short id costs little, so a large deletion asks about hundreds a statement."""
-        batch: list[str] = []
-        size = 0
-        for one in document_ids:
-            # The parameter as `_send` encodes it, under the longest name, with its "&".
-            chars = len(urlencode([_parameter(f"id_{HELD_IDS}", one)])) + 1
-            if batch and (len(batch) == HELD_IDS or size + chars > HELD_QUERY_CHARS):
-                yield batch
-                batch, size = [], 0
-            batch.append(one)
-            size += chars
-        if batch:
-            yield batch
+        return _id_batches(document_ids, HELD_IDS)
 
     async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
         """The ids of `document_ids` whose newest row of the item this source may read,
@@ -1773,9 +1802,27 @@ class ObjectSample:
     max_bytes: int = SAMPLE_BYTES
 
 
+def _sampled(
+    config: _Config, objects: ObjectsConfig, row: dict[str, Any] | None
+) -> OriginalRow | str:
+    """The file a row `table-check` samples names, or why the row fails before its
+    object is read: no current row, a column the turn refuses or a file outside the
+    buckets."""
+    if row is None or _hidden(config, row):
+        return "no current row"
+    try:
+        original = _object_of(row)
+    except _InvalidColumn as e:
+        return f"invalid {e.column}"
+    if not allowed(objects, ObjectRef(original.bucket, original.key)):
+        return "outside the buckets"
+    return original
+
+
 async def _differs(reader: ObjectReader, original: OriginalRow, deadline: float) -> str:
     """How the object `original` names differs from its row, read whole as a turn reads
-    it; '' for one that matches it."""
+    it; '' for one that matches it. A read `deadline` cut raises `timeout`: the check's
+    time ran out, not the row's."""
     try:
         async with reader.open(original, deadline=deadline) as body:
             async for _ in body:
@@ -1787,8 +1834,15 @@ async def _differs(reader: ObjectReader, original: OriginalRow, deadline: float)
     except ObjectRefused:
         return "refused by the bucket"
     except ReaderError as e:
+        if e.code == "timeout" and _past(deadline):
+            raise
         return e.code
     return ""
+
+
+def _past(deadline: float) -> bool:
+    """Whether `deadline`, on the running loop's clock, has passed."""
+    return asyncio.get_running_loop().time() >= deadline
 
 
 class TableSource:
@@ -2005,52 +2059,77 @@ class TableSource:
         sample: ObjectSample,
         deadline: float,
     ) -> Finding:
-        """`object_rows`: each row of `sample` read as a turn reads it, newest first, and
-        its object read whole and checked against it while the bytes read stay within the
-        sample's bound; a row whose object would pass it is not read. A statement that
-        fails raises its `ReaderError`."""
-        config, body = self._config, self._statements.body
+        """`object_rows`: each row of `sample` read as a turn reads it, newest first and
+        SAMPLE_BATCH_ROWS rows a statement, and its object read whole and checked against
+        it while the bytes read stay within the sample's bound; a row whose object would
+        pass it is not read. Once `deadline` has passed, the rows judged by then are
+        reported and the rest counted late. A statement that fails otherwise raises its
+        `ReaderError`."""
         ids = sample.ids or await self._newest(session, sample.rows, deadline)
         values = {"participants_bytes": str(MAX_PARTICIPANTS_BYTES), **session.scope}
         failed: list[tuple[str, str]] = []
         matched = unread = spent = 0
-        for document_id in ids:
-            found = await session.rows(
-                body, {**values, "id": document_id}, most=1, deadline=deadline
-            )
-            if not found or _hidden(config, found[0]):
-                failed.append((document_id, "no current row"))
-                continue
-            try:
-                original = _object_of(found[0])
-            except _InvalidColumn as e:
-                failed.append((document_id, f"invalid {e.column}"))
-                continue
-            if not allowed(objects, ObjectRef(original.bucket, original.key)):
-                failed.append((document_id, "outside the buckets"))
-            elif spent + original.size_bytes > sample.max_bytes:
-                unread += 1
-            else:
-                spent += original.size_bytes
-                differs = await _differs(reader, original, deadline)
-                if differs:
-                    failed.append((document_id, differs))
-                else:
-                    matched += 1
-        return judge_object_rows(matched, failed, unread, spent, sample.max_bytes)
+        try:
+            for batch in _id_batches(ids, SAMPLE_BATCH_ROWS):
+                asked = {f"id_{n}": one for n, one in enumerate(batch)}
+                found = await session.rows(
+                    self._statements.bodies(len(batch)),
+                    {**values, **asked},
+                    most=len(batch),
+                    deadline=deadline,
+                )
+                newest = {_text(row, "id"): row for row in found}
+                for document_id in batch:
+                    original = _sampled(self._config, objects, newest.get(document_id))
+                    if isinstance(original, str):
+                        failed.append((document_id, original))
+                    elif spent + original.size_bytes > sample.max_bytes:
+                        unread += 1
+                    else:
+                        differs = await _differs(reader, original, deadline)
+                        spent += original.size_bytes
+                        if differs:
+                            failed.append((document_id, differs))
+                        else:
+                            matched += 1
+        except ReaderError as e:
+            if e.code != "timeout" or not _past(deadline):
+                raise
+        late = len(ids) - matched - len(failed) - unread
+        return judge_object_rows(matched, failed, unread, spent, sample.max_bytes, late=late)
 
-    async def _newest(self, session: _Session, rows: int, deadline: float) -> tuple[str, ...]:
-        """The ids of the `rows` newest rows a listing names, less those gone for the
-        source (`_hidden`): the walk's first page."""
-        values = {
-            "at": _stamp(_TOP_MS),
-            "id": "",
-            "page_rows": str(rows),
-            "id_bytes": str(MAX_ID_BYTES),
-            **session.scope,
-        }
-        listed = await session.rows(self._statements.walk, values, most=rows, deadline=deadline)
-        return tuple(_text(row, "id") for row in listed if not _hidden(self._config, row))
+    async def _newest(self, session: _Session, rows: int, deadline: float) -> list[str]:
+        """The ids of the `rows` newest current rows, fewer when the scope holds fewer:
+        the walk read a page at a time, as a turn reads it, until `rows` ids whose newest
+        row, the first the walk names, is not gone for the source (`_hidden`)."""
+        page_rows = self._config.page_rows
+        values = {"page_rows": str(page_rows), "id_bytes": str(MAX_ID_BYTES), **session.scope}
+        at, key = _TOP_MS, ""
+        named: set[str] = set()
+        current: list[str] = []
+        while True:
+            listed = await session.rows(
+                self._statements.walk,
+                {**values, "at": _stamp(at), "id": key},
+                most=page_rows,
+                deadline=deadline,
+            )
+            for row in listed:
+                document_id = _text(row, "id")
+                if document_id in named:
+                    continue  # an older row of an id the walk named
+                named.add(document_id)
+                if not _hidden(self._config, row):
+                    current.append(document_id)
+                    if len(current) == rows:
+                        return current
+            if len(listed) < page_rows:
+                return current
+            last_at, last_key = answered_ms(listed[-1].get("at")), _key(listed[-1])
+            if last_at is None or last_key is None:
+                # The walk's cursor cannot pass the row (`_page`).
+                raise ReaderError("upstream_unavailable")
+            at, key = last_at, last_key
 
     def _served_lag_s(self, binding: SyncBinding) -> int | None:
         """The age up to which a row's list is sent, None for a namespace source:

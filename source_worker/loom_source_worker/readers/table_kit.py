@@ -355,13 +355,24 @@ def judge_endpoint(
 
 
 def judge_object_rows(
-    matched: int, failed: Sequence[tuple[str, str]], unread: int, read: int, max_bytes: int
+    matched: int,
+    failed: Sequence[tuple[str, str]],
+    unread: int,
+    read: int,
+    max_bytes: int,
+    *,
+    late: int = 0,
 ) -> Finding:
     """`object_rows`, over `matched` rows that match their objects, the `failed` rows by
-    id and reason, and `unread` rows whose objects `max_bytes` left unread, `read` bytes
-    read: a FAIL with a detail line for each failed row, else a PASS when a row matched,
-    else an INFO, which counts neither way. The rows left unread are named in each."""
-    unread_text = f"{_rows(unread)} not fetched: past --max-bytes {_size(max_bytes)}"
+    id and reason, `unread` rows whose objects `max_bytes` left unread and `late` rows
+    the check's time ran out before, `read` bytes read: a FAIL with a detail line for
+    each failed row, else a PASS when a row matched, else an INFO, which counts neither
+    way. The rows left unread or late are named in each."""
+    left = "; ".join(
+        f"{_rows(n)} not fetched: {why}"
+        for n, why in ((unread, f"past --max-bytes {_size(max_bytes)}"), (late, "out of time"))
+        if n
+    )
     if failed:
         text = f"{len(failed)} of {_rows(matched + len(failed))} failed"
         details = tuple(f"{document_id}: {reason}" for document_id, reason in failed)
@@ -370,10 +381,9 @@ def judge_object_rows(
         text = f"{_rows(matched)} {agree} ({_size(read)} read)"
         details = ()
     else:
-        text = unread_text if unread else "the table has no current row to check"
-        return Finding("object_rows", "INFO", text)
-    if unread:
-        text += f"; {unread_text}"
+        return Finding("object_rows", "INFO", left or "the table has no current row to check")
+    if left:
+        text += f"; {left}"
     return Finding("object_rows", "FAIL" if failed else "PASS", text, details)
 
 
