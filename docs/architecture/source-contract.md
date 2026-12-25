@@ -196,10 +196,19 @@ Each data set reads at one rung of a ladder, lowest first:
 
 Two words join a rung's every set. `service_auth` joins `rolling` and `index` when a team
 credential reads the source; a person's own namespace, or a reader that needs no
-credential, does not need it. `document_permissions` joins every rung that keeps copies
-(`cache`, `rolling` and `index`) when the items carry their own permissions. A rung is
-provable when every word of one of its sets is declared by the data set and proven;
-`none` always is.
+credential, does not need it. Every rung that keeps copies (`cache`, `rolling` and
+`index`) also needs the word that proves who may read them, by the source's `access`
+(`ACCESS_WORDS`):
+
+| `access`    | A copy rung also needs                                                    |
+| ----------- | ------------------------------------------------------------------------- |
+| `namespace` | nothing: every reader of the namespace reads the copies                   |
+| `mirrored`  | `document_permissions`: each copy carries its item's access list          |
+| `observed`  | `person_listing`: a copy is read by the people whose own listing holds it |
+
+Over an `access` value the build does not know, no rung that keeps copies is provable:
+a build never keeps a copy whose readers it cannot check. A rung is provable when every
+word of one of its sets is declared by the data set and proven; `none` always is.
 
 Three ceilings bound the mode:
 
@@ -215,25 +224,33 @@ highest provable rung below it, ending at `none`. Terms that forbid copies with
 data set that proves `index` give `rolling(30)`, and an admin's `rolling(7)` under them
 gives `rolling(7)`. An admin's choice off the ladder, such as `delegated`, cannot be
 ranked against the other two, so it bounds the mode at `none`. `Mode.missing` names the
-unproven words of the cheapest way one rung above the capability ceiling.
+unproven words of the cheapest way one rung above the capability ceiling, and is empty
+when that rung has no set, as a copy rung over an unknown `access` has none.
 
 An admin's choice is checked before it is kept (`check_choice`): `delegated` is reserved
 and refused (`ModeNotBuilt`); a rung none of whose sets holds is refused naming the
 missing words of its cheapest set (`RungUnproven`); and a choice above the lower of the
 capability and terms ceilings is refused (`RungAboveCeiling`), by the same order as the
 computed mode: `rolling(60)` under a `rolling(30)` ceiling is refused, and so is a
-`rolling` choice with no window. A kept choice is therefore always provable and computes
-as itself.
+`rolling` choice with no window. A copy rung over an unknown `access` misses no word and
+is refused as above a ceiling that is at most `live`. A kept choice is therefore always
+provable and computes as itself.
 
 ### Quality tiers
 
-| Mode         | Tier                                                               |
-| ------------ | ------------------------------------------------------------------ |
-| `index`      | `indexed_mirrored` for a mirrored source, else `indexed_namespace` |
-| `rolling(N)` | `rolling`                                                          |
-| `cache(ttl)` | `cached`                                                           |
-| `live`       | `live`                                                             |
-| `none`       | `fetch_only` when an address can still be fetched, else none       |
+| Mode         | Tier                                                                     |
+| ------------ | ------------------------------------------------------------------------ |
+| `index`      | `indexed_namespace` for a namespace-wide source, else `indexed_mirrored` |
+| `rolling(N)` | `rolling`                                                                |
+| `cache(ttl)` | `cached`                                                                 |
+| `live`       | `live`                                                                   |
+| `none`       | `fetch_only` when an address can still be fetched, else none             |
+
+`indexed_mirrored` ("Indexed, per reader") holds for a mirrored and an observed source
+alike: each reader finds only what they may open upstream, so the tier never claims reach
+over the whole namespace. The card decides its items and clocks per reader by the same
+test, any `access` but `namespace`, so an observed source's items and clocks show as a
+mirrored source's do.
 
 ## The four clocks
 
@@ -388,7 +405,9 @@ A kind lists per person when each person's own credential lists only what that p
 may open, lists and opens nothing more once that person's access is removed, and returns
 the same content of an item to two people with different rights. Three probes check this
 on recorded walks against a ground truth, and one pure function decides it
-(`loom_source_worker.person_listing.judge`). No read path relies on the result.
+(`loom_source_worker.person_listing.judge`). A copy rung over an observed source needs
+the word ([modes](#modes)), and observed access reads its proof
+([the proof](#the-proof-of-person-listing)).
 
 | Probe              | Fails when                                                                                                                                                          | Rule                               |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
@@ -516,7 +535,7 @@ sets instead.
    ```
 
 5. Neutralize the tree, judge it, format the written files, and commit the set with the
-   kind's row in [Results](#results):
+   kind's row in [Results](#results) and the places that carry its verdict:
 
    ```bash
    live=source_worker/tests/fixtures/person_listing/notion/live
@@ -590,14 +609,42 @@ proves `document_permissions` reads each item's own access list and is not probe
 | `notion` | not run | —           | —   |
 
 A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeration
-`complete`, `incomplete` or `—`.
+`complete` or `incomplete` for a proven result, else `—`. The change that commits a
+kind's live set also sets the three places that carry its verdict: the kind's entry in
+`NATIVE_PERSON_LISTING`, the word in its `NATIVE_WORDS` when proven, and its capability
+cell (`Y` when proven, `N` when failed). `tests/unit/test_native_person_listing.py`
+fails until the row and those three agree with `live/verdict.json`.
+
+### The proof of person listing
+
+One answer says whether a source or a native kind proved `person_listing`
+(`source_contract.PersonListingProof`): `proven`, the `reason` it is not, the `probe` a
+failure names and, when proven, `enumeration_complete`, which a missing flag reads as
+false.
+
+- `source_contract.person_listing_of(caps)` reads it from a source's words: proven with
+  its flag; else the word's reason, such as `no_report`, `other_digest`, `live_pending`,
+  `not_claimed`, `failed:transient_open` or `failed:<probe>:<rule>`, which also gives
+  the probe; and `not_declared` for a word the spec does not declare.
+- `conformance.kind_person_listing(kind)` answers for a native kind before any source of
+  it exists, from its committed live verdict (`native_proof.NATIVE_PERSON_LISTING`). A
+  kind with no live set reads `no_release_proof`.
+- `conformance.person_listing_proof(src, detail)` answers for a source: a native source
+  as its kind does, so a failed verdict, which leaves the word undeclared, still names its
+  probe; a worker source from the report its sync state holds.
+
+A native kind's word is proven by that verdict, with no run time, never by
+`NATIVE_PROVEN`: the CI adapters replay one credential, which cannot show what each
+person may open. A kind's spec digest covers its verdict, so a release that changes it is
+another spec.
 
 ## Source entry points
 
 - `server/knowledge/domain/source_contract.py`: `Word`, `WORDS`, `WORKER_WORDS`,
   `parse_report`, `capabilities_from`, `Capabilities`, `Terms`, `tighter_terms`,
   `LagBounds`, `default_bounds`, `tighter_bounds`, `clamp_deletion`, `DataSet`,
-  `Contract`, `NATIVE_WORDS`, `PARTIAL_WORDS`, `FRESHNESS_TARGET_S`.
+  `Contract`, `NATIVE_WORDS`, `PARTIAL_WORDS`, `FRESHNESS_TARGET_S`, `ACCESS_WORDS`,
+  `PersonListingProof`, `person_listing_of`.
 - `server/knowledge/domain/modes.py`: `Rung`, `ORDER`, `REQUIRES`, `required`,
   `provable`, `capability_ceiling`, `terms_ceiling`, `mode_for`, `mode`, `check_choice`,
   `quality_tier`, `clock_state`, `deletion_incident`.
@@ -609,8 +656,9 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
 - `server/knowledge/app/catalog_stats.py`: `bounds_for`, `clocks_of`, `refresh`; and
   `server/knowledge/app/catalog.py`: the card's mode and clocks.
 - `server/knowledge/app/conformance.py`: `qualify_due`, `recorded`, `spec_digest`,
-  `capabilities_for`, `PERSON_LISTING_MIGRATION`;
-  `server/knowledge/domain/native_proof.py`: `NATIVE_PROVEN`, `native_digest`.
+  `capabilities_for`, `person_listing_proof`, `kind_person_listing`,
+  `PERSON_LISTING_MIGRATION`; `server/knowledge/domain/native_proof.py`: `NATIVE_PROVEN`,
+  `NATIVE_PERSON_LISTING`, `native_digest`.
 - `source_worker/loom_source_worker/conformance/`: `spec.Conformance`,
   `fixtures.load_fixtures`, `fixtures.fixtures_digest`, `fixtures.PersonListingExpect`,
   `fake_upstream.Recorded`, `criteria.CRITERIA`, `harness.qualify`, `harness.served`, and
@@ -629,6 +677,10 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
 - A person listing result comes from `judge` over recorded walks against a ground truth
   written apart from any listing, and a transient answer or a missing recording never
   reads as a refusal.
+- A rung that keeps copies needs the word of the source's `access`, and none is provable
+  over an `access` the build does not know.
+- A native kind proves `person_listing` only by its committed live verdict
+  (`tests/unit/test_native_person_listing.py`).
 - `WORKER_WORDS` equals the fields of `WorkerCapabilitiesOutput`, `WorkerCapabilityWords`
   and the worker's `CapabilityReport`, in order (`tests/unit/test_source_contract.py`).
 

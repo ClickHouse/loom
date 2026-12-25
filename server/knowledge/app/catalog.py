@@ -335,11 +335,11 @@ def _rung(rung: modes.Rung) -> RungView:
 class CeilingBasis:
     """What a document source's capability ceiling is judged on besides its proven words:
     its one data set with the words declared for it, whether its namespace is a team's,
-    and whether its copies are read by their access lists."""
+    and its `access`, which names the word that proves who may read its copies."""
 
     data_set: DataSet
     team_namespace: bool
-    permissioned: bool
+    access: str
 
 
 def ceiling_basis(src: KnowledgeSource, caps: Capabilities) -> CeilingBasis:
@@ -350,7 +350,7 @@ def ceiling_basis(src: KnowledgeSource, caps: Capabilities) -> CeilingBasis:
         DataSet(DOCUMENTS_SET, declared),
         team_namespace=src.credential_mode != "connected"
         and not sharing.is_personal(src.namespace),
-        permissioned=src.access != NAMESPACE_ACCESS,
+        access=src.access,
     )
 
 
@@ -370,7 +370,7 @@ def _mode(
         spec.ceiling if spec is not None else Terms("allowed"),
         None,
         team_namespace=basis.team_namespace,
-        permissioned=basis.permissioned,
+        access=basis.access,
     )
     words: dict[str, WordView] = {
         word: WordView(
@@ -570,6 +570,8 @@ def _card(
     lint: bool,
     now: datetime,
 ) -> CatalogCard:
+    # Copies read per reader: a mirrored or an observed source's, and one of an `access`
+    # this build does not know, the closed side.
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
     clocks = _judged_clocks(src, stats, now)
@@ -616,7 +618,7 @@ def _card(
         if want.has("mode"):
             card.mode = shown_mode
             card.quality_tier = modes.quality_tier(
-                found.computed, mirrored=mirrored, fetchable=True
+                found.computed, access=src.access, fetchable=True
             )
         if want.has("capabilities"):
             card.capabilities = words

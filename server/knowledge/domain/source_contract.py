@@ -41,6 +41,18 @@ WORKER_WORDS: tuple[Word, ...] = WORDS[:8]
 # The word proven per person against a stated ground truth; its proof says whether
 # enumeration is complete.
 PERSON_LISTING: Final[Word] = "person_listing"
+# A source's `access` whose copies every reader of the namespace reads, so a copy rung
+# needs no word saying who may read each one (`sources.NAMESPACE_ACCESS`).
+NAMESPACE_COPIES: Final = "namespace"
+# The word that proves who may read a copy, by each other `access`: an item's own access
+# list for a mirrored source, each person's own listing for an observed one. A copy rung
+# over an `access` named in neither is never provable.
+ACCESS_WORDS: Final[Mapping[str, Word]] = MappingProxyType(
+    {"mirrored": "document_permissions", "observed": PERSON_LISTING}
+)
+# The probes of a `person_listing` verdict, in the order they run; a failed one is stored
+# as the reason `failed:<probe>:<rule>`.
+PERSON_LISTING_PROBES: Final = ("soundness", "revocation", "content_invariance")
 CredentialMode = Literal["service", "connected", "obo", "none"]
 Stage = Literal["offline", "live", "release"]  # release: a native kind proven in CI
 Outcome = Literal["proven", "failed", "not_claimed"]
@@ -209,6 +221,43 @@ def capabilities_from(
     return Capabilities(MappingProxyType(states), spec_digest)
 
 
+@dataclass(frozen=True, slots=True)
+class PersonListingProof:
+    """Whether a source or a native kind proved `person_listing`, which observed access
+    relies on. A refusal names `probe` when one failed, else `reason`."""
+
+    proven: bool
+    probe: str  # the probe a `failed:<probe>:<rule>` reason names; '' otherwise
+    # '' when proven; else the word's reason (`no_report`, `other_digest`, `failed:...`,
+    # `no_release_proof` and the rest) or `not_declared`
+    reason: str
+    # Set only when proven, and never None then: a missing flag reads as incomplete, the
+    # reading under which an item's absence from a listing removes nobody.
+    enumeration_complete: bool | None
+
+
+def person_listing_from(
+    proven: bool, reason: str, enumeration_complete: bool | None
+) -> PersonListingProof:
+    """The proof of a `person_listing` proven or not with `reason`: when proven, its flag;
+    else the reason, and the probe it names when it reads `failed:<probe>:<rule>`. Any
+    other failure (`failed:transient_open`, `failed:no_person_fixtures`) names none."""
+    if proven:
+        return PersonListingProof(True, "", "", enumeration_complete is True)
+    head, _, rest = reason.partition(":")
+    probe, ruled, _ = rest.partition(":")
+    named = head == "failed" and bool(ruled) and probe in PERSON_LISTING_PROBES
+    return PersonListingProof(False, probe if named else "", reason, None)
+
+
+def person_listing_of(caps: Capabilities) -> PersonListingProof:
+    """The proof of `person_listing` among `caps`; an undeclared word reads `not_declared`."""
+    state = caps.words.get(PERSON_LISTING)
+    if state is None or not state.declared:
+        return person_listing_from(False, "not_declared", None)
+    return person_listing_from(state.proven, state.reason, state.enumeration_complete)
+
+
 Storage = Literal["allowed", "bounded", "forbidden"]
 _STRICTNESS: Mapping[Storage, int] = MappingProxyType({"allowed": 0, "bounded": 1, "forbidden": 2})
 
@@ -321,7 +370,9 @@ class Contract:
 
 # The words each native kind declares, a partially held word among them (PARTIAL_WORDS).
 # `slack` declares what its private channels need; a public channel's items are
-# namespace-wide and need no `document_permissions`. `recording` declares none.
+# namespace-wide and need no `document_permissions`. `recording` declares none. A kind
+# declares `person_listing` exactly when its committed live verdict proves it
+# (`native_proof.NATIVE_PERSON_LISTING`).
 NATIVE_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
     {
         "slack": frozenset(

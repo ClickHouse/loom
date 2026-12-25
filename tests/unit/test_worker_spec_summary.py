@@ -178,8 +178,8 @@ def test_a_tool_reader_reads_over_the_protocol(store: _Store) -> None:
 
 def test_a_previews_ceiling_is_judged_for_the_source_it_previews(store: _Store) -> None:
     """Fails when a preview of a mirrored assignment shows the ceiling of the
-    namespace-access source that stored the report: a copy over permissioned items needs
-    `document_permissions`, which the report does not prove."""
+    namespace-access source that stored the report: a copy of a mirrored source's items
+    needs `document_permissions`, which the report does not prove."""
     store.assign("wiki")
     store.details[(ORG, HOME, "wiki")] = _report(
         "2026-03-05T10:00:00+00:00", proven=("listing", "service_auth")

@@ -1,5 +1,5 @@
-"""The mode ladder over every combination of proven words, terms and admin choice, the
-refusals of an admin's choice, the quality tiers and the four clocks."""
+"""The mode ladder over every combination of proven words, access, terms and admin
+choice, the refusals of an admin's choice, the quality tiers and the four clocks."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 from server.knowledge.domain import modes
 from server.knowledge.domain.modes import Rung
 from server.knowledge.domain.source_contract import (
+    ACCESS_WORDS,
     Capabilities,
     ClockName,
     DataSet,
@@ -26,7 +27,7 @@ from server.knowledge.domain.source_contract import (
 DIGEST = "c" * 64
 NOW = datetime.fromtimestamp(1_800_000_000, UTC)
 # The words a rung can rely on.
-SEVEN: tuple[Word, ...] = (
+EIGHT: tuple[Word, ...] = (
     "listing",
     "list_changes",
     "removal_evidence",
@@ -34,7 +35,17 @@ SEVEN: tuple[Word, ...] = (
     "live_ops",
     "service_auth",
     "document_permissions",
+    "person_listing",
 )
+# The word a copy rung needs by each access, written out apart from ACCESS_WORDS; any
+# other access is one no build knows.
+NAMESPACE, OTHER = "namespace", "other"
+COPY_WORD: dict[str, str | None] = {
+    NAMESPACE: None,
+    "mirrored": "document_permissions",
+    "observed": "person_listing",
+}
+ACCESSES = (*COPY_WORD, OTHER)
 LADDER = ("none", "live", "cache", "rolling", "index")
 TERMS = (Terms("allowed"), Terms("bounded", 30), Terms("forbidden"))
 ADMIN = (
@@ -47,7 +58,7 @@ ADMIN = (
 )
 
 
-def _caps(proven: Iterable[Word], declared: Iterable[Word] = SEVEN) -> Capabilities:
+def _caps(proven: Iterable[Word], declared: Iterable[Word] = EIGHT) -> Capabilities:
     """Every word of `declared` declared; those in `proven` proven, the rest failed."""
     held = frozenset(proven)
     results = tuple(
@@ -58,19 +69,24 @@ def _caps(proven: Iterable[Word], declared: Iterable[Word] = SEVEN) -> Capabilit
     return capabilities_from(declared, report, DIGEST)
 
 
-DATA_SET = DataSet("all", frozenset(SEVEN))
+DATA_SET = DataSet("all", frozenset(EIGHT))
 
 
-def _serves(rung: str, proven: frozenset[str], *, team: bool, permissioned: bool) -> bool:
+def _serves(rung: str, proven: frozenset[str], *, team: bool, access: str) -> bool:
     """Whether the proven words carry a rung, written from the contract's rules rather
-    than from REQUIRES: a copy of items with their own permissions needs
-    `document_permissions`, a team credential's copies `service_auth`, a read at request
-    time `live_ops`, a rolling window a listing, and an index a listing kept in step by its
-    changes and by proof of removal or a complete enumeration."""
+    than from REQUIRES: a copy of a mirrored source's items needs
+    `document_permissions`, of an observed source's `person_listing`, and of an access no
+    build knows is never kept; a team credential's copies need `service_auth`, a read at
+    request time `live_ops`, a rolling window a listing, and an index a listing kept in
+    step by its changes and by proof of removal or a complete enumeration."""
     if rung == "none":
         return True
-    if permissioned and rung != "live" and "document_permissions" not in proven:
-        return False
+    if rung != "live":  # a rung that keeps copies
+        if access not in COPY_WORD:
+            return False
+        word = COPY_WORD[access]
+        if word is not None and word not in proven:
+            return False
     if team and rung in ("rolling", "index") and "service_auth" not in proven:
         return False
     if rung in ("live", "cache"):
@@ -83,12 +99,12 @@ def _serves(rung: str, proven: frozenset[str], *, team: bool, permissioned: bool
 
 
 def _oracle(
-    proven: frozenset[str], *, team: bool, permissioned: bool, terms: Terms, admin: Rung | None
+    proven: frozenset[str], *, team: bool, access: str, terms: Terms, admin: Rung | None
 ) -> Rung:
     """The lowest of the three ceilings, stepped down to the highest rung the words carry."""
 
     def serves(name: str) -> bool:
-        return _serves(name, proven, team=team, permissioned=permissioned)
+        return _serves(name, proven, team=team, access=access)
 
     capability = Rung(max((n for n in LADDER if serves(n)), key=LADDER.index))
     by_terms = {
@@ -109,25 +125,25 @@ def _oracle(
     return Rung(next(n for n in reversed(LADDER[:rank]) if serves(n)))
 
 
-SUBSETS = [frozenset(c) for k in range(len(SEVEN) + 1) for c in combinations(SEVEN, k)]
+SUBSETS = [frozenset(c) for k in range(len(EIGHT) + 1) for c in combinations(EIGHT, k)]
+CAPS = [(proven, _caps(proven)) for proven in SUBSETS]
 
 
 @pytest.mark.parametrize(("terms", "admin"), list(product(TERMS, ADMIN)))
 def test_the_computed_mode_is_the_lowest_ceiling_stepped_down(
     terms: Terms, admin: Rung | None
 ) -> None:
-    """Every subset of the seven words a rung relies on, on a team credential or not, over
-    items with their own permissions or not: 128 x 2 x 2 cases for each terms and admin
-    pair, 9,216 in all."""
-    assert len(SUBSETS) == 128
+    """Every subset of the eight words a rung relies on, on a team credential or not, over
+    a namespace-wide, mirrored, observed or unknown access: 256 x 2 x 4 cases for each
+    terms and admin pair, 36,864 in all. A mirrored source computes as one whose items
+    carry their own permissions always did, a namespace-wide one as one whose items do
+    not."""
+    assert len(SUBSETS) == 256
     wrong = []
-    for proven, team, permissioned in product(SUBSETS, (False, True), (False, True)):
-        caps = _caps(proven)
-        got = modes.mode(
-            caps, DATA_SET, terms, admin, team_namespace=team, permissioned=permissioned
-        )
-        want = _oracle(proven, team=team, permissioned=permissioned, terms=terms, admin=admin)
-        rungs = modes.provable(caps, DATA_SET, team_namespace=team, permissioned=permissioned)
+    for (proven, caps), team, access in product(CAPS, (False, True), ACCESSES):
+        got = modes.mode(caps, DATA_SET, terms, admin, team_namespace=team, access=access)
+        want = _oracle(proven, team=team, access=access, terms=terms, admin=admin)
+        rungs = modes.provable(caps, DATA_SET, team_namespace=team, access=access)
         rank = LADDER.index(got.computed.name)
         ceilings = (got.capability_ceiling, got.terms_ceiling, admin)
         if (
@@ -135,14 +151,64 @@ def test_the_computed_mode_is_the_lowest_ceiling_stepped_down(
             or got.computed.name not in rungs
             or any(rank > LADDER.index(c.name) for c in ceilings if c is not None)
         ):
-            wrong.append((sorted(proven), team, permissioned, got.computed, want))
+            wrong.append((sorted(proven), team, access, got.computed, want))
     assert not wrong, wrong[:5]
+
+
+def test_the_access_words_name_the_mirrored_and_observed_words() -> None:
+    assert {k: v for k, v in COPY_WORD.items() if v is not None} == ACCESS_WORDS
+
+
+def test_an_observed_sources_copies_need_person_listing_and_not_document_permissions() -> None:
+    for rung in modes.COPY_RUNGS:
+        for team in (False, True):
+            observed = modes.required(rung, team_namespace=team, access="observed")
+            mirrored = modes.required(rung, team_namespace=team, access="mirrored")
+            assert observed and all(
+                "person_listing" in alt and "document_permissions" not in alt for alt in observed
+            )
+            assert [alt - {"person_listing"} for alt in observed] == [
+                alt - {"document_permissions"} for alt in mirrored
+            ]
+    caps = _caps(set(EIGHT) - {"person_listing"})
+    got = modes.mode(caps, DATA_SET, Terms("allowed"), None, team_namespace=True, access="observed")
+    assert got.capability_ceiling == Rung("live") and got.missing == ("person_listing",)
+
+
+def test_an_unknown_access_proves_no_copy_rung() -> None:
+    """Fails when an access this build does not know reads as namespace-wide, keeping
+    copies whose readers it cannot check, or when finding nothing to name raises."""
+    caps = _caps(EIGHT)
+    for team in (False, True):
+        assert modes.provable(caps, DATA_SET, team_namespace=team, access=OTHER) == {
+            "none",
+            "live",
+        }
+        assert all(
+            not modes.required(r, team_namespace=team, access=OTHER) for r in modes.COPY_RUNGS
+        )
+    got = modes.mode(caps, DATA_SET, Terms("allowed"), None, team_namespace=False, access=OTHER)
+    assert got.capability_ceiling == got.computed == Rung("live")
+    assert got.missing == ()
+    with pytest.raises(modes.RungAboveCeiling) as refused:
+        modes.check_choice(
+            Rung("cache", ttl_s=60),
+            got.capability_ceiling,
+            caps,
+            DATA_SET,
+            team_namespace=False,
+            access=OTHER,
+        )
+    assert refused.value.ceiling == Rung("live")
+    modes.check_choice(
+        Rung("live"), Rung("live"), caps, DATA_SET, team_namespace=False, access=OTHER
+    )
 
 
 def test_terms_that_forbid_copies_without_live_ops_serve_nothing() -> None:
     caps = _caps({"listing", "list_changes", "removal_evidence"})
     got = modes.mode(
-        caps, DATA_SET, Terms("forbidden"), None, team_namespace=False, permissioned=False
+        caps, DATA_SET, Terms("forbidden"), None, team_namespace=False, access=NAMESPACE
     )
     assert got.capability_ceiling == Rung("index")
     assert got.terms_ceiling == Rung("live")
@@ -152,10 +218,10 @@ def test_terms_that_forbid_copies_without_live_ops_serve_nothing() -> None:
 def test_bounded_terms_over_a_proven_index_keep_a_rolling_window() -> None:
     caps = _caps({"listing", "list_changes", "complete_enumeration"})
     bounded = Terms("bounded", 30)
-    got = modes.mode(caps, DATA_SET, bounded, None, team_namespace=False, permissioned=False)
+    got = modes.mode(caps, DATA_SET, bounded, None, team_namespace=False, access=NAMESPACE)
     assert got.computed == Rung("rolling", days=30)
     chosen = modes.mode(
-        caps, DATA_SET, bounded, Rung("rolling", days=7), team_namespace=False, permissioned=False
+        caps, DATA_SET, bounded, Rung("rolling", days=7), team_namespace=False, access=NAMESPACE
     )
     assert chosen.computed == Rung("rolling", days=7)
     assert chosen.admin_choice == Rung("rolling", days=7)
@@ -190,12 +256,12 @@ def test_an_admin_choice_off_the_ladder_serves_nothing() -> None:
     bounds the mode at `none` rather than being dropped."""
     index, delegated = Rung("index"), Rung("delegated")
     got = modes.mode(
-        _caps(SEVEN),
+        _caps(EIGHT),
         DATA_SET,
         Terms("allowed"),
         delegated,
         team_namespace=False,
-        permissioned=False,
+        access=NAMESPACE,
     )
     assert got.capability_ceiling == index
     assert got.computed == Rung("none")
@@ -224,17 +290,15 @@ def test_terms_with_zero_bounded_days_keep_one_day() -> None:
 def test_a_word_the_data_set_does_not_declare_carries_no_rung() -> None:
     caps = _caps({"listing"})
     channel = DataSet("channel", frozenset({"live_ops"}))
-    assert modes.provable(caps, channel, team_namespace=False, permissioned=False) == {"none"}
-    assert modes.capability_ceiling(
-        caps, channel, team_namespace=False, permissioned=False
-    ) == Rung("none")
+    assert modes.provable(caps, channel, team_namespace=False, access=NAMESPACE) == {"none"}
+    assert modes.capability_ceiling(caps, channel, team_namespace=False, access=NAMESPACE) == Rung(
+        "none"
+    )
 
 
 def test_nothing_proven_computes_none() -> None:
-    caps = capabilities_from(SEVEN, None, DIGEST)
-    got = modes.mode(
-        caps, DATA_SET, Terms("allowed"), None, team_namespace=False, permissioned=False
-    )
+    caps = capabilities_from(EIGHT, None, DIGEST)
+    got = modes.mode(caps, DATA_SET, Terms("allowed"), None, team_namespace=False, access=NAMESPACE)
     assert got.computed == got.capability_ceiling == Rung("none")
     assert got.missing == ("live_ops",)
 
@@ -254,22 +318,23 @@ def test_missing_names_the_cheapest_way_one_rung_up(
     proven: set[Word], team: bool, missing: tuple[Word, ...]
 ) -> None:
     got = modes.mode(
-        _caps(proven), DATA_SET, Terms("allowed"), None, team_namespace=team, permissioned=False
+        _caps(proven), DATA_SET, Terms("allowed"), None, team_namespace=team, access=NAMESPACE
     )
     assert got.missing == missing
 
 
-def test_required_adds_service_auth_and_document_permissions_where_they_apply() -> None:
+def test_required_adds_service_auth_and_the_access_word_where_they_apply() -> None:
     for rung in modes.ORDER:
-        plain = modes.required(rung, team_namespace=False, permissioned=False)
+        plain = modes.required(rung, team_namespace=False, access=NAMESPACE)
         assert plain == modes.REQUIRES[rung]
-        team = modes.required(rung, team_namespace=True, permissioned=False)
+        team = modes.required(rung, team_namespace=True, access=NAMESPACE)
         adds_auth = rung in ("rolling", "index")
         assert all(("service_auth" in alt) == adds_auth for alt in team), rung
-        permissioned = modes.required(rung, team_namespace=False, permissioned=True)
-        assert all(
-            ("document_permissions" in alt) == (rung in modes.COPY_RUNGS) for alt in permissioned
-        )
+        for access, word in ACCESS_WORDS.items():
+            per_reader = modes.required(rung, team_namespace=False, access=access)
+            assert per_reader and all(
+                (word in alt) == (rung in modes.COPY_RUNGS) for alt in per_reader
+            ), (rung, access)
 
 
 def test_the_tables_are_read_only() -> None:
@@ -282,19 +347,19 @@ def test_the_tables_are_read_only() -> None:
 
 def _check(choice: Rung, ceiling: Rung, proven: Iterable[Word]) -> None:
     modes.check_choice(
-        choice, ceiling, _caps(proven), DATA_SET, team_namespace=False, permissioned=False
+        choice, ceiling, _caps(proven), DATA_SET, team_namespace=False, access=NAMESPACE
     )
 
 
 def test_delegated_is_not_built() -> None:
     with pytest.raises(modes.ModeNotBuilt):
-        _check(Rung("delegated"), Rung("index"), SEVEN)
+        _check(Rung("delegated"), Rung("index"), EIGHT)
 
 
 def test_a_rung_whose_words_do_not_hold_names_its_cheapest_missing_words() -> None:
     proven: set[Word] = {"listing", "removal_evidence"}
     ceiling = modes.capability_ceiling(
-        _caps(proven), DATA_SET, team_namespace=False, permissioned=False
+        _caps(proven), DATA_SET, team_namespace=False, access=NAMESPACE
     )
     with pytest.raises(modes.RungUnproven) as refused:
         _check(Rung("index"), ceiling, proven)
@@ -305,7 +370,7 @@ def test_a_rung_whose_words_do_not_hold_names_its_cheapest_missing_words() -> No
 def test_a_rung_above_the_ceiling_is_refused() -> None:
     proven: set[Word] = {"listing", "list_changes", "removal_evidence"}
     caps = _caps(proven)
-    capability = modes.capability_ceiling(caps, DATA_SET, team_namespace=False, permissioned=False)
+    capability = modes.capability_ceiling(caps, DATA_SET, team_namespace=False, access=NAMESPACE)
     ceiling = min(
         capability, modes.terms_ceiling(Terms("forbidden")), key=lambda r: LADDER.index(r.name)
     )
@@ -338,24 +403,39 @@ def test_a_provable_choice_within_the_ceiling_passes() -> None:
 
 
 @pytest.mark.parametrize(
-    ("rung", "mirrored", "fetchable", "tier"),
+    ("access", "tier"),
     [
-        (Rung("index"), True, False, "indexed_mirrored"),
-        (Rung("index"), False, False, "indexed_namespace"),
-        (Rung("rolling", days=30), True, False, "rolling"),
-        (Rung("rolling", days=30), False, True, "rolling"),
-        (Rung("cache", ttl_s=60), False, False, "cached"),
-        (Rung("cache"), True, True, "cached"),
-        (Rung("live"), False, False, "live"),
-        (Rung("live"), True, True, "live"),
-        (Rung("none"), False, True, "fetch_only"),
-        (Rung("none"), True, True, "fetch_only"),
-        (Rung("none"), False, False, None),
-        (Rung("none"), True, False, None),
+        (NAMESPACE, "indexed_namespace"),
+        ("mirrored", "indexed_mirrored"),
+        ("observed", "indexed_mirrored"),
+        (OTHER, "indexed_mirrored"),
     ],
 )
-def test_quality_tier(rung: Rung, mirrored: bool, fetchable: bool, tier: str | None) -> None:
-    assert modes.quality_tier(rung, mirrored=mirrored, fetchable=fetchable) == tier
+def test_only_a_namespace_wide_index_is_indexed_for_the_namespace(access: str, tier: str) -> None:
+    """Fails when an index of copies read per reader, an observed source's among them,
+    claims reach over the whole namespace."""
+    for fetchable in (False, True):
+        assert modes.quality_tier(Rung("index"), access=access, fetchable=fetchable) == tier
+
+
+@pytest.mark.parametrize(
+    ("rung", "fetchable", "tier"),
+    [
+        (Rung("rolling", days=30), False, "rolling"),
+        (Rung("rolling", days=30), True, "rolling"),
+        (Rung("cache", ttl_s=60), False, "cached"),
+        (Rung("cache"), True, "cached"),
+        (Rung("live"), False, "live"),
+        (Rung("live"), True, "live"),
+        (Rung("none"), True, "fetch_only"),
+        (Rung("none"), False, None),
+    ],
+)
+def test_every_other_rung_has_one_tier_for_every_access(
+    rung: Rung, fetchable: bool, tier: str | None
+) -> None:
+    for access in ACCESSES:
+        assert modes.quality_tier(rung, access=access, fetchable=fetchable) == tier, access
 
 
 # The four clocks

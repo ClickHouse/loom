@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -24,8 +25,22 @@ from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     encode_assigned_source,
 )
-from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
-from server.knowledge.domain.source_contract import NATIVE_WORDS, PERSON_LISTING, WORDS
+from server.knowledge.domain.native_proof import (
+    NATIVE_PROVEN,
+    NativePersonListing,
+    native_digest,
+)
+from server.knowledge.domain.source_contract import (
+    NATIVE_WORDS,
+    PERSON_LISTING,
+    WORDS,
+    PersonListingProof,
+    QualificationReport,
+    WordResult,
+    WordState,
+    capabilities_from,
+    person_listing_of,
+)
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 
 NOW = datetime(2026, 3, 10, 12, 0, tzinfo=UTC)
@@ -347,3 +362,125 @@ def test_a_report_whose_run_kept_its_time_ends_the_run_of_those_that_did_not() -
     detail = _tried(detail, timed_out, NOW + 2 * day)
     assert detail[conformance.TRIED_KEY]["timed_out"] == 1
     assert conformance.qualify_due(detail, DIGEST, now=NOW + 3 * day) == "retry"
+
+
+# The person listing proof
+
+
+def _listing(outcome: str, reason: str = "", *, flag: bool | None = None, **over: Any) -> Any:
+    """A live report whose `person_listing` result is `outcome` with `reason`, and `flag`
+    as its `enumeration_complete`, stored for DIGEST."""
+    raw = _report(**(_LIVE | {PERSON_LISTING: (outcome, reason)}), **over).model_dump(mode="json")
+    raw["results"][-1]["enumeration_complete"] = flag
+    return KnowledgeSourceWorkerQualification.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("src", "report", "proof"),
+    [
+        # No report: what the spec declares is unknown, so it declares nothing.
+        (_assigned(), None, (False, "", "not_declared", None)),
+        (_assigned(), _listing("not_claimed"), (False, "", "not_declared", None)),
+        (_assigned(OTHER), _listing("proven", flag=True), (False, "", "other_digest", None)),
+        (
+            _assigned(),
+            _listing("proven", flag=True, stage="offline"),
+            (False, "", "live_pending", None),
+        ),
+        (
+            _assigned(),
+            _listing("failed", "transient_open"),
+            (False, "", "failed:transient_open", None),
+        ),
+        (
+            _assigned(),
+            _listing("failed", "no_person_fixtures"),
+            (False, "", "failed:no_person_fixtures", None),
+        ),
+        (
+            _assigned(),
+            _listing("failed", "soundness:listed_denied"),
+            (False, "soundness", "failed:soundness:listed_denied", None),
+        ),
+        (
+            _assigned(),
+            _listing("failed", "content_invariance:content_differs"),
+            (False, "content_invariance", "failed:content_invariance:content_differs", None),
+        ),
+        (_assigned(), _listing("proven", flag=True), (True, "", "", True)),
+        (_assigned(), _listing("proven", flag=False), (True, "", "", False)),
+        # A proven result without the flag reads as incomplete.
+        (_assigned(), _listing("proven"), (True, "", "", False)),
+    ],
+)
+def test_a_worker_sources_person_listing_proof_reads_its_report(
+    src: KnowledgeSource, report: Any, proof: tuple[bool, str, str, bool | None]
+) -> None:
+    """Fails when a refusal of observed access could not name the failed probe, or when a
+    report that proves nothing for the source's spec reads as proven."""
+    detail = {} if report is None else _stored(report)
+    got = conformance.person_listing_proof(src, detail)
+    assert (got.proven, got.probe, got.reason, got.enumeration_complete) == proof
+
+
+def test_a_word_with_a_result_not_proven_beside_a_proven_one_reads_not_claimed() -> None:
+    results = (
+        WordResult(PERSON_LISTING, "proven", "", "one", True),
+        WordResult(PERSON_LISTING, "not_claimed", "", "two"),
+    )
+    report = QualificationReport(DIGEST, "live", "v1", results, RAN)
+    got = person_listing_of(capabilities_from([PERSON_LISTING], report, DIGEST))
+    assert got == PersonListingProof(False, "", "not_claimed", None)
+
+
+def test_a_kind_without_a_live_verdict_reads_no_release_proof(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", MappingProxyType({}))
+    for kind in (*NATIVE_WORDS, "web"):
+        assert conformance.kind_person_listing(kind) == PersonListingProof(
+            False, "", "no_release_proof", None
+        )
+        assert conformance.person_listing_proof(_native(kind), {}) == PersonListingProof(
+            False, "", "no_release_proof", None
+        )
+
+
+def test_a_failed_live_verdict_names_its_probe_for_the_kind_and_its_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a native source of a kind whose verdict failed, a word the kind then
+    does not declare, reads `not_declared` instead of the failed probe."""
+    failed = NativePersonListing(
+        proven=False, reason="failed:revocation:revoked_opened", enumeration_complete=None
+    )
+    monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", MappingProxyType({"notion": failed}))
+    declared = {**NATIVE_WORDS, "notion": NATIVE_WORDS["notion"] - {PERSON_LISTING}}
+    monkeypatch.setattr(conformance, "NATIVE_WORDS", MappingProxyType(declared))
+    kind = conformance.kind_person_listing("notion")
+    assert kind == PersonListingProof(False, "revocation", "failed:revocation:revoked_opened", None)
+    assert conformance.person_listing_proof(_native("notion"), {}) == kind
+    words = conformance.capabilities_for(_native("notion"), {}, admin=True).words
+    assert not words[PERSON_LISTING].declared
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_a_proven_live_verdict_proves_the_word_with_its_flag(
+    monkeypatch: pytest.MonkeyPatch, complete: bool
+) -> None:
+    """Fails when a native kind's proven verdict does not reach its sources' words with
+    the release's mark (no run time) and its flag, or reaches them through NATIVE_PROVEN."""
+    proven = NativePersonListing(proven=True, reason="", enumeration_complete=complete)
+    monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", MappingProxyType({"notion": proven}))
+    declared = {**NATIVE_WORDS, "notion": NATIVE_WORDS["notion"] | {PERSON_LISTING}}
+    monkeypatch.setattr(conformance, "NATIVE_WORDS", MappingProxyType(declared))
+    for admin in (True, False):
+        state = conformance.capabilities_for(_native("notion"), {}, admin=admin).words
+        assert state[PERSON_LISTING] == WordState(
+            declared=True, proven=True, proven_at=None, enumeration_complete=complete
+        )
+        assert state["listing"].enumeration_complete is None
+    assert PERSON_LISTING not in NATIVE_PROVEN["notion"]
+    want = PersonListingProof(True, "", "", complete)
+    assert conformance.kind_person_listing("notion") == want
+    assert conformance.person_listing_proof(_native("notion"), {}) == want

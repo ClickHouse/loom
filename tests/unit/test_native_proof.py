@@ -13,7 +13,11 @@ import pytest
 
 from server.knowledge.app import conformance
 from server.knowledge.domain import modes, native_proof
-from server.knowledge.domain.native_proof import NATIVE_PROVEN, native_digest
+from server.knowledge.domain.native_proof import (
+    NATIVE_PROVEN,
+    NativePersonListing,
+    native_digest,
+)
 from server.knowledge.domain.source_contract import NATIVE_WORDS, DataSet
 from server.knowledge.domain.sources import KnowledgeSource
 
@@ -51,7 +55,7 @@ def test_an_unproven_removal_lifts_no_index(kind: str) -> None:
     caps = conformance.capabilities_for(src, {}, admin=True)
     held = NATIVE_PROVEN.get(kind, frozenset())
     ceiling = modes.capability_ceiling(
-        caps, DataSet("documents", NATIVE_WORDS[kind]), team_namespace=False, permissioned=False
+        caps, DataSet("documents", NATIVE_WORDS[kind]), team_namespace=False, access=src.access
     )
     if not held & {"removal_evidence", "complete_enumeration"} or "list_changes" not in held:
         assert ceiling.name != "index"
@@ -63,6 +67,29 @@ def test_the_native_digest_moves_with_the_release_proof(monkeypatch: pytest.Monk
     proven = {**NATIVE_PROVEN, "linear": NATIVE_PROVEN["linear"] | {"list_changes"}}
     monkeypatch.setattr(native_proof, "NATIVE_PROVEN", MappingProxyType(proven))
     assert native_digest("linear") != before
+
+
+def test_the_native_digest_moves_with_the_person_listing_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a release that changes a kind's verdict keeps its spec digest, or when
+    one kind's verdict moves another kind's digest."""
+    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", MappingProxyType({}))
+    before, linear = native_digest("notion"), native_digest("linear")
+    digests = set()
+    for verdict in (
+        NativePersonListing(proven=True, reason="", enumeration_complete=False),
+        NativePersonListing(proven=True, reason="", enumeration_complete=True),
+        NativePersonListing(
+            proven=False, reason="failed:revocation:revoked_listed", enumeration_complete=None
+        ),
+    ):
+        monkeypatch.setattr(
+            native_proof, "NATIVE_PERSON_LISTING", MappingProxyType({"notion": verdict})
+        )
+        digests.add(native_digest("notion"))
+        assert native_digest("linear") == linear
+    assert len(digests) == 3 and before not in digests
 
 
 def test_the_recordings_address_reserved_domains_only() -> None:

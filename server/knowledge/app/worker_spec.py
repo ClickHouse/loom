@@ -89,7 +89,7 @@ def _summary(
         caps,
         basis.data_set,
         team_namespace=basis.team_namespace,
-        permissioned=basis.permissioned,
+        access=basis.access,
     ).name
     data_set = WorkerSpecDataSet(
         name=basis.data_set.name, declared_words=sorted(basis.data_set.declared), ceiling=ceiling
