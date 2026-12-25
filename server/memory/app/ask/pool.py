@@ -52,10 +52,12 @@ from server.memory.app.ask.retrieval_legs import (
     decomposed_retrieval,
 )
 from server.memory.app.ask.supersession import (
+    StaleMask,
     _drop_superseded,
     mask_stale_sentences,
     resolve_templated_conflicts,
     split_pool_by_state,
+    stale_masks,
     superseded_rows_for_pool,
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
@@ -137,10 +139,10 @@ class _AskRun:
     # the store checks the window against them.
     precedent_scopes: Mapping[str, LabelScope] | None = None
     # Rows dropped as superseded, sentences masked as stale,
-    # and the superseded rows that masked them (the final pass reuses them).
+    # and the masks of the superseded rows (the final pass reuses them).
     superseded_dropped: int = 0
     stale_sentences_masked: int = 0
-    stale_masks: list[Any] = dc_field(default_factory=list)
+    stale_masks: list[StaleMask] = dc_field(default_factory=list)
     # The question-shaped widening legs: decomposition parts and the bridge
     # entities followed.
     decomposed: list[str] = dc_field(default_factory=list)
@@ -293,7 +295,8 @@ async def _retrieve(run: _AskRun) -> None:
         run.ranked, _tpl = resolve_templated_conflicts(run.ranked)
         _old_rows = list(_old_rows) + _tpl
         run.superseded_dropped = len(_old_rows)
-        run.stale_masks = list(_old_rows) + await superseded_rows_for_pool(search_input, run.ranked)
+        _old_rows += await superseded_rows_for_pool(search_input, run.ranked)
+        run.stale_masks = stale_masks(run.ranked, _old_rows, str(search_input.namespace))
         if run.stale_masks:
             run.ranked, run.stale_sentences_masked = mask_stale_sentences(
                 run.ranked, run.stale_masks
@@ -768,16 +771,16 @@ async def _settle_window(run: _AskRun, *, token_budget: int | None) -> bool:
         run.memories, _tpl_late = resolve_templated_conflicts(run.memories)
         run.old_late = list(run.old_late) + _tpl_late
         run.superseded_dropped += len(run.old_late)
-        _masks = list(run.stale_masks) + list(run.old_late)
-        _masks += await superseded_rows_for_pool(search_input, run.memories)
+        _retired = run.old_late + await superseded_rows_for_pool(search_input, run.memories)
+        # The current row can be a ranked one the window leaves out.
+        _masks = run.stale_masks + stale_masks(
+            [*run.memories, *run.ranked], _retired, str(search_input.namespace)
+        )
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
-                "stale-mask final pass: %d mask row(s) %s over %d pool rows",
+                "stale-mask final pass: %d mask(s) of the values %s over %d pool rows",
                 len(_masks),
-                [
-                    (getattr(m, "memory_key", ""), str(getattr(m, "content_excerpt", ""))[:60])
-                    for m in _masks
-                ][:6],
+                [" ".join(sorted(m.old))[:60] for m in _masks[:6]],
                 len(run.memories),
             )
         if _masks:

@@ -6,14 +6,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+from itertools import permutations
 from types import SimpleNamespace
 
 import pytest
 
+from server.memory.app.ask import pool
 from server.memory.app.ask.supersession import (
     mask_stale_sentences,
     resolve_templated_conflicts,
     split_pool_by_state,
+    stale_masks,
     superseded_rows_for_pool,
 )
 from server.memory.app.chunk_projection import _conversation_text
@@ -21,8 +24,18 @@ from server.memory.app.key_supersession import strip_variant_suffix
 from server.memory.domain.passage_trim import trim_chunk_excerpt
 
 
-def _hit(key, text, source="fact", status="active"):
-    return SimpleNamespace(memory_key=key, content_excerpt=text, source=source, status=status)
+def _hit(key, text, source="fact", status="active", user="u"):
+    return SimpleNamespace(
+        memory_key=key,
+        content_excerpt=text,
+        source=source,
+        status=status,
+        identity=("a", user, "s"),
+    )
+
+
+def _mask(hits, retired):
+    return mask_stale_sentences(hits, stale_masks(hits, retired, "n"))
 
 
 def test_superseded_rows_leave_the_pool_and_chunks_stay() -> None:
@@ -61,7 +74,7 @@ def test_stale_sentences_are_masked_in_chunks_and_summaries_only() -> None:
             "chunk:chunk-00002:1", "Satya Nadella is a citizen of India.", source="chunk", status=""
         ),
     ]
-    out, n = mask_stale_sentences(hits, old)
+    out, n = _mask(hits, old)
     assert n == 1
     assert out[0].content_excerpt.endswith("Steve Jobs.")  # fact rows untouched
     assert "Nadella" not in out[1].content_excerpt.split("Windows")[0]
@@ -73,11 +86,11 @@ def test_stale_sentences_are_masked_in_chunks_and_summaries_only() -> None:
 
 def test_masking_is_silent_without_superseded_rows_or_distinguishing_tokens() -> None:
     hits = [_hit("summary:s", "The capital of France is Paris.", source="summary", status="")]
-    assert mask_stale_sentences(hits, []) == (hits, 0)
+    assert _mask(hits, []) == (hits, 0)
     # Superseded row identical in content to its successor: nothing distinguishes it, nothing masked.
     old = [_hit("k", "The capital of France is Paris.", status="superseded")]
     same = [_hit("k", "The capital of France is Paris."), *hits]
-    assert mask_stale_sentences(same, old)[1] == 0
+    assert _mask(same, old)[1] == 0
 
 
 def test_verdict_words_are_stripped_from_keys() -> None:
@@ -131,7 +144,7 @@ def test_templated_conflicts_resolve_to_the_later_row_on_single_valued_attribute
         "chunk:c:1",
     } <= {h.memory_key for h in kept}
     # The retired row then masks the chunk restating it.
-    out, n = mask_stale_sentences(kept, retired)
+    out, n = _mask(kept, retired)
     assert n == 1 and "Paris" not in out[-1].content_excerpt
 
 
@@ -187,11 +200,6 @@ def test_same_value_for_different_subjects_is_not_a_conflict() -> None:
 
 
 def test_mask_does_not_drop_an_update_the_extractor_missed() -> None:
-    from server.memory.app.ask.supersession import (
-        mask_stale_sentences,
-        resolve_templated_conflicts,
-    )
-
     # The only fact row is the old value; the update lives in a chunk alone.
     # A retired row without a known successor masks only near-verbatim
     # restatements, so the chunk's update sentence stays.
@@ -209,7 +217,7 @@ def test_mask_does_not_drop_an_update_the_extractor_missed() -> None:
         source="chunk",
         status="",
     )
-    out, n = mask_stale_sentences([chunk], retired)
+    out, n = _mask([chunk], retired)
     assert n == 1
     assert "Zoroastrianism" in out[0].content_excerpt and "Catholic" not in out[0].content_excerpt
     # A same-text twin (a same-key re-extraction) has no old value: nothing masked.
@@ -228,7 +236,7 @@ def test_mask_does_not_drop_an_update_the_extractor_missed() -> None:
         source="chunk",
         status="",
     )
-    out2, n2 = mask_stale_sentences([c2], twin)
+    out2, n2 = _mask([c2], twin)
     assert n2 == 0 and out2[0].content_excerpt == c2.content_excerpt
     # The resolver's retiree carries its successor, so the old value is exact.
     hits = [
@@ -256,7 +264,7 @@ def test_mask_does_not_drop_an_update_the_extractor_missed() -> None:
     ]
     kept, gone = resolve_templated_conflicts(hits)
     assert gone[0].successor_text == "The capital of France is Harare."
-    out3, n3 = mask_stale_sentences(kept, gone)
+    out3, n3 = _mask(kept, gone)
     assert n3 == 1 and out3[-1].content_excerpt == "The capital of France is Harare."
 
 
@@ -316,7 +324,8 @@ def test_the_key_tag_on_an_ask_excerpt_is_not_part_of_the_statement() -> None:
     }
 
 
-PORT = ("The default server port is 7777.", "The default server port is 8123.")
+_port = "The default server port is {}.".format
+PORT = (_port(7777), _port(8123))
 
 
 def _masked(old, new, text, source="chunk"):
@@ -324,28 +333,38 @@ def _masked(old, new, text, source="chunk"):
     retired = SimpleNamespace(
         memory_key="k", content_excerpt=old, successor_text=new, source="fact", status="superseded"
     )
-    out, n = mask_stale_sentences([_hit("hit", text, source=source, status="")], [retired])
+    out, n = _mask([_hit("hit", text, source=source, status="")], [retired])
     return out[0].content_excerpt, n
 
 
-def _masked_from_store(monkeypatch, rows, current, text):
-    """`_masked` with the fact `current` of key `k` in the pool, and its retired rows read
-    from the store: each a key, a value, and the key and value of its direct successor."""
-    names = ("memory_key", "value", "successor_key", "successor_value")
+def _store(monkeypatch, rows):
+    """A store whose read of retired rows returns `rows`: each of user `u`, a key, a value,
+    and the key and value of its direct successor."""
+    names = ("user_id", "memory_key", "value", "successor_user", "successor_key", "successor_value")
     stored = [
-        dict(zip(names, (key, json.dumps(old), by, json.dumps(new)), strict=True))
+        dict(zip(names, ("u", key, json.dumps(old), "u", by, json.dumps(new)), strict=True))
         for key, old, by, new in rows
     ]
 
     async def query_all(sql, params):
         assert all(f" AS {name}" in sql for name in names)
-        return stored
+        return [{name: text[: params["chars"]] for name, text in row.items()} for row in stored]
 
     monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(query_all=query_all))
-    hits = [_hit("k", current), _hit("hit", text, source="chunk", status="")]
+
+
+def _masked_from_store(monkeypatch, rows, current, text, *, before=()):
+    """`_masked` with the fact `current` of key `k` in the pool, after the facts `before`,
+    and its retired rows read from the store."""
+    chunk = _hit("hit", text, source="chunk", status="")
+    hits = [*before, _hit("k", current), chunk]
+    _store(monkeypatch, rows)
     retired = asyncio.run(superseded_rows_for_pool(SimpleNamespace(org="o", namespace="n"), hits))
-    out, n = mask_stale_sentences(hits, retired)
-    return out[1].content_excerpt, n
+    masks = stale_masks(hits, retired, "n")
+    out, n = mask_stale_sentences(hits, masks)
+    # The masks hold for a window the current fact is left out of.
+    assert mask_stale_sentences([chunk], masks) == ([out[-1]], n)
+    return out[-1].content_excerpt, n
 
 
 def _turns(*said, at=""):
@@ -393,16 +412,74 @@ def test_a_sentence_that_also_states_the_new_value_stays() -> None:
 
 @pytest.mark.parametrize("first_key", ["k", "an_older_key"])
 def test_the_current_value_is_that_of_the_row_that_stands(monkeypatch, first_key) -> None:
-    port = "The default server port is {}.".format
     # Replaced twice: the first row's successor is not current either.
-    rows = [(first_key, port(7777), "k", port(8123)), ("k", port(8123), "k", port(9000))]
+    rows = [(first_key, _port(7777), "k", _port(8123)), ("k", _port(8123), "k", _port(9000))]
     moved = "The default server port moved from 7777 to 9000."
-    text = f"{port(7777)} {port(8123)} {moved}"
-    assert _masked_from_store(monkeypatch, rows, port(9000), text) == (moved, 2)
+    text = f"{_port(7777)} {_port(8123)} {moved}"
+    assert _masked_from_store(monkeypatch, rows, _port(9000), text) == (moved, 2)
     # Set back: the value of the first row is current again.
-    rows[1] = ("k", port(8123), "k", port(7777))
-    text = f"{port(8123)} {port(7777)}"
-    assert _masked_from_store(monkeypatch, rows, port(7777), text) == (port(7777), 1)
+    rows[1] = ("k", _port(8123), "k", _port(7777))
+    text = f"{_port(8123)} {_port(7777)}"
+    assert _masked_from_store(monkeypatch, rows, _port(7777), text) == (_port(7777), 1)
+
+
+def test_the_row_of_another_namespace_or_user_does_not_state_the_current_value(monkeypatch) -> None:
+    foreign = _hit("k", _port(7777))
+    foreign.namespace = "other"
+    text = f"{_port(7777)} {_port(8123)}"
+    for theirs in (foreign, _hit("k", _port(7777), user="v")):
+        rows = [("k", _port(7777), "k", _port(8123))]
+        masked = _masked_from_store(monkeypatch, rows, _port(8123), text, before=[theirs])
+        assert masked == (_port(8123), 1)
+        # Nor does it hide the row that does.
+        theirs.content_excerpt = _port(5432)
+        rows.append(("k", _port(8123), "k", _port(9000)))
+        moved = "The default server port moved from 7777 to 9000."
+        masked = _masked_from_store(monkeypatch, rows, _port(9000), moved, before=[theirs])
+        assert masked == (moved, 0)
+
+
+def test_what_a_longer_value_pushed_past_an_excerpt_is_not_retired(monkeypatch) -> None:
+    notes = "Postgres 16 runs on db-3. Passwords rotate monthly."
+    steps = " ".join(f"Step {i} of the migration is done." for i in range(100, 140))
+    opening, text = f"{PORT[1]} {steps}", f"{PORT[0]} {notes}"
+    rows = [("k", text, "k", f"{opening} {notes}")]
+    assert _masked_from_store(monkeypatch, rows, opening, text) == (notes, 1)
+
+
+async def _settled(monkeypatch, rows, ranked):
+    """The rows the final pass leaves in a window of two of the `ranked` ones."""
+    _store(monkeypatch, rows)
+    monkeypatch.setattr(pool.read_receipts, "note_window", lambda *_: None)
+    run = pool._AskRun(
+        search_input=SimpleNamespace(org="o", namespace="n"),
+        question="which port?",
+        settings=None,
+        target_k=2,
+        window=2,
+        recency_weight=0.0,
+        ranked=ranked,
+        synth_pool=ranked[:2],
+    )
+    await pool._settle_window(run, token_budget=None)
+    return run.memories
+
+
+async def test_the_final_pass_reads_the_current_value_past_the_window(monkeypatch) -> None:
+    # The value was set back, and its fact ranks past the window; another user's fact of
+    # the key does not, so the retired row is read again.
+    window = [_hit("k", _port(5432), user="v"), _hit("c", _port(7777), source="chunk", status="")]
+    rows = [("k", _port(7777), "k", _port(8123)), ("k", _port(8123), "k", _port(7777))]
+    assert await _settled(monkeypatch, rows, [*window, _hit("k", _port(7777))]) == window
+
+
+async def test_a_retired_row_that_joined_the_pool_late_does_not_state_a_current_value(
+    monkeypatch,
+) -> None:
+    text = "The default server port is 7777. Lint is clean."
+    late = [_hit("k", PORT[0], status="superseded"), _hit("c", text, source="chunk", status="")]
+    [chunk] = await _settled(monkeypatch, [], late)
+    assert chunk.content_excerpt == "Lint is clean."
 
 
 @pytest.mark.parametrize(
@@ -420,8 +497,27 @@ def test_a_statement_is_retired_by_one_that_stands(cities, current) -> None:
     chunk = _hit("c", f"The capital of France is Harare. {current}", source="chunk", status="")
     kept, retired = resolve_templated_conflicts([*facts, chunk])
     assert {r.successor_text for r in retired} == {facts[-1].content_excerpt}
-    out, n = mask_stale_sentences(kept, retired)
+    out, n = _mask(kept, retired)
     assert (out[-1].content_excerpt, n) == (current, 1)
+
+
+def test_a_retired_statement_still_retires_an_older_one() -> None:
+    # The first and the last city share a word, which is no conflict.
+    lives = "Maria lives in {}.".format
+    cities = ("New York City", "Boston", "Kansas City, Missouri")
+    for order in permutations(range(3)):
+        facts = [_hit(f"k{i}", lives(cities[i])) for i in order]
+        for i, fact in zip(order, facts, strict=True):
+            fact.created_at = f"2026-09-0{i + 1}"
+        kept, retired = resolve_templated_conflicts(facts)
+        assert [h.content_excerpt for h in kept] == [lives(cities[2])]
+        assert {r.successor_text for r in retired} == {lives(cities[2])}
+
+
+def test_of_two_statements_with_one_write_order_the_later_in_the_pool_stands() -> None:
+    paris, harare = (_hit(c, f"The capital of France is {c}.") for c in ("Paris", "Harare"))
+    assert resolve_templated_conflicts([paris, harare])[0] == [harare]
+    assert resolve_templated_conflicts([harare, paris])[0] == [paris]
 
 
 def test_the_time_of_a_turn_is_not_part_of_what_it_says() -> None:
@@ -513,12 +609,18 @@ def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
             "ユーザーは東京に行きました。ユーザーは東京に住んでいます。",
             "ユーザーは東京に行きました。",
         ),
-        # What closes a sentence goes with it.
+        # What closes a sentence goes with it, and the sentence ends there.
         (
             "ユーザーは東京に住んでいます",
             "ユーザーは大阪に住んでいます",
             "「ユーザーは東京に住んでいます。」と言った。テストは通りました。",
-            "テストは通りました。",
+            "と言った。テストは通りました。",
+        ),
+        (
+            "默认服务器端口是7777",
+            "默认服务器端口是8123",
+            "张伟说：“李娜说：‘默认服务器端口是7777。’”测试通过了。",
+            "测试通过了。",
         ),
         (
             "ユーザーは東京に住んでいます",
@@ -540,6 +642,13 @@ def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
             "ผู้ใช้ไปเที่ยวกรุงเทพกับเพื่อน ผู้ใช้อาศัยอยู่ที่กรุงเทพ ผู้ใช้ชอบกาแฟ",
             "ผู้ใช้ไปเที่ยวกรุงเทพกับเพื่อน ผู้ใช้ชอบกาแฟ",
         ),
+        # A space of no width between words, which the stored fact does not have.
+        (
+            "អ្នកប្រើរស់នៅភ្នំពេញ",
+            "អ្នកប្រើរស់នៅសៀមរាប",
+            "អ្នក\u200bប្រើ\u200bរស់\u200bនៅ\u200bភ្នំពេញ។ អ្នក\u200bប្រើ\u200bចូលចិត្ត\u200bកាហ្វេ។",
+            "អ្នក\u200bប្រើ\u200bចូលចិត្ត\u200bកាហ្វេ។",
+        ),
     ],
     ids=[
         "russian",
@@ -551,9 +660,11 @@ def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
         "hindi-short-word",
         "japanese",
         "japanese-quote",
+        "chinese-quotes",
         "japanese-marks",
         "japanese-name",
         "thai",
+        "khmer",
     ],
 )
 def test_a_restatement_in_any_script_is_masked_alone(monkeypatch, old, new, text, left) -> None:

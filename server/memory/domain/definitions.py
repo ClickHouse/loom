@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from server.core.hashing import query_text
@@ -93,6 +94,7 @@ def _in(c: str, ranges: tuple[tuple[int, int], ...]) -> bool:
     return any(lo <= ord(c) <= hi for lo, hi in ranges)
 
 
+@lru_cache(maxsize=4096)
 def unspaced(c: str) -> bool:
     """Whether `c` is of a script written without spaces between words."""
     return _in(c, _UNSPACED)

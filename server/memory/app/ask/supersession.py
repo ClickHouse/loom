@@ -4,17 +4,20 @@ masked."""
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 import unicodedata
+from collections import defaultdict
 from dataclasses import replace
 from itertools import groupby, pairwise
 from typing import Any, NamedTuple
 
 from server.memory.app.ask.identity import memory_identity_where
-from server.memory.domain.definitions import joined_chars, unspaced
-from server.memory.domain.excerpt import readable_json
+from server.memory.domain.definitions import fold_name, joined_chars, unspaced
+from server.memory.domain.excerpt import EXCERPT_LIMIT, readable_json
 from server.memory.domain.passage_trim import SPEAKER_TAG
+from server.memory.domain.search_types import hit_row_key, named_row, names_row
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -43,8 +46,11 @@ def _statement_text(text: str) -> str:
     return _KEY_TAG_RE.sub("", text or "").strip().strip('"').strip()
 
 
-def _folded(text: str) -> str:
-    return unicodedata.normalize("NFKC", text).lower()
+def _is_content(word: str, length: int) -> bool:
+    return word not in _STALE_STOP and (length >= 3 or word.isdigit())
+
+
+_WORD_RE = re.compile(r"[^\W_]+")
 
 
 def _word_kind(c: str) -> str:
@@ -59,16 +65,26 @@ def _stale_tokens(text: str) -> set[str]:
     without spaces shows no words, so its text reads as its pairs of
     neighbouring characters. A vowel sign is part of its letter and adds
     nothing to the length of a word."""
+    text = _statement_text(text)
+    folded = text.lower() if text.isascii() else fold_name(text)  # the same, but faster
+    if not any(unspaced(c) or unicodedata.category(c)[0] == "M" for c in set(folded)):
+        # With no such script or sign, a word is a run of letters and digits: one
+        # pattern finds them all, faster than a walk over the characters.
+        return {w for w in _WORD_RE.findall(folded) if _is_content(w, len(w))}
     words: set[str] = set()
-    for kind, run in groupby(joined_chars(_folded(_statement_text(text))), key=_word_kind):
+    for kind, run in groupby(joined_chars(folded), key=_word_kind):
         if kind == "unspaced":
             words.update(a + b for a, b in pairwise(run))
         elif kind:
             chars = list(run)
             word = "".join(chars)
-            if word not in _STALE_STOP and (len(chars) >= 3 or word.isdigit()):
+            if _is_content(word, len(chars)):
                 words.add(word)
     return words
+
+
+def _excerpt(h: Any) -> str:
+    return str(getattr(h, "content_excerpt", "") or "")
 
 
 def _with_excerpt(h: Any, text: str) -> Any:
@@ -90,6 +106,18 @@ def _with_excerpt(h: Any, text: str) -> Any:
         return c
 
 
+def _fact_key(h: Any, namespace: str) -> tuple[str, str, str]:
+    """The namespace, user and key of a fact, which its versions share whichever
+    session wrote them. The key alone can be another user's fact too."""
+    ns, key = named_row(h, namespace)
+    return ns, hit_row_key(h).user_id, key
+
+
+# How much of a stored value's JSON is compared. More than an excerpt holds: text that
+# a successor only moved past the cut would read as retired.
+_COMPARED_CHARS = 10 * EXCERPT_LIMIT
+
+
 async def superseded_rows_for_pool(
     search_input: Any, hits: list[Any], *, limit: int = 200
 ) -> list[Any]:
@@ -97,7 +125,9 @@ async def superseded_rows_for_pool(
     successor is what ranks and the retired row rarely reaches the top ten,
     so the mask cannot wait for it. A retired row is found by the successor's
     key (same-key supersession) or by its `superseded_by` link to a pool row
-    (the judge's cross-key supersession). One FINAL read; fails open."""
+    (the judge's cross-key supersession). Each names the facts (`_fact_key`) whose
+    current rows state today's value: its own, and its successor's, which can be
+    replaced in turn. One FINAL read; fails open."""
     # Only a chunk or a summary can restate a retired value; a fact-only
     # window needs no mask and costs no read.
     if not any(str(getattr(h, "source", "") or "") in ("chunk", "summary") for h in hits):
@@ -125,11 +155,13 @@ async def superseded_rows_for_pool(
         ch = get_client()
         rows = await ch.query_all(
             f"""
-            SELECT m.memory_key AS memory_key, m.value AS value,
-                   s.memory_key AS successor_key, s.value AS successor_value
+            SELECT m.user_id AS user_id, m.memory_key AS memory_key,
+                   substringUTF8(m.value, 1, {{chars:UInt32}}) AS value,
+                   s.user_id AS successor_user, s.memory_key AS successor_key,
+                   substringUTF8(s.value, 1, {{chars:UInt32}}) AS successor_value
             FROM loom.memory AS m FINAL
             LEFT JOIN (
-                SELECT toString(memory_id) AS mid, memory_key, value
+                SELECT toString(memory_id) AS mid, user_id, memory_key, value
                 FROM loom.memory FINAL
                 WHERE {" AND ".join(inner)}
                   AND memory_key IN {{keys:Array(String)}}
@@ -143,7 +175,7 @@ async def superseded_rows_for_pool(
               AND (m.memory_key IN {{keys:Array(String)}} OR s.mid != '')
             LIMIT {{lim:UInt32}}
             """,
-            params={**params, "keys": keys, "lim": int(limit)},
+            params={**params, "keys": keys, "chars": _COMPARED_CHARS, "lim": int(limit)},
         )
     except Exception as e:  # noqa: BLE001 — a mask read never blocks an answer
         degradations.partial("memory.ask", "supersession_unchecked", e)
@@ -151,13 +183,17 @@ async def superseded_rows_for_pool(
         return []
     from types import SimpleNamespace
 
+    namespace = str(search_input.namespace)
     return [
         SimpleNamespace(
             memory_key=str(r.get("memory_key") or ""),
             content_excerpt=readable_json(str(r.get("value") or "")).strip('"'),
             source="fact",
             status="superseded",
-            successor_key=str(r.get("successor_key") or ""),
+            fact_keys=(
+                (namespace, str(r.get("user_id") or ""), str(r.get("memory_key") or "")),
+                (namespace, str(r.get("successor_user") or ""), str(r.get("successor_key") or "")),
+            ),
             successor_text=readable_json(str(r.get("successor_value") or "")).strip('"'),
         )
         for r in rows
@@ -184,11 +220,8 @@ _ATTRIBUTE_NOUNS = frozenset(
 
 
 def _ordered_tokens(text: str) -> list[str]:
-    return [
-        w
-        for w in re.findall(r"[a-z0-9]+", _statement_text(text).lower())
-        if w not in _STALE_STOP and (len(w) >= 3 or w.isdigit())
-    ]
+    words = re.findall(r"[a-z0-9]+", _statement_text(text).lower())
+    return [w for w in words if _is_content(w, len(w))]
 
 
 _TEMPLATED_VALUE_MAX = 6
@@ -248,17 +281,16 @@ def resolve_templated_conflicts(hits: list[Any]) -> tuple[list[Any], list[Any]]:
         # active one and, written later, wins.
         and str(getattr(h, "status", "") or "active") in ("active", "duplicate")
     ]
-    # Newest first: a row that is retired itself retires none, so each winner stands.
+    # Newest first. Reversed, not `reverse=True`: of two rows with one write order the
+    # later in the pool wins.
     facts = sorted(facts, key=_write_order)[::-1]
     retired: dict[int, str] = {}
-    for i, newer in enumerate(facts):
-        if id(newer) in retired:
-            continue
-        current = str(getattr(newer, "content_excerpt", "") or "")
-        for older in facts[i + 1 :]:
-            text = str(getattr(older, "content_excerpt", "") or "")
-            if id(older) not in retired and templated_conflict(current, text):
-                retired[id(older)] = current
+    for i, older in enumerate(facts):
+        for newer in facts[:i]:
+            if templated_conflict(_excerpt(newer), _excerpt(older)):
+                # A retired row retires too; the row that stands succeeds both.
+                retired[id(older)] = retired.get(id(newer), _excerpt(newer))
+                break
     if not retired:
         return hits, []
     from types import SimpleNamespace
@@ -266,7 +298,7 @@ def resolve_templated_conflicts(hits: list[Any]) -> tuple[list[Any], list[Any]]:
     gone = [
         SimpleNamespace(
             memory_key=str(getattr(h, "memory_key", "") or ""),
-            content_excerpt=str(getattr(h, "content_excerpt", "") or ""),
+            content_excerpt=_excerpt(h),
             source="fact",
             status="superseded",
             successor_text=retired[id(h)],
@@ -298,14 +330,15 @@ def split_pool_by_state(hits: list[Any]) -> tuple[list[Any], list[Any]]:
 # (single and double), Amharic, Burmese, Khmer. Escaped, because an editor
 # reorders the right-to-left ones and others look alike.
 _END_MARKS = "\u061f\u06d4\u0964\u0965\u1362\u104b\u17d4"
-# Where a sentence ends within its line: past the space after its mark; at the
-# mark of Chinese or Japanese, which no space follows, but not before a second
-# mark or a closing bracket or quote; and past the space between two characters
-# of Thai or Lao, which write no mark.
-_SENTENCE_END_RE = re.compile(
-    rf"(?<=[.!?{_END_MARKS}]\s)"
-    r"|(?<=[。！？｡])(?![。！？｡」』｣）】》”’])"
-    r"|(?<=[\u0e00-\u0eff]\s)(?=[\u0e00-\u0eff])"
+# A sentence within its line. It ends past the space after its mark; at the mark
+# of Chinese or Japanese, which no space follows, with the marks and the closing
+# brackets and quotes after it; and past the space between two characters of Thai
+# or Lao, which write no mark.
+_SENTENCE_RE = re.compile(
+    rf".*?(?:[.!?{_END_MARKS}]\s"
+    r"|[。！？｡][。！？｡」』｣）】》”’]*"
+    r"|[\u0e00-\u0eff]\s(?=[\u0e00-\u0eff])"
+    r"|$)"
 )
 # What a chunk writes before each turn: `[user] ` or `[user @ 2026-02-10 08:10] `.
 # Only the time tells a role of any other name from a bracket in what is said.
@@ -315,7 +348,7 @@ _TURN_TAG_RE = re.compile(rf"(?:{SPEAKER_TAG}|{_TIMED_TAG}) ", re.IGNORECASE)
 _BEFORE_TIMED_TURN_RE = re.compile(rf"\s(?={_TIMED_TAG} )")
 
 
-class _Mask(NamedTuple):
+class StaleMask(NamedTuple):
     """A retired row as a sentence is compared with it."""
 
     words: set[str]
@@ -334,23 +367,29 @@ class _Mask(NamedTuple):
         )
 
 
-def _masks_of(hits: list[Any], superseded: list[Any]) -> list[_Mask]:
-    current_by_key: dict[str, str] = {}
-    for h in hits:
-        if str(getattr(h, "source", "fact") or "fact") == "fact":
-            current_by_key.setdefault(
-                str(getattr(h, "memory_key", "")),
-                _statement_text(str(getattr(h, "content_excerpt", "") or "")),
-            )
-    masks: list[_Mask] = []
-    for o in superseded:
-        words = _stale_tokens(str(getattr(o, "content_excerpt", "") or ""))
-        # A successor can be replaced in turn: the row the pool holds under its
-        # key, or under the retired row's own, states the current value too.
-        keys = (str(getattr(o, name, "")) for name in ("memory_key", "successor_key"))
-        later = {str(getattr(o, "successor_text", "") or "")}
-        later.update(current_by_key.get(key, "") for key in keys)
-        succ = set[str]().union(*map(_stale_tokens, later))
+def stale_masks(pool: list[Any], retired: list[Any], namespace: str) -> list[StaleMask]:
+    """The masks of the `retired` rows, read beside the current facts of `pool`;
+    `namespace` is that of a hit that names none. A mask holds for every later
+    window of the ask, which can leave the current fact out. Pure."""
+    if not retired:
+        return []
+    current: defaultdict[tuple[str, str, str], list[str]] = defaultdict(list)
+    for h in pool:
+        if (
+            str(getattr(h, "source", "fact") or "fact") == "fact"
+            and str(getattr(h, "status", "") or "") != "superseded"
+            and names_row(h)
+        ):
+            current[_fact_key(h, namespace)].append(_excerpt(h))
+    # A successor is often a retired row too, and one current row serves many.
+    read = functools.cache(_stale_tokens)
+    masks: list[StaleMask] = []
+    for o in retired:
+        words = read(_excerpt(o))
+        later = [str(getattr(o, "successor_text", "") or "")]
+        for key in getattr(o, "fact_keys", None) or (_fact_key(o, namespace),):
+            later += current.get(key, ())
+        succ = set[str]().union(*map(read, later))
         # The old value is what the retired row says and none of these does. A
         # row restated word for word by its successor (a same-key
         # re-extraction) or by the current row (a value set back) has no old
@@ -367,17 +406,17 @@ def _masks_of(hits: list[Any], superseded: list[Any]) -> list[_Mask]:
         whole = not succ or any(unspaced(w[0]) for w in words)
         need = max(3, -(-len(words) * 4 // 5)) if whole else 3
         need_old = len(old) // 2 + 1 if whole else 1
-        masks.append(_Mask(words, old, succ - words, need, need_old))
+        masks.append(StaleMask(words, old, succ - words, need, need_old))
     return masks
 
 
-def _without_stale(text: str, masks: list[_Mask]) -> tuple[str, list[str]]:
+def _without_stale(text: str, masks: list[StaleMask]) -> tuple[str, list[str]]:
     """`text` without the sentences a mask hides, and those sentences. A
     sentence ends with its line too: the turns of a chunk and the facts of a
     summary each stand on their own, often with no mark at the end."""
-    # Reading words is slow, and most excerpts hold no retired value.
-    folded = _folded(text)
-    masks = [m for m in masks if any(w in folded for w in m.old)]
+    # Most excerpts hold no retired value, and need no reading by sentence.
+    words = _stale_tokens(text)
+    masks = [m for m in masks if not words.isdisjoint(m.old)]
     if not masks:
         return text, []
     lines: list[str] = []
@@ -387,7 +426,7 @@ def _without_stale(text: str, masks: list[_Mask]) -> tuple[str, list[str]]:
         if m := _TURN_TAG_RE.match(line):
             tag, line = m[0], line[m.end() :]
         kept: list[str] = []
-        for sentence in _SENTENCE_END_RE.split(line):
+        for sentence in _SENTENCE_RE.findall(line):
             words = _stale_tokens(sentence)
             (dropped if any(m.hides(words) for m in masks) else kept).append(sentence)
         rest = "".join(kept)
@@ -398,22 +437,21 @@ def _without_stale(text: str, masks: list[_Mask]) -> tuple[str, list[str]]:
     return "\n".join(lines).strip(), dropped
 
 
-def mask_stale_sentences(hits: list[Any], superseded: list[Any]) -> tuple[list[Any], int]:
+def mask_stale_sentences(hits: list[Any], masks: list[StaleMask]) -> tuple[list[Any], int]:
     """Drop from chunk and summary excerpts the sentences that restate a
     superseded row. A sentence restates one when it shares at least three of
     the row's content words and at least one word that neither the row's
     successor nor the current row in the pool carries — the distinguishing
-    value — and holds no word that only those two carry; `_masks_of` says when
+    value — and holds no word that only those two carry; `stale_masks` says when
     it must share more.
     Fact rows are left alone (they carry state). Returns the hits (wire
     objects copied, not mutated) and the mask count. Pure."""
-    masks = _masks_of(hits, superseded)
     if not masks:
         return hits, 0
     out: list[Any] = []
     masked = 0
     for h in hits:
-        text = str(getattr(h, "content_excerpt", "") or "")
+        text = _excerpt(h)
         if str(getattr(h, "source", "fact") or "fact") in ("chunk", "summary") and text:
             left, dropped = _without_stale(text, masks)
             if dropped:

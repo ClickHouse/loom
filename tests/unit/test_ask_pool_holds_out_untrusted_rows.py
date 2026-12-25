@@ -51,7 +51,7 @@ def _run(monkeypatch: pytest.MonkeyPatch, *, include_superseded: bool = False) -
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
     monkeypatch.setattr(pool, "superseded_rows_for_pool", _no_masks)
     return pool._AskRun(
-        search_input=NS(include_superseded=include_superseded),
+        search_input=NS(namespace="n", include_superseded=include_superseded),
         question="what does it cost?",
         settings=settings,
         target_k=10,
