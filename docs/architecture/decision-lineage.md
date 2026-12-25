@@ -1049,6 +1049,25 @@ agent, for the decision maker only). A read (`decision_people.read_people`) serv
 decision maker equal to the extractor (`loom-decisions`) as no one, one equal to the
 writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
 
+An older build stored the extractor as the decision maker of every decision it mined. Once
+every live server runs the build that stores no maker for a mined decision
+(`decision_categories.DECISION_CATEGORIES_MIGRATION`, read by
+`decision_gates.maker_backfill_ready`), the lineage worker's pass empties it
+(`server/memory/app/decision_backfill.py`) for up to a fifth of the pass after the review
+leg. Org after org, it selects up to 500 decision records at a time whose `decision_maker`
+field row holds the extractor, by `(namespace, record_id)` after a keyset cursor kept in
+the pass's stored cursor. It reads the field rows with `FINAL` through their `value_string`
+bloom index, never a record's JSON. Each record of the extractor's identity among them is
+read again under its decision's review lease, never waited for, and rewritten by
+`restamp_records` without `scrub`, with an empty maker and no maker basis or ref: an insert
+at a higher version, so no mutation is queued. A record another writer wrote is left as it
+is, and so is a field row an older build's erasure stamped. A key whose lease another
+review holds stops the page's cursor before it, and the next pass reads it again. The
+record-time history keeps the earlier rows, which every read also serves as no one. The
+decision's memory row is not written, since its statement names no maker. A round that has
+passed every org starts again a day later, for an org that was suspended during it or a
+record an older build wrote during a rollback. The pass's outcome counts `makers_emptied`.
+
 `decision.record` stores the decision maker it is sent (the calling agent when none), the
 owner and the due date, each with the basis `decision_people.record_basis` gives: `self`
 for a decision maker that is the calling agent, the writing principal or one the server

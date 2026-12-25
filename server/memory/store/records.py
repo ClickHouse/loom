@@ -1,6 +1,7 @@
 """Active typed records of loom.memory_records: reads, and the supersede and kind record
-tombstone copies; and the reads of a decision key's record history, of its rows inside a
-read scope, of its writer's versions and of the namespaces holding it.
+tombstone copies; the reads of a decision key's record history, of its rows inside a
+read scope, of its writer's versions and of the namespaces holding it; and the decision
+maker backfill's reads of the records whose maker is a given value.
 
 Under the Postgres authority a keyed record's active version is its head
 (`pg_records`): each read by key branches there at its entry, and only the scans and the
@@ -1328,3 +1329,150 @@ async def namespaces_holding(
     sql = await label_scope.filled(_NAMESPACES_HOLDING, params, org=org, targets=None)
     rows = await (ch or _default_client()).query_all(sql, params=params)
     return [str(r["namespace"]) for r in rows]
+
+
+# ---- The decision maker backfill's reads (`server/memory/app/decision_backfill.py`) ----
+
+# The first org after {after} that may hold a decision record whose maker field is {value},
+# refused orgs left out: the sort key's first column and the bloom index on value_string.
+# No FINAL: a row a rewrite emptied and no merge folded yet costs the org one empty page.
+_NEXT_MAKER_ORG = """
+SELECT org
+FROM loom.memory_record_fields
+WHERE org > {after:String}
+  AND org NOT IN {refused:Array(String)}
+  AND schema_name = {schema:String}
+  AND field_name = 'decision_maker'
+  AND value_string = {value:String}
+ORDER BY org
+LIMIT 1"""
+
+# One page of an org's decision records whose maker field is {value}, by
+# (namespace, record_id) after a keyset cursor, in ClickHouse's order: the field rows on the
+# sort key and the bloom index on value_string, never a record's JSON. FINAL, so a record a
+# rewrite emptied is not selected again; a row an older build's erasure stamped is left.
+_WITH_MAKER = """
+SELECT namespace, toString(record_id) AS rid
+FROM loom.memory_record_fields FINAL
+WHERE org = {org:String}
+  AND namespace >= {after_ns:String}
+  AND schema_name = {schema:String}
+  AND field_name = 'decision_maker'
+  AND value_string = {value:String}
+  AND tombstoned_at IS NULL
+  AND (namespace, record_id) > ({after_ns:String}, {after_id:UUID})
+ORDER BY namespace, record_id
+LIMIT {lim:UInt32}"""
+
+# Those records' keys, memory ids and writers, each fixed when the record is first written,
+# so any version tells them: no FINAL, one row a record. The PREWHERE names sort-key columns
+# only, so the other columns are read in the granules holding a match.
+_MAKER_KEYS = """
+SELECT namespace, toString(record_id) AS rid, memory_key, toString(memory_id) AS mid,
+  identity_agent, user_id, session_id
+FROM loom.memory_records
+PREWHERE org = {org:String}
+  AND namespace IN {nss:Array(String)}
+  AND schema_name = {schema:String}
+  AND record_id IN {ids:Array(UUID)}
+LIMIT 1 BY namespace, record_id
+LIMIT {lim:UInt32}"""
+
+# A key's records by id as they stand, of any status but for a row an older build's erasure
+# stamped: what a rewrite of them is built from.
+_KEY_RECORDS = f"""
+SELECT toString(record_id) AS rid, version, record_json
+FROM loom.memory_records FINAL
+WHERE org = {{org:String}}
+  AND namespace = {{ns:String}}
+  AND schema_name = {{schema:String}}
+  AND memory_key = {{key:String}}
+  AND record_id IN {{ids:Array(UUID)}}
+  AND (status = 'tombstoned' OR tombstoned_at IS NULL)
+LIMIT {{lim:UInt32}}
+{_SEQUENTIAL}"""
+
+
+class MakerRecord(NamedTuple):
+    """A decision record whose maker field holds the value asked, with its key."""
+
+    namespace: str
+    record_id: str
+    memory_key: str
+    memory_id: str  # '' for a record that names no memory row
+    writer: tuple[str, str, str]  # (agent, user_id, session_id)
+
+
+class KeyRecord(NamedTuple):
+    """A record as it stands: the version a rewrite of it names (`RecordChange`)."""
+
+    record_id: str
+    version: int
+    record_json: str
+
+
+async def next_maker_org(
+    value: str, *, after: str, refused: Collection[str], ch: _CHClient | None = None
+) -> str | None:
+    """The first org after `after`, refused ones left out, whose decision records may hold
+    `value` as their maker; None past the last."""
+    row = await (ch or _default_client()).query_one(
+        _NEXT_MAKER_ORG,
+        {"after": after, "refused": sorted(refused), "schema": SCHEMA_NAME, "value": value},
+    )
+    return str(row["org"]) if row else None
+
+
+async def records_with_maker(
+    org: str, value: str, *, after: tuple[str, str], limit: int, ch: _CHClient | None = None
+) -> tuple[list[tuple[str, str]], list[MakerRecord]]:
+    """One page of the org's decision records whose maker field holds `value`: at most
+    `limit` (namespace, record id) pairs after `after`, in ClickHouse's order, which the
+    caller's cursor follows; and the page's records with their keys, in that order."""
+    client = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "schema": SCHEMA_NAME, "value": value}
+    rows = await client.query_all(
+        _WITH_MAKER, params | {"after_ns": after[0], "after_id": after[1], "lim": limit}
+    )
+    page = [(str(r["namespace"]), str(r["rid"])) for r in rows]
+    if not page:
+        return [], []
+    nss, ids = sorted({ns for ns, _ in page}), sorted({rid for _, rid in page})
+    keyed = await client.query_all(
+        _MAKER_KEYS, params | {"nss": nss, "ids": ids, "lim": len(nss) * len(ids)}
+    )
+    found = {
+        (str(r["namespace"]), str(r["rid"])): MakerRecord(
+            str(r["namespace"]),
+            str(r["rid"]),
+            str(r["memory_key"]),
+            str(r["mid"] or ""),
+            (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
+        )
+        for r in keyed
+    }
+    return page, [found[p] for p in page if p in found]
+
+
+async def key_records(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    record_ids: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[KeyRecord]:
+    """The decision records `record_ids` of a key as they stand, read sequentially."""
+    ids = sorted(set(record_ids))
+    rows = await (ch or _default_client()).query_all(
+        _KEY_RECORDS,
+        {
+            "org": org,
+            "ns": namespace,
+            "schema": SCHEMA_NAME,
+            "key": memory_key,
+            "ids": ids,
+            "lim": len(ids),
+        },
+    )
+    return [KeyRecord(str(r["rid"]), int(r["version"]), str(r["record_json"])) for r in rows]

@@ -1640,10 +1640,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.store.decision_sources.edge_namespaces",
             "server.memory.store.decision_sources.extractor_namespaces",
             "server.memory.store.decision_reviews.reviewed_orgs",
+            "server.memory.store.records.next_maker_org",
         ),
         (
             "server.memory.app.decision_cascade.sweep_namespace",
             "server.memory.app.decision_review.review_records_leg",
+            "server.memory.app.decision_backfill.maker_leg",
         ),
     ),
     "copy_rule_runs": _picks(
