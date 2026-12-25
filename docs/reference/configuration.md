@@ -1139,6 +1139,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `300` |  | Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 lists of versions or at its time budget (1 to 3600). |
 | `LOOM_KNOWLEDGE_DOCUMENT_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `30` |  | Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600). |
 | `LOOM_KNOWLEDGE_CHUNK_TERMS_BEHIND_INTERVAL_SECONDS` | `int` | `10` |  | Seconds knowledge_chunk_terms waits, instead of its 60, after a pass that stopped at its budget with postings left to write (1 to 60). |
+| `LOOM_KNOWLEDGE_DERIVED_DELETED_SHARE_ALERT` | `float` | `0.1` | live | Deleted-row share of a link, alias, facet or entity table (tombstone rows over every row in its active parts) above which LoomDerivedTableDeletedShare warns (0.01 to 0.9). |
 
 ### Decision lineage
 

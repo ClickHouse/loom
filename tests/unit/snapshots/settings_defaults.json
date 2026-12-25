@@ -703,6 +703,7 @@
  "knowledge_crawl_max_groups": 2000,
  "knowledge_crawl_registry_page_size": 256,
  "knowledge_crawl_registry_scan_limit": 4096,
+ "knowledge_derived_deleted_share_alert": 0.1,
  "knowledge_derived_from_max": 50,
  "knowledge_document_purge_behind_interval_seconds": 30,
  "knowledge_gaps_enabled": false,

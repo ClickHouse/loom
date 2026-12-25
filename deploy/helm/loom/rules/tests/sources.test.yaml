@@ -111,3 +111,87 @@ tests:
       - eval_time: 45m
         alertname: LoomCatalogCardProbeFailing
         exp_alerts: []
+  - name: tombstones make up 15% of a table and 200,000 rows
+    interval: 1m
+    input_series:
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 0.15x150
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="document_facets"}
+        values: 0.05x150
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 200000x150
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="document_facets"}
+        values: 900000x150
+      - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-0"}
+        values: 0.1x150
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              table: item_links
+            exp_annotations:
+              summary: Tombstones make up 15% of item_links
+              description: "More than knowledge_derived_deleted_share_alert of the table's rows, and more than 100,000 rows, are tombstones, for two hours: every scan and FINAL read of the table reads them."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomderivedtabledeletedshare
+  - name: half of a table's rows are tombstones, but only 5,000 of them
+    interval: 1m
+    input_series:
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="address_aliases"}
+        values: 0.5x150
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="address_aliases"}
+        values: 5000x150
+      - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-0"}
+        values: 0.1x150
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts: []
+  - name: an admin raised the threshold above the share
+    interval: 1m
+    input_series:
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 0.2x150
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 200000x150
+      - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-0"}
+        values: 0.3x150
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts: []
+  - name: a four-minute gap while the workers' lease changes hands
+    interval: 1m
+    input_series:
+      - series: loom_derived_table_deleted_share{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 0.15x60 _x4 0.15x90
+      - series: loom_derived_table_deleted_rows{job="loom/loom.loom",instance="workers-0",table="item_links"}
+        values: 200000x60 _x4 200000x90
+      - series: loom_derived_table_deleted_share_alert{job="loom/loom.loom",instance="workers-0"}
+        values: 0.1x60 _x4 0.1x90
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+              table: item_links
+            exp_annotations:
+              summary: Tombstones make up 15% of item_links
+              description: "More than knowledge_derived_deleted_share_alert of the table's rows, and more than 100,000 rows, are tombstones, for two hours: every scan and FINAL read of the table reads them."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomderivedtabledeletedshare
+  - name: no reading, as with an older leader or the worker not running
+    interval: 1m
+    input_series:
+      - series: loom_process_open_fds_ratio{job="loom/loom.loom",instance="web-1"}
+        values: 10x150
+    alert_rule_test:
+      - eval_time: 130m
+        alertname: LoomDerivedTableDeletedShare
+        exp_alerts: []

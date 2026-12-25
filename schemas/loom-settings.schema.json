@@ -4046,6 +4046,13 @@
           "type": "integer",
           "description": "Crawl registry rows a reseal or restore reads per org and in all; a larger set refuses instead of doing partial work."
         },
+        "knowledge_derived_deleted_share_alert": {
+          "default": 0.1,
+          "maximum": 0.9,
+          "minimum": 0.01,
+          "type": "number",
+          "description": "Deleted-row share of a link, alias, facet or entity table (tombstone rows over every row in its active parts) above which LoomDerivedTableDeletedShare warns (0.01 to 0.9)."
+        },
         "knowledge_derived_from_max": {
           "default": 50,
           "maximum": 1000,

@@ -135,6 +135,7 @@
  "knowledge_connected_sources_max_per_namespace",
  "knowledge_connected_sources_max_per_person",
  "knowledge_corrections_scan_cap",
+ "knowledge_derived_deleted_share_alert",
  "knowledge_derived_from_max",
  "knowledge_gaps_max_askers_per_group",
  "knowledge_gaps_max_groups",

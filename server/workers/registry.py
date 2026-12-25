@@ -921,6 +921,16 @@ _WORKERS: tuple[_Worker, ...] = (
         3600,
         behind_interval="knowledge_retired_purge_behind_interval_seconds",
     ),
+    # Reads the deleted-row share of the link, alias, facet and entity tables once an hour,
+    # one statement per table over its tombstone column, for LoomDerivedTableDeletedShare;
+    # writes nothing. A new lease holder reads at once.
+    _Worker(
+        "knowledge_derived_share",
+        "server.knowledge.workers.derived_share",
+        None,
+        3600,
+        first_pass_due="first_pass_due",
+    ),
     # Purges the documents removed for privacy (retention, store deletion, exclusion rules,
     # channel changes, opt-outs, erasure handoffs): every version and copy, within 24 h.
     # A pass that left due records is followed by the next one after the behind interval.
@@ -1350,6 +1360,9 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "knowledge_retired_purge": (
         "deletes replaced versions of imported-class documents and old tombstones of what"
         " documents derive, by age"
+    ),
+    "knowledge_derived_share": (
+        "reads deployment-wide row counts of the derived tables; writes no org's rows"
     ),
     "knowledge_document_purge": (
         "purges documents removed for privacy, at their owner's instruction"

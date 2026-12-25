@@ -432,6 +432,17 @@ owner, a mirrored copy's `#<source id>` suffix kept, so a copy's links are its o
 two addresses are canonical, with no suffix. `link_row` refuses an end address that is
 not canonical (`address_not_canonical`).
 
+### Deleted rows
+
+A retraction is a tombstone row that stays in `item_links` and `item_link_ends`, and
+likewise for aliases and facets: a merge keeps the newest version of each key, so a
+deleted key keeps one row until a privacy purge or an erasure deletes it, and every scan
+and `FINAL` read of the table reads it. The `knowledge_derived_share` worker reads each
+table's share of tombstone rows once an hour, from its tombstone column alone, and exports
+it with the tombstone count by `table`;
+[`LoomDerivedTableDeletedShare`](../operations/alerts.md#loomderivedtabledeletedshare)
+warns above `knowledge_derived_deleted_share_alert`.
+
 ## Addresses
 
 `server/knowledge/domain/addresses.py` holds the canonical form of an address and its

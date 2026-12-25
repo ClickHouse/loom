@@ -3779,6 +3779,11 @@ settings:
   # its budget with postings left to write (1 to 60). [restart]
   # knowledge_chunk_terms_behind_interval_seconds: 10
 
+  # Deleted-row share of a link, alias, facet or entity table (tombstone rows over every
+  # row in its active parts) above which LoomDerivedTableDeletedShare warns (0.01 to
+  # 0.9). [live]
+  # knowledge_derived_deleted_share_alert: 0.1
+
   # --- decision lineage ---
 
   # Runs the cascade of decision_cascade: decisions mined from a document that left

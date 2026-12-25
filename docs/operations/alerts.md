@@ -664,6 +664,38 @@ A mask still running when the pass stops waiting, 90 minutes in, is not a failed
 neither is a younger mask still running when a table's turn comes: the mask goes on after
 the pass, and the worker stamps the receipts it clears once it has finished.
 
+## LoomDerivedTableDeletedShare
+
+More than `knowledge_derived_deleted_share_alert` (0.10 by default) of a link, alias, facet
+or entity table's rows are tombstones, and the table holds more than 100,000 of them, for
+two hours (gauges `loom.derived_table.deleted_share` and `loom.derived_table.deleted_rows`
+by `table`). A retracted link, a removed alias or facet and a retired entity record are
+tombstone rows: a merge keeps the newest version of each key, the tombstone included, so
+they stay, and every scan and `FINAL` read of the table reads them. The
+`knowledge_derived_share` worker reads each table once an hour on the process that holds the
+workers' lease, which alone reports the gauges; its last pass's shares are in
+`loom workers status`.
+
+Causes: a source whose items are retracted and asserted again on every pass (a reference or
+facet rule whose output changes between passes, an upstream that renames its items); a
+profile change whose backfill retracted the earlier rules' links; a source or catalogue
+removed in bulk.
+
+First step: the namespaces that hold the tombstones (`state = 'retired'` in place of
+`removed != 0` for `entity_records`):
+
+```sql
+SELECT org, namespace, countIf(removed != 0) AS deleted, count() AS rows
+FROM loom.item_links GROUP BY org, namespace ORDER BY deleted DESC LIMIT 20
+```
+
+Then the derivation counts of that namespace's sources (`links_written` and
+`links_retracted` in `loom.item_derivations`): a source that retracts about as many as it
+writes on every pass churns, and its rule or upstream is the fix. A share left by a bulk
+removal does not fall by itself: Loom removes a tombstone only when its writer or an
+erasure asks. Raise `knowledge_derived_deleted_share_alert` with `loom settings set` when
+that share is expected.
+
 ## LoomPostgresPoolSaturated
 
 A process uses 90% or more of its pooled Postgres connections for 10 minutes. Requests

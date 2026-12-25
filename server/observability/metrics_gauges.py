@@ -42,6 +42,12 @@ _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
 _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# Each derived table's deleted-row share, its tombstone rows and when the
+# knowledge_derived_share pass read them (Unix seconds), keyed by table
+# (`server/knowledge/workers/derived_share.py`): one key per table of its closed list.
+_derived_shares: dict[str, tuple[float, int, float]] = {}
+# A process reports a table's reading for this long after its pass read it.
+_DERIVED_SHARE_FRESH_S = 3 * 3600.0  # not a setting: two missed hourly passes and a deadline
 # By format (audio, video): the age of the oldest open job of the format waiting for its
 # transcript, whether a route declared the format, when they were read (Unix seconds) and
 # for how long after that the process reports them, set by the knowledge_transcribe pass
@@ -1746,6 +1752,7 @@ def register_state_gauges(
         _register_integrity_gauges(meter, reading)
         _register_code_plane_gauges(meter, _series)
         _register_worker_gauges(meter)
+        _register_derived_share_gauges(meter)
         _register_health_gauges(meter)
         _register_code_tier_gauges(meter)
         log.info("loom state gauges registered")
@@ -1830,6 +1837,19 @@ def set_purge_lag(lag_s: float) -> None:
     try:
         with _worker_failure_lock:
             _purge_lag[:] = [(float(lag_s), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_derived_share(table: str, share: float, deleted_rows: int) -> None:
+    """Publish one derived table's deleted-row share and tombstone rows. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _derived_shares[_short_label(table)] = (
+                min(1.0, max(0.0, float(share))),
+                max(0, int(deleted_rows)),
+                time.time(),
+            )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1989,6 +2009,68 @@ def _compaction_overdue(_options: Any) -> Any:
             return []
         due = _compaction_due
     return [Observation(max(0.0, time.time() - due))]
+
+
+def _fresh_derived_shares() -> list[tuple[str, float, int]]:
+    """(table, share, tombstone rows) read within _DERIVED_SHARE_FRESH_S, on a process that
+    holds the workers' lease or runs without one; nothing on a process that lost it, whose
+    last readings are no longer the deployment's."""
+    from server.workers import leader
+
+    lease = leader.current()
+    if lease is not None and not lease.held:
+        return []
+    now = time.time()
+    with _worker_failure_lock:
+        items = list(_derived_shares.items())
+    return [(t, s, d) for t, (s, d, at) in items if now - at <= _DERIVED_SHARE_FRESH_S]
+
+
+def _register_derived_share_gauges(meter: Any) -> None:
+    """The knowledge_derived_share pass's readings, and the share they alert above."""
+
+    def _shares(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(s, attributes={"table": t}) for t, s, _ in _fresh_derived_shares()]
+
+    def _deleted(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(d, attributes={"table": t}) for t, _, d in _fresh_derived_shares()]
+
+    def _alert(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        if not _fresh_derived_shares():
+            return []
+        return [Observation(float(_settings.knowledge_derived_deleted_share_alert))]
+
+    meter.create_observable_gauge(
+        name="loom.derived_table.deleted_share",
+        callbacks=[_shares],
+        description="Share of a link, alias, facet or entity table's rows that are tombstones "
+        "(a retracted link, a removed alias or facet, a retired entity record), over every row "
+        "in its active parts, by table, as the knowledge_derived_share pass last read it. "
+        "Reported by the workers' lease holder for three hours after that pass.",
+        # an annotation unit: an OTLP-to-Prometheus export names it loom_derived_table_deleted_share
+        unit="{share}",
+    )
+    meter.create_observable_gauge(
+        name="loom.derived_table.deleted_rows",
+        callbacks=[_deleted],
+        description="Tombstone rows in a link, alias, facet or entity table's active parts, by "
+        "table, from the same read as loom.derived_table.deleted_share.",
+        unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.derived_table.deleted_share_alert",
+        callbacks=[_alert],
+        description="The deleted-row share LoomDerivedTableDeletedShare fires above "
+        "(knowledge_derived_deleted_share_alert), reported beside the shares.",
+        # an annotation unit: exported as loom_derived_table_deleted_share_alert
+        unit="{share}",
+    )
 
 
 def _repair_walk_ages(_options: Any) -> Any:

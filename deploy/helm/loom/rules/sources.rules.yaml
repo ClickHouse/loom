@@ -8,6 +8,10 @@
 # The knowledge_source_governance pass counts the active sources whose card's examples last
 # found nothing, or rely on a field the source's last complete listing lacked. Its process
 # reports the count for an hour after each pass.
+#
+# The workers' lease holder reads, once an hour, the share of each link, alias, facet and
+# entity table's rows that are tombstones and their count, and exports them by table
+# beside knowledge_derived_deleted_share_alert, the share an admin set the alert above.
 groups:
   - name: loom-sources
     rules:
@@ -35,3 +39,21 @@ groups:
           summary: "A source card's examples find nothing, or name a field its source lacks"
           description: "{{ $value }} active sources have a card whose last probe found nothing for an example, or whose examples rely on a field the source's last complete listing did not provide. ops.incidents names each as a source_contract incident with the reason card_probe_failing."
           runbook_url: __RUNBOOK_URL__#loomcatalogcardprobefailing
+      # Tombstones pile up in a derived table: a merge keeps the newest version of each key,
+      # a tombstone included, so every scan and FINAL read of the table reads them. `[10m]`
+      # bridges a lease handover; the floor keeps a small table quiet.
+      - alert: LoomDerivedTableDeletedShare
+        expr: |
+          max by (table) (max_over_time(loom_derived_table_deleted_share{job="__JOB__"}[10m]))
+            > on () group_left
+          max(max_over_time(loom_derived_table_deleted_share_alert{job="__JOB__"}[10m]))
+          and
+          max by (table) (max_over_time(loom_derived_table_deleted_rows{job="__JOB__"}[10m])) > 100000
+        for: 2h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Tombstones make up {{ $value | humanizePercentage }} of {{ $labels.table }}"
+          description: "More than knowledge_derived_deleted_share_alert of the table's rows, and more than 100,000 rows, are tombstones, for two hours: every scan and FINAL read of the table reads them."
+          runbook_url: __RUNBOOK_URL__#loomderivedtabledeletedshare
