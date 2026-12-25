@@ -1202,11 +1202,12 @@ pass: like any unit of the walk it starts only before the pass budget's stop, an
 its statements is sent with a bound that ends halfway through the tail the budget leaves
 before the pass's deadline, which erasure waits for, and within its usual deadline, the DDL
 class's (`LOOM_CH_TIMEOUT_DDL_S`) for the copy and the delete, which take the namespace's
-twin rows whole; a write's retry is sent only while it would still end by then. The rest of
-the tail is the pass's to finish in, a cut purge included. ClickHouse runs a write on after
-its client gives up on it, until its bound and the block it is writing then, so a copy that
-failed or was retried returns only once every attempt the server did not answer with its own
-error has reached its bound and a few seconds more, and the pass outlasts it. A refresh
+twin rows whole; each write is sent once, with no retry by the client. The rest of the tail
+is the pass's to finish in, a cut purge included. ClickHouse runs a write on after its
+client gives up on it, until its bound and the block it is writing then, so a copy that
+failed returns only once it has reached its bound and a few seconds more, and the pass
+outlasts it; it returns at once when the server answered it with its own error, other than a
+socket timeout, a network error or the same query id still running. A refresh
 (`code.refresh`) runs its pass with no deadline and purges nothing, so with
 `LOOM_CODE_INGEST_ENABLED=false` no twin is purged. It copies each key whose newest twin row
 is live and older than the interval, and which the base label's table also serves, to one

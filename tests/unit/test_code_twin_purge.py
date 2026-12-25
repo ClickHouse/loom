@@ -4,10 +4,11 @@ On clickhouse-local, the purge leaves one row per key the twin and `loom.code_ch
 serve and the rows written since its cutoff, every column of a kept row as it was, and
 another namespace's rows; a key the twin serves and the index dropped goes, and below the
 ratio nothing is written. On fakes, each statement ends by the purge's stop and within its
-usual deadline, a write is retried only while the retry ends by the stop, and the pass
-step purges only in a supervised pass, records its time before it purges, runs once an
-interval per namespace, ends by the pass's deadline and reports a failed purge as a pass
-error. The interval setting refuses a value shorter than a pass."""
+usual deadline, a write is sent once, a failed copy returns once the server has stopped it,
+and the pass step purges only in a supervised pass, records its time before it purges, runs
+once an interval per namespace, ends halfway through the tail the pass budget leaves before
+the pass's deadline and reports a failed purge as a pass error. The interval setting
+refuses a value shorter than a pass."""
 
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index import CodeRepo
 from server.code.store.index import prefix_twin as pt_store
 from server.code.store.index.base import write_fence
+from server.core import ch as ch_mod
 from server.core.ch import _check_attempt, statement_timeout_var
 from server.core.errors import OverloadedError
 from server.core.vectors import code_tables as vt
@@ -295,83 +297,54 @@ async def test_each_statement_ends_by_the_purges_stop(
 
 
 class _Retried(_Statements):
-    """Sends each write twice, as the client retries after a transient error, running the
-    check the client runs before each attempt."""
+    """Retries the write that starts with `kind` once, as the client does after a transient
+    error, running the check the client runs before each attempt."""
+
+    def __init__(self, clock: ManualClock, takes: float, kind: str) -> None:
+        super().__init__(clock, takes)
+        self.kind = kind
 
     async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
-        for _attempt in range(2):
+        for _attempt in range(2 if sql.startswith(self.kind) else 1):
             _check_attempt()
             self._send(sql)
 
 
-async def test_a_write_is_retried_only_while_the_retry_ends_by_the_stop(
-    twin_configured: None, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "kind, sent", [("INSERT", ["SELECT", "INSERT"]), ("DELETE", ["SELECT", "INSERT", "DELETE"])]
+)
+async def test_the_client_does_not_retry_a_write(
+    twin_configured: None, monkeypatch: pytest.MonkeyPatch, kind: str, sent: list[str]
 ) -> None:
     clock = _clock(monkeypatch)
-    ch = _Retried(clock, takes=10.0)
-    await _purge(ch, stop_at=1000.0)
-    # Each retry, sent with the DDL class's 300 s, still ends by the stop.
-    leads = [sql.split()[0] for sql in ch.sent]
-    assert leads == ["SELECT", "INSERT", "INSERT", "DELETE", "DELETE"]
-
-    late = _Retried(clock, takes=10.0)
-    # The copy is sent 10 s in with 300 s, and its retry 10 s later would end past the stop.
-    with pytest.raises(TimeoutError, match="retry"):
-        await _purge(late, stop_at=clock.monotonic() + 315.0)
-    _weight, copy = late.sent
-    assert copy.startswith("INSERT INTO loom.code_chunks_prefix")
+    ch = _Retried(clock, takes=10.0, kind=kind)
+    with pytest.raises(pt_store._NotRetried):
+        await _purge(ch, stop_at=1000.0)
+    assert [sql.split()[0] for sql in ch.sent] == sent
 
 
-class _CutCopy(_Statements):
-    """Cuts the copy's first attempt on the client after it was sent, as a dropped
-    connection does, then retries it when `retries`, else raises."""
+class _FailedCopy(_Statements):
+    """Sends the copy once and raises `error` for it, or, with `retried`, raises it into
+    the client's retry, which runs its check inside the handler of that error, as
+    `CHClient` does."""
 
-    def __init__(self, clock: ManualClock, takes: float, *, retries: bool) -> None:
+    def __init__(
+        self, clock: ManualClock, takes: float, error: Exception, *, retried: bool = False
+    ) -> None:
         super().__init__(clock, takes)
-        self.retries = retries
+        self.error, self.retried = error, retried
 
     async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
         _check_attempt()
         self._send(sql)
-        if sql.startswith("INSERT") and self.sent.count(sql) == 1:
-            if not self.retries:
-                raise ConnectionError("peer closed")
-            _check_attempt()
-            self._send(sql)
-
-
-async def test_a_cut_copy_returns_once_the_attempt_the_server_runs_on_ends(
-    twin_configured: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = _clock(monkeypatch)
-    cut = _CutCopy(clock, takes=10.0, retries=False)
-    with pytest.raises(ConnectionError):
-        await _purge(cut, stop_at=1000.0)
-    # The copy, sent 10 s in with the DDL class's 300 s, may write until 310 s and its tail.
-    assert clock.monotonic() == 310.0 + pt_store._SERVER_TAIL_S
-    assert [sql.split()[0] for sql in cut.sent] == ["SELECT", "INSERT"]
-
-    clock = _clock(monkeypatch)
-    retried = _CutCopy(clock, takes=10.0, retries=True)
-    await _purge(retried, stop_at=1000.0)
-    # The retry ends at 30 s and the cut attempt runs on until 310 s and its tail, when the
-    # delete is sent; it takes 10 s more.
-    assert clock.monotonic() == 320.0 + pt_store._SERVER_TAIL_S
-    assert [sql.split()[0] for sql in retried.sent] == ["SELECT", "INSERT", "INSERT", "DELETE"]
-
-
-class _RefusedCopy(_Statements):
-    """Sends the copy once and raises `error` for it."""
-
-    def __init__(self, clock: ManualClock, takes: float, error: Exception) -> None:
-        super().__init__(clock, takes)
-        self.error = error
-
-    async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
-        _check_attempt()
-        self._send(sql)
-        if sql.startswith("INSERT"):
+        if not sql.startswith("INSERT"):
+            return
+        try:
             raise self.error
+        except Exception:
+            if not self.retried:
+                raise
+            _check_attempt()
 
 
 def _wrapped(text: str) -> Exception:
@@ -382,26 +355,44 @@ def _wrapped(text: str) -> Exception:
     return e
 
 
+# The copy is sent 10 s in with the DDL class's 300 s: an attempt the server may still run
+# writes until 310 s and its tail.
+_RUNS_ON = 310.0 + pt_store._SERVER_TAIL_S
+
+
+@pytest.mark.parametrize("retried", [False, True])
 @pytest.mark.parametrize(
     "error, ends_at",
     [
+        # The client gave up on it, as a dropped connection does.
+        (ConnectionError("peer closed"), _RUNS_ON),
         # The server's own error for the attempt: it is over.
         (_wrapped("Code: 241. DB::Exception: Memory limit (total) exceeded"), 20.0),
+        (RuntimeError("Code: 242. DB::Exception: Table is in readonly mode"), 20.0),
         (RuntimeError("Code: 252. DB::Exception: Too many parts"), 20.0),
-        # Its socket timeout or network error, or the same query id still running: the
-        # attempt may run on until its bound and its tail.
-        (RuntimeError("Code: 209. DB::Exception: Timeout exceeded while reading"), 315.0),
-        (RuntimeError("Code: 216. DB::Exception: Query with id = q is already running"), 315.0),
+        # Its socket timeout or network error, or the same query id still running.
+        (RuntimeError("Code: 209. DB::Exception: Timeout exceeded while reading"), _RUNS_ON),
+        (RuntimeError("Code: 216. DB::Exception: Query with id = q is already running"), _RUNS_ON),
     ],
 )
-async def test_a_copy_the_server_answered_returns_without_waiting_out_its_bound(
-    twin_configured: None, monkeypatch: pytest.MonkeyPatch, error: Exception, ends_at: float
+async def test_a_failed_copy_returns_once_the_server_has_stopped_it(
+    twin_configured: None,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    ends_at: float,
+    retried: bool,
 ) -> None:
     clock = _clock(monkeypatch)
-    ch = _RefusedCopy(clock, takes=10.0, error=error)
-    with pytest.raises(type(error)):
+    ch = _FailedCopy(clock, takes=10.0, error=error, retried=retried)
+    with pytest.raises(pt_store._NotRetried if retried else type(error)):
         await _purge(ch, stop_at=1000.0)
     assert clock.monotonic() == ends_at
+    # The delete is not sent.
+    assert [sql.split()[0] for sql in ch.sent] == ["SELECT", "INSERT"]
+
+
+def test_the_codes_that_do_not_end_a_write_are_the_clients() -> None:
+    assert pt_store._NOT_ENDED_CODES == ch_mod._NOT_ENDED_CODES
 
 
 class _Repo:

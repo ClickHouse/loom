@@ -8,7 +8,7 @@ import time
 from asyncio import sleep
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
@@ -93,60 +93,66 @@ SETTINGS lightweight_deletes_sync = 0"""
     return copy, delete
 
 
-# Past an attempt's bound: ClickHouse counts it from when the attempt reaches the server and
+# Past a write's bound: ClickHouse counts it from when the write reaches the server and
 # stops it at the next block it checks, so it can run on for its trip and one block's write.
-_SERVER_TAIL_S = 5.0
-# Server errors that do not prove an attempt ended, as `CHClient.insert` reads a carried
+_SERVER_TAIL_S = 5.0  # not a setting: a margin past ClickHouse's own bound
+# Server errors that do not prove a write ended, as `CHClient.insert` reads a carried
 # send's: the same query id still running (216) and the connection's own failures (209
 # SOCKET_TIMEOUT, 210 NETWORK_ERROR). An error with no server code is the client's, which
-# gave up on the attempt.
+# gave up on the write.
 _NOT_ENDED_CODES = frozenset({209, 210, 216})
 
 
+class _NotRetried(TimeoutError):
+    """The client's retry of a write the purge sends once. It is raised while the client
+    handles the error of the attempt it follows, which is its `__context__`."""
+
+
 def _may_run_on(e: BaseException) -> bool:
-    """Whether the attempt that raised `e` may still run on the server: no server error
-    code, on `e` or the error it wraps, says it ended."""
+    """Whether the write that raised `e` may still run on the server: no server error code,
+    on the attempt's error or the error it wraps, says it ended."""
+    if isinstance(e, _NotRetried) and e.__context__ is not None:
+        e = e.__context__
     codes = {error_code(x) for x in (e, e.__cause__) if x is not None} - {None}
     return not codes or bool(codes & _NOT_ENDED_CODES)
 
 
 @dataclass
-class _Sends:
-    """When each attempt of a block's write was sent, and the bound each runs under."""
+class _Sent:
+    """When a block's write was sent, and the bound it runs under."""
 
     bound: float
-    at: list[float] = field(default_factory=list)
+    at: float | None = None
 
-    async def outlast(self, attempts: list[float]) -> None:
-        """Return once each of `attempts` has reached its bound and the server's tail past
-        it. ClickHouse runs a write on after its client gives up on it, until its
-        `max_execution_time`, the bound."""
-        if attempts:
-            await sleep(max(attempts) + self.bound + _SERVER_TAIL_S - time.monotonic())
+    async def outlast(self, e: BaseException) -> None:
+        """Return once the write that raised `e`, when the server may still run it, has
+        reached its bound and the server's tail past it. ClickHouse runs a write on after
+        its client gives up on it, until its `max_execution_time`, the bound."""
+        if self.at is not None and _may_run_on(e):
+            await sleep(self.at + self.bound + _SERVER_TAIL_S - time.monotonic())
 
 
 @contextmanager
-def _until(stop_at: float, cls: str) -> Iterator[_Sends]:
+def _until(stop_at: float, cls: str) -> Iterator[_Sent]:
     """The block's statements are sent with a bound of the time left to `stop_at`
     (`time.monotonic()`), within the deadline of class `cls` (`ch.class_timeout_s`). Past
-    `stop_at` the block raises TimeoutError before it sends a statement, and the client's
-    retry of a write is sent only while the bound still ends by `stop_at`; a read's retry is
-    not checked. The first attempt waits for its pool slot and its trip to the server before
-    its bound starts, so it can end that long past `stop_at`. Yields when each attempt of a
-    write was sent."""
+    `stop_at` the block raises TimeoutError before it sends a statement. A write is sent
+    once: the client's retry of it raises `_NotRetried`; a read's retry is not checked. A
+    statement waits for its pool slot and its trip to the server before its bound starts, so
+    it can end that long past `stop_at`. Yields when the write was sent."""
     left = stop_at - time.monotonic()
     if left <= 0:
         raise TimeoutError("the purge's time ran out")
     usual = class_timeout_s(cls)
-    sends = _Sends(min(left, usual) if usual > 0 else left)
+    sent = _Sent(min(left, usual) if usual > 0 else left)
 
-    def room() -> None:
-        if sends.at and time.monotonic() + sends.bound > stop_at:
-            raise TimeoutError("a retry would outlast the purge's time")
-        sends.at.append(time.monotonic())
+    def once() -> None:
+        if sent.at is not None:
+            raise _NotRetried("the purge sends each write once")
+        sent.at = time.monotonic()
 
-    with statement_timeout(sends.bound), checked_attempts(room):
-        yield sends
+    with statement_timeout(sent.bound), checked_attempts(once):
+        yield sent
 
 
 class PrefixTwinMixin(CodeRepoBase):
@@ -157,9 +163,9 @@ class PrefixTwinMixin(CodeRepoBase):
         (`purge_sql`) when its rows reach `min_ratio` times its live keys, each statement
         ending by `stop_at` (`time.monotonic()`). Returns the rows and live keys it counted,
         or None below the ratio. Raises when the label is not a configured prefix twin, and
-        TimeoutError when `stop_at` passes before a statement; a copy that failed or was
-        retried returns only once each attempt the server may still run has reached its
-        bound (`_Sends.outlast`)."""
+        TimeoutError when `stop_at` passes before a statement; a copy that failed and that
+        the server may still run returns only once it has reached its bound
+        (`_Sent.outlast`)."""
         if not is_prefix_twin(label):
             raise ValueError(f"{label!r} is not a configured prefix twin (LOOM_CODE_VECTOR_TABLES)")
         parsed = parse_prefix_label(label)
@@ -176,18 +182,17 @@ class PrefixTwinMixin(CodeRepoBase):
         # Each takes the namespace's twin rows whole: the DDL class's deadline, as erasure's
         # bulk statements take, where the write deadline would cut a large namespace's copy
         # on every purge.
-        with _fenced(), _until(stop_at, "ddl") as sends:
+        with _fenced(), _until(stop_at, "ddl") as sent:
             try:
-                # No token: a retry selects again, and a token would drop its first blocks
-                # as the cut attempt's, whatever rows they hold, and the delete would take
+                # No token: a resend selects again, and a token would drop its first blocks
+                # as the first send's, whatever rows they hold, and the delete would take
                 # theirs.
                 await self._ch.execute(copy, params, dedup=False)
             except Exception as e:
-                # An attempt the client gave up on still writes until its bound: the step
+                # A copy the client gave up on still writes until its bound: the step
                 # returns after it, so the pass, which erasure waits for, outlasts it.
-                await sends.outlast(sends.at if _may_run_on(e) else sends.at[:-1])
+                await sent.outlast(e)
                 raise
-            await sends.outlast(sends.at[:-1])
         with _fenced(), _until(stop_at, "ddl"):
             await self._ch.execute(delete, params)
         return rows, live
