@@ -8,7 +8,8 @@
  */
 import { useEffect, useState } from "react";
 import { listCollections, type CollectionEntry, type CollectionListPage, type MyNamespaceEntry } from "../api";
-import { collectionTitle, looksRepeated, repeatedLooks, rowTitle } from "./collections";
+import { COLLECTIONS_PAGES, collectionTitle, looksRepeated, repeatedLooks, rowTitle } from "./collections";
+import { useAbortableEffect } from "./hooks";
 import { isCollectionName, isPersonalCollection, type LandingTarget } from "./namespace";
 import { offersCollection } from "./tokenScope";
 import { invalidateShared, shared } from "./sharedReads";
@@ -19,6 +20,42 @@ const COLLECTIONS_KEY = "collections:";
  *  read per org per 30 s, however many views ask. */
 export function sharedCollections(org: string): Promise<CollectionListPage> {
   return shared(`${COLLECTIONS_KEY}${org}`, 30_000, () => listCollections(org));
+}
+
+/** Every collection the caller can read in `org` (`collection.list`), page by page up to
+ *  the Library's bound (`COLLECTIONS_PAGES`), one row per name: pages read from replicas
+ *  that disagree can list one twice. `truncated`: more pages follow. */
+export async function readCollections(
+  org: string,
+  opts: { signal?: AbortSignal; includeDocumentCounts?: boolean } = {},
+): Promise<{ rows: CollectionEntry[]; truncated: boolean }> {
+  const byName = new Map<string, CollectionEntry>();
+  let cursor: string | null = null;
+  for (let page = 0; page < COLLECTIONS_PAGES; page++) {
+    const r = await listCollections(org, { ...opts, cursor });
+    for (const c of r.collections) if (!byName.has(c.namespace)) byName.set(c.namespace, c);
+    cursor = r.next_cursor;
+    if (!cursor) break;
+  }
+  return { rows: [...byName.values()], truncated: !!cursor };
+}
+
+/** `readCollections` for a view, once per org: the rows, null while the read is out, or
+ *  "failed". */
+export function useEveryCollection(org: string): CollectionEntry[] | "failed" | null {
+  // Kept with the org it answers for, so another org's rows never show for this one.
+  const [read, setRead] = useState<{ org: string; rows: CollectionEntry[] | "failed" } | null>(null);
+  useAbortableEffect(
+    async (signal, live) => {
+      const rows = await readCollections(org, { signal }).then(
+        (r) => r.rows,
+        () => "failed" as const,
+      );
+      if (live()) setRead({ org, rows });
+    },
+    [org],
+  );
+  return read?.org === org ? read.rows : null;
 }
 
 /** A collection a write just created, which the Library's lists wait for: its name and org. */

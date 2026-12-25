@@ -1,18 +1,27 @@
 // The namespaces an Ask AI answer reads besides its home one, as Ask AI's picker and a
-// namespace's Answers tab offer them: only what the caller reads (`namespace.list_mine`),
-// collections apart from the other kinds, each named as the Library names it. Pure.
-import type { MyNamespaceEntry } from "../api";
+// namespace's Answers tab offer them: only what the caller reads (`namespace.list_mine` and
+// `collection.list`), collections apart from the other kinds, each named as the Library
+// names it. Pure.
+import type { CollectionEntry, MyNamespaceEntry } from "../api";
 import { ANSWER_SET_READS, ANSWER_SET_READS_DEFAULT, type HomeKind } from "./answerSetWords";
-import { looksRepeated, rowTitle } from "./collections";
+import { collectionTitle, looksRepeated, rowTitle } from "./collections";
 import { ApiError } from "./errors";
 import { isCollectionName } from "./namespace";
+
+/** A namespace the caller reads, as a checklist lists it: its name, the title the Library
+ *  shows for it, and whether it sits with the collections. */
+export interface ReadName {
+  namespace: string;
+  title: string;
+  collection: boolean;
+}
 
 export interface PickerGroup {
   label: "Collections" | "Personal and working namespaces";
   names: string[];
 }
 
-/** The groups a checklist shows, and the names among them that `mine` lists. */
+/** The groups a checklist shows, and the names among them the caller reads. */
 export interface PickerListing {
   groups: PickerGroup[];
   listed: Set<string>;
@@ -21,39 +30,42 @@ export interface PickerListing {
 /** Whether `home` is a collection or a namespace, for the lines that name it. */
 export const homeKind = (home: string): HomeKind => (isCollectionName(home) ? "collection" : "namespace");
 
-/** Each namespace `mine` lists by the title the Library shows for it (`rowTitle`); the
- *  first row of a name decides. One map serves every label of a list. */
-export function titlesOf(mine: readonly MyNamespaceEntry[] | null): Map<string, string> {
-  const titles = new Map<string, string>();
-  for (const m of mine ?? []) if (!titles.has(m.namespace)) titles.set(m.namespace, rowTitle(m));
-  return titles;
+/** Every namespace the caller reads, one entry per name: each collection `collection.list`
+ *  serves (every page), which also holds those reached through a parent, a group or
+ *  everyone, then each active `namespace.list_mine` row it does not name. The caller's own
+ *  collection ("My files") and every kind but a collection sit with the namespaces. */
+export function readNames(mine: readonly MyNamespaceEntry[], collections: readonly CollectionEntry[]): ReadName[] {
+  const byName = new Map<string, ReadName>();
+  for (const c of collections) {
+    if (!byName.has(c.namespace))
+      byName.set(c.namespace, { namespace: c.namespace, title: collectionTitle(c), collection: !c.personal });
+  }
+  for (const m of mine) {
+    if (m.status !== "pending" && !byName.has(m.namespace))
+      byName.set(m.namespace, { namespace: m.namespace, title: rowTitle(m), collection: m.kind === "collection" });
+  }
+  return [...byName.values()];
 }
+
+/** Each name's title: the one map every label of a list reads. */
+export const titlesOf = (names: readonly ReadName[]): Map<string, string> =>
+  new Map(names.map((n) => [n.namespace, n.title]));
 
 const titleOf = (name: string, titles: ReadonlyMap<string, string>): string => titles.get(name) ?? name;
 
-/** The namespaces `mine` reads, active rows only, in two groups: collections, and every
- *  other kind (or none). Each is sorted by its title (`titlesOf(mine)`) then its name;
- *  `home` is left out, since an answer always reads it, and an empty group is dropped.
- *  `also`: names to show besides (stored members the Answers tab keeps), each one `mine`
- *  does not list after the listed ones of its kind (`isCollectionName`), in their order.
- *  `listed`: the names `mine` reads, the home left out, none of `also`'s added. */
-export function pickerGroups(
-  mine: readonly MyNamespaceEntry[],
-  home: string,
-  titles: ReadonlyMap<string, string>,
-  also: readonly string[] = [],
-): PickerListing {
-  const listed = new Set<string>();
-  const collections: string[] = [];
-  const others: string[] = [];
-  for (const m of mine) {
-    if (m.status === "pending" || m.namespace === home || listed.has(m.namespace)) continue;
-    listed.add(m.namespace);
-    (m.kind === "collection" ? collections : others).push(m.namespace);
-  }
-  const byTitle = (a: string, b: string) => titleOf(a, titles).localeCompare(titleOf(b, titles)) || a.localeCompare(b);
-  collections.sort(byTitle);
-  others.sort(byTitle);
+/** `names` (from `readNames`) in two groups, collections and every other kind, each sorted
+ *  by its title then its name; `home` is left out, since an answer always reads it, and an
+ *  empty group is dropped. `also`: names to show besides (stored members the Answers tab
+ *  keeps), each one `names` does not hold after the listed ones of its kind
+ *  (`isCollectionName`), in their order. `listed`: the names of `names`, the home left out,
+ *  none of `also`'s added. */
+export function pickerGroups(names: readonly ReadName[], home: string, also: readonly string[] = []): PickerListing {
+  const shown = names
+    .filter((n) => n.namespace !== home)
+    .sort((a, b) => a.title.localeCompare(b.title) || a.namespace.localeCompare(b.namespace));
+  const listed = new Set(shown.map((n) => n.namespace));
+  const collections = shown.filter((n) => n.collection).map((n) => n.namespace);
+  const others = shown.filter((n) => !n.collection).map((n) => n.namespace);
   const seen = new Set(listed).add(home);
   for (const n of also) {
     if (seen.has(n)) continue;

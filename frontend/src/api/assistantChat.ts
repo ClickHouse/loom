@@ -244,8 +244,8 @@ export interface ChatHandlers {
     unknownNames: string[],
     read: { steps: Step[]; cut: boolean; listed: boolean },
     scope: AnswerScope,
-    coverage?: ReadCoverage | null,
-    set?: SetRead,
+    coverage: ReadCoverage | null,
+    set: SetRead,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;

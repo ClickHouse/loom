@@ -636,8 +636,8 @@ async function answer(
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
           // Namespaces were sent and no set came back: a server a release behind read the
           // home alone, and the picker offers that alone until an answer names what it read.
-          const homeOnly = !!namespaces && !set?.read;
-          if (controller === mine && (homeOnly || set?.read)) useChat.setState({ homeOnly });
+          const homeOnly = !!namespaces && !set.read;
+          if (controller === mine && (homeOnly || set.read)) useChat.setState({ homeOnly });
           // The server's one read of the run replaces the live list (an empty one when the
           // run made no call); when that read failed or ran past its bound the event lists
           // none, and the steps already shown stay.
@@ -648,7 +648,7 @@ async function answer(
             scope,
             ...(coverage ? { coverage } : {}),
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
-            ...(set?.unread ? { unreadCount: set.unread } : {}),
+            ...(set.unread ? { unreadCount: set.unread } : {}),
             ...(homeOnly ? { homeOnly: true as const } : {}),
           }));
         },

@@ -8,13 +8,14 @@ import type { NamespaceInfo } from "../../api";
 import { AnswerSetChecklist } from "../../components/AnswerSetChecklist";
 import { Alert } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
-import { pickerGroups, titlesOf } from "../../lib/answerSet";
+import { pickerGroups, readNames, titlesOf } from "../../lib/answerSet";
 import {
   ANSWER_SET_LOADING,
   ANSWERS_TAB_ADMIN_ONLY,
   ANSWERS_TAB_HELP,
   ANSWERS_TAB_LIST_FAILED,
 } from "../../lib/answerSetWords";
+import { useEveryCollection } from "../../lib/collectionPlaces";
 import { preferredEntries } from "../../lib/sourceArchive";
 import { useStore } from "../../lib/state";
 import { DryRunConfirm, RefusalLine } from "./DryRunConfirm";
@@ -169,10 +170,10 @@ function TextControl({ field, text, edit, disabled }: FieldControlProps) {
 
 /**
  * The default answer set: a checklist of the namespaces the caller reads besides the
- * subject, its draft the checked names as text. A stored member the caller's namespaces do
- * not list is listed too, in its kind's group and marked, so an admin, who reads the stored
- * set whole, can take it off. The server's limit, the subject counted, bounds it as Ask AI's
- * picker. `namespace.get` serves the whole set only to a caller it reads as an admin, the
+ * subject (`namespace.list_mine` and `collection.list`), its draft the checked names as
+ * text. A stored member neither lists is listed too, in its kind's group and marked, so an
+ * admin, who reads the stored set whole, can take it off. The server's limit, the subject
+ * counted, bounds it as Ask AI's picker. `namespace.get` serves the whole set only to a caller it reads as an admin, the
  * one it serves the attribution opt-out list (null to anyone else): a set served without
  * that list holds only the members the caller reads, and a save would drop the others
  * unseen, so it is locked and says only an admin changes it.
@@ -180,6 +181,7 @@ function TextControl({ field, text, edit, disabled }: FieldControlProps) {
 function ChecklistControl({ field, subject, info, admin, text, edit, disabled }: FieldControlProps) {
   const mine = useStore((s) => s.myNamespaces);
   const settled = useStore((s) => s.membershipSettled);
+  const collections = useEveryCollection(subject.org);
   const home = subject.kind === "namespace" ? subject.namespace : subject.address;
   const stored: unknown = info[field.name];
   // The server's own admin check decides, not the dashboard's reading of the roles: where
@@ -187,10 +189,15 @@ function ChecklistControl({ field, subject, info, admin, text, edit, disabled }:
   const whole = admin && info.attribution_opt_out != null;
   const { held, titles, groups, unlisted } = useMemo(() => {
     const held = Array.isArray(stored) ? stored.filter((n): n is string => typeof n === "string") : [];
-    const titles = titlesOf(mine);
-    const { groups, listed } = pickerGroups(mine ?? [], home, titles, held);
-    return { held, titles, groups, unlisted: new Set(held.filter((n) => n !== home && !listed.has(n))) };
-  }, [stored, mine, home]);
+    const names = readNames(mine ?? [], Array.isArray(collections) ? collections : []);
+    const { groups, listed } = pickerGroups(names, home, held);
+    return {
+      held,
+      titles: titlesOf(names),
+      groups,
+      unlisted: new Set(held.filter((n) => n !== home && !listed.has(n))),
+    };
+  }, [stored, mine, collections, home]);
   const chosen = preferredEntries(text);
   const change = (name: string, on: boolean) => {
     const next = on ? [...chosen, name] : chosen.filter((n) => n !== name);
@@ -202,8 +209,10 @@ function ChecklistControl({ field, subject, info, admin, text, edit, disabled }:
       <legend className="mb-1 p-0 text-sm font-medium">{field.label}</legend>
       <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_HELP}</p>
       {!whole && <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_ADMIN_ONLY(subject.kind)}</p>}
-      {mine === null ? (
-        <p className="m-0 text-xs text-text-muted">{settled ? ANSWERS_TAB_LIST_FAILED : ANSWER_SET_LOADING}</p>
+      {(mine === null && settled) || collections === "failed" ? (
+        <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_LIST_FAILED}</p>
+      ) : mine === null || collections === null ? (
+        <p className="m-0 text-xs text-text-muted">{ANSWER_SET_LOADING}</p>
       ) : (
         <AnswerSetChecklist
           groups={groups}

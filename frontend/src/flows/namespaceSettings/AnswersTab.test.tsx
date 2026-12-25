@@ -1,11 +1,11 @@
 /** The Answers tab of a namespace's and a collection's settings: the default answer set as a
- *  checklist of the namespaces its admin reads, a stored member their namespaces do not list
- *  marked, bounded by the server's limit, saved through `namespace.register` or
+ *  checklist of the namespaces its admin reads (list_mine and collection.list), a stored
+ *  member neither lists marked, bounded by the server's limit, saved through `namespace.register` or
  *  `collection.settings_set`, shown only to whoever manages the subject, and locked for one
  *  who does not administer it or whom `namespace.get` served the set filtered. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import type { MyNamespaceEntry, NamespaceInfo } from "../../api";
+import type { CollectionEntry, MyNamespaceEntry, NamespaceInfo } from "../../api";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
@@ -48,14 +48,18 @@ const row = (namespace: string, extra: Partial<MyNamespaceEntry> = {}): MyNamesp
   ...extra,
 });
 
-// What namespace.get answers, and what a settings call answers next: a body, or a failure
-// as [status, detail].
+// What namespace.get answers, what collection.list answers (its rows, or a function), and
+// what a settings call answers next: a body, or a failure as [status, detail].
 let stored: Partial<NamespaceInfo>;
+let collections: CollectionEntry[] | (() => Promise<Response>);
 let answers: (Record<string, unknown> | [number, Record<string, unknown>])[];
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers });
+const READS = ["/v1/namespace.get", "/v1/collection.list"];
 const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
-  const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
-    new Response(JSON.stringify(body), { status, headers });
   if (path === "/v1/namespace.get") return json({ found: true, ...stored });
+  if (path === "/v1/collection.list")
+    return typeof collections === "function" ? collections() : json({ collections, next_cursor: null });
   if (path !== "/v1/namespace.register" && path !== "/v1/collection.settings_set")
     return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
   const next = answers.shift() ?? { registered: true, namespace: ROLE_NAMESPACE };
@@ -65,7 +69,7 @@ const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
 });
 const posted = () =>
   fetchMock.mock.calls
-    .filter(([path]) => path !== "/v1/namespace.get")
+    .filter(([path]) => !READS.includes(path))
     .map(([path, init]) => [path, JSON.parse(init.body) as Record<string, unknown>] as const);
 const settle = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 0))));
 
@@ -93,6 +97,7 @@ const save = () => screen.getByRole("button", { name: "Save changes" });
 beforeEach(() => {
   vi.clearAllMocks();
   answers = [];
+  collections = [];
   const admin = roleState("admin");
   useStore.setState({
     ...admin,
@@ -147,6 +152,27 @@ describe("the Answers tab", () => {
     expect(field()).not.toHaveTextContent("Loading namespaces…");
     expect(within(field()).queryAllByRole("checkbox")).toEqual([]);
     expect(await axeViolations(view.container)).toEqual([]);
+  });
+
+  it("lists a collection the admin reads only through a group, by its title, and does not mark it", async () => {
+    // Shared with a group the admin is in: collection.list serves it, list_mine does not.
+    collections = [{ namespace: "col-hb", parent: "", personal: false, role: "viewer", title: "Handbook" }];
+    await tab(NAMESPACE, { ...INFO, assistant_default_namespaces: ["col-hb"] });
+    expect(box("Handbook")).toBeChecked();
+    expect(within(field()).getByRole("group", { name: "Collections" })).toHaveTextContent("Handbook");
+    expect(field()).not.toHaveTextContent("not in your namespaces");
+  });
+
+  it("says the namespaces are loading while the collections are read, and that they failed after", async () => {
+    let fail = () => {};
+    collections = () => new Promise<Response>((resolve) => (fail = () => resolve(json({ detail: {} }, 500))));
+    await tab();
+    expect(field()).toHaveTextContent("Loading namespaces…");
+    expect(within(field()).queryAllByRole("checkbox")).toEqual([]);
+    await act(async () => fail());
+    await settle();
+    expect(field()).toHaveTextContent("Couldn't load the namespaces you read; reload the page to try again.");
+    expect(within(field()).queryAllByRole("checkbox")).toEqual([]);
   });
 
   it.each([

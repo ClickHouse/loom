@@ -53,8 +53,8 @@ are dropped; an empty string fails the op's input model, 422. More than
 never checked against the writer's reach: each answer applies its asker's checks to
 every member (see "Choosing the set" below). The dashboard sets it on the Answers tab of
 a namespace's or a collection's settings, and Ask AI's **Reads** chip starts from it within
-the asker's namespace list and sends the asker's choice as `namespaces`
-([dashboard](../features/dashboard.md)).
+the asker's namespace list and the collections they read, and sends the asker's choice as
+`namespaces` ([dashboard](../features/dashboard.md)).
 
 The request decides which list an answer reads:
 

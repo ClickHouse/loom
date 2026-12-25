@@ -75,8 +75,12 @@ const panelViolations = async () =>
 /** The scope of an answer that made no search. */
 const NO_SCOPE = { searched: [], coverage: [], wrappedUp: false, notChecked: [] };
 
+/** What a current server says it read of a search question's set, which sends none, on a
+ *  namespace with no default set: the namespace alone. */
+const readHome = (namespace: string): SetRead => ({ read: [namespace], unread: 0 });
+
 /** The chat request answered: `text`, a supported label for one found source, what it read
- *  of its namespace set (`set`), the end. */
+ *  of its namespace set (`set`; the namespace alone by default), the end. */
 async function answer(text: string, set?: SetRead) {
   await waitFor(() => expect(chats).toHaveLength(1));
   const c = chats[0];
@@ -105,7 +109,7 @@ async function answer(text: string, set?: SetRead) {
       },
       NO_SCOPE,
       null,
-      set,
+      set ?? readHome(c.namespace),
     );
     c.end();
   });
@@ -808,6 +812,8 @@ describe("the search's answer card", () => {
         [],
         { steps: [], cut: false, listed: true },
         NO_SCOPE,
+        null,
+        readHome(c.namespace),
       );
       c.end();
     });
@@ -835,6 +841,8 @@ describe("the search's answer card", () => {
         [],
         { steps: [], cut: false, listed: true },
         NO_SCOPE,
+        null,
+        readHome(c.namespace),
       );
       c.end();
     });
@@ -862,6 +870,8 @@ describe("the search's answer card", () => {
         [],
         { steps: [], cut: false, listed: true },
         NO_SCOPE,
+        null,
+        readHome(c.namespace),
       );
     });
     // The check holds the answer's slot until its stream ends: no rows, so no link yet.
@@ -891,6 +901,9 @@ describe("the search's answer card", () => {
         [],
         { steps: [], cut: false, listed: true },
         NO_SCOPE,
+        null,
+        // Nor does it say what it read of a set.
+        { read: null, unread: 0 },
       );
     });
     const text = screen.getByTestId("search-answer-text");

@@ -1,10 +1,11 @@
 // Ask AI's "Reads:" chip and its popover: the namespaces an answer reads besides its home
-// one, listed from what the asker reads, started from the home's default set within that,
-// bounded by the server's limit, remembered per person and home, and what an ask sends.
+// one, listed from what the asker reads (list_mine and collection.list), started from the
+// home's default set within that, bounded by the server's limit, remembered per person and
+// home, and what an ask sends.
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry } from "../../api";
+import type { CollectionEntry, MyNamespaceEntry } from "../../api";
 import { useDock } from "../../lib/assistantDock";
 import { settingsSaved } from "../../lib/settingsSaved";
 import { useStore } from "../../lib/state";
@@ -29,14 +30,24 @@ const row = (namespace: string, extra: Partial<MyNamespaceEntry> = {}): MyNamesp
   is_new: false,
   ...extra,
 });
+const shared = (namespace: string, title: string): CollectionEntry => ({
+  namespace,
+  parent: "",
+  personal: false,
+  role: "viewer",
+  title,
+});
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 const held = () => new Promise<Response>(() => {});
 
 // What namespace.get answers on the home namespace (`settings`: its fields; a function for
-// a held or failed read), what list_mine answers when read again, and the answer's last
-// event's echo of what it read.
+// a held or failed read), what collection.list answers (`collections`: its rows, or a
+// function), what list_mine answers when read again, and the answer's last event's echo of
+// what it read.
 let settings: Record<string, unknown> | (() => Promise<Response>);
+let collections: CollectionEntry[] | (() => Promise<Response>);
+let collectionReads: number;
 let mineAgain: () => Promise<Response>;
 let echo: Record<string, unknown>;
 let refusal: Response | null;
@@ -64,6 +75,8 @@ function signIn(mine: MyNamespaceEntry[] | null, home = "docs") {
 beforeEach(() => {
   asked = [];
   settingsReads = 0;
+  collectionReads = 0;
+  collections = [];
   refusal = null;
   echo = { namespaces_read: ["docs"], namespaces_unread_count: 0 };
   settings = { assistant_default_namespaces: ["docs-public", "docs-restricted"], assistant_max_namespaces: 16 };
@@ -83,6 +96,10 @@ beforeEach(() => {
       if (url === "/v1/namespace.get") {
         settingsReads++;
         return typeof settings === "function" ? settings() : json({ found: true, namespace: "docs", ...settings });
+      }
+      if (url === "/v1/collection.list") {
+        collectionReads++;
+        return typeof collections === "function" ? collections() : json({ collections, next_cursor: null });
       }
       if (url === "/v1/namespace.list_mine") return mineAgain();
       if (url === "/v1/assistant/chat/completions") {
@@ -248,10 +265,49 @@ describe("the Reads chip", () => {
     expect((await ask(user)).loom).toEqual({ namespaces: ["col-ab12"] });
   });
 
+  it("starts from a default member the asker reads only through a group, by its title, and sends it", async () => {
+    // Shared with a group the asker is in: collection.list serves it, list_mine does not.
+    collections = [shared("col-hb", "Handbook")];
+    settings = { assistant_default_namespaces: ["col-hb", "docs-restricted"], assistant_max_namespaces: 16 };
+    show();
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
+    const user = await open();
+    expect(box("Handbook")).toBeChecked();
+    expect(within(popover()).getByRole("group", { name: "Collections" })).toHaveTextContent("Handbook");
+    await user.keyboard("{Escape}");
+    expect((await ask(user)).loom).toEqual({ namespaces: ["col-hb"] });
+  });
+
+  it("names a home collection the asker reads through everyone by its title", async () => {
+    collections = [shared("col-h1", "Team docs")];
+    settings = { assistant_default_namespaces: [], assistant_max_namespaces: 16 };
+    signIn([row("docs-public")], "col-h1");
+    show("col-h1");
+    await waitFor(() => expect(chip()).toHaveTextContent("Reads: Team docs"));
+    await open();
+    expect(box("Team docs (this collection)")).toBeChecked();
+  });
+
+  it("sends no set after the collections failed, and Try again reads them again", async () => {
+    collections = async () => json({ detail: { code: "INTERNAL_ERROR", message: "down" } }, 500);
+    show();
+    const user = await open();
+    await within(popover()).findByText("Couldn't load namespaces; answering from the default set.");
+    expect(chip()).toHaveTextContent("Reads: default set");
+    await user.keyboard("{Escape}");
+    expect(await ask(user)).not.toHaveProperty("loom");
+
+    collections = [];
+    await open(user);
+    await user.click(within(popover()).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(box("docs-public")).toBeChecked());
+  });
+
   it("reads the home's settings again as the panel opens and after a save of them here", async () => {
     show();
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +1"));
     expect(settingsReads).toBe(1);
+    expect(collectionReads).toBe(1);
 
     // An admin elsewhere added a member; the panel, kept mounted, closes and opens again.
     settings = { assistant_default_namespaces: ["docs-public", "col-ab12"], assistant_max_namespaces: 16 };
@@ -259,6 +315,7 @@ describe("the Reads chip", () => {
     expect(settingsReads).toBe(1);
     act(() => useDock.setState({ open: true }));
     await waitFor(() => expect(chip()).toHaveTextContent("Reads: docs +2"));
+    expect(collectionReads).toBe(2);
     expect((await ask()).loom).toEqual({ namespaces: ["docs-public", "col-ab12"] });
 
     // A save of another namespace's settings reads nothing; a save of the home's does.

@@ -1,7 +1,7 @@
 // The namespaces an answer may read besides its home one, as the picker and the Answers tab
 // offer them.
 import { describe, expect, it } from "vitest";
-import type { MyNamespaceEntry } from "../api";
+import type { CollectionEntry, MyNamespaceEntry } from "../api";
 import {
   atLimit,
   chipLabel,
@@ -12,6 +12,7 @@ import {
   overLimit,
   pickerGroups,
   preselected,
+  readNames,
   titlesOf,
 } from "./answerSet";
 import { repeatedLooks } from "./collections";
@@ -28,64 +29,99 @@ const row = (namespace: string, extra: Partial<MyNamespaceEntry> = {}): MyNamesp
   ...extra,
 });
 
-describe("titlesOf", () => {
-  it("names each listed namespace by its row's title, else its name, the first row deciding", () => {
-    const titles = titlesOf([
-      row("col-a", { kind: "collection", title: " Archive " }),
-      row("col-a", { kind: "collection", title: "Later" }),
-      row("col-blank", { kind: "collection", title: "  " }),
-      row("docs"),
+const collection = (namespace: string, extra: Partial<CollectionEntry> = {}): CollectionEntry => ({
+  namespace,
+  parent: "",
+  personal: false,
+  role: "viewer",
+  ...extra,
+});
+
+describe("readNames", () => {
+  it("lists each collection the caller reads, then each active list_mine row it does not name, once", () => {
+    const names = readNames(
+      [
+        row("docs", { kind: "memory" }),
+        row("col-a", { kind: "collection", title: "Later" }),
+        row("col-mine", { kind: "collection", title: "Mine" }),
+        row("asked", { status: "pending" }),
+        row("docs", { role: "jwt" }),
+      ],
+      [
+        collection("col-a", { title: " Archive " }),
+        // Shared with a group the caller is in: list_mine does not name it.
+        collection("col-group", { title: "Handbook" }),
+        collection("col-group", { title: "Again" }),
+        collection("col-me-x", { personal: true }),
+      ],
+    );
+    expect(names).toEqual([
+      { namespace: "col-a", title: "Archive", collection: true },
+      { namespace: "col-group", title: "Handbook", collection: true },
+      { namespace: "col-me-x", title: "My files", collection: false },
+      { namespace: "docs", title: "docs", collection: false },
+      { namespace: "col-mine", title: "Mine", collection: true },
     ]);
+  });
+
+  it("names an untitled row by its name, and lists none of either when both are empty", () => {
+    expect(readNames([row("col-blank", { kind: "collection", title: "  " })], [])).toEqual([
+      { namespace: "col-blank", title: "col-blank", collection: true },
+    ]);
+    expect(readNames([], [])).toEqual([]);
+  });
+});
+
+describe("titlesOf", () => {
+  it("maps each name to its title", () => {
+    const titles = titlesOf(readNames([row("docs")], [collection("col-a", { title: "Archive" })]));
     expect([...titles]).toEqual([
       ["col-a", "Archive"],
-      ["col-blank", "col-blank"],
       ["docs", "docs"],
     ]);
-    expect(titlesOf(null).size).toBe(0);
   });
 });
 
 describe("pickerGroups", () => {
-  it("puts collections apart from every other kind, drops pending rows and the home", () => {
-    const mine = [
-      row("docs", { kind: "memory" }),
-      row("col-b", { kind: "collection", title: "Release notes" }),
-      row("col-a", { kind: "collection", title: "Archive" }),
-      row("scratch"),
-      row("me", { kind: "personal" }),
-      row("repo", { kind: "code" }),
-      row("asked", { status: "pending" }),
-      row("docs-public", { kind: "memory" }),
-    ];
-    const { groups, listed } = pickerGroups(mine, "docs", titlesOf(mine));
+  it("puts collections apart from every other kind, and drops the home", () => {
+    const names = readNames(
+      [
+        row("docs", { kind: "memory" }),
+        row("col-b", { kind: "collection", title: "Release notes" }),
+        row("scratch"),
+        row("me", { kind: "personal" }),
+        row("repo", { kind: "code" }),
+        row("asked", { status: "pending" }),
+        row("docs-public", { kind: "memory" }),
+      ],
+      [collection("col-a", { title: "Archive" }), collection("col-me-x", { personal: true })],
+    );
+    const { groups, listed } = pickerGroups(names, "docs");
     expect(groups).toEqual([
       { label: "Collections", names: ["col-a", "col-b"] },
-      { label: "Personal and working namespaces", names: ["docs-public", "me", "repo", "scratch"] },
+      { label: "Personal and working namespaces", names: ["docs-public", "me", "col-me-x", "repo", "scratch"] },
     ]);
-    expect([...listed].sort()).toEqual(["col-a", "col-b", "docs-public", "me", "repo", "scratch"]);
+    expect([...listed].sort()).toEqual(["col-a", "col-b", "col-me-x", "docs-public", "me", "repo", "scratch"]);
   });
 
-  it("drops an empty group and lists a name once", () => {
-    const mine = [row("docs"), row("team"), row("team", { role: "jwt" })];
-    expect(pickerGroups(mine, "docs", titlesOf(mine)).groups).toEqual([
+  it("drops an empty group", () => {
+    expect(pickerGroups(readNames([row("docs"), row("team")], []), "docs").groups).toEqual([
       { label: "Personal and working namespaces", names: ["team"] },
     ]);
   });
 
   it("puts each name besides that it does not list after the listed ones of its kind, in its order, once", () => {
-    const mine = [row("docs"), row("team"), row("col-b", { kind: "collection" })];
+    const names = readNames([row("docs"), row("team")], [collection("col-b")]);
     const also = ["zeta", "col-gone", "alpha", "zeta", "team", "docs"];
-    const { groups, listed } = pickerGroups(mine, "docs", titlesOf(mine), also);
+    const { groups, listed } = pickerGroups(names, "docs", also);
     expect(groups).toEqual([
       { label: "Collections", names: ["col-b", "col-gone"] },
       { label: "Personal and working namespaces", names: ["team", "zeta", "alpha"] },
     ]);
-    // Only what `mine` lists is listed.
+    // Only what the caller reads is listed.
     expect([...listed].sort()).toEqual(["col-b", "team"]);
     // A group only such names fill is kept.
-    expect(pickerGroups([], "docs", new Map(), ["col-gone"]).groups).toEqual([
-      { label: "Collections", names: ["col-gone"] },
-    ]);
+    expect(pickerGroups([], "docs", ["col-gone"]).groups).toEqual([{ label: "Collections", names: ["col-gone"] }]);
   });
 });
 
@@ -125,7 +161,7 @@ describe("chosenFor", () => {
 });
 
 describe("chipLabel", () => {
-  const mine = titlesOf([row("col-ab12", { kind: "collection", title: "Team docs" })]);
+  const mine = titlesOf(readNames([], [collection("col-ab12", { title: "Team docs" })]));
 
   it("names the home and how many more an answer reads", () => {
     expect(chipLabel("docs", ["a", "b"], mine)).toBe("Reads: docs +2");
@@ -139,12 +175,12 @@ describe("chipLabel", () => {
 });
 
 describe("nameLabel", () => {
-  const mine = titlesOf([
-    row("col-x", { kind: "collection", title: "Release notes" }),
-    row("col-untitled", { kind: "collection" }),
-    row("col-a", { kind: "collection", title: "Notes" }),
-    row("col-b", { kind: "collection", title: "Notes" }),
-  ]);
+  const mine = titlesOf(
+    readNames(
+      [row("col-x", { kind: "collection", title: "Release notes" }), row("col-untitled", { kind: "collection" })],
+      [collection("col-a", { title: "Notes" }), collection("col-b", { title: "Notes" })],
+    ),
+  );
   const repeated = repeatedLooks(["Release notes", "col-untitled", "Notes", "Notes"]);
 
   it("names a collection by its title, else by its name", () => {

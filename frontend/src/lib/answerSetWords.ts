@@ -7,7 +7,7 @@ export type HomeKind = "namespace" | "collection";
 
 /** The chip's tooltip and the popover's name. */
 export const ANSWER_SET_LABEL = "Namespaces this answer reads";
-/** The chip once both reads answered: the home's title, and how many more an answer reads. */
+/** The chip once every read answered: the home's title, and how many more an answer reads. */
 export const ANSWER_SET_READS = (title: string, more: number): string =>
   more ? `Reads: ${title} +${more}` : `Reads: ${title}`;
 /** The chip while nothing is chosen, so an ask sends no set. */
