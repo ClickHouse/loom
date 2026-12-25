@@ -38,6 +38,7 @@ from server.core.errors import (
 )
 from server.core.evidence import Authority, SyncedFrom, TextRange, clean_iso
 from server.core.read_envelope import (
+    PAGE_MARGIN_CHARS,
     Cut,
     NextCall,
     ReplyBudget,
@@ -1355,7 +1356,7 @@ def _graph_room(
 ) -> item_links_read.Room | None:
     """What the reply budget leaves `output`'s graph once every other field `fields` keeps
     is measured as the reply sends it (`_sent_chars`) with the room a page leaves
-    (`fetch_page.PAGE_MARGIN_CHARS`), and with text the least page of it
+    (`read_envelope.PAGE_MARGIN_CHARS`), and with text the least page of it
     (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room; None with no
     budget. An answer without text keeps that room only where the transport counts what it
     adds (`ReplyBudget.sent_adds`, MCP): over HTTP it is measured as dumped, every null
@@ -1370,12 +1371,12 @@ def _graph_room(
     bare = output.model_copy(update={"graph": None})  # a graph that is None is not dumped
     served, keep = output._served, output._projection
     if served is None or (keep is not None and "content" not in keep):
-        margin = fetch_page.PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
+        margin = PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
         rest = budget.chars - _sent_chars(bare, budget) - margin
     else:
         req = _page_request(input, served.text)
         text = _without_text(bare, input, req, budget)
-        rest = budget.chars - text - fetch_page.PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
+        rest = budget.chars - text - PAGE_MARGIN_CHARS - fetch_page.PAGE_MIN_CHARS
     room = rest - _GRAPH_KEY_CHARS
     return item_links_read.Room(
         room,
@@ -2195,7 +2196,7 @@ def _planned(
         return fetch_page.plan_page(text, req, None)
     assert budget.bound_by is not None  # a budget that holds chars names what set it
     without = _without_text(output, input, req, budget)
-    output._beside_page = without + fetch_page.PAGE_MARGIN_CHARS
+    output._beside_page = without + PAGE_MARGIN_CHARS
     room = budget.chars - output._beside_page
     try:
         page = fetch_page.plan_page(text, req, room)
@@ -2286,24 +2287,14 @@ def _without_text(
 def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget) -> int:
     """`output` as `units.reply_chars` measures a reply written as `budget` sends it
     (`ReplyBudget.as_sent`: over MCP, without the empty values it leaves out and with what
-    the reply adds from the request; knowledge.get's own trims there only leave more out).
-    With the lines MCP's text block writes before the JSON (`lean_results.tool_text`):
-    when the transport fences copied text (`ReplyBudget.fences_copied_text`), a document
-    copied from outside Loom is measured as the reply fences it
-    (`prompt_fence.fence_untrusted`), with the line that says what the markers mean; and
-    when it writes the coverage sentence on a line of its own
-    (`ReplyBudget.writes_coverage_line`), any read at another time with that line. The
-    room a page leaves (`fetch_page.PAGE_MARGIN_CHARS`) holds the mentor's hint and a note
-    or `include_per_item` count taken after the page is planned."""
-    sent, lead = budget.as_sent(output.model_dump(mode="json")), 0
-    if budget.fences_copied_text:
-        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
-        sent, count = prompt_fence.fence_untrusted(sent, nonce)
-        lead = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
-    coverage = output.history_coverage
-    if budget.writes_coverage_line and coverage is not None and coverage.summary:
-        lead += len(coverage.summary) + 1
-    return units.reply_chars(sent) + lead
+    the reply adds from the request; knowledge.get's own trims there only leave more out),
+    with the lines MCP's text block writes before the JSON (`units.text_block_chars`): a
+    document copied from outside Loom measured fenced, with the line that says what the
+    markers mean, and any read at another time with its coverage sentence's line. The
+    room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`) holds the mentor's hint and a
+    note or `include_per_item` count taken after the page is planned."""
+    sent = budget.as_sent(output.model_dump(mode="json"))
+    return units.text_block_chars(sent, budget, output.history_coverage)
 
 
 def _repeated(input: KnowledgeGetInput) -> dict[str, Any]:
@@ -2386,7 +2377,7 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
             ),
         }
     )
-    used = _sent_chars(skeleton, budget) + fetch_page.PAGE_MARGIN_CHARS
+    used = _sent_chars(skeleton, budget) + PAGE_MARGIN_CHARS
     k = 0
     for chars in _passage_chars(rest, output.source_class, budget):
         used += chars

@@ -26,7 +26,9 @@ from server.code.domain.lesson import CodeLesson
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.symbol_documentation import symbol_description_preview
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import current_budget
+from server.core.invisible_chars import json_literal
+from server.core.read_envelope import Coverage, ReplyBudget, current_budget
+from server.memory.domain import prompt_fence
 from server.settings import settings
 
 # Characters per token by content kind, measured with o200k_base over 300 randomly
@@ -139,6 +141,29 @@ def reply_chars(payload: Any) -> int:
     than its dump. A handler that fits its own answer passes `ReplyBudget.as_sent(...)` of
     it, or `ReplyBudget.part_as_sent(...)` of a part it measures apart."""
     return len(json.dumps(payload, default=str))
+
+
+def text_block_chars(
+    sent: Any, budget: ReplyBudget, coverage: Coverage | None = None, *, noted: bool = False
+) -> int:
+    """An upper bound on the text block `lean_results.tool_text` writes for `sent`, an answer
+    as the transport writes it (`ReplyBudget.as_sent`), whose coverage block is `coverage`:
+    its JSON by `reply_chars`, and the lines before it. When the transport fences copied
+    text (`ReplyBudget.fences_copied_text`, MCP), the JSON is measured fenced
+    (`prompt_fence.fence_untrusted`), and the line that says what the markers mean is
+    counted whenever the text holds a marker (`prompt_fence.has_fence`): one the fence
+    drew, one an op wrote on a line, or text that holds one as read, such as a csv cell.
+    With `noted` it is counted whatever `sent` holds, as for the skeleton of an answer
+    whose items are measured apart. When the transport writes the coverage sentence on a
+    line of its own (`ReplyBudget.writes_coverage_line`), that line too."""
+    lead = 0
+    if budget.fences_copied_text:
+        sent, count = prompt_fence.fence_untrusted(sent, prompt_fence.new_nonce())
+        if count or noted or prompt_fence.has_fence(json_literal(sent, default=str)):
+            lead += len(prompt_fence.UNTRUSTED_NOTE) + 1
+    if budget.writes_coverage_line and coverage is not None and coverage.summary:
+        lead += len(coverage.summary) + 1
+    return reply_chars(sent) + lead
 
 
 def fill_budget[T](

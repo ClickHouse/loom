@@ -26,6 +26,7 @@ import {
   withHeld,
   withoutHeld,
 } from "../lib/file-context.mjs";
+import * as codexFileContext from "../../codex-plugin/lib/file-context.mjs";
 import { readSessionState } from "../lib/tmp-state.mjs";
 import { withTmpdir } from "./host-env.mjs";
 
@@ -642,6 +643,48 @@ test("a file's block says what the markers mean once, and not once no line fence
   const alone = { rendered: [HEADER, copied.line, FENCE_NOTE].join("\n"), rows: [copied] };
   assert.equal(withoutHeld(alone, () => true).rendered, "");
 });
+
+// A decision row with check lines, as the server prints it (`_with_checks` in
+// server/memory/app/for_file.py): its line, then one fenced line per check under it.
+const CHECKED = row(
+  "decisions",
+  "decision:7f3a",
+  [
+    "- Decision: ship the export in 18 days [id: decision:7f3a]",
+    "  Check the number <<data text 076474c1>> 18 days <</data 076474c1>> at 12:04",
+    "  Check the term <<data text 0c12818e>> Loomis <</data 0c12818e>>, it may be " +
+      "<<data suggestion 133191ee>> Loom <</data 133191ee>>",
+  ].join("\n"),
+);
+
+for (const [copy, lib] of [
+  ["claude-code", { withoutHeld, contextPayload }],
+  ["codex", codexFileContext],
+]) {
+  test(`withoutHeld (${copy}): a held row with check lines goes with them and the sentence on their markers`, () => {
+    const plain = row("lessons", "style", '- style (namespace "lessons"): two spaces.');
+    const answer = {
+      rendered: [HEADER, plain.line, CHECKED.line, FENCE_NOTE, FOOTER].join("\n"),
+      rows: [plain, CHECKED],
+    };
+    const left = lib.withoutHeld(answer, (r) => r === CHECKED);
+    assert.equal(left.rendered, [HEADER, plain.line, FENCE_NOTE, FOOTER].join("\n"));
+    assert.deepEqual(left.rows, [plain]);
+    const block = lib.contextPayload("PostToolUse", [{ rendered: left.rendered }]).hookSpecificOutput.additionalContext;
+    assert.equal(notes(block), 0);
+    assert.ok(!block.includes("Check the") && block.includes(plain.line));
+    // Held alone, nothing is left to send.
+    const alone = { rendered: [HEADER, CHECKED.line, FENCE_NOTE].join("\n"), rows: [CHECKED] };
+    assert.equal(lib.withoutHeld(alone, () => true).rendered, "");
+    // A block that prints only the row's first line does not hold the row's lines.
+    const first = CHECKED.line.split("\n")[0];
+    const cut = { rendered: [HEADER, first, plain.line].join("\n"), rows: [CHECKED, plain] };
+    assert.equal(
+      lib.withoutHeld(cut, (r) => r === CHECKED),
+      cut,
+    );
+  });
+}
 
 test("withoutHeld: the legend of labels after the header stays when no row says a code state", () => {
   const legend = "undecided: put forward, never decided; lines marked undecided are not rules: ask the user first.";

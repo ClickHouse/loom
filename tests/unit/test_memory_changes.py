@@ -805,7 +805,9 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
     having, rest = rest.split(") AS changed")
     heads_leg, outer_where = rest.split(") AS heads USING")
     assert "AND after_born + toIntervalDay({n:UInt32}) > " in having
+    # Neither head term, the first write's nor the expiry's, is tested below the pick.
     assert "toIntervalDay" not in heads_leg
+    assert "{now_s:UInt32}" not in heads_leg
     assert "AND head_created_at + toIntervalDay({n:UInt32}) > " in outer_where
     assert expiry in outer_where
 

@@ -2068,7 +2068,7 @@ def test_over_mcp_a_live_operations_example_is_measured_as_loom_op_names_it(
     characters longer, so a card of 64 operations measures some 2,000 characters short,
     past the room a page keeps, and the least budget a refusal names is refused again by
     the transport. The page served at that least fits it as sent, with that room."""
-    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
     from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 
     world.sources = {}

@@ -53,6 +53,7 @@ from server.core.logging_config import request_id_var
 from server.core.naming import validate_namespace_name
 from server.core.read_envelope import (
     LEG_CHARS,
+    PAGE_MARGIN_CHARS,
     Applied,
     Cut,
     CutReason,
@@ -62,7 +63,6 @@ from server.core.read_envelope import (
 )
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
-from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.live.api.models import (
     PAGE_LIMIT_DEFAULT,
     LiveCallEstimate,
@@ -1278,13 +1278,12 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) 
     than its dump), the audience echoed, the keys the op does not read and the request's
     notes and `degraded` notes among it, and the coverage sentence on its own line
     before the JSON (`ReplyBudget.writes_coverage_line`); over HTTP, the `degraded`
-    notes. Then the clamp of the call's `reply_chars` in `applied`. When the transport
-    fences copied text (`ReplyBudget.fences_copied_text`, MCP), the reply is measured
-    fenced, as a page of a search cut's live hits is sent (`prompt_fence.fence_untrusted`),
-    with the line before the text block that says what the markers mean; with `noted`,
-    that line is counted though `out` holds no fenced text, as for the skeleton of a reply
-    whose rows are. The mentor's hint follows from the answer: the room `_margin` keeps
-    holds it."""
+    notes. Then the clamp of the call's `reply_chars` in `applied`. Over MCP the reply is
+    measured as its text block is written (`units.text_block_chars`): fenced, as a page of
+    a search cut's live hits is sent, with the line that says what the markers mean
+    whenever the text holds a marker, a csv cell too; with `noted`, that line is counted
+    though `out` holds no fenced text, as for the skeleton of a reply whose rows are. The
+    mentor's hint follows from the answer: the room `_margin` keeps holds it."""
     payload = out.model_dump(mode="json")
     if budget.sent_adds is not None:
         payload = budget.sent_adds(payload)
@@ -1292,19 +1291,11 @@ def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) 
         payload["degraded"] = notes
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
-    lead = 0
-    if budget.fences_copied_text:
-        nonce = prompt_fence.new_nonce()  # a fence is as long under any nonce
-        payload, count = prompt_fence.fence_untrusted(payload, nonce)
-        lead = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count or noted else 0
-    coverage = out.coverage
-    if budget.writes_coverage_line and coverage is not None and coverage.summary:
-        lead += len(coverage.summary) + 1
-    return units.reply_chars(payload) + lead
+    return units.text_block_chars(payload, budget, out.coverage, noted=noted)
 
 
 def _margin(budget: ReplyBudget) -> int:
-    """The room a reply keeps beyond its measure (`fetch_page.PAGE_MARGIN_CHARS`): over
+    """The room a reply keeps beyond its measure (`read_envelope.PAGE_MARGIN_CHARS`): over
     MCP, for the mentor's hint and a note taken after the reply is planned; none over
     HTTP, which adds no hint."""
     return PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0

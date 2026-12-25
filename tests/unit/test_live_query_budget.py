@@ -500,7 +500,7 @@ async def test_over_mcp_each_cut_calls_next_is_measured_as_loom_op_names_it(
     16 cut calls pass the budget by some 500 characters and the transport drops a call
     with no `next`. Every call keeps its `next`, and the text MCP writes fits beside the
     room a page keeps for the mentor's hint."""
-    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
     from server.transport.mcp_op import LOOM_OP_TOOL_NAME
 
     _serve(monkeypatch, engine, large=_rows(1000, 40))
@@ -525,7 +525,7 @@ async def test_over_mcp_the_coverage_line_before_the_json_is_measured(
     within that line of the budget, and the transport cuts the reply again, dropping the
     call with no `next`. The call keeps its `next`, and the text MCP writes fits beside
     the room a page keeps for the mentor's hint."""
-    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
 
     source = "warehouse_orders_by_region_and_day_for_the_finance_team"
     engine.results["large"] = [[1000 + i, "x"] for i in range(5000)]
@@ -540,3 +540,42 @@ async def test_over_mcp_the_coverage_line_before_the_json_is_measured(
     _previewed(c, held)
     assert out.coverage is not None and source in (out.coverage.summary or "")
     assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= chars
+
+
+# The longest hint the mentor gives (`mentor_rules.HINT_CHARS`), under a code longer than
+# any it names, as MCP adds it to a reply: two keys of the JSON (`mcp_op_result`).
+def _largest_hint() -> dict[str, str]:
+    from server.insights.app.mentor_rules import HINT_CHARS
+
+    return {"hint": ("Page the rest with its next call. " * 8)[:HINT_CHARS], "hint_code": "h" * 40}
+
+
+async def test_over_mcp_a_csv_call_whose_cells_hold_a_fence_marker_counts_the_note(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A csv text names no class, so nothing in it is fenced, but a cell that holds a data
+    fence marker, as text a source kept from a fenced read does, makes MCP write the line
+    that says what the markers mean before the JSON (`lean_results.tool_text`). Fails when
+    the reply is measured without that line: the call fills its share to within the room a
+    page keeps, and the line and the longest mentor hint then pass the budget. The measure
+    is the text MCP writes, and that text with the longest hint fits the budget."""
+    from server.memory.domain import prompt_fence
+    from server.transport.lean_results import tool_text
+
+    marker = prompt_fence.fenced_line("text", "kept from a fenced read")
+    assert prompt_fence.has_fence(marker)
+    _serve(monkeypatch, engine, large=[[1000 + i, f"{marker} {i}"] for i in range(2000)])
+    calls = [_call("large", format="csv")]
+    chars = 12_000
+    budget = _over_mcp(calls, chars)
+    request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+    with read_envelope.bind_budget(budget):
+        out = await query.handle_live_query(request)
+    [c] = out.calls
+    _previewed(c, held)
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    assert prompt_fence.fence_untrusted(sent, "0" * 8)[1] == 0, "a csv text is not fenced"
+    text = tool_text(LiveQueryOutput, sent)
+    assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
+    assert query._measure(out, budget) == len(text)
+    assert len(tool_text(LiveQueryOutput, {**sent, **_largest_hint()})) <= chars

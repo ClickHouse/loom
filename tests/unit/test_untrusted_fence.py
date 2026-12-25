@@ -4064,7 +4064,7 @@ def test_a_copied_meeting_with_many_participants_is_served_in_pages(
     them, the participants leave no room for a page. Each page fits the ceiling as sent and
     fills it but for the margin a page keeps, names the next, and the pages join to the
     text."""
-    from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
     from server.settings import settings
 
     text = _meeting_text(800)
