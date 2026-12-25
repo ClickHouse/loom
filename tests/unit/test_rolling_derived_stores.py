@@ -1,8 +1,9 @@
 """Every store outside the two purge maps that could hold text derived from a rolling
 copy is named in `rolling.DERIVED_STORES`, with why it needs no removal step: the answer
 caches and the curator's queue are never written from a rolling copy, and the summaries,
-the embedding cache and the miss logs hold no text of one. A new writer of a summary
-row, or a column that could carry a copy's text, fails here first."""
+the embedding cache and the miss logs hold no text of one; or that it has none and keeps
+such text to its own TTL, as the search trace log keeps a query Loom composed. A new
+writer of a summary row, or a column that could carry a copy's text, fails here first."""
 
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ def test_every_store_is_a_table_outside_the_purge_maps_with_a_reason() -> None:
     for table, (cls, reason) in rolling.DERIVED_STORES.items():
         assert table.removeprefix("loom.") in schema_ddl.tables(), table
         assert table not in purged and table not in decided, table
-        assert cls in (rolling.NEVER_WRITTEN, rolling.NO_COPY_TEXT), table
+        assert cls in (rolling.NEVER_WRITTEN, rolling.NO_COPY_TEXT, rolling.KEPT_TO_TTL), table
         assert len(reason) >= 20, table
 
 
@@ -49,6 +50,13 @@ def test_a_store_that_holds_no_copy_text_has_no_text_column() -> None:
         if cls == rolling.NO_COPY_TEXT and table not in SUMMARIES:
             found = set(schema_ddl.columns(table.removeprefix("loom."))) & TEXT_COLUMNS
             assert not found, (table, found)
+
+
+def test_only_the_trace_log_keeps_copy_text_to_its_ttl_and_it_has_one() -> None:
+    kept = {t for t, (c, _) in rolling.DERIVED_STORES.items() if c == rolling.KEPT_TO_TTL}
+    assert kept == {"loom.search_trace_log"}
+    for table in kept:
+        assert schema_ddl.ttl(table.removeprefix("loom.")), table
 
 
 def test_only_the_known_writers_build_a_summary_row() -> None:
