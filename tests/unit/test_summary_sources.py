@@ -184,6 +184,41 @@ async def test_no_digest_of_a_memory_the_requests_label_scope_leaves_out_is_serv
     assert await current_summary_sources(None, [row], **where) == [row]
 
 
+async def test_a_search_reads_past_the_digests_its_label_scope_leaves_out(
+    sources: Any, monkeypatch: Any
+) -> None:
+    """Fails when the digests the request's label scope leaves out fill the session leg's
+    shortlist, so that it is served none though a readable one ranks right below them."""
+    lapsed = "ops#1:public"
+    note = _row(value="a withheld fact", memory_key="note").model_copy(
+        update={"reach_removed": [lapsed]}
+    )
+    notes = [digest(note, session_id=f"s{i}", distance=0.1 + i / 1000) for i in range(20)]
+    sources.update(
+        {d["session_id"]: note.model_copy(update={"session_id": d["session_id"]}) for d in notes}
+    )
+    rows = [*notes, digest(sources["source"], distance=0.5)]
+
+    async def scope_of(_org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(targets), unheld={"ns": (lapsed,)})
+
+    class Shortlist:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return rows[: params["lim"]]
+
+    monkeypatch.setattr(label_scope, "scope", scope_of)
+    found = await fetch_session_summaries(
+        Shortlist(),
+        org="o",
+        namespace="ns",
+        agent="*",
+        user_id="-",
+        query_vec=[0.1],
+        embedding_model="m",
+    )
+    assert [hit.content_excerpt for hit in found] == ["current fact"]
+
+
 async def test_a_missing_source_and_a_forged_sentence_do_not_hide_a_valid_neighbour(
     sources: Any,
 ) -> None:

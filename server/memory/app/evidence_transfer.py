@@ -22,11 +22,12 @@ import base64
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Coroutine, Iterable
 from datetime import datetime
 from typing import Any, Literal
 
 from server.core import label_scope
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now, parse_iso_dt
@@ -53,6 +54,7 @@ from server.memory.domain.okf_evidence import (
     imported_trace,
 )
 from server.memory.domain.sensitivity import joined_overlaps_high
+from server.memory.store.reads import WriterKey
 from server.observability import audit as _audit
 from server.observability import degradations
 
@@ -238,14 +240,19 @@ async def handle_memory_export_evidence(
     # it, and its link to a key the caller reads no row of is dropped, with nothing that
     # says so.
     parents = [_parent(r) for r in rows]
-    named_keys = [*(key for *_, key in parents), *(k for v in links.values() for k in v)]
-    hidden, withheld = await asyncio.gather(
-        _hidden_keys(input, named_keys), _withheld_parents(input, parents)
+    named_keys = [*(p.memory_key for p in parents), *(k for v in links.values() for k in v)]
+    # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
+    reads: tuple[Coroutine[Any, Any, Any], ...] = (
+        _hidden_keys(input, named_keys),
+        _withheld_parents(input, parents),
     )
+    hidden: set[str]
+    withheld: set[WriterKey]
+    hidden, withheld = await gather_or_cancel(*reads)
     shown = [
         r
         for r, parent in zip(rows, parents, strict=True)
-        if parent[2] not in hidden and parent not in withheld
+        if parent.memory_key not in hidden and parent not in withheld
     ]
     chunks = [
         EvidenceChunk(
@@ -290,10 +297,9 @@ async def _hidden_keys(input: MemoryExportEvidenceInput, keys: Iterable[str]) ->
     return await memory_repo.hidden_keys(input.org, input.namespace, asked, scope=request_scope())
 
 
-def _parent(row: dict[str, Any]) -> tuple[str, str, str]:
-    """The row a chunk was cut from, as `(agent, user_id, memory_key)`: its parent key at its
-    writer, '' when it names none."""
-    return (
+def _parent(row: dict[str, Any]) -> WriterKey:
+    """The row a chunk was cut from: its parent key at its writer, '' when it names none."""
+    return WriterKey(
         str(row.get("agent") or ""),
         str(row.get("user_id") or "-"),
         str(row.get("parent_memory_key") or ""),
@@ -301,14 +307,14 @@ def _parent(row: dict[str, Any]) -> tuple[str, str, str]:
 
 
 async def _withheld_parents(
-    input: MemoryExportEvidenceInput, parents: Iterable[tuple[str, str, str]]
-) -> set[tuple[str, str, str]]:
+    input: MemoryExportEvidenceInput, parents: Iterable[WriterKey]
+) -> set[WriterKey]:
     """Of `parents` (`_parent`), those a row of which the caller does not read
     (`withheld_writer_keys`): a chunk does not always name the session of the row it was cut
     from, so any of its writer's rows of the key may be that row."""
     import server.memory.store as memory_repo
 
-    asked = {p for p in parents if p[2]}
+    asked = {p for p in parents if p.memory_key}
     return await memory_repo.withheld_writer_keys(
         input.org, input.namespace, asked, scope=request_scope()
     )

@@ -31,9 +31,10 @@ _SUMMARY_EXCERPT_CHARS = 1200  # not a setting: wire bound on a hit's excerpt
 # Extra candidates leave room for source-state exclusions and duplicate sessions.
 # Deduplication in Python keeps LIMIT BY out of the codes-first vector shortlist.
 _SESSION_SUMMARY_OVERFETCH = 4
-# A pack leaves out a digest for any one memory it would not serve, so its shortlist is this
-# many times as long; the sources of the further digests are read only when it is left short.
-_PACK_SUMMARY_BATCHES = 2  # not a setting: bounds the source reads of one pack's digests
+# A pack leaves out a digest for any one memory it would not serve, and a label scope one
+# for any one memory it leaves out, so their shortlist is this many times as long; the
+# sources of the further digests are read only when it is left short.
+_PACK_SUMMARY_BATCHES = 2  # not a setting: bounds the source reads of one leg's digests
 
 
 def dedup_summary_rows(rows: list[dict[str, Any]], *, n: int) -> list[dict[str, Any]]:
@@ -98,7 +99,8 @@ async def fetch_session_summaries(
     Agent scope mirrors `_build_where`: an explicit agent (not ``"*"``) filters
     on it; ``"*"`` drops the predicate so cross-agent summaries are visible.
 
-    Fail-open ``[]`` on any error — the summary plane is additive.
+    Fail-open ``[]`` on any error reading digests or their sources — the summary plane is
+    additive. A label scope that cannot be built raises, as it does for every read.
     """
     where = [
         "org = {org:String}",
@@ -128,10 +130,12 @@ async def fetch_session_summaries(
         where.append("session_id IN {session_ids:Array(String)}")
         params["session_ids"] = [str(x) for x in session_ids]
     where_sql = " AND ".join(where)
+    # The sources are read at `namespace`, so only a scope that narrows it leaves any out.
+    label = await label_scope.scope(org, [namespace])
     # Leave room for source-state exclusions and, across agents, duplicate sessions.
     # The shortlist stays bounded; source checks precede deduplication and top-n.
     batch = int(n) * _SESSION_SUMMARY_OVERFETCH
-    lim = batch if rule is None else batch * _PACK_SUMMARY_BATCHES
+    lim = batch if rule is None and not label.narrows else batch * _PACK_SUMMARY_BATCHES
     params["lim"] = lim
     codes = vector_search_settings(
         limit=lim, table="loom.session_summaries", column="summary_embedding"
@@ -163,7 +167,6 @@ async def fetch_session_summaries(
         rows = await ch.query_all(sql, params=params)
         from server.memory.store.summary_sources import current_summary_sources
 
-        label = await label_scope.scope(org, [namespace])
         served: list[dict[str, Any]] = []
         for start in range(0, len(rows), batch):
             served += await current_summary_sources(
