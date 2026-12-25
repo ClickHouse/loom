@@ -152,7 +152,7 @@ Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code 
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `document` | `str` | The loom-ontology/1 document. |
-| `format` | `Literal['yaml', 'json']` |  |
+| `format` | `Literal['yaml', 'json']` | The document's format, as asked. |
 | `terms` | `int` | Terms the document holds. |
 | `partial` | `ExportPartial` | What the document leaves out. |
 

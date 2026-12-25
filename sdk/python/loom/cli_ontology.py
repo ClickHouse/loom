@@ -76,9 +76,9 @@ that file: the exact text, the terms in it and the terms the prompt names but do
 deliver, with why. It reads no memory, so a governed definition that wins over a term
 without code refs is not shown.
 
-`export` writes the namespace's vocabulary as a loom-ontology/1 file, YAML or with
---format json JSON, to -o FILE or standard output, and on standard error how many terms
-it holds and what it leaves out: code refs in repositories you cannot read, counted and
+`export` writes the namespace's vocabulary as a loom-ontology/1 file (YAML, or JSON with
+--format json) to -o FILE or standard output, and on standard error how many terms it
+holds and what it leaves out: code refs in repositories you cannot read, counted and
 never named, and terms this server cannot read. An apply keeps both. --with-meta adds each
 term's meta (sha256, updated_at, changed_by, source), which changes on every apply: leave
 it off for a file a repository keeps.
@@ -127,6 +127,7 @@ import argparse
 import asyncio
 import difflib
 import json
+import math
 import re
 import sys
 from collections.abc import Callable, Coroutine, Mapping, Sequence
@@ -1897,8 +1898,9 @@ def export_summary(answer: Mapping[str, Any], name: str) -> list[str]:
         )
     size = len(str(answer.get("document") or "").encode())
     if size > APPLY_MAX_BYTES:
-        mib = f"{size / 2**20:.1f}"
-        lines.append(f"{name} is {mib} MiB, past the 2 MiB an apply takes; split it by kind")
+        # Rounded up, so a file just past 2 MiB never reads as 2.0.
+        mib = math.ceil(size * 10 / 2**20) / 10
+        lines.append(f"{name} is {mib:.1f} MiB, past the 2 MiB an apply takes; split it by kind")
     return lines
 
 
@@ -1906,7 +1908,7 @@ async def _export(args: argparse.Namespace, agent: Any) -> int:
     try:
         answer = await agent.call(EXPORT_OP, {"format": args.format, "with_meta": args.with_meta})
     except NotFound as e:
-        if e.code == "UNKNOWN_OP" or not (e.detail or {}).get("code"):
+        if cli_output.op_not_served(e):
             raise _Stop(1, _OLDER_SERVER_FILES) from e
         raise
     document = str(answer["document"])

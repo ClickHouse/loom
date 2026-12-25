@@ -2196,6 +2196,12 @@ def test_export_warns_of_a_file_larger_than_an_apply_reads(
     assert err.splitlines()[-1] == (
         "ontology.yaml is 2.4 MiB, past the 2 MiB an apply takes; split it by kind"
     )
+    # Rounded up: one byte past 2 MiB reads 2.1, never 2.0.
+    server.exported = (200, _exported("x" * (limit + 1)))
+    err = _run(capsys, "export", "-o", str(path))[2]
+    assert err.splitlines()[-1] == (
+        "ontology.yaml is 2.1 MiB, past the 2 MiB an apply takes; split it by kind"
+    )
     server.exported = (200, _exported("x" * limit))
     assert _run(capsys, "export")[2] == "Exported 40 terms.\n"
 
@@ -2207,11 +2213,14 @@ def test_export_json_prints_the_answer_and_an_older_server_is_named(
     server.exported = (200, _exported())
     code, out, _ = _run(capsys, "export", "--json")
     assert (code, json.loads(out)) == (0, _exported())
-    server.exported = (404, {"detail": {"code": "UNKNOWN_OP", "message": "unknown operation"}})
-    code, out, err = _run(capsys, "export")
-    assert (code, out, err) == (
+    older = (
         1,
         "",
         "loom ontology export: this server does not support ontology files yet; try again "
         "after the upgrade\n",
     )
+    server.exported = (404, {"detail": {"code": "UNKNOWN_OP", "message": "unknown operation"}})
+    assert _run(capsys, "export") == older
+    # A server older still answers a route it lacks with a 404 that names no code.
+    server.exported = (404, {"detail": "Not Found"})
+    assert _run(capsys, "export") == older

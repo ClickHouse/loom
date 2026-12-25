@@ -41,6 +41,7 @@ class ExportPartial(BaseModel):
 class NamespaceExportOntologyOutput(AudienceEcho):
     # The loom-ontology/1 document.
     document: Annotated[str, CONTENT]
+    # The document's format, as asked.
     format: DocumentFormat
     # Terms the document holds.
     terms: int

@@ -7,6 +7,8 @@ seo:
 
 A namespace's [team vocabulary](team-vocabulary.md) exports as one `loom-ontology/1` file, YAML or JSON, to keep in a repository, review in a pull request or read into another tool. This page covers the format, the export op, the `loom ontology export` command and the dashboard's **Export vocabulary**.
 
+Loom does not read these files back yet: the plan and apply ops that read them come in a later release. Where this page says what an apply keeps or takes, it describes those ops.
+
 ## The format
 
 ```yaml
@@ -46,7 +48,9 @@ terms:
   - kind: relation_verb
     name: references
     copy_of: seed
+    aliases: [related_to]
     inverse: cites
+    from_types: [item]
 ```
 
 A document is one tree: `format`, the `scope` it was exported from, and `terms`, sorted by kind and then name. JSON holds the same tree, with no comments.
@@ -56,13 +60,15 @@ A document is one tree: `format`, the `scope` it was exported from, and `terms`,
 - The fields are the ones a term stores, in this order: `parent_type`, `aliases`, `description`, `usage_notes`, `cardinality`, `transitive`, `inverse`, `direction`, `authority_class`, `from_types`, `to_types`, `attributes`, `derived` and `entity`, then `code_refs`. Lists whose order means nothing (`aliases`, `from_types`, `to_types`, `code_refs`) are sorted.
 - Code refs are in display form, `<owner>/<name>:<path>#<Symbol>`, so a file reads the same on every deployment that indexes the repository.
 
-Every namespace inherits Loom's [seed relations](team-vocabulary.md#seed-relations). A document lists only the ones the namespace sets something of, each with one of three keys:
+Every namespace inherits Loom's [seed relations](team-vocabulary.md#seed-relations). A document lists only the ones the namespace sets something of, each with one of three keys. The relation fields are `aliases`, `inverse`, `direction`, `authority_class`, `from_types`, `to_types` and `attributes`: a row that sets any of them is a copy.
 
-| Key             | Means                                                    | The entry holds                                                              |
-| --------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `follow: seed`  | The namespace follows the seed relation.                 | Only the fields the namespace sets: usage notes, its own aliases, code refs. |
-| `copy_of: seed` | The namespace keeps its own copy of the relation fields. | The fields of the copy, which replace the seed's.                            |
-| `hide: seed`    | The relation is hidden in the namespace.                 | Nothing more.                                                                |
+| Key             | Means                                                    | The entry holds                                                                                               |
+| --------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `follow: seed`  | The namespace follows the seed relation.                 | The fields it sets outside the relation fields: description, usage notes, cardinality, transitive, code refs. |
+| `copy_of: seed` | The namespace keeps its own copy of the relation fields. | The fields of the copy, which replace the seed's, and those a follow holds.                                   |
+| `hide: seed`    | The relation is hidden in the namespace.                 | The fields the row held before the hide, and `memory_facts` as it was.                                        |
+
+A copy a register made also stores the seed's relation fields the register did not send, so the copy of `references` above lists the seed's `aliases` and `from_types` beside its own `inverse`.
 
 `memory_facts: true` or `false` on a seed relation says the namespace chose whether memory facts use it; left out, the namespace takes the seed's default, not used.
 
@@ -122,7 +128,7 @@ It warns when the file is larger than 2 MiB: `ontology.yaml is 2.4 MiB, past the
 
 ## In the dashboard
 
-Settings → Structure → **More** → **Export vocabulary** opens a dialog with **Format** (YAML or JSON) and **Include Loom's version of each term**, off at first. **Export** downloads `ontology.yaml` or `ontology.json`, closes the dialog and says in the list's status line how many terms the file holds and what it left out. A failed export stays in the dialog with why and **Retry**.
+Settings → Structure → **More** → **Export vocabulary** opens a dialog with **Format** (YAML or JSON) and **Include Loom's version of each term**, off at first. **Export** downloads `ontology.yaml` or `ontology.json`, closes the dialog and says in the list's status line how many terms the file holds and what it left out. **Cancel** while it runs downloads nothing. A failed export stays in the dialog with why and **Retry**.
 
 ## How the YAML is written
 

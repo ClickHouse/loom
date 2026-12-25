@@ -2881,7 +2881,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "namespace.export_ontology": (
         "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs "
-        "in repositories you cannot read are counted, never named."
+        "you cannot read are counted, never named."
     ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "

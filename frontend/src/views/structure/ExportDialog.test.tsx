@@ -1,10 +1,12 @@
 /**
  * Settings → Structure → More → Export vocabulary: the format and Loom's version of each
  * term as sent, the file downloaded and the status line's sentence with what the file left
- * out, the busy state, a failure with Retry, and a server without ontology files.
+ * out, the busy state, a cancel while the call runs, a failure with Retry, and a server
+ * without ontology files.
  */
-import { cleanup, render, screen, waitFor } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportOntology, type OntologyExport } from "../../api/structure";
 import { saveText } from "../../lib/download";
@@ -88,6 +90,24 @@ describe("ExportDialog", () => {
     show();
     await userEvent.click(exportButton());
     expect(await screen.findByRole("status")).toHaveTextContent("Exporting the vocabulary…");
+  });
+
+  it("drops the answer of an export cancelled while it ran: no download, no status line", async () => {
+    let answer: (value: OntologyExport) => void = () => {};
+    vi.mocked(exportOntology).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const onExported = vi.fn();
+    // Mounted as the Structure page mounts it: closing the dialog unmounts it.
+    function Page() {
+      const [open, setOpen] = useState(true);
+      return open ? <ExportDialog scope={scope} onExported={onExported} onClose={() => setOpen(false)} /> : null;
+    }
+    render(<Page />);
+    await userEvent.click(exportButton());
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => answer(exported()));
+    expect(saveText).not.toHaveBeenCalled();
+    expect(onExported).not.toHaveBeenCalled();
   });
 
   it("keeps a failed export in the dialog with why and Retry, which exports again", async () => {

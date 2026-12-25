@@ -7,6 +7,7 @@ import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { saveText } from "../../lib/download";
 import { docsCount, docsText } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
+import { useMounted } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 
 const FORMATS: ChoiceOption<OntologyFileFormat>[] = [
@@ -30,9 +31,9 @@ export function exportedWords({ terms, partial }: Pick<OntologyExport, "terms" |
  *  loom-ontology/1 file (`namespace.export_ontology`), in YAML or JSON, with Loom's version
  *  of each term only when asked, since those lines change on every apply. The file
  *  downloads as `ontology.yaml` or `ontology.json`, the dialog closes, the focus goes back
- *  to More (`Modal`), and `onExported` gets the status line's sentence. A failed export
- *  stays in the dialog, with why and Retry; a server without the op says it has no files
- *  yet. */
+ *  to More (`Modal`), and `onExported` gets the status line's sentence. Cancel or Escape
+ *  while the call runs drops its answer. A failed export stays in the dialog, with why and
+ *  Retry; a server without the op says it has no files yet. */
 export function ExportDialog({
   scope,
   onExported,
@@ -47,11 +48,14 @@ export function ExportDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const helpId = useId();
+  const mounted = useMounted();
   const run = async () => {
     setBusy(true);
     setError(null);
     try {
       const answer = await exportOntology(scope, { format, withMeta });
+      // Closed while the call ran: the user cancelled, so nothing downloads.
+      if (!mounted.current) return;
       saveText(answer.document, `ontology.${format}`);
       onExported(exportedWords(answer));
       onClose();
