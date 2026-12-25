@@ -1333,6 +1333,7 @@
  "oauth_access_token_ttl_seconds": 3600,
  "oauth_client_metadata_fetch_timeout_s": 5.0,
  "oauth_client_metadata_max_age_s": 3600,
+ "oauth_client_metadata_private_hosts": "",
  "oauth_device_starts_per_window": 500000,
  "oauth_enabled": false,
  "oauth_issuer": "",

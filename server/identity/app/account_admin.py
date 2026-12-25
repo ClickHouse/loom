@@ -663,7 +663,10 @@ def bot_from(
         grants_only=grants_only,
     )
     groups = _audience_groups_checked(
-        audience_groups or [], platform_admin=platform_admin, agent_claim=agent_claim
+        audience_groups or [],
+        platform_admin=platform_admin,
+        agent_claim=agent_claim,
+        public_client=public_client,
     )
     companion_writer = _companion_named(name, companion_writer)
     if agent_claim:
@@ -723,7 +726,7 @@ def labels_checked(labels: list[str]) -> list[str]:
 
 
 def _audience_groups_checked(
-    groups: list[str], *, platform_admin: bool, agent_claim: str
+    groups: list[str], *, platform_admin: bool, agent_claim: str, public_client: bool
 ) -> list[str]:
     """The bot's audience groups when each is a `group:<id>` principal, given once, and the
     bot has a token of its own in one org; ValueError otherwise."""
@@ -740,6 +743,11 @@ def _audience_groups_checked(
         raise ValueError(
             "audience groups are checked with the bot's own token, which a trust whose "
             "agents each get their own subject does not have"
+        )
+    if groups and public_client:
+        raise ValueError(
+            "audience groups are checked with the bot's own token, which a public client "
+            "does not have: it reads only as the people who approve it"
         )
     return groups
 

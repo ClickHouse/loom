@@ -322,12 +322,21 @@ async def prm_metadata(request: Request) -> JSONResponse:
     return JSONResponse(protected_resource_metadata(issuer(request), resource))
 
 
+# The bounds of a client's redirect URIs and name, registered dynamically or named by its
+# client ID metadata document (`client_metadata`).
 MAX_REDIRECT_URIS = 10
+CLIENT_NAME_MAX = 120
 _MAX_URI_CHARS = 2048
 # Schemes a browser would execute or read locally instead of handing a code
 # to a client.
 _BAD_SCHEMES = frozenset({"javascript", "data", "file", "vbscript", "blob", "about"})
-_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def shown_client_name(name: str) -> str:
+    """A client's own name as a consent page shows it: printable characters only, cut to
+    `CLIENT_NAME_MAX`."""
+    return "".join(c for c in name if c.isprintable())[:CLIENT_NAME_MAX]
 
 
 def destination(redirect_uri: str) -> str:
@@ -369,7 +378,7 @@ def valid_redirect_uri(uri: str) -> bool:
     if scheme == "https":
         return bool(parts.hostname)
     if scheme == "http":
-        return (parts.hostname or "") in _LOOPBACK
+        return (parts.hostname or "") in LOOPBACK_HOSTS
     return True
 
 
@@ -425,8 +434,8 @@ async def register(request: Request) -> JSONResponse:
         )
     client_id = "loom-" + secrets.token_urlsafe(16)
     uris = list(redirect_uris)
-    name = "".join(c for c in str(body.get("client_name") or "MCP client") if c.isprintable())
-    await store.save_client(client_id, uris, name[:120] or "MCP client")
+    name = shown_client_name(str(body.get("client_name") or "MCP client"))
+    await store.save_client(client_id, uris, name or "MCP client")
     return JSONResponse(
         {
             "client_id": client_id,

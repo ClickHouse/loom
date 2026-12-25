@@ -31,7 +31,7 @@ from server.auth import (
     tenancy,
 )
 from server.auth.jwt import AuthInfo, verify_token
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, OrgSuspendedError, WrongCellError
 from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
@@ -235,8 +235,9 @@ def test_a_person_approves_what_they_were_shown_and_the_client_reads_as_them(
     assert (row["bot_id"], row["person_id"]) == ("notes", "ada")
     assert sorted(map(tuple, row["ns_roles"])) == [("faq", "viewer"), ("support", "writer")]
     assert site.outcomes == ["approved"]
-    approvals = [kw for event, kw in store.log if event == "auth.connect_approved"]
-    assert [a["subject"]["bot"] for a in approvals] == ["notes"]
+    [approval] = [kw["subject"] for event, kw in store.log if event == "auth.connect_approved"]
+    assert approval["bot"] == "notes" and "roles" not in approval
+    assert sorted(map(tuple, approval["ns_roles"])) == [("faq", "viewer"), ("support", "writer")]
 
     r = _redeem(client, code)
     assert r.status_code == 200, r.text
@@ -264,6 +265,37 @@ def test_a_code_is_redeemed_once_by_its_client_with_its_verifier(site: Site) -> 
     assert _redeem(client, code).status_code == 200  # the refusals spent nothing
     again = _redeem(client, code)
     assert (again.status_code, again.json()["error"]) == (400, "invalid_grant")
+
+
+def test_a_code_no_approval_sent_is_refused_uncounted(site: Site) -> None:
+    """Fails when a code whose signature does not verify is counted in
+    `loom.auth.delegation`: a public client proves no key, so any caller could raise the
+    refusals' count, and its alert, at will. A real code refused past its signature is
+    counted."""
+    client = _client()
+    for forged in ("garbage", "a.b.c", ""):
+        r = _redeem(client, forged)
+        assert (r.status_code, r.json()["error"]) == (400, "invalid_grant")
+    assert site.outcomes == []
+    code = _approved(client)
+    assert _redeem(client, code, code_verifier="w" * 43).json()["error"] == "invalid_grant"
+    assert site.outcomes == ["approved", "refused"]
+
+
+def test_a_dynamic_clients_token_reads_as_the_person_with_no_act(site: Site) -> None:
+    """Fails when a dynamically registered client takes the public client's path: its token
+    is the person's own, with no bot acting and no consent behind it."""
+    client = _client()
+    registered = client.post("/oauth/register", json={"redirect_uris": [RETURN]})
+    client_id = registered.json()["client_id"]
+    code = _code(_sign_in(client, client_id=client_id))
+    r = _redeem(client, code, client_id=client_id)
+    assert r.status_code == 200, r.text
+    claims = pyjwt.decode(r.json()["access_token"], options={"verify_signature": False})
+    assert claims["sub"] == "ada" and "act" not in claims and "delegation_id" not in claims
+    auth = verify_token(r.json()["access_token"])
+    assert auth.subject == "ada" and not auth.act
+    assert site.fetches == 0 and site.outcomes == []
 
 
 async def test_a_public_clients_code_is_no_code_the_dynamic_clients_redemption_takes(
@@ -393,6 +425,61 @@ def test_an_approval_that_could_not_be_recorded_can_be_sent_again(
     monkeypatch.setattr(store, "insert", real)
     _code(_decide(client, ticket))
     assert len(_consents(store)) == 1
+
+
+def test_an_approval_whose_code_was_not_signed_says_so_and_is_sent_again(
+    site: Site, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an approval recorded with no code signed tells the person nothing was
+    recorded, or spends the ticket the same choice is sent again with."""
+    client = _client()
+    ticket = _ticket(_sign_in(client))
+    signed = consent._public_code
+
+    def unsigned(*a: Any, **k: Any) -> str:
+        raise RuntimeError("keyring away")
+
+    monkeypatch.setattr(consent, "_public_code", unsigned)
+    r = _decide(client, ticket)
+    assert r.status_code == 503 and "Approved, but the client was not told" in r.text
+    assert len(_consents(store)) == 1
+    monkeypatch.setattr(consent, "_public_code", signed)
+    _code(_decide(client, ticket))
+    assert len(_consents(store)) == 1  # the same consent, renewed
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status", "heading"),
+    [
+        (OrgSuspendedError("acme", "suspended"), 403, "This organization is suspended"),
+        (WrongCellError("acme", cell="eu-1"), 409, "This approval is not served here"),
+    ],
+)
+def test_an_org_refused_after_the_page_records_and_sends_nothing(
+    site: Site,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: Exception,
+    status: int,
+    heading: str,
+) -> None:
+    """Fails when an Approve or a Deny sent after the person's org was suspended, or moved
+    to another cell, writes a consent or an audit row in it, or names the other cell."""
+    client = _client()
+    ticket = _ticket(_sign_in(client))
+    asked: list[tuple[str, Any]] = []
+
+    async def refused(org: str, auth: Any) -> None:
+        asked.append((org, auth))
+        raise refusal
+
+    monkeypatch.setattr(tenancy, "ensure_held", refused)
+    for decision in ("approve", "deny"):
+        r = _decide(client, ticket, decision)
+        assert r.status_code == status and heading in r.text and "eu-1" not in r.text
+    assert asked == [("acme", None), ("acme", None)]
+    assert _consents(store) == [] and site.outcomes == []
+    assert [e for e, _ in store.log if e.startswith("auth.connect_")] == []
 
 
 def test_an_unread_registration_at_the_authorization_answers_503(site: Site, monkeypatch) -> None:

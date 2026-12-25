@@ -1173,6 +1173,7 @@ def _public_client(name: str = "notes", *, org: str = "acme", **kw: Any) -> mach
         ),
         ({"platform_admin": True, "namespace_roles": []}, "holds no key and no trust"),
         ({"grants_only": True}, "grants-only bot reads no content"),
+        ({"audience_groups": ["group:eng"]}, "which a public client does not have"),
     ],
 )
 def test_a_public_client_names_its_url_and_holds_nothing_else(

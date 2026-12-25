@@ -7872,6 +7872,11 @@
           "type": "integer",
           "description": "Longest a fetched public client's metadata document is kept, in seconds: its Cache-Control max-age is cut to this, and an answer with none is kept a minute."
         },
+        "oauth_client_metadata_private_hosts": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated hostnames or IP literals, no port (exact, any case; an IDN in either spelling) whose public client metadata documents may be fetched although they resolve to a private, loopback or link-local address; each must be in outbound_hosts_allowlist too. \"\" = none."
+        },
         "oauth_device_starts_per_window": {
           "default": 500000,
           "minimum": 1,

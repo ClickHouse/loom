@@ -408,7 +408,8 @@ async def bots_create(input: BotInput, info: Admin) -> dict[str, Any]:
     admitted = await account_admin.admit_bot_move(input.name, input.org, _admit(info))
     flags = bot_flags.from_row(bot)
     answer: dict[str, Any] = {
-        "client_id": input.name,
+        # A public client's OAuth client_id is its URL: its tokens read as each person.
+        "client_id": input.client_id_url if input.public_client else input.name,
         "subject": machines.subject(input.name),
         "flags": bot_flags.flags_out(flags, row=True),
         "label": bot_flags.label(flags),

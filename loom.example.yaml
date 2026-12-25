@@ -895,6 +895,12 @@ settings:
   # read included; past it the registration or the authorization is refused. [live]
   # oauth_client_metadata_fetch_timeout_s: 5.0
 
+  # Comma-separated hostnames or IP literals, no port (exact, any case; an IDN in either
+  # spelling) whose public client metadata documents may be fetched although they
+  # resolve to a private, loopback or link-local address; each must be in
+  # outbound_hosts_allowlist too. "" = none. [restart]
+  # oauth_client_metadata_private_hosts: ""
+
   # Seconds a password set-up link stays valid, at most a week (it sets a password
   # once). [restart]
   # password_link_ttl_seconds: 86400

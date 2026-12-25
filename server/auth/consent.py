@@ -290,6 +290,12 @@ class LinkSpentUnrecorded(BackendUnavailableError):
     renews the consent."""
 
 
+class ClientNotTold(BackendUnavailableError):
+    """503: a public client's consent was recorded, but no code could be signed for the
+    client, so nothing reaches it. Retryable: the page's ticket is not spent, and the same
+    choice sent again renews the consent and signs a new code."""
+
+
 class ClientNotRegistered(ValueError):
     """The person's org no longer registers the public client's URL to the bot its page
     showed: the bot was disabled, the URL moved to another bot, or two bots hold it."""
@@ -1691,9 +1697,9 @@ async def approve_public(
     otherwise), `roles` cut to the namespaces the bot still holds a live role on
     (NothingOffered for none), and the consent on exactly those, each at the role shown,
     binding no audience. With the claim let go, the audit row, written whenever the consent
-    landed, and the client's code for `redirect_uri` and its PKCE `code_challenge`. Nothing
-    is spent: the page's caller spends its ticket once this answers, so a failure leaves the
-    same choice to be sent again."""
+    landed, and the client's code for `redirect_uri` and its PKCE `code_challenge`
+    (ClientNotTold when it cannot be signed). Nothing is spent: the page's caller spends its
+    ticket once this answers, so a failure leaves the same choice to be sent again."""
     if not settings.auth_delegation_enabled:
         raise DelegationDisabled("delegation is turned off in this deployment")
     await refuse_revoked(person, org=org, signed_in_at=signed_in_at)
@@ -1717,7 +1723,7 @@ async def approve_public(
         )
     consent = seen.consent
     assert seen.landed and consent is not None  # the block records the consent or raises
-    with unavailable("sign the client's code"):
+    try:
         code = _public_code(
             consent,
             client_id=client_id,
@@ -1725,6 +1731,14 @@ async def approve_public(
             code_challenge=code_challenge,
             now=now,
         )
+    except Exception as e:  # the consent is recorded: any failure answers ClientNotTold
+        log.warning("delegation consent: the client's code was not signed: %s", type(e).__name__)
+        raise ClientNotTold(
+            "your approval was recorded, but Loom could not send the client its code; "
+            "submit your choice again",
+            reason="client_not_told",
+            retryable=True,
+        ) from e
     return consent, code
 
 
@@ -1822,18 +1836,40 @@ def _counted_unavailable() -> Iterator[None]:
         raise
 
 
-def _artifact(token: str, kind: str, *, allow_expired: bool = False) -> dict[str, Any]:
-    """The claims of a code or refresh grant; `invalid_grant` for one this deployment did
-    not sign as one, or past its `exp` unless `allow_expired`; ConsentUnavailable while the
-    keyring is not read."""
+def _artifact(
+    token: str, kind: str, *, allow_expired: bool = False, counted: bool = True
+) -> dict[str, Any]:
+    """The claims of a code or refresh grant; `invalid_grant`, counted when `counted`, for
+    one this deployment did not sign as one, or past its `exp` unless `allow_expired`;
+    ConsentUnavailable while the keyring is not read."""
     try:
         return open_artifact(token, audience=_audience(kind), allow_expired=allow_expired)
     except AuthUnavailable as e:
         raise ConsentUnavailable("the signing keyring is not read; retry", retryable=True) from e
     except TokenError:
-        raise _counted_refusal(
-            f"not a delegation {kind} of this deployment, or it expired"
-        ) from None
+        description = f"not a delegation {kind} of this deployment, or it expired"
+        if not counted:
+            raise machines.Refused("invalid_grant", description) from None
+        raise _counted_refusal(description) from None
+
+
+def _code_checked(
+    code_claims: Mapping[str, Any], keys: Sequence[str], *, redirect_uri: str, code_verifier: str
+) -> list[str]:
+    """The claims `keys` of a code this deployment signed, each a string, once
+    `redirect_uri` is the one the code was issued for and `code_verifier` answers its PKCE
+    challenge; `invalid_grant`, counted, otherwise."""
+    from server.auth.oauth import verify_pkce_s256
+
+    held = [code_claims.get(k) for k in ("ret", "cc", *keys)]
+    if not all(isinstance(v, str) for v in held):
+        raise _counted_refusal("not a delegation code")
+    ret, challenge, *named = (str(v) for v in held)
+    if redirect_uri != ret or not (
+        code_verifier.isascii() and verify_pkce_s256(code_verifier, challenge)
+    ):
+        raise _counted_refusal("the redirect_uri or the code_verifier is not the code's")
+    return named
 
 
 def _consented(m: machines.Machine) -> None:
@@ -2002,20 +2038,16 @@ async def redeem_code(
     made, so a redemption answered 503, or a binding refused, can be sent again. `since`
     was taken before anything was read; `jkt`, when given, the DPoP key the access token
     is bound to."""
-    from server.auth.oauth import verify_pkce_s256
-
     with _counted_unavailable():
         code_claims = _artifact(code, "code")
-        held = [code_claims.get(k) for k in ("org", "sub", "act", "cid", "ret", "cc", "jti")]
-        if not all(isinstance(v, str) for v in held):
-            raise _counted_refusal("not a delegation code")
-        org, person, act, cid, ret, challenge, jti = (str(v) for v in held)
+        org, person, act, cid, jti = _code_checked(
+            code_claims,
+            ("org", "sub", "act", "cid", "jti"),
+            redirect_uri=redirect_uri,
+            code_verifier=code_verifier,
+        )
         if (org, act) != (m["org"], machines.subject(m["name"])):
             raise _counted_refusal("this code was issued to another bot")
-        if redirect_uri != ret or not (
-            code_verifier.isascii() and verify_pkce_s256(code_verifier, challenge)
-        ):
-            raise _counted_refusal("the redirect_uri or the code_verifier is not the code's")
         consent = await _live_consent(m, person, cid)
         bound = await _binding(consent, audience)
         ns_roles = await _checked_roles(m, consent, since)
@@ -2034,22 +2066,21 @@ async def redeem_public_code(
     bot, the consent live, read strongly, the bot and the person standing (`_checked_roles`),
     and the code unspent. The code is spent last, once every read that decides the token has
     been made, so a redemption answered 503 can be sent again. No refresh grant: the client
-    has no key to exchange one with. `since` was taken before anything was read."""
-    from server.auth.oauth import verify_pkce_s256
+    has no key to exchange one with. `since` was taken before anything was read.
 
+    Nothing is counted in `loom.auth.delegation` until the code's signature verifies: a
+    public client proves no key, so a code it did not get from an approval would let any
+    caller raise the count."""
+    code_claims = _artifact(code, PUBLIC_CODE, counted=False)
     with _counted_unavailable():
-        code_claims = _artifact(code, PUBLIC_CODE)
-        keys = ("org", "sub", "act", "cid", "cli", "ret", "cc", "jti")
-        held = [code_claims.get(k) for k in keys]
-        if not all(isinstance(v, str) for v in held):
-            raise _counted_refusal("not a delegation code")
-        org, person, act, cid, cli, ret, challenge, jti = (str(v) for v in held)
+        org, person, act, cid, cli, jti = _code_checked(
+            code_claims,
+            ("org", "sub", "act", "cid", "cli", "jti"),
+            redirect_uri=redirect_uri,
+            code_verifier=code_verifier,
+        )
         if cli != client_id:
             raise _counted_refusal("this code was issued to another client")
-        if redirect_uri != ret or not (
-            code_verifier.isascii() and verify_pkce_s256(code_verifier, challenge)
-        ):
-            raise _counted_refusal("the redirect_uri or the code_verifier is not the code's")
         with unavailable("read the client's registration"):
             m = await machines.by_client_id_url(org, client_id)
         if m is None or machines.subject(m["name"]) != act:

@@ -118,6 +118,7 @@ Authentication, tokens and identity providers.
 | `LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS` | `int` | `3600` |  | Lifetime of an OAuth access token, in seconds; at most a day, which bounds access after the IdP deactivates someone (only a refresh asks it). |
 | `LOOM_OAUTH_CLIENT_METADATA_MAX_AGE_S` | `int` | `3600` | live | Longest a fetched public client's metadata document is kept, in seconds: its Cache-Control max-age is cut to this, and an answer with none is kept a minute. |
 | `LOOM_OAUTH_CLIENT_METADATA_FETCH_TIMEOUT_S` | `float` | `5.0` | live | Seconds a fetch of a public client's metadata document may take, its whole answer read included; past it the registration or the authorization is refused. |
+| `LOOM_OAUTH_CLIENT_METADATA_PRIVATE_HOSTS` | `str` | `''` |  | Comma-separated hostnames or IP literals, no port (exact, any case; an IDN in either spelling) whose public client metadata documents may be fetched although they resolve to a private, loopback or link-local address; each must be in outbound_hosts_allowlist too. "" = none. |
 | `LOOM_PASSWORD_LINK_TTL_SECONDS` | `int` | `86400` |  | Seconds a password set-up link stays valid, at most a week (it sets a password once). |
 | `LOOM_OAUTH_SIGNIN_STATE_SWEEP_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between passes of the always-on sweep that drops sign-in state (loom.oauth_signin_state keys) past its credential's expiry. |
 | `LOOM_OIDC_ISSUER` | `str` | `''` |  | External IdP issuer URL; its `/.well-known/openid-configuration` must name the same issuer. |

@@ -157,6 +157,20 @@ def test_every_route_runs_the_shared_action(calls) -> None:
     assert [name for name, _ in calls] == ["plan", "adopt", "unlink", "create", "disable"]
 
 
+def test_a_public_client_is_answered_by_the_client_id_it_presents(calls) -> None:
+    """Fails when `bots.create` answers a public client's bot name as its `client_id`: the
+    client presents its URL, so an operator who copied the name would configure another."""
+    url = "https://notes.example.com/oauth/client.json"
+    body = {"name": "notes", "org": "acme", "namespace_roles": ["notes=writer"]}
+    made = (
+        _client()
+        .post("/v1/admin/bots.create", json={**body, "public_client": True, "client_id_url": url})
+        .json()
+    )
+    assert made["client_id"] == url and "private_key_pem" not in made
+    assert calls == [("create", "notes")]
+
+
 def test_a_bots_flags_are_registered_and_answered_as_the_listing_shows_them(
     calls, monkeypatch
 ) -> None:

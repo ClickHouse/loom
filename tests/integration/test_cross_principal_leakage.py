@@ -39,7 +39,7 @@ import sys
 import time
 import typing
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -50,7 +50,13 @@ import pytest
 from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
 from tests.fixtures.composite_decl import composite_decl
-from tests.integration import _in_process, _knowledge_reports, _linked_items, _live_targets
+from tests.integration import (
+    _in_process,
+    _knowledge_reports,
+    _linked_items,
+    _live_targets,
+    _public_client,
+)
 from tests.integration._audience_world import person_token
 from tests.integration._eventually import (
     ACL_OPS,
@@ -23451,3 +23457,193 @@ async def test_a_listen_notice_names_its_list_and_subscription_alone(
         "method": "notifications/tools/list_changed",
         "params": {"_meta": {"io.modelcontextprotocol/subscriptionId": 7}},
     }
+
+
+# A public client's flow runs on a server the test starts with the settings it needs.
+_PUBLIC_CLIENT_DIFFERS = pytest.mark.lite_differs(
+    "starts a Loom server of its own beside the Lite one, whose store one process opens"
+)
+
+
+@pytest.fixture(scope="module")
+def public_client_site(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Iterator[tuple[str, _public_client.DocumentHost]]:
+    """A server that fetches public clients' metadata documents from this test's own https
+    host on the loopback address (`_public_client`), and that host."""
+    with (
+        _public_client.document_host(tmp_path_factory.mktemp("client-metadata")) as host,
+        _public_client.public_client_server(host) as base,
+    ):
+        yield base, host
+
+
+def _public_client_bot(
+    base: str, mint_test_token: Any, org: str, bot: str, url: str, namespaces: Sequence[str]
+) -> None:
+    """Register `bot` in `org` as the public client `url`, at viewer on `namespaces`."""
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    body = {
+        "name": bot,
+        "org": org,
+        "namespace_roles": [f"{ns}=viewer" for ns in namespaces],
+        "public_client": True,
+        "client_id_url": url,
+    }
+    r = _post(base, operator, "admin/bots.create", body)
+    assert r.status_code == 200, r.text[:300]
+    assert r.json()["client_id"] == url
+
+
+def _open_namespace(org: str, ns: str) -> None:
+    """`ns` an ordinary namespace that only its grants read."""
+    _register(
+        {**_restricted_row(org, ns, "owner@example.com", "open"), "classification": "standard"}
+    )
+
+
+def _password_person(org: str, name: str) -> _public_client.Person:
+    """A person of `org` who signs in with a password, their account registered."""
+    tag = uuid.uuid4().hex[:6]
+    person = _public_client.Person(org, f"{name}-{tag}@example.com", f"home-{name}-{tag}")
+    _register(person.account_row())
+    return person
+
+
+def _live_consent(org: str, bot: str, person: str) -> Any:
+    """`person`'s live consent for `bot` in `org`, as the store holds it; None for none."""
+    from server.auth import consent
+
+    return _in_process.run(lambda: consent.live(org, bot, person))
+
+
+@_PUBLIC_CLIENT_DIFFERS
+def test_a_public_client_of_one_org_never_reads_for_a_person_of_another(
+    public_client_site: tuple[str, _public_client.DocumentHost], mint_test_token: Any
+) -> None:
+    """A public client's URL registered only in org A: a person of org B who signs in
+    through it is told their own org does not register it, on a page that names neither
+    org A nor its bot or namespace, and no consent is recorded in either org. Once org B
+    registers the same URL to a bot of its own, the person of B approves B's bot, and the
+    client's token acts for B's bot alone."""
+    base, host = public_client_site
+    tag = uuid.uuid4().hex[:6]
+    org_a, org_b = unique_org("leak-pc-a"), unique_org("leak-pc-b")
+    ns_a, ns_b, bot_a, bot_b = f"desk-a-{tag}", f"desk-b-{tag}", f"pca{tag}", f"pcb{tag}"
+    url = host.publish(f"notes-{tag}")
+    # Before each org's first call: the server reads its directory once and keeps it.
+    for org, ns in ((org_a, ns_a), (org_b, ns_b)):
+        _open_namespace(org, ns)
+    pat = _password_person(org_b, "pat")
+    _grant(org_b, ns_b, pat.email, "viewer", by="owner@example.com")
+    _public_client_bot(base, mint_test_token, org_a, bot_a, url, [ns_a])
+
+    refused = _public_client.Flow(base, url).authorize(pat)
+    assert refused.status_code == 403, refused.text[:600]
+    assert "not registered in your org" in refused.text and 'name="ticket"' not in refused.text
+    for trace in (org_a, bot_a, ns_a):
+        assert trace not in refused.text, trace
+    assert _live_consent(org_b, bot_a, pat.email) is None
+    assert _live_consent(org_a, bot_a, pat.email) is None
+
+    _public_client_bot(base, mint_test_token, org_b, bot_b, url, [ns_b])
+    flow = _public_client.Flow(base, url)
+    page = flow.authorize(pat)
+    assert page.status_code == 200, page.text[:600]
+    assert f"<b>{bot_b}</b> of {org_b}" in page.text, page.text[:600]
+    for trace in (org_a, bot_a, ns_a):
+        assert trace not in page.text, trace
+    token = flow.redeem(flow.approve(page))
+    with httpx.Client(base_url=base, timeout=30.0) as c:
+        who = c.get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
+    assert who.status_code == 200, who.text[:300]
+    assert who.json()["act"] == f"sa:{bot_b}", who.text[:300]
+    assert bot_a not in who.text and org_a not in who.text
+    held = _live_consent(org_b, bot_b, pat.email)
+    assert held is not None and [ns for ns, _ in held.roles] == [ns_b]
+    assert _live_consent(org_a, bot_a, pat.email) is None
+
+
+@_PUBLIC_CLIENT_DIFFERS
+def test_a_public_clients_token_reads_only_what_its_bot_and_its_person_both_read(
+    public_client_site: tuple[str, _public_client.DocumentHost], mint_test_token: Any
+) -> None:
+    """The bot's ceiling holds namespaces `both` and `bot_only`; the person holds a grant on
+    `both` and `person_only`. The person is shown and approves `both` alone, and the
+    client's token reads the canary of `both` by its id, while those of `bot_only` and
+    `person_only` answer as an id never written does."""
+    base, host = public_client_site
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("leak-pc-reach")
+    both, bot_only, person_only = f"both-{tag}", f"botside-{tag}", f"ownside-{tag}"
+    for ns in (both, bot_only, person_only):
+        _open_namespace(org, ns)
+    kim = _password_person(org, "kim")
+    for ns in (both, person_only):
+        _grant(org, ns, kim.email, "viewer", by="owner@example.com")
+    writer = mint_test_token(
+        org=org, namespaces=[both, bot_only, person_only], roles=["writer"], subject="sa:writer"
+    )
+    nonces = {ns: _canary() for ns in (both, bot_only, person_only)}
+    ids = {}
+    for ns, nonce in nonces.items():
+        body = {"org": org, "namespace": ns, "agent": "a", "memory_key": f"rota_{tag}"}
+        r = _post(base, writer, "memory.set", {**body, "value": f"The rota code is {nonce}."})
+        assert r.status_code == 200, r.text[:300]
+        ids[ns] = str(r.json()["memory_id"])
+    bot, url = f"pcr{tag}", host.publish(f"rota-{tag}")
+    _public_client_bot(base, mint_test_token, org, bot, url, [both, bot_only])
+    flow = _public_client.Flow(base, url)
+    page = flow.authorize(kim)
+    assert page.status_code == 200, page.text[:600]
+    assert f"<td>{both}</td>" in page.text, page.text[:600]
+    assert bot_only not in page.text and person_only not in page.text
+    token = flow.redeem(flow.approve(page))
+
+    def by_id(memory_id: str) -> httpx.Response:
+        return _post(base, token, "memory.get_by_id", {"org": org, "memory_id": memory_id})
+
+    served = by_id(ids[both])
+    assert served.status_code == 200 and served.json()["found"] is True, served.text[:300]
+    assert nonces[both] in served.text
+    never = by_id(str(uuid.uuid4()))
+    for ns in (bot_only, person_only):
+        r = by_id(ids[ns])
+        assert r.status_code == never.status_code, (ns, r.text[:300], never.text[:300])
+        assert r.json().get("found") == never.json().get("found"), (ns, r.text[:300])
+        assert nonces[ns] not in r.text and ns not in r.text, (ns, r.text[:300])
+
+
+@_PUBLIC_CLIENT_DIFFERS
+def test_a_public_clients_page_and_consent_name_no_restricted_namespace_of_its_ceiling(
+    public_client_site: tuple[str, _public_client.DocumentHost], mint_test_token: Any
+) -> None:
+    """The bot's ceiling holds restricted namespace R and ordinary namespace N, and the
+    person holds a grant on N alone. Their page lists N and never names R, the consent
+    records N alone, and the client's token names no R."""
+    import jwt
+
+    base, host = public_client_site
+    tag = uuid.uuid4().hex[:6]
+    org = unique_org("leak-pc-restricted")
+    n, r = f"open-{tag}", f"vault-{tag}"
+    _restricted(org, r, f"vera-{tag}@example.com")
+    _open_namespace(org, n)
+    lee = _password_person(org, "lee")
+    _grant(org, n, lee.email, "viewer", by="owner@example.com")
+    bot, url = f"pcv{tag}", host.publish(f"ledger-{tag}")
+    _public_client_bot(base, mint_test_token, org, bot, url, [n, r])
+    flow = _public_client.Flow(base, url)
+    page = flow.authorize(lee)
+    assert page.status_code == 200, page.text[:600]
+    assert f"<td>{n}</td>" in page.text and r not in page.text, page.text[:600]
+    token = flow.redeem(flow.approve(page))
+    held = _live_consent(org, bot, lee.email)
+    assert held is not None and [ns for ns, _ in held.roles] == [n]
+    assert r not in json.dumps(jwt.decode(token, options={"verify_signature": False}))

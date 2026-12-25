@@ -17,9 +17,10 @@ then the names of the tokens its former holder made (parent before child,
 `hand_down_lineage`); then an address's sign-up claim (`self_signup.email_claim`);
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
-admins, or the trusts; then a bot; then a grant (several sorted by namespace), a
-person's consent to the bot (`consent_change`) or a group's (`group_consent_change`),
-inside which nothing is claimed.
+admins, or the trusts, or a public client's URL (`public_client_change`); then a bot;
+then a grant (several sorted by namespace), a person's consent to the bot
+(`consent_change`) or a group's (`group_consent_change`), inside which nothing is
+claimed.
 The retention clauses' claim (`retention_clauses_change`) comes after an account claim
 or an org's default retention claim, and nothing is claimed inside it.
 Taken the other way round, two changes wait each other out and both answer

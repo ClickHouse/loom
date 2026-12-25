@@ -270,7 +270,13 @@ def _print_created(args: argparse.Namespace, bot: Machine, replaced: Machine | N
     from server.settings import settings
 
     subject = machines.subject(args.name)
-    print(f"bot {args.name}: tokens for {subject} in {args.org}")
+    if bot["public_client"]:
+        print(
+            f"bot {args.name}: client_id {bot['client_id_url']} in {args.org}; "
+            "its tokens read as each person who approves it"
+        )
+    else:
+        print(f"bot {args.name}: tokens for {subject} in {args.org}")
     if bot.get("platform_admin", False):
         print("  ! platform_admin: its tokens act in every org")
     if bot["public_keys"]:
@@ -282,8 +288,6 @@ def _print_created(args: argparse.Namespace, bot: Machine, replaced: Machine | N
         print(f"  flags: {flags}")
     if bot["delegation"]:
         print(f"  delegation: {bot['delegation']}, back to {', '.join(bot['redirect_uris'])}")
-    if bot["public_client"]:
-        print(f"  public client: {bot['client_id_url']}")
     if bot["reads_as"]:
         print(f"  labels: {', '.join(bot['reads_as'])}")
     if bot["audience_groups"]:
@@ -420,7 +424,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
             row_flags = bot_flags.from_row(r)
             proofs = ["key"] * bool(r["has_key"]) + [f"CI {r['issuer']}"] * bool(r["issuer"])
             proofs += [f"agents by {r['agent_claim']}"] * bool(r["agent_claim"])
-            proofs += [f"public client {row_flags.client_id_url}"] * row_flags.public_client
+            proofs += [f"client {row_flags.client_id_url}"] * row_flags.public_client
             ttl = int(r["max_access_token_s"])
             limit = f"  max access token {ttl} s" * (ttl != machines.TOKEN_TTL)
             state = "active" if r["active"] else "disabled"

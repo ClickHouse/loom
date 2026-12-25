@@ -672,7 +672,10 @@ def test_a_public_client_is_saved_with_its_client_id_url_and_no_key(
         _CLIENT_URL,
         "",
     )
-    assert f"  public client: {_CLIENT_URL}" in capsys.readouterr().out.splitlines()
+    assert capsys.readouterr().out.splitlines()[0] == (
+        f"bot triage: client_id {_CLIENT_URL} in acme; "
+        "its tokens read as each person who approves it"
+    )
 
     async def refused(bot: Any, **_: Any) -> None:
         raise client_metadata.ClientMetadataRefused(
@@ -718,6 +721,4 @@ def test_bot_list_names_a_public_clients_url(monkeypatch, capsys) -> None:
     monkeypatch.setattr(machines, "listed", listed)
     assert bots._cmd_list(argparse.Namespace()) == 0
     out = capsys.readouterr().out.rstrip()
-    assert out.endswith(
-        f" public client {_CLIENT_URL}  public client: reads as the people who approve it"
-    )
+    assert out.endswith(f" client {_CLIENT_URL}  public client: reads as the people who approve it")
