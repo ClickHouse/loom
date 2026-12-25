@@ -163,11 +163,7 @@ def _post(
 
 
 def _mcp(base: str, token: str, op: str, arguments: dict[str, Any]) -> httpx.Response:
-    """A call of `op` through the MCP tool that serves it: `loom_search` for a memory
-    search, which `loom_op` does not route, and `loom_op` for any other op."""
     call = {"name": "loom_op", "arguments": {"op": op, "arguments": arguments}}
-    if op == "memory.search":
-        call = {"name": "loom_search", "arguments": arguments}
     with httpx.Client(base_url=base, timeout=30.0) as c:
         return c.post(
             "/mcp",
@@ -293,17 +289,19 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         ("assistant.ask", {"question": "when is the launch?"}),
     ):
         refused.append(f"flags-{uuid.uuid4().hex}")
-        r = _post(base, token, op, {**at, **body}, request_id=refused[-1])
+        # The bot calls the server it signed in to: MCP on a server that admits a call
+        # without a bearer serves a refused bearer as none.
+        r = _post(signed_in, token, op, {**at, **body}, request_id=refused[-1])
         assert r.status_code == 503, r.text[:300]
         assert r.headers["Retry-After"] == "30"
         detail = r.json()["detail"]
         assert (detail["code"], detail["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
         assert "launch moved" not in r.text
-        m = _mcp(base, token, op, {**at, **body})
+        m = _mcp(signed_in, token, op, {**at, **body})
         assert m.status_code == 503 and m.headers["Retry-After"] == "30", m.text[:300]
         data = m.json()["error"]["data"]
         assert (data["code"], data["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
-    who = _whoami(base, token)
+    who = _whoami(signed_in, token)
     assert who.status_code == 503 and who.headers["Retry-After"] == "30"
 
     def ledgered(ids: list[str]) -> list[str]:
