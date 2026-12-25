@@ -268,8 +268,10 @@ def test_ranked_first_request_and_receipt(method, monkeypatch):
             return httpx.Response(200, json=task["recorded"][1]["reply"])
         assert args["fresh"] and args["top_k"] == 10
         assert args["connectivity"] == method and args["focus_paths"] == paths
-        work = {"focus_paths": 1, "focus_swaps": 0, "stage_ms": "private"}
-        if method != "off":
+        work = {"stage_ms": "private"}
+        if method == "off":
+            work.update(focus_paths=1, focus_swaps=0)
+        else:
             work.update({f"connectivity_{method}": 1, "connectivity_candidates": 3})
         return httpx.Response(200, json=dict(task["recorded"][0]["reply"], retrieval_work=work))
 
@@ -285,9 +287,12 @@ def test_ranked_first_request_and_receipt(method, monkeypatch):
         receipt = result["ranking"]
         assert receipt["connectivity"] == method
         assert receipt["graph"] == ("off" if method == "off" else "ran")
-        assert receipt["focus"] == "ran" and receipt["work"]["focus_swaps"] == 0
+        expected = "ran" if method == "off" else "unobserved"
+        assert receipt["focus"] == expected
+        if method == "off":
+            assert receipt["work"]["focus_swaps"] == 0
         assert "private" not in json.dumps(receipt) and "src/test.py" not in json.dumps(receipt)
-        assert summary([result])["focus_states"] == {"ran": 1}
+        assert summary([result])["focus_states"] == {expected: 1}
 
 
 @pytest.mark.parametrize(
@@ -328,6 +333,12 @@ def test_replay_requires_matching_assignment_and_counters():
         {"focus_paths": 2},
         {"focus_swaps": True},
         {"connectivity_support": 2},
+        {
+            "connectivity_support": 1,
+            "connectivity_candidates": 1,
+            "focus_paths": 1,
+            "focus_swaps": 0,
+        },
     ):
         steps[0]["reply"]["retrieval_work"] = work
         with pytest.raises(ValueError, match="ranking"):
@@ -358,3 +369,27 @@ def test_a_mixed_ranking_summary_is_refused():
     rows = [score(t, t["recorded"], "static") for t in tasks]
     with pytest.raises(ValueError, match="mixed"):
         summary(rows)
+
+
+@pytest.mark.parametrize("include_assignment", [True, False])
+def test_ranked_followup_cannot_earn_a_hit_in_the_control(include_assignment):
+    task = ranked_task(connectivity="off")
+    task["followups"] = [{"op": "code.search", "args": {"query": "return a cart"}}]
+    steps = task["recorded"]
+    steps[1] = {
+        "op": "code.search",
+        "ms": 2,
+        "reply": dict(
+            steps[0]["reply"],
+            results=[{"path": "cart.py"}],
+            retrieval_work={"connectivity_weighted": 1, "connectivity_candidates": 3},
+        ),
+    }
+    if include_assignment:
+        steps[1]["ranking"] = {"connectivity": "weighted"}
+    assert score(task, steps, "static")["rr"] == 0
+    with pytest.raises(ValueError, match="ranking"):
+        score(task, steps, "interactive")
+    steps[1].pop("ranking", None)
+    del steps[1]["reply"]["retrieval_work"]
+    assert score(task, steps, "interactive")["rr"] == 0.5

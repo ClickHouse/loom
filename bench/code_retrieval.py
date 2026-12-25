@@ -134,6 +134,7 @@ def _receipt(task: Row, step: Row) -> Row:
         or (method == "off" and any(k.startswith("connectivity_") for k in work))
         or ("focus_paths" in work and work["focus_paths"] != focus_count)
         or ("focus_swaps" in work and not focus_count)
+        or (observed and work.get("connectivity_candidates") and "focus_swaps" in work)
     ):
         raise ValueError("ranking counters differ from assignment")
     if not assigned:
@@ -226,7 +227,8 @@ def score(task: Row, steps: list[Row], mode: str) -> Row:
     ms = 0.0
     tokens = 0
     state = "ok"
-    trace = []
+    trace: list[str] = []
+    receipt: Row = {}
     for q, step in zip(requests(task), steps, strict=False):
         op = q["op"]
         if step["op"] != op or not isfinite(step["ms"]) or step["ms"] < 0:
@@ -234,6 +236,11 @@ def score(task: Row, steps: list[Row], mode: str) -> Row:
         reply = step["reply"]
         if not isinstance(reply, dict):
             raise ValueError("malformed reply")
+        if op == "code.search":
+            if trace:
+                _receipt({}, step)
+            else:
+                receipt = _receipt(task, step)
         ms += step["ms"]
         tokens += len(json.dumps(reply, separators=(",", ":"), ensure_ascii=False)) // 4
         trace.append(op)
@@ -286,7 +293,7 @@ def score(task: Row, steps: list[Row], mode: str) -> Row:
         state=state,
         ops=trace,
     )
-    if receipt := _receipt(task, steps[0]):
+    if receipt:
         result["ranking"] = receipt
     result.update(file_metrics(paths, task["gold"]))
     for k in (1, 5, 10):

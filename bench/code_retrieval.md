@@ -77,13 +77,16 @@ For replay, record the same `ranking` object with the first step alongside `op`,
 the counters under `reply.retrieval_work`. Capture it with the request. A matching
 count alone cannot establish which files were sent. The prediction retains the
 counters and omits the hint list. The summary refuses a mix of assignments.
+Follow-up searches use the default settings. The reader checks them for unexpected
+ranking declarations and counters before counting their hits.
 
 Read `graph_states` and `focus_states` beside recall and elapsed time. Both
 include `off` and `unobserved`. For example, an exact lookup can skip the graph.
 A successful graph run with candidates counts as `ran`. A completed walk without
 candidates counts as `no_candidates`. The harness counts a completed walk over
 sampled neighbors as `sampled` and an interrupted walk as `partial`. Focus counts
-as `ran` even when `focus_swaps` is zero. Neither counter proves that the first
+as `ran` even when `focus_swaps` is zero. When graph ranking protects candidates,
+focus stays `unobserved`. Neither counter proves that the first
 file changed. Keep all assigned tasks in the denominator and compare the ranked
 paths for each task, including those where a stage did no work.
 
