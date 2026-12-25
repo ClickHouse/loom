@@ -17,15 +17,22 @@ goes to `--out` as `parity-report.json` and `parity-report.md`. Exit codes: 0 ev
 passed; 1 a gate failed, or the run was refused or not answered; 2 bad flags or input; 130
 interrupted, with the report so far written and marked incomplete. The method:
 docs/benchmarks/running.md, "Parity replay".
+
+`--judge --judge-model M` adds the judged phase (`bench/baseline_judged.py`), which spends
+one judge call per pooled document: it runs only on request, and the replay imports it
+only then. `--from-judged` reads the judgements of an earlier `--judge` run back.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import os
 import sys
 from pathlib import Path
+
+from bench import _gate
 
 ROOT = Path(__file__).resolve().parents[1]
 try:
@@ -33,6 +40,70 @@ try:
 except ModuleNotFoundError:  # a checkout without the SDK installed
     sys.path.insert(0, str(ROOT / "sdk" / "python"))
     from loom.parity import replay
+
+JUDGE_WORKERS_MAX = 16
+
+
+def _share(value: str) -> float:
+    try:
+        share = float(value)
+    except ValueError:
+        share = 0.0
+    if not 0 < share <= 1:
+        raise argparse.ArgumentTypeError("takes a share above 0 and at most 1")
+    return share
+
+
+def _workers(value: str) -> int:
+    n = int(value) if value.isdigit() else 0
+    if not 1 <= n <= JUDGE_WORKERS_MAX:
+        raise argparse.ArgumentTypeError(f"takes a whole number from 1 to {JUDGE_WORKERS_MAX}")
+    return n
+
+
+def add_judged_arguments(ap: argparse.ArgumentParser) -> None:
+    """The judged phase's flags and the bench gate's."""
+    ap.add_argument("--judge", action="store_true", help="run the judged phase (paid)")
+    ap.add_argument("--judge-model", default="", help="the judge model; required with --judge")
+    ap.add_argument(
+        "--human-audit-share",
+        type=_share,
+        default=0.2,
+        help="share of the graded documents drawn for people to grade (default 0.2)",
+    )
+    ap.add_argument(
+        "--human-audit-out",
+        type=Path,
+        default=None,
+        help="the sample people grade (default <out>/audit.jsonl), readable by its owner alone",
+    )
+    ap.add_argument(
+        "--human-audit-labels", type=Path, default=None, help="people's grades, read back"
+    )
+    ap.add_argument(
+        "--judged-out",
+        type=Path,
+        default=None,
+        help="every judgement (default <out>/judged.jsonl), readable by its owner alone",
+    )
+    ap.add_argument(
+        "--from-judged",
+        type=Path,
+        default=None,
+        help="read the judgements of an earlier --judge run in place of calling the judge",
+    )
+    ap.add_argument(
+        "--pairwise",
+        action="store_true",
+        help="compare the two result lists too, in both presentation orders",
+    )
+    ap.add_argument(
+        "--judge-workers",
+        type=_workers,
+        default=4,
+        help=f"concurrent judge calls (1-{JUDGE_WORKERS_MAX}; default 4)",
+    )
+    _gate.add_gate_arguments(ap, repeats=False, credit=False)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -43,12 +114,27 @@ def main(argv: list[str] | None = None) -> int:
         default="LOOM_API_KEY",
         help="the variable holding the default token (default LOOM_API_KEY)",
     )
+    add_judged_arguments(ap)
     args = ap.parse_args(argv)
+    if args.judge and not args.judge_model:
+        ap.error("--judge needs --judge-model")
+    if args.judge and args.from_judged:
+        ap.error("pass --judge to judge or --from-judged to reuse judgements, not both")
+    if not 0 <= args.gate_failure_limit <= 1:
+        ap.error("--gate-failure-limit takes a share from 0 to 1")
     base_url = args.server or os.environ.get("LOOM_BASE_URL")
     if not base_url:
         ap.error("name the server with --server or LOOM_BASE_URL")
     default_token = os.environ.get(args.token_env) or None
-    return asyncio.run(replay.run(args, base_url=base_url, default_token=default_token))
+    after = None
+    if args.judge or args.from_judged:
+        from bench import baseline_judged  # the paid phase, and the server code it reads
+
+        measured = baseline_judged.instrument(args, base_url)
+        after = functools.partial(baseline_judged.run, args, instrument=measured)
+    return asyncio.run(
+        replay.run(args, base_url=base_url, default_token=default_token, after=after)
+    )
 
 
 if __name__ == "__main__":

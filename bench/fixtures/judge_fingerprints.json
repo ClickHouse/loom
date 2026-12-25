@@ -4,6 +4,10 @@
       "fingerprint": "jf1:713574c8f6fffca72673e6fb24d503db",
       "models": []
     },
+    "baseline_judged": {
+      "fingerprint": "jf1:5f3930afb9506110013fdcbd57d648f0",
+      "models": []
+    },
     "beam": {
       "fingerprint": "jf1:c645c695c5c739c41a3eccf6873e7d45",
       "models": [

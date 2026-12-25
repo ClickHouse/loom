@@ -180,6 +180,18 @@ REGISTRY: Final[dict[str, JudgeSpec]] = {
         scoring=("judge_rows", *_ACHAT_WIRE, "parse_verdict", "answer_score"),
         constants=_ACHAT_CONSTANTS,
     ),
+    "baseline_judged": JudgeSpec(
+        "bench.baseline_judged",
+        prompts=("RELEVANCE_SYSTEM", "PAIRWISE_SYSTEM"),
+        prompt_functions=("render", "length_matched", "_cut"),
+        budgets=(
+            ("max_tokens", "JUDGE_MAX_TOKENS"),
+            ("doc_chars", "JUDGE_DOC_CHARS"),
+            ("answer_chars", "ANSWER_CHARS"),
+        ),
+        scoring=("grade_one", "compare_once", *_ACHAT_WIRE, "_reply", "outcome"),
+        constants=("_GRADES", "_BETTER", "_JSON_OBJECT", *_ACHAT_CONSTANTS),
+    ),
     "beam": JudgeSpec(
         "bench.beam",
         models=("_PINNED_JUDGE",),
@@ -414,6 +426,7 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.acceptance.harness": "grades through bench/locomo_qa.py and its pinned judge",
     "bench.assistant_corpus": "grades each assistant answer by its citations, its searches, "
     "its counts or its abstention; no model grades",
+    "bench.baseline_replay": "runs the judged phase through bench/baseline_judged.py",
     "bench.conflict_resolver_scenario": "JUDGE holds the expected verdicts; calls no model",
     "bench.design_rationale.__main__": "the design_rationale command line: passes "
     "--judge-model to that judge",
@@ -433,6 +446,9 @@ NOT_A_JUDGE: Final[Mapping[str, str]] = {
     "bench.judge_calibration": "calibrates the locomo_qa judge through its judge_label and "
     "the longmemeval judge through its _llm_judge",
     "bench.judge_configs": "this registry; calls no model",
+    "bench.judges:FAKE_JUDGE_PREFIXES": "the stand-in model names a judged run refuses; calls "
+    "no model",
+    "bench.judges:require_real_judge": "refuses a stand-in judge model; calls no model",
     "bench.lme_full_context": "grades through the longmemeval judge",
     "bench.local_relation_extraction": "checks graph reads against the source; calls no model",
     "bench.matrix": "passes --judge-model to the harnesses it runs",

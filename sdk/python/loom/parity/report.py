@@ -6,7 +6,8 @@ named-read rows one side alone holds, as the answers hold them, so they may name
 quote a document. The persons signal writes counts alone, either way. An interrupted run's
 report is marked incomplete and judges nothing, since a partial sample is not the sample
 asked for. The checks' signals are reported and never judged: the verdict reads the gates
-alone.
+alone. A run with a judged phase after the replay (`replay.Replayed`) carries its block as
+`judged`, rendered by `_judged`; a run without one has no such key.
 """
 
 from __future__ import annotations
@@ -165,6 +166,7 @@ def as_dict(result: ReplayResult) -> dict[str, Any]:
         },
         "gates": [asdict(g) for g in rows],
         "verdict": _verdict(result.complete, rows),
+        **({} if result.judged is None else {"judged": result.judged}),
     }
 
 
@@ -250,6 +252,68 @@ def _signals(block: dict[str, Any]) -> list[str]:
     return lines + _table("Signals summary", totals, columns)
 
 
+def _judged(j: dict[str, Any], k: int) -> list[str]:
+    """The judged phase's section: the judge, the pool, the graded measures per system, each
+    gate's printed lines, the human audit's agreement and the order-swapped comparison."""
+    model = f" ({j['judge_model']})" if j.get("judge_model") else ""
+    lines = ["## Judged", "", f"Judge {j['judge']}{model}; verdict {j['verdict']}.", ""]
+    cls = {"class": "Class"}
+    lines += _table(
+        "Judged pool",
+        j["pool"],
+        {
+            **cls,
+            "pooled": "Pooled",
+            "both": "Both",
+            "baseline_only": "Baseline only",
+            "loom_only": "Loom only",
+            "unjudged_baseline": "Unjudged baseline",
+            "unjudged_loom": "Unjudged Loom",
+            "no_relevant": "No relevant",
+            "broken": "Judge errors",
+        },
+    )
+    measures = {"system": "System", "queries": "Queries", "ndcg": f"nDCG@{k}"}
+    lines += _table("Judged measures", j["metrics"], {**cls, **measures, "recall": f"recall@{k}"})
+    lines += ["## Judged gates", ""]
+    for g in j["gates"]:
+        lines += [f"{g['class']} {g['metric']}:", "", "```", *g["lines"], "```", ""]
+    if not j["gates"]:
+        lines += ["None.", ""]
+    audit = j["audit"]
+    lines += [f"Human audit: {audit['labelled']} of {audit['drawn']} drawn pairs labelled.", ""]
+    lines += _table(
+        "Judge agreement",
+        audit["agreement"],
+        {
+            "scope": "Scope",
+            "labelled": "Labelled",
+            "exact": "Exact",
+            "exact_lower": "Exact lower bound",
+            "binary": "Binary",
+            "binary_lower": "Binary lower bound",
+            "confusion": "Judge/person grades",
+        },
+    )
+    if j.get("pairwise") is not None:
+        lines += _table(
+            "Pairwise, both orders",
+            j["pairwise"],
+            {
+                **cls,
+                "compared": "Compared",
+                "wins": "Loom wins",
+                "ties": "Ties",
+                "losses": "Loom losses",
+                "order_dependent": "Order-dependent",
+                "position_consistency": "Position consistency",
+                "broken": "Judge errors",
+                "not_compared": "Not compared",
+            },
+        )
+    return lines
+
+
 def to_markdown(result: ReplayResult) -> str:
     """The report for a person, rendered from the same dict as `to_json`. Request ids are
     in the JSON only."""
@@ -322,6 +386,8 @@ def to_markdown(result: ReplayResult) -> str:
             "verdict": "Verdict",
         },
     )
+    if "judged" in d:
+        lines += _judged(d["judged"], k)
     return "\n".join(lines).rstrip("\n") + "\n"
 
 

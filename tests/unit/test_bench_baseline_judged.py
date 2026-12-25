@@ -1,0 +1,410 @@
+"""The parity replay's judged phase (`bench/baseline_judged.py`) against the parity fake
+server and a scripted judge: the refusals before any request, no judge call without
+`--judge`, the pool, the graded measures, a judge error, the human audit sample and the
+agreement it gives, the gate's trust, both presentation orders, judgements read back, and a
+report that is deterministic and holds no text."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import shutil
+import stat
+from pathlib import Path
+from typing import Any
+
+import pytest
+from loom.parity import replay
+from loom.parity.recording import read_id_map, read_recording
+
+from bench import baseline_judged as bj
+from bench import baseline_replay
+from bench import beir_knowledge as bk
+from bench.judge_configs import fingerprint_of
+from server.tracker.domain.test_signal import wilson_lower
+from tests.unit.judged_fake import BODY, HEALTH, Judge, by_suffix, serve_judged
+from tests.unit.parity_fake import FIXTURES, TOKENS, ParityServer
+
+BASE = "http://loom.example.test"
+ROOT = Path(__file__).resolve().parents[2]
+MODEL = "acme-judge-large"
+FP = fingerprint_of("baseline_judged", models=(MODEL,))
+LINK = "https://baseline.example.test/"
+SNAPSHOT = ROOT / "bench" / "fixtures" / "judge_trust" / "snapshot.json"
+REFUSED_GATE = (
+    "parity: the judged pool's grades are a model's; label the human audit sample "
+    "(0 of {drawn} labelled) before --gate"
+)
+
+
+def argv(out: Path, *extra: str, classes: str | None = "semantic") -> list[str]:
+    """The flags of a run over the shared fixture; `classes` None replays every class."""
+    return [
+        "--recording",
+        str(FIXTURES / "recording.jsonl"),
+        "--map",
+        str(FIXTURES / "idmap.csv"),
+        "--principal-token",
+        "bot=env:BOT_TOKEN",
+        "--principal-token",
+        "person=env:PERSON_TOKEN",
+        "--k",
+        "3",
+        *(("--classes", classes) if classes else ()),
+        "--server",
+        BASE,
+        "--out",
+        str(out),
+        *extra,
+    ]
+
+
+def judged(out: Path, *extra: str) -> int:
+    return baseline_replay.main(argv(out, "--judge", "--judge-model", MODEL, *extra))
+
+
+def report(out: Path) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads((out / "parity-report.json").read_text())
+    return loaded
+
+
+def rows(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def gate(block: dict[str, Any], cls: str, metric: str) -> dict[str, Any]:
+    return next(g for g in block["gates"] if (g["class"], g["metric"]) == (cls, metric))
+
+
+def label_all(out: Path, grade: int = 2) -> Path:
+    """A labels file grading every drawn document `grade`, by one labeler."""
+    path = out.parent / f"{out.name}-labels.jsonl"
+    drawn = rows(out / "audit.jsonl")
+    path.write_text(
+        "".join(
+            json.dumps({"audit_id": d["audit_id"], "grade": grade, "labeler": "rater-7f3a"}) + "\n"
+            for d in drawn
+        )
+    )
+    return path
+
+
+@pytest.fixture
+def srv(monkeypatch: pytest.MonkeyPatch) -> ParityServer:
+    for var, token in TOKENS.items():
+        monkeypatch.setenv(var, token)
+    monkeypatch.delenv("LOOM_API_KEY", raising=False)
+    server = ParityServer().install(monkeypatch)
+    serve_judged(server)
+    return server
+
+
+@pytest.fixture
+def judge(monkeypatch: pytest.MonkeyPatch) -> Judge:
+    return Judge().install(monkeypatch)
+
+
+def test_judged_flags_refuse_before_any_request(
+    srv: ParityServer,
+    judge: Judge,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "out"
+    for extra, line in (
+        (("--judge",), "--judge needs --judge-model"),
+        (
+            ("--judge", "--judge-model", MODEL, "--from-judged", str(tmp_path / "j.jsonl")),
+            "pass --judge to judge or --from-judged to reuse judgements, not both",
+        ),
+    ):
+        with pytest.raises(SystemExit) as e:
+            baseline_replay.main(argv(out, *extra))
+        assert e.value.code == 2
+        assert line in capsys.readouterr().err
+    assert srv.requests == []
+    with pytest.raises(SystemExit) as e:
+        judged(out, "--judge-model", "fake-judge")  # the last --judge-model wins
+    assert e.value.code == "judge model 'fake-judge' is unknown or fake: no judged numbers"
+    serve_judged(srv, {**HEALTH, "embedding_model": "fake-embed"})
+    with pytest.raises(SystemExit) as e:
+        judged(out)
+    assert e.value.code == "embedding model 'fake-embed' is unknown or fake: no numbers"
+    assert set(srv.paths()) == {"/v1/health"}
+    assert judge.requests == []
+    assert not out.exists()
+
+
+def test_without_judge_no_model_is_called(srv: ParityServer, judge: Judge, tmp_path: Path) -> None:
+    mapped = ["--principal-token", "reference=env:REF_TOKEN"]
+    out = tmp_path / "out"
+    assert baseline_replay.main(argv(out, *mapped, classes=None)) == 1
+    assert judge.requests == []
+    assert "/v1/health" not in srv.paths()
+    expected = (FIXTURES / "expected_report.json").read_text()
+    assert (out / "parity-report.json").read_text() == expected
+
+
+def test_the_pool_is_the_union_by_link(srv: ParityServer, judge: Judge, tmp_path: Path) -> None:
+    result = asyncio.run(
+        replay.replay(
+            read_recording(FIXTURES / "recording.jsonl"),
+            read_id_map(FIXTURES / "idmap.csv"),
+            base_url=BASE,
+            tokens={"bot": TOKENS["BOT_TOKEN"], "person": TOKENS["PERSON_TOKEN"]},
+            default_token=None,
+            options=replay.ReplayOptions(k=3),
+        )
+    )
+    s2 = bj.pool("s2", result.ranked["s2"])
+    assert [(i.link.removeprefix(LINK), i.address, i.in_baseline, i.in_loom) for i in s2] == [
+        ("s2-a", "doc:s2-a", 1, 1),
+        ("s2-b", "doc:s2-b", 2, 3),
+        ("s2-c", None, 3, None),  # excluded: no text, so never graded
+        ("s2-x", "doc:s2-x", None, 2),  # Loom's alone
+    ]
+    # Loom's hit carries the link of a baseline document the map does not name.
+    f2 = {i.link.removeprefix(LINK): i for i in bj.pool("f2", result.ranked["f2"])}
+    assert (f2["f2-c"].address, f2["f2-c"].in_baseline, f2["f2-c"].in_loom) == ("doc:f2-u", 3, 3)
+    unmapped = replay.Ranked(
+        (replay.RankedHit("", f"{LINK}u-1", "unmapped"), replay.RankedHit("doc:k", "", "present")),
+        (replay.RankedHit("doc:k", f"{LINK}k", namespace="docs"),),
+    )
+    assert bj.pool("u", unmapped) == [
+        bj.PoolItem("u", f"{LINK}u-1", None, "", 1, None),
+        bj.PoolItem("u", "doc:k", "doc:k", "", 2, 1),  # joined by its address
+    ]
+
+    out = tmp_path / "out"
+    assert judged(out) == 0
+    assert "doc:s2-x" in judge.relevance() and "doc:s2-c" not in judge.relevance()
+    graded = {(r["query_id"], r["link"].removeprefix(LINK)) for r in rows(out / "judged.jsonl")}
+    assert ("s2", "s2-x") in graded and ("s2", "s2-c") not in graded
+    [row] = report(out)["judged"]["pool"]
+    assert row == {
+        "class": "semantic",
+        "pooled": 13,
+        "both": 11,
+        "baseline_only": 1,
+        "loom_only": 1,
+        "unjudged_baseline": 1,
+        "unjudged_loom": 0,
+        "no_relevant": 0,
+        "broken": 0,
+    }
+
+
+def test_metrics_match_hand_computed_values(
+    srv: ParityServer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    s2 = {"doc:s2-a": 2, "doc:s2-x": 1, "doc:s2-b": 0}
+    Judge(lambda address: s2.get(address, by_suffix(address))).install(monkeypatch)
+    assert judged(tmp_path / "out") == 0
+    metrics = {m["system"]: m for m in report(tmp_path / "out")["judged"]["metrics"]}
+    # s2: the baseline ranks a (2) and b (0), its c unjudged; Loom a, x (1), b. The other
+    # three queries rank a (2), b (1), c (0) in both systems.
+    ideal = 2 + 1 / math.log2(3)
+    assert metrics["baseline"] == {
+        "class": "semantic",
+        "system": "baseline",
+        "queries": 4,
+        "ndcg": round((3 + 2 / ideal) / 4, 4),
+        "recall": round((3 + 0.5) / 4, 4),
+    }
+    assert (metrics["loom"]["ndcg"], metrics["loom"]["recall"]) == (1.0, 1.0)
+    qrels = {"a": 2, "b": 1, "z": 0}
+    ranked = ["z", "b", "x", "a"]
+    assert bj.graded_ndcg(ranked, qrels, 10) == bk.score(ranked, qrels)["ndcg@10"]
+
+
+def test_a_judge_error_breaks_the_query_in_both_arms(
+    srv: ParityServer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    replies = {"doc:s2-x": None, "doc:s3-b": "a fine page"}  # a failed call, a reply unread
+    Judge(lambda address: replies.get(address, by_suffix(address))).install(monkeypatch)
+    out = tmp_path / "out"
+    assert judged(out) == 0
+    errors = {r["link"].removeprefix(LINK): r["error"] for r in rows(out / "judged.jsonl")}
+    assert errors["s2-x"] == "call_failed: HTTPStatusError" and errors["s3-b"] == "unparsed"
+    block = report(out)["judged"]
+    assert {r["id"]: r["outcome"] for r in block["rows"]} == {
+        "s1": "measured",
+        "s2": "judge_error",
+        "s3": "judge_error",
+        "s4": "measured",
+    }
+    ndcg = gate(block, "semantic", "ndcg")
+    assert ndcg["verdict"] == "withheld"  # 2 of 4 broken is past the 0.05 limit
+    for arm in ("health_a", "health_b"):
+        assert ndcg[arm]["broken"] == 2 and ndcg[arm]["reasons"] == {"judge_error": 2}
+    assert judged(tmp_path / "lenient", "--gate-failure-limit", "0.5") == 0
+    lenient = gate(report(tmp_path / "lenient")["judged"], "semantic", "ndcg")
+    assert lenient["verdict"] != "withheld" and lenient["n"] == 2
+
+
+def test_the_audit_sample_is_seeded_and_blind(
+    srv: ParityServer, judge: Judge, tmp_path: Path
+) -> None:
+    items = [bj.PoolItem(f"q{n % 7}", f"{LINK}{n}", f"doc:{n}", "docs", 1, 1) for n in range(40)]
+    items += [bj.PoolItem("q0", f"{LINK}none", None, "", 2, None)]
+    first = bj.draw_audit(items, 0.2, seed=3)
+    assert first == bj.draw_audit(list(reversed(items)), 0.2, seed=3)
+    assert len(first) == math.ceil(0.2 * 40) and all(a.address for a in first)
+    assert {a.audit_id for a in first} != {a.audit_id for a in bj.draw_audit(items, 0.2, seed=4)}
+    assert len(bj.draw_audit(items[:10], 0.7, seed=3)) == 7
+
+    out = tmp_path / "out"
+    assert judged(out, "--human-audit-share", "0.5") == 0
+    drawn = rows(out / "audit.jsonl")
+    assert len(drawn) == math.ceil(0.5 * 12)  # s2's excluded document has no text
+    for d in drawn:
+        assert set(d) == {"audit_id", "query_id", "query", "address", "link"}
+    for name in ("audit.jsonl", "judged.jsonl"):
+        assert stat.S_IMODE((out / name).stat().st_mode) == 0o600
+    assert report(out)["judged"]["audit"]["drawn"] == len(drawn)
+    for share in ("0", "1.5", "x"):
+        with pytest.raises(SystemExit) as e:
+            judged(out, "--human-audit-share", share)
+        assert e.value.code == 2
+
+
+def test_agreement_from_labels(
+    srv: ParityServer, judge: Judge, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    drawn = {a: bj.AuditItem(a, "q", f"{LINK}{a}", f"doc:{a}") for a in ("a1", "a2", "a3", "a4")}
+    labels = tmp_path / "labels.jsonl"
+    votes = [("a1", 2, "p"), ("a1", 2, "q"), ("a1", 0, "r"), ("a2", 1, "p"), ("a2", 0, "q")]
+    votes += [("a3", 0, "p")]
+    labels.write_text(
+        "".join(json.dumps({"audit_id": a, "grade": g, "labeler": w}) + "\n" for a, g, w in votes)
+    )
+    assert bj.read_labels(labels, drawn) == {"a1": 2, "a3": 0}  # a2's tie drops it
+    row = bj.agreement("all", [(2, 2), (1, 0), (0, 0), (2, 1)])
+    assert (row["labelled"], row["exact"], row["binary"]) == (4, 0.5, 0.75)
+    assert row["exact_lower"] == round(wilson_lower(2, 4), 4)
+    assert row["binary_lower"] == round(wilson_lower(3, 4), 4)
+    assert row["confusion"] == {"0/0": 1, "1/0": 1, "2/1": 1, "2/2": 1}
+    labels.write_text(json.dumps({"audit_id": "zz", "grade": 1, "labeler": "p"}) + "\n")
+    with pytest.raises(replay.InputError, match="labels file names zz, which this seed did not"):
+        bj.read_labels(labels, drawn)
+
+    out = tmp_path / "out"
+    assert judged(out) == 0
+    labelled = label_all(out, grade=1)
+    again = tmp_path / "again"
+    extra = ("--from-judged", str(out / "judged.jsonl"), "--human-audit-labels", str(labelled))
+    assert baseline_replay.main(argv(again, *extra)) == 0
+    audit = report(again)["judged"]["audit"]
+    assert audit["drawn"] == audit["labelled"] == 3
+    assert [a["scope"] for a in audit["agreement"]] == ["all", "semantic"]
+    for name in ("parity-report.json", "parity-report.md"):
+        assert "rater-7f3a" not in (again / name).read_text()
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text(json.dumps({"audit_id": "zz", "grade": 1, "labeler": "p"}) + "\n")
+    capsys.readouterr()
+    refused = ("--from-judged", str(out / "judged.jsonl"), "--human-audit-labels", str(bad))
+    assert baseline_replay.main(argv(tmp_path / "bad", *refused)) == 2
+    assert "labels file names zz, which this seed did not draw" in capsys.readouterr().err
+
+
+def test_gate_needs_labels_and_is_advisory_without_snapshot(
+    srv: ParityServer, judge: Judge, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    assert judged(out) == 0
+    capsys.readouterr()
+    # Loom must beat the baseline by 1 pp; the two systems tie, so the interval falls short.
+    reuse = ["--from-judged", str(out / "judged.jsonl"), "--gate", "--gate-min-delta", "1"]
+    assert baseline_replay.main(argv(tmp_path / "unlabelled", *reuse)) == 1
+    assert REFUSED_GATE.format(drawn=3) in capsys.readouterr().err
+    assert "judged" in report(tmp_path / "unlabelled")  # the other reports still print
+
+    reuse += ["--human-audit-labels", str(label_all(out))]
+    assert baseline_replay.main(argv(tmp_path / "advisory", *reuse)) == 0
+    ndcg = gate(report(tmp_path / "advisory")["judged"], "semantic", "ndcg")
+    assert (ndcg["verdict"], ndcg["statistical_verdict"]) == ("advisory", "fail")
+    assert ndcg["trust"] == f"no trust snapshot for {FP}"
+
+    trusted = json.loads(SNAPSHOT.read_text())
+    for fingerprint, code, verdict in ((FP, 1, "fail"), ("jf1:" + "0" * 32, 0, "advisory")):
+        snapshot = tmp_path / f"{code}-snapshot.json"
+        snapshot.write_text(json.dumps({**trusted, "fingerprint": fingerprint}))
+        named = tmp_path / f"snapshot-{code}"
+        assert baseline_replay.main(argv(named, *reuse, "--trust-snapshot", str(snapshot))) == code
+        block = report(named)["judged"]
+        assert gate(block, "semantic", "ndcg")["verdict"] == verdict
+        assert block["verdict"] == verdict
+
+
+def test_pairwise_runs_both_orders_length_matched(
+    srv: ParityServer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    j = Judge(better=lambda first, second: "1").install(monkeypatch)  # the first, either way
+    out = tmp_path / "out"
+    assert judged(out, "--pairwise") == 0
+    compared = j.comparisons()
+    assert len(compared) == 2 * 4
+    by_pair: dict[frozenset[str], list[tuple[str, str]]] = {}
+    for first, second in compared:
+        assert len(first) == len(second) <= bj.ANSWER_CHARS
+        by_pair.setdefault(frozenset((first, second)), []).append((first, second))
+    for shown in by_pair.values():
+        if len(shown) == 2:  # two distinct lists: each shown first once
+            assert shown[0] == shown[1][::-1]
+    [row] = report(out)["judged"]["pairwise"]
+    assert (row["compared"], row["ties"], row["wins"], row["losses"]) == (4, 4, 0, 0)
+    # A judge that prefers whichever list it reads first tells no verdict in either order.
+    assert (row["order_dependent"], row["position_consistency"], row["broken"]) == (4, 0.0, 0)
+    assert bj.outcome("1", "1") == "tie" and bj.outcome("1", "2") == "baseline"
+    assert bj.outcome("2", "1") == "loom" and bj.outcome(None, "1") is None
+    long, short = "word " * 2000, "a few words"
+    a, b = bj.length_matched(long, short)
+    assert (a, b) == (long[: len(short)], short)
+    a, b = bj.length_matched(long, long + "more")
+    assert len(a) == len(b) == bj.ANSWER_CHARS
+    broken = {("s1", "baseline_first"): None, ("s1", "loom_first"): "1"}
+    assert bj._pairwise_rows({"semantic": ["s1", "s2"]}, broken)[0]["broken"] == 1
+
+
+def test_from_judged_reuses_and_checks_one_fingerprint(
+    srv: ParityServer, judge: Judge, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    assert judged(out, "--pairwise") == 0
+    sent = len(judge.requests)
+    again = tmp_path / "again"
+    extra = ("--from-judged", str(out / "judged.jsonl"), "--pairwise")
+    assert baseline_replay.main(argv(again, *extra)) == 0
+    assert len(judge.requests) == sent
+    first, second = report(out)["judged"], report(again)["judged"]
+    assert {**first, "judge_model": ""} == second
+    mixed = tmp_path / "mixed.jsonl"
+    lines = (out / "judged.jsonl").read_text().splitlines()
+    other = fingerprint_of("baseline_judged", models=("acme-judge-small",))
+    lines[0] = json.dumps({**json.loads(lines[0]), "judge": other})
+    mixed.write_text("\n".join(lines) + "\n")
+    capsys.readouterr()
+    assert baseline_replay.main(argv(tmp_path / "mixed", "--from-judged", str(mixed))) == 2
+    err = capsys.readouterr().err
+    assert FP in err and other in err
+    assert not (tmp_path / "mixed").exists()
+
+
+def test_report_is_deterministic_and_text_free(
+    srv: ParityServer, judge: Judge, tmp_path: Path
+) -> None:
+    assert judged(tmp_path / "one", "--pairwise") == 0
+    assert judged(tmp_path / "two", "--pairwise") == 0
+    for name in ("parity-report.json", "parity-report.md", "judged.jsonl", "audit.jsonl"):
+        assert (tmp_path / "one" / name).read_bytes() == (tmp_path / "two" / name).read_bytes()
+    texts = [q.query for q in read_recording(FIXTURES / "recording.jsonl").queries]
+    for name in ("parity-report.json", "parity-report.md"):
+        written = (tmp_path / "one" / name).read_text()
+        assert BODY not in written
+        assert not [t for t in texts if t in written]
+    shutil.rmtree(tmp_path / "two")
+    assert judged(tmp_path / "two", "--show-queries") == 0
+    shown = {r["id"]: r.get("query") for r in report(tmp_path / "two")["judged"]["rows"]}
+    assert shown["s1"] == "how do we rotate the signing keys"
+    assert BODY not in (tmp_path / "two" / "parity-report.json").read_text()

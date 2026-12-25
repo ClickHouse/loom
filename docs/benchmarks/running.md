@@ -2545,8 +2545,8 @@ and an id map that gives each of those documents its Loom address. It only reads
 nothing to the server and opens no ClickHouse connection. It calls no model, except that
 under `--op search.query` the server reranks each search with its default reranker
 (`knowledge_search_rerank_default`), a model call for each query and namespace when that
-reranker is a model. The SDK package `loom.parity` holds the implementation and its
-thresholds.
+reranker is a model, and that the [judged phase](#judged-phase) runs when asked for. The SDK
+package `loom.parity` holds the implementation and its thresholds.
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
@@ -2786,6 +2786,87 @@ and answers give the same report bytes.
 
 **Private inputs.** A real recording and id map describe a deployment's own documents and
 queries: keep them, and the report of a `--show-queries` run, outside the repository.
+
+#### Judged phase
+
+`--judge --judge-model M` adds a third phase, `bench/baseline_judged.py`: a judge model
+grades the documents both systems ranked, and Loom's graded measures are compared with the
+baseline's per class. It spends one judge call per pooled document, and two per compared
+query with `--pairwise`, so run it only when a paid run is asked for. `loom parity run`
+never runs it.
+
+| Step     | What it does                                                                                                                                                  |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pool     | per measured query, the union of each system's first k documents, keyed by upstream link; a Loom hit joins a baseline document of its link or its address     |
+| Grade    | the judge grades each pooled document 0, 1 or 2 against the query, from the first 6,000 characters `knowledge.get` reads under the query's token at its time  |
+| Audit    | `--human-audit-share` (default 0.2) of the graded documents, drawn with `--seed` over the sorted pool, written for people to grade without the judge's grades |
+| Measures | per query and system, nDCG@k with the grade as the gain and recall@k over the documents graded above 0, unjudged documents left out of the ranking            |
+| Gates    | per class and measure, Loom against the baseline through the bench gate's paired bootstrap over queries                                                       |
+| Pairwise | with `--pairwise`, the judge compares the two result lists twice, each shown first once and both cut to one length                                            |
+
+A document Loom holds no text of for the query's principal, such as an unmapped, excluded or
+missing one, is unjudged: the report counts it per system and never grades it 0, which would
+reward the system that missed it. A judge error breaks its query in both systems, and past
+`--gate-failure-limit` the class's gate is withheld. A query whose pool holds nothing graded
+above 0 has no measure and counts as `no_relevant`. A comparison whose verdict changes with
+the order is a tie; a failed comparison is a judge error, never a tie.
+
+The phase runs in two steps. The first judges and writes the sample; people grade it; the
+second reads the judgements back with the labels and gates:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
+  --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" \
+  --principal-token bot=env:BOT_TOKEN --out /tmp/parity \
+  --judge --judge-model "$JUDGE_MODEL" --pairwise
+PYTHONPATH=$PWD .venv/bin/python bench/baseline_replay.py \
+  --recording recording.jsonl --map idmap.csv --server "$LOOM_BASE_URL" \
+  --principal-token bot=env:BOT_TOKEN --out /tmp/parity-gated \
+  --from-judged /tmp/parity/judged.jsonl --human-audit-labels labels.jsonl --pairwise \
+  --trust-snapshot trust_snapshot.json --gate
+```
+
+The first step writes every judgement, with the judge's fingerprint, to `--judged-out`
+(default `<out>/judged.jsonl`), and the sample to `--human-audit-out` (default
+`<out>/audit.jsonl`): a line per drawn document with `audit_id`, `query_id`, the query,
+`address` and `link`. People grade each document as the judge does, a line per label:
+`{"audit_id", "grade", "labeler"}`, where `labeler` is a pseudonymous key of at most 128
+characters, which the report never prints. Several labels of one document take the
+majority, and a tie leaves it unlabelled. The same seed draws the same sample, and a label
+of a document it did not draw refuses the file. `--from-judged` calls no model; it refuses a
+file whose rows name two judge fingerprints, or a judgement of a document the replay did not
+pool. The report gives the judge's exact agreement with people and its agreement on whether
+a document helps at all (graded above 0), each with a Wilson lower bound, and the count of
+each pair of grades.
+
+Each refusal comes before any query or judge call:
+
+| Line                                                                   | Exit | When                                                         |
+| ---------------------------------------------------------------------- | ---- | ------------------------------------------------------------ |
+| `--judge needs --judge-model`                                          | 2    | `--judge` names no model                                     |
+| `pass --judge to judge or --from-judged to reuse judgements, not both` | 2    | both flags are given                                         |
+| `embedding model '<model>' is unknown or fake: no numbers`             | 1    | the server's `/v1/health` names no embedder or a fake one    |
+| `judge model '<model>' is unknown or fake: no judged numbers`          | 1    | the judge model starts with `fake`, `stub`, `mock` or `echo` |
+
+`--gate` before people graded the whole sample still writes the report, then exits 1 with
+this line:
+
+```text
+the judged pool's grades are a model's; label the human audit sample (<n> of <m> labelled) before --gate
+```
+
+**Reading the verdict.** Each gate prints its run health on standard error and, with
+`--gate`, its verdict block. The verdict reads `advisory`, with the statistical verdict
+beside it, unless people graded every drawn document and `--trust-snapshot` names a snapshot
+of this judge's fingerprint that passes its thresholds
+([judge trust](./methodology.md#judge-trust)); `--trust-snapshot` and `--judge-calibration`
+do not go together. `advisory` and `withheld` never fail the run; with `--gate`, a trusted
+`fail` exits 1, and phases 1 and 2 set the exit code as before. The JSON report's `judged`
+block holds the pool, the measures, each gate, the audit's agreement and the pairwise
+counts, and the Markdown report gives them under "Judged".
+
+**Private files.** The judged and audit files hold query text and are written readable by
+their owner alone. Delete them, and the labels, once the run is reported.
 
 #### From an installed SDK
 
