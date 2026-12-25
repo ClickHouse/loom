@@ -25616,6 +25616,12 @@ pub struct CodeGrepInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub focus_paths: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub org: Option<String>,
     #[serde(
         default,
@@ -25803,6 +25809,7 @@ impl CodeGrepInput {
             reply_set: None,
             include_lessons: None,
             lesson_namespaces: None,
+            focus_paths: None,
             org: None,
             namespace: None,
             agent: None,
@@ -25885,6 +25892,10 @@ impl CodeGrepInput {
         lesson_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.lesson_namespaces = Some(lesson_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn focus_paths(mut self, focus_paths: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.focus_paths = Some(focus_paths.into_iter().map(Into::into).collect());
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -33750,6 +33761,12 @@ pub struct CodeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub focus_paths: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub org: Option<String>,
     #[serde(
         default,
@@ -33976,6 +33993,7 @@ impl CodeSearchInput {
             reply_chars: None,
             include_lessons: None,
             lesson_namespaces: None,
+            focus_paths: None,
             org: None,
             namespace: None,
             agent: None,
@@ -34041,6 +34059,10 @@ impl CodeSearchInput {
         lesson_namespaces: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.lesson_namespaces = Some(lesson_namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn focus_paths(mut self, focus_paths: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.focus_paths = Some(focus_paths.into_iter().map(Into::into).collect());
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {

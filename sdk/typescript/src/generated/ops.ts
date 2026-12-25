@@ -2381,6 +2381,8 @@ export interface CodeGrepInput {
   /** Include linked lessons (default true) or set false when you already have the relevant notes. */
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  /** Prefer up to 20 active paths in close matches, empty by default. */
+  focus_paths?: string[];
   org?: string;
   namespace?: string;
   agent?: string;
@@ -3847,6 +3849,8 @@ export interface CodeSearchInput {
   reply_chars?: number | null;
   include_lessons?: boolean;
   lesson_namespaces?: string[];
+  /** Prefer up to 20 active paths in close matches, empty by default. */
+  focus_paths?: string[];
   org?: string;
   namespace?: string;
   agent?: string;

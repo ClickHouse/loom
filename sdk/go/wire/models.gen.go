@@ -3231,6 +3231,7 @@ type CodeGrepInput struct {
 	ReplySet              Optional[string] `json:"reply_set,omitempty"`
 	IncludeLessons        *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces      *[]string        `json:"lesson_namespaces,omitempty"`
+	FocusPaths            *[]string        `json:"focus_paths,omitempty"`
 	Org                   *string          `json:"org,omitempty"`
 	Namespace             *string          `json:"namespace,omitempty"`
 	Agent                 *string          `json:"agent,omitempty"`
@@ -4658,6 +4659,7 @@ type CodeSearchInput struct {
 	ReplyChars       Optional[int64]  `json:"reply_chars,omitempty"`
 	IncludeLessons   *bool            `json:"include_lessons,omitempty"`
 	LessonNamespaces *[]string        `json:"lesson_namespaces,omitempty"`
+	FocusPaths       *[]string        `json:"focus_paths,omitempty"`
 	Org              *string          `json:"org,omitempty"`
 	Namespace        *string          `json:"namespace,omitempty"`
 	Agent            *string          `json:"agent,omitempty"`

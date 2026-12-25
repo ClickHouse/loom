@@ -3189,6 +3189,7 @@
           "pattern",
           "regex",
           "path_prefix",
+          "focus_paths",
           "limit",
           "context_lines",
           "include_body",
@@ -3303,6 +3304,7 @@
           "langs",
           "namespaces",
           "repo_group",
+          "focus_paths",
           "connectivity",
           "include_lessons"
         ],

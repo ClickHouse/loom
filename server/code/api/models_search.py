@@ -19,6 +19,7 @@ from pydantic import (
 from server.code.api.models_common import (
     _CodeIdentity,
     _drop_empty_lessons,
+    _FocusPaths,
     _lead_namespaces,
     _LessonsOut,
     _NamedNamespace,
@@ -42,7 +43,9 @@ from server.operations.reply_shape import ReplyChars
 QUERY_MAX_CHARS = 20000
 
 
-class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput, AudienceInput):
+class CodeSearchInput(
+    _NamedNamespace, _FocusPaths, _ResultLessons, ReplyChars, PerItemInput, AudienceInput
+):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first, then the file table when it reads as a path or a path:line
     # (`route` says whether they answered). A long one (a pasted issue body) is clipped to
