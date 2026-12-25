@@ -186,7 +186,7 @@ async def _labels(org: str, namespaces: Collection[str]) -> _Lookup:
         everyone = await reach.audience_reads(org, namespaces, _EVERYONE)
         # Those whose settings carry a default label, from the org's cached settings
         # alone: no incarnation is read.
-        held = set(await namespace_labels.hidden_names(org))
+        held = await namespace_labels.labelled_names(org)
     except Exception as e:  # noqa: BLE001 — an unread label is unknown, never a wider audience, and never fails the read
         log.warning("audience labels in %s not read: %s", log_value(org), error_summary(e))
         return _Lookup(dict.fromkeys(namespaces, UNKNOWN), error_summary(e))

@@ -193,6 +193,7 @@ EXEMPT: dict[str, str] = {
     "loom.agent_spend_hourly": _REQUEST,
     "loom.agent_turn_usage": _REQUEST,
     "loom.audit_log": _REQUEST,
+    "loom.write_trace": _REQUEST,
     "loom.policy_decisions": _REQUEST,
     "loom.memory_usage_events": _REQUEST,
     "loom.memory_usage_totals": _REQUEST,

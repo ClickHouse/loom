@@ -507,7 +507,8 @@ def test_the_journal_files() -> None:
         "407_search_trace_query_class.sql",
         "408_working_memory_labels_gate.sql",
         "409_ontology_types.sql",
-        "410_document_removal_version.sql",
+        "410_write_trace.sql",
+        "411_document_removal_version.sql",
     ]
 
 

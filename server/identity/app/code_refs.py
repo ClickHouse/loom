@@ -145,6 +145,17 @@ async def readable_repo_ids(org: str, repo_ids: Iterable[str]) -> frozenset[str]
     )
 
 
+async def readable_kept_repository(org: str, repo: str) -> Repository | None:
+    """The repository of the id `repo` names whose index the stored refs of that id are
+    checked in (`stored_repository`), when the caller may read it and the one named: of two
+    names over one remote, which share its id, the first configured."""
+    named = await readable_repository(org, repo=repo, namespace="")
+    if named is None or stored_repository(org, named.repository.repo_id) == named.repository:
+        return named.repository if named else None
+    kept = await readable_repository(org, repo=f"repo:{named.repository.repo_id}", namespace="")
+    return kept.repository if kept else None
+
+
 async def namespace_repositories(org: str, namespace: str) -> list[Repository]:
     """The configured repositories a namespace's vocabulary is about, each once, in this
     order: the namespace's own, the document repository of its anchor rules, then those
@@ -395,10 +406,10 @@ async def repository_of(
                     "ref_repository_ambiguous", repo=written, n=len(mine), candidates=candidates
                 )
             raise refused("ref_repository_unknown", repo=written)
-    found = await readable_repository(org, repo=repo, namespace="")
+    found = await readable_kept_repository(org, repo)
     if found is None:
         raise refused("ref_repository_unknown", repo=written)
-    return found.repository
+    return found
 
 
 def _remotes(org: str) -> dict[str, str]:

@@ -1476,6 +1476,13 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "from loom.agent_events by a materialized view — counters keyed by operation and "
         "org name, no memory, conversation, document or code content; expires after 400 days."
     ),
+    "loom.write_trace": (
+        "One row per request that wrote a memory or its shared copy, record, working "
+        "memory entry or conversation message and per step it ran after its answer: the "
+        "org, the namespace, the operation, the request id and timings, no content, key, "
+        "agent or user; the request id joins loom.agent_events, which the erasure scrubs. "
+        "Expires after 30 days."
+    ),
     # -- configuration, not content ------------------------------------------
     "loom.deployment_config": (
         "The deployment's published settings every replica checks itself against (one "

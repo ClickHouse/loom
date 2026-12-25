@@ -431,20 +431,21 @@ is an optional hop the caller or the operator chose, bounded by its own rerank t
 while the embedder sits on every search's path. Its wait for the process's one inference
 slot is Loom time, so contention shows against the budget; a `search.query` section ends
 it 500 ms before its deadline, keeping its fused order. An assistant answer's provider
-waits include those of its tool calls, each a request of its own. The
-ledger row carries the wait as `out_provider_wait_ms`, absent when the request waited on no
-provider or live source. A gate's wait that depends on the caller or the namespace rather
-than on the op is added to its budget, so it does not count against the op: the MCP rate
-tier's retry sleep, the restricted-access audit row, the first-write namespace
-registration, the history policy's reads and, for a call that sends an idempotency key, the
-claim, the replay read and the checks a stored answer records: each role its handler was
-admitted at on a namespace and, for a call by a row's id, the namespace that held the row.
-A `budget.violated` row carries the request's end-to-end `elapsed_ms`, its Loom time
-`loom_ms`, the `budget_ms` its Loom time was judged by (its gates' waits added) and
-`overage_ratio`, `loom_ms / budget_ms`. In an MCP batch the first `tools/call` or
-`prompts/get` entry carries the time before the batch, and each later one is timed from the
-end of the one before it. A refusal before the handler is recorded at 0 ms. The wait before
-the outermost layer, while the event loop is busy, is `loom.event_loop.lag_ms`.
+waits include those of its tool calls, each a request of its own. The ledger row carries the
+wait as `out_provider_wait_ms`, absent when the request waited on no provider or live
+source; a row a step emits after the answer (`memory.ask.consistency`) carries the step's
+own wait. A gate's wait that depends on the caller or the namespace rather than on the op is
+added to its budget, so it does not count against the op: the MCP rate tier's retry sleep,
+the restricted-access audit row, the first-write namespace registration, the history
+policy's reads and, for a call that sends an idempotency key, the claim, the replay read and
+the checks a stored answer records: each role its handler was admitted at on a namespace
+and, for a call by a row's id, the namespace that held the row. A `budget.violated` row
+carries the request's end-to-end `elapsed_ms`, its Loom time `loom_ms`, the `budget_ms` its
+Loom time was judged by (its gates' waits added) and `overage_ratio`, `loom_ms / budget_ms`.
+In an MCP batch the first `tools/call` or `prompts/get` entry carries the time before the
+batch, and each later one is timed from the end of the one before it. A refusal before the
+handler is recorded at 0 ms. The wait before the outermost layer, while the event loop is
+busy, is `loom.event_loop.lag_ms`.
 
 A call is recorded under the org and namespace the gate admitted it against, so the row is
 that tenant's: its SLIs, the cost rollup and `subject_last_seen` see it there, and so do the
@@ -580,6 +581,12 @@ other process (`make server`, a test server) must set
 `LOOM_INSTANCE_LABEL=<who>:<what>:<port>` or it refuses to boot; `loom serve` defaults to
 `cli:serve:<port>`. This keeps the deployment's rows apart from anything else on the same
 ClickHouse.
+
+`loom.write_trace` says where a write's time went: a row per request that wrote a memory or
+its shared copy, a record, a working memory entry or a conversation message, with when its
+first durable write returned and the wall of each span it ran, and a row per step it ran
+after its answer, with that step's lag ([where a write's time
+went](../../guides/debugging.md#where-a-writes-time-went)).
 
 ## Traces and logs
 

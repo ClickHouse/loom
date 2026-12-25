@@ -381,7 +381,9 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(
         repo_scope, "namespace_repo_tag", lambda _o, ns: "repo:r1" if ns == out.holder else ""
     )
-    monkeypatch.setattr(repo_scope, "repo_for_namespace", lambda _o, _ns: SimpleNamespace())
+    monkeypatch.setattr(
+        repo_scope, "repo_for_namespace", lambda _o, _ns: SimpleNamespace(repo=_REPO)
+    )
     monkeypatch.setattr(why, "_traced", _answers)
     monkeypatch.setattr(catch_up, "_traced", _answers)
     monkeypatch.setattr(catch_up, "_now", lambda: _NOW)

@@ -20,8 +20,9 @@ from typing import TYPE_CHECKING, Any, Final
 
 from server.core.naming import SENTINEL
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.observability import write_trace
 from server.observability.event_args import is_count, namespace_is_restricted, redact_args
-from server.observability.events import AgentEvent, get_emitter
+from server.observability.events import AgentEvent, for_this_cell, get_emitter
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
@@ -181,9 +182,6 @@ def _dispatch_event(event: AgentEvent) -> bool:
     # Deliver the captured row through required, policy-witness or queued work. The usage
     # meter counts it once, where it is delivered: a second marked event of one request is
     # not, and EventEmitter.emit drops some rows (private namespaces) that still bill.
-    from server.observability.events import for_this_cell
-
-    event = for_this_cell(event)
     if event.kind == "request" and event.mirror_marked:
         from server.core import request_tail, request_work
         from server.core.diagnostics import private_work
@@ -537,10 +535,27 @@ def emit_agent_event(
         budget_ms=budget_ms,
         mirror_marked=mirror_marked(),
     )
-    if _dispatch_event(event):
+    if _dispatch_event(filed := for_this_cell(event)):
         if sli.counts_toward_sli(event):
             _record_request(event, error if answered is None else answered)
         _record_cost_metrics(op_name, acc, success)
+    _record_write_trace(filed)
+
+
+def _record_write_trace(event: AgentEvent) -> None:
+    """The loom.write_trace row of a request's own ledger row as this cell files it
+    (`events.for_this_cell`), so none for an org the cell does not attribute, nor for
+    another kind of row, such as a verdict a request emits on the side."""
+    if event.kind != "request":
+        return
+    write_trace.record_answer(
+        operation=event.operation,
+        org=event.org,
+        namespace=event.namespace,
+        request_id=event.request_id,
+        latency_ms=event.latency_ms,
+        success=event.success,
+    )
 
 
 def _record_request(event: AgentEvent, error: BaseException | str | None) -> None:
@@ -582,8 +597,9 @@ def _add_request_facts(args: dict[str, str], *, org: str, namespace: str, privat
 def _add_request_work(args: dict[str, str]) -> None:
     """The request's own work bag — ClickHouse rows and bytes from every statement's
     response summary, identifier injection counts, legs skipped under schema skew, the
-    pooled Postgres statements and wait, and observed ask or code stages when the
-    result carries no partition of its own."""
+    pooled Postgres statements and wait, and observed ask or code stages when the result
+    carries no partition of its own. A row emitted inside a step the request left after its
+    answer (`request_work.begin_step`) takes the step's provider wait."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (
@@ -596,6 +612,11 @@ def _add_request_work(args: dict[str, str]) -> None:
             args.update(request_work_columns(_bag))
             if "out_stage_ms" not in args:
                 args.update(request_work_stage_columns(_bag))
+        step = _request_work.running_step()
+        if step is not None:
+            args.pop("out_provider_wait_ms", None)
+            if step.provider_wait_ms > 0:
+                args["out_provider_wait_ms"] = f"{step.provider_wait_ms:.1f}"
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         pass
 

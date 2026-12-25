@@ -41,8 +41,8 @@ the rows `rendered` prints, each with its line there, so a reader that was
 already given a line can leave it out; a team row, a decision and a constraint
 are marked `binding`, to be left in, unless refuted or set aside. A row printed with
 lines under it (its check lines, or the other definitions of a disputed definition) has
-them in its line, which then spans text lines: the coding plugins' file hook takes out
-a line of one text line only, so it prints such a row in every block that lists it. A
+them in its line, which then spans text lines: the coding plugins' file hook takes such
+a row out whole, with those lines, from a later block. A
 row copied from outside Loom (source class `imported` or `external`) has its text fenced
 as data on its line in `rendered` and `printed`, and a copied document's path, title and
 text are fenced on its rows' lines and edit lines, on every transport: the hook prints

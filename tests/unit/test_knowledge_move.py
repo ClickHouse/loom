@@ -1,8 +1,9 @@
 """knowledge.move's answers that need no store: where the caller cannot write, the same
-place, a synced document, a held source, an earlier move's copy, an erasure, a speaker
-erasure at the target, and one source failing among others. A labelled document, stored in
-loom.documents on clickhouse-local and read back as the move reads it, refuses the call
-before any claim, naming every labelled one, and an unlabelled one moves."""
+place, a namespace with a default label, a synced document, a held source, an earlier
+move's copy, an erasure, a speaker erasure at the target, and one source failing among
+others. A labelled document, stored in loom.documents on clickhouse-local and read back as
+the move reads it, refuses the call before any claim, naming every labelled one, and an
+unlabelled one moves."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from typing import Any
 
 import pytest
 
-from server.core import governance_journal, org_quota, pg
+from server.auth import namespace_labels
+from server.core import governance_journal, grant_cache, org_quota, pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     HoldsUnreadableError,
@@ -40,6 +42,7 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentRow
 from server.knowledge.store.documents import get_many_by_uris as read_documents
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
+from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 ORG = "acme"
@@ -368,6 +371,27 @@ async def test_a_place_the_caller_cannot_write_moves_nothing_and_says_found_fals
 async def test_the_same_place_is_refused(store: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         await _run(to="src")
+
+
+async def test_a_namespace_with_a_default_label_moves_nothing_out(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A moved document keeps its label, which never names the namespace it leaves: moved
+    out of a labelled namespace, it would reach every reader of the other one."""
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "src", "default_label": ["k"]}])
+
+    grant_cache.clear()
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    try:
+        with pytest.raises(ValidationError) as refused:
+            await _run()
+    finally:
+        grant_cache.clear()
+    assert refused.value.extra["reason"] == "source_labelled"
+    assert (store["copied"], store["deleted"], store["audited"]) == ([], [], [])
 
 
 async def test_me_from_a_caller_that_is_not_an_end_user_is_refused(store: dict[str, Any]) -> None:
