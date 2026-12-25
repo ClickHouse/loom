@@ -1018,7 +1018,9 @@ export function MemoryInspector({
   // A read_only lock that lands while an edit or a rename is open closes it, and says so:
   // both would answer 423.
   const formOpen = editing || renaming;
-  useLayoutEffect(() => (formOpen ? holdReceiptNavigation() : undefined), [formOpen]);
+  // Switching the inspected row would also switch the source under an open copy form.
+  const holdsSelection = formOpen || dialogOver;
+  useLayoutEffect(() => (holdsSelection ? holdReceiptNavigation() : undefined), [holdsSelection]);
   useEffect(() => {
     if (!valueLocked || !formOpen) return;
     toast(`Locked read only: the open ${editing ? "edit" : "rename"} was closed`, "info");

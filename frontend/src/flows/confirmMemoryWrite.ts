@@ -8,7 +8,7 @@ let latestOpen = 0;
 let openDrafts = 0;
 let draftVersion = 0;
 
-/** Keep earlier notifications usable once the last memory editor closes. */
+/** Keep earlier notifications usable once the current memory forms close. */
 export function holdReceiptNavigation() {
   openDrafts++;
   draftVersion++;
@@ -27,7 +27,7 @@ function receiptAction(org: string, label: string, open: (current: () => boolean
         if (request !== latestOpen || useStore.getState().identity?.org !== org) return false;
         if (!openDrafts && draftVersion === version) return true;
         // Running an action dismisses its notification, so keep a way back.
-        toast("Finish editing the current memory, then try again.", "info", { action });
+        toast("Finish editing or close the current dialog, then try again.", "info", { action });
         return false;
       };
       if (current()) return open(current);

@@ -47,13 +47,15 @@ const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
 async function mount({ isPrivate = false, namespace = identity.namespace, key = "coffee_pref" } = {}) {
   const onAdded = vi.fn();
   const onOpenChange = vi.fn();
-  render(<AddMemoryDialog open onOpenChange={onOpenChange} identity={{ ...identity, namespace }} onAdded={onAdded} />);
+  const { unmount } = render(
+    <AddMemoryDialog open onOpenChange={onOpenChange} identity={{ ...identity, namespace }} onAdded={onAdded} />,
+  );
   const user = userEvent.setup();
   await user.type(screen.getByLabelText("Key"), key);
   await user.type(screen.getByLabelText("Value"), "oat milk");
   if (isPrivate) await user.click(screen.getByRole("switch", { name: "Private" }));
   await user.click(screen.getByRole("button", { name: "Add memory" }));
-  return { onAdded, onOpenChange, user };
+  return { onAdded, onOpenChange, user, unmount };
 }
 
 const signedIn = (private_notes: { available: boolean; why: string; fix: string } | null, subject = "o@example.com") =>
@@ -156,11 +158,36 @@ describe("AddMemoryDialog", () => {
     expect(vi.mocked(setMemory).mock.calls[0][3]).not.toHaveProperty("proposed");
   });
 
+  it("keeps a new draft in place when a previous receipt leads to another namespace", async () => {
+    useStore.setState({ identity });
+    confirmMemoryWrite(identity.org, "ops", "deploy/freeze", { status: "proposed" }, "add");
+    const link = vi.mocked(toast).mock.calls.at(-1)?.[2]?.action;
+    expect(link).toBeDefined();
+    const form = render(<AddMemoryDialog open onOpenChange={vi.fn()} identity={identity} onAdded={vi.fn()} />);
+    await userEvent.type(screen.getByLabelText("Value"), "oat milk");
+    const navigate = vi.spyOn(useStore.getState(), "navigate").mockImplementation(() => {});
+    try {
+      act(() => link?.run());
+      expect(navigate).not.toHaveBeenCalled();
+      expect(useStore.getState().identity).toEqual(identity);
+      expect(screen.getByLabelText("Value")).toHaveValue("oat milk");
+      form.unmount();
+      act(() => vi.mocked(toast).mock.calls.at(-1)?.[2]?.action?.run());
+      expect(useStore.getState().identity?.namespace).toBe("ops");
+      expect(navigate).toHaveBeenCalledWith("admin:review_queue", {
+        query: { tab: "proposals", key: "deploy/freeze" },
+      });
+    } finally {
+      navigate.mockRestore();
+    }
+  });
+
   it("opens a proposal only while the writer is in the same organization", async () => {
     useStore.setState({ identity });
     vi.mocked(setMemory).mockResolvedValue({ version: 1, pinned: false, namespace: "team", status: "proposed" });
-    const { onAdded, onOpenChange } = await mount();
+    const { onAdded, onOpenChange, unmount } = await mount();
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    unmount();
     expect(onAdded).toHaveBeenCalledOnce();
     expect(toast).toHaveBeenCalledOnce();
     const [message, , options] = vi.mocked(toast).mock.calls[0];
@@ -230,7 +257,9 @@ describe("AddMemoryDialog", () => {
         memory_key: "customer/decision/drink",
         memory_id: id,
       } as MemoryById);
-      await mount();
+      const { onOpenChange, unmount } = await mount();
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      unmount();
       const [message, , options] = vi.mocked(toast).mock.calls[0];
       expect(message).toMatch(text);
       expect(options?.action?.label).toBe(label);

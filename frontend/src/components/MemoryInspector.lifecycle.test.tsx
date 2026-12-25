@@ -853,7 +853,7 @@ describe("MemoryInspector lifecycle actions", () => {
     }
   });
 
-  it.each(["Edit", "Rename"])("keeps a new %s draft over a delayed receipt", async (action) => {
+  it.each(["Edit", "Rename", "Copy"])("keeps a new %s draft over a delayed receipt", async (action) => {
     await open("writer");
     const inspect = vi.spyOn(useStore.getState(), "inspect");
     try {
@@ -875,9 +875,13 @@ describe("MemoryInspector lifecycle actions", () => {
       if (action === "Edit") {
         await userEvent.click(screen.getByRole("button", { name: "Edit" }));
         expect(await screen.findByRole("button", { name: "Save new version" })).toBeVisible();
-      } else {
+      } else if (action === "Rename") {
         await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Rename" }));
         expect(await screen.findByTestId("rename-form")).toBeVisible();
+      } else {
+        act(() => useStore.setState({ whoami: { ...person, roles: ["WRITER"] } }));
+        await userEvent.click(within(await menu()).getByRole("menuitem", { name: "Copy live to namespace…" }));
+        expect(await screen.findByRole("dialog", { name: "Copy live to namespace" })).toHaveTextContent("coffee_pref");
       }
       await act(async () => {
         finish({ ...LIVE, namespace: "other", memory_key: "drink", memory_id: "retained" } as api.MemoryById);

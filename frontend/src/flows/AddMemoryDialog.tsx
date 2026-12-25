@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
@@ -19,7 +19,13 @@ import { toastErrorLine, toastWithId } from "../components/Toast";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { withCode } from "../components/ui/withCode";
 import { Alert, fieldError } from "../components/ui";
-import { confirmMemoryWrite, openProposals, proposalRefusal, proposalSent } from "./confirmMemoryWrite";
+import {
+  confirmMemoryWrite,
+  holdReceiptNavigation,
+  openProposals,
+  proposalRefusal,
+  proposalSent,
+} from "./confirmMemoryWrite";
 
 interface Props {
   open: boolean;
@@ -61,6 +67,8 @@ function failureLine(e: unknown): string {
 }
 
 export function AddMemoryDialog({ open, onOpenChange, identity, onAdded, reason = null }: Props) {
+  // A link to an earlier proposal can change the namespace for this draft.
+  useLayoutEffect(() => (open ? holdReceiptNavigation() : undefined), [open]);
   const [memoryKey, setMemoryKey] = useState("");
   const [value, setValue] = useState("");
   const [tagsInput, setTagsInput] = useState("");
