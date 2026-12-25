@@ -99,6 +99,11 @@ def test_request_body_targets_the_other_namespace_and_cuts_at_the_ceiling() -> N
     )
 
 
+# How the report names sessions `a` and `b` that agent `kcurve` wrote with no user.
+_A = "a (agent kcurve, user -)"
+_B = "b (agent kcurve, user -)"
+
+
 class _Resp:
     """An answer; `body` None is a body that is not JSON."""
 
@@ -147,7 +152,7 @@ def test_replay_posts_every_session_and_a_failure_fails_only_that_session() -> N
     )
     assert sorted(p["session_id"] for p in cl.posts) == ["a", "b", "c"]
     assert rep.sessions == 3 and rep.calls == 3 and rep.failed == 1 and rep.messages == 3
-    assert rep.errors == ["b: HTTP 500 boom"]
+    assert rep.errors == [f"{_B}: HTTP 500 boom"]
     out = render_report(rep, source="src", into="dst", dry_run=False)
     assert out.startswith(
         "replayed 3 session(s), 3 message(s), 3 call(s) from src into dst; "
@@ -185,7 +190,7 @@ def test_replay_counts_a_redirect_answer_as_a_failed_call_named_by_its_status(
             answered=got.append,
         )
     )
-    assert rep.failed == 1 and rep.errors == [f"a: HTTP {status} {_NOT_FOLLOWED}"]
+    assert rep.failed == 1 and rep.errors == [f"{_A}: HTTP {status} {_NOT_FOLLOWED}"]
     assert got == []
 
 
@@ -210,7 +215,7 @@ def test_replay_reads_no_location_of_a_redirect(monkeypatch: pytest.MonkeyPatch)
     rep = asyncio.run(
         replay(sessions, base_url="http://x", token="tok", org="o", into="dst", log=lambda s: None)
     )
-    assert rep.errors == [f"a: HTTP 302 {_NOT_FOLLOWED}"] and len(sent) == 1
+    assert rep.errors == [f"{_A}: HTTP 302 {_NOT_FOLLOWED}"] and len(sent) == 1
 
 
 def test_replay_hands_each_2xx_answer_to_the_callback() -> None:
@@ -234,7 +239,7 @@ def test_replay_hands_each_2xx_answer_to_the_callback() -> None:
             answered=got.append,
         )
     )
-    assert rep.failed == 1 and rep.errors == ["b: HTTP 500 boom"]
+    assert rep.failed == 1 and rep.errors == [f"{_B}: HTTP 500 boom"]
     assert sorted(got, key=str) == sorted([NOTED, queued], key=str)
 
     class _Unread(_Resp):
@@ -266,7 +271,7 @@ def test_dry_run_posts_nothing_and_names_undated_sessions() -> None:
         )
     )
     assert cl.posts == [] and rep.calls == 1 and rep.undated == 1
-    assert lines and "dry-run old: 3 messages, date -" in lines[0]
+    assert lines and "dry-run old (agent kcurve, user -): 3 messages, date -" in lines[0]
     assert "undated sessions carry ingest-time evidence" in render_report(
         rep, source="s", into="d", dry_run=True
     )
@@ -582,6 +587,53 @@ def test_sessionless_turns_of_two_users_replay_as_their_own_sessions() -> None:
         ("kcurve", "bob", ["bob's turn"]),
     ]
     assert rep.sessions == 3
+
+
+def test_the_report_names_each_session_by_its_agent_and_user() -> None:
+    """Fails when a dry-run line or the line of a failed call names a session by its id
+    alone: the sessionless turns (`-`) of two users and of another agent would print
+    three identical `-:` lines."""
+    day = datetime(2023, 5, 7)
+    rows = [
+        _row("-", 0, "ann's turn", day, user_id="ann"),
+        _row("-", 0, "bob's turn", day, user_id="bob"),
+        {**_row("-", 0, "a bot's turn", day), "agent": "bot"},
+    ]
+    ann, bob, bot = (
+        "- (agent kcurve, user ann)",
+        "- (agent kcurve, user bob)",
+        "- (agent bot, user -)",
+    )
+    lines: list[str] = []
+    asyncio.run(
+        replay(
+            sessions_from_rows(rows),
+            base_url="http://x",
+            token="tok",
+            org="o",
+            into="dst",
+            dry_run=True,
+            client=_Client(),
+            log=lines.append,
+        )
+    )
+    assert sorted(lines) == sorted(
+        f"  dry-run {n}: 1 messages, date 2023-05-07, class extracted" for n in (ann, bob, bot)
+    )
+
+    class _Failing(_Client):
+        async def post(self, url: str, json: dict[str, Any], headers: dict[str, str], **kw: Any):
+            self.posts.append(json)
+            if json.get("user_id") == "ann":
+                return _Resp(500, "boom")
+            raise httpx.ConnectError("refused")
+
+    rep, _ = _replayed(rows, client=_Failing())
+    assert sorted(rep.errors) == sorted(
+        [f"{ann}: HTTP 500 boom", f"{bob}: ConnectError: refused", f"{bot}: ConnectError: refused"]
+    )
+    out = render_report(rep, source="src", into="dst", dry_run=False).splitlines()
+    assert sorted(out[1:]) == sorted(f"  ✗ {e}" for e in rep.errors)
 
 
 def test_a_session_whose_calls_all_fail_beside_one_replayed_exits_0(

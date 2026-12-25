@@ -629,7 +629,7 @@ DOC_UPDATED = "2026-02-01T10:00:00.000Z"
 DOC_LINK = "https://linear.example.com/acme/document/plan"
 
 
-def _document_state(
+def _document_reach(
     *teams: tuple[str, str], more: bool = False, paged: bool = True
 ) -> dict[str, Any]:
     """A document as its reach read answers it, its project reached by `teams` (each an id
@@ -651,43 +651,43 @@ UNTEAMED = {"project": {"id": PROJECT}, "updatedAt": DOC_UPDATED, "url": DOC_LIN
     ("state", "src", "expected"),
     [
         # A project item reads its project's documents, whatever teams reach it.
-        (_document_state(ELSEWHERE), _source("linear"), "present"),
+        (_document_reach(ELSEWHERE), _source("linear"), "present"),
         # A team item that reads documents by default, or names them, and reaches it.
-        (_document_state(PUBLIC), _team_source(), "present"),
+        (_document_reach(PUBLIC), _team_source(), "present"),
         (
-            _document_state(ELSEWHERE, PUBLIC),
+            _document_reach(ELSEWHERE, PUBLIC),
             _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["documents"]}]),
             "present",
         ),
         # Any public team on a workspace item that reads documents.
-        (_document_state(ELSEWHERE), _team_source(items=[{"type": "workspace"}]), "present"),
+        (_document_reach(ELSEWHERE), _team_source(items=[{"type": "workspace"}]), "present"),
         # A private team, on a source whose namespace readers a person attested.
-        (_document_state(PRIVATE), _team_source(kind_options=ATTESTED), "present"),
+        (_document_reach(PRIVATE), _team_source(kind_options=ATTESTED), "present"),
         # The first page of teams names one the source reads: the rest cannot undo it, nor
         # an answer without page info.
-        (_document_state(PUBLIC, more=True), _team_source(), "present"),
-        (_document_state(PUBLIC, paged=False), _team_source(), "present"),
+        (_document_reach(PUBLIC, more=True), _team_source(), "present"),
+        (_document_reach(PUBLIC, paged=False), _team_source(), "present"),
         # Moved to a project out of the source's teams, or one no team reaches.
-        (_document_state(ELSEWHERE), _team_source(), "moved"),
-        (_document_state(), _team_source(), "moved"),
-        (_document_state(), _team_source(items=[{"type": "workspace"}]), "moved"),
+        (_document_reach(ELSEWHERE), _team_source(), "moved"),
+        (_document_reach(), _team_source(), "moved"),
+        (_document_reach(), _team_source(items=[{"type": "workspace"}]), "moved"),
         # A team or workspace item that does not read documents.
         (
-            _document_state(PUBLIC),
+            _document_reach(PUBLIC),
             _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["issues"]}]),
             "moved",
         ),
         (
-            _document_state(ELSEWHERE),
+            _document_reach(ELSEWHERE),
             _team_source(items=[{"type": "workspace", "include": ["issues"]}]),
             "moved",
         ),
         # A private team the source withholds, named by a team item or on a workspace.
-        (_document_state(PRIVATE), _team_source(), "moved"),
-        (_document_state(PRIVATE), _team_source(items=[{"type": "workspace"}]), "moved"),
+        (_document_reach(PRIVATE), _team_source(), "moved"),
+        (_document_reach(PRIVATE), _team_source(items=[{"type": "workspace"}]), "moved"),
         # A private team on a source in the mirror, whose document copies admit anyone.
         (
-            _document_state(PRIVATE),
+            _document_reach(PRIVATE),
             _team_source(
                 access=MIRRORED_ACCESS, kind_options={"private_teams": {"access": "members"}}
             ),
@@ -695,8 +695,8 @@ UNTEAMED = {"project": {"id": PROJECT}, "updatedAt": DOC_UPDATED, "url": DOC_LIN
         ),
         # More teams than were read, none of them one the source reads, or an answer that
         # does not say whether more follow or names no teams: no evidence.
-        (_document_state(ELSEWHERE, more=True), _team_source(), "unknown"),
-        (_document_state(ELSEWHERE, paged=False), _team_source(), "unknown"),
+        (_document_reach(ELSEWHERE, more=True), _team_source(), "unknown"),
+        (_document_reach(ELSEWHERE, paged=False), _team_source(), "unknown"),
         (UNTEAMED, _team_source(), "unknown"),
         (UNTEAMED, _team_source(items=[{"type": "workspace"}]), "unknown"),
     ],
@@ -758,7 +758,7 @@ async def test_an_archived_linear_document_reads_as_its_turn_keeps_it(
     src: KnowledgeSource,
     expected: ItemRead,
 ) -> None:
-    calls = _linear(monkeypatch, {**_document_state(*teams), "archivedAt": ARCHIVED_AT})
+    calls = _linear(monkeypatch, {**_document_reach(*teams), "archivedAt": ARCHIVED_AT})
     got = await native.linear_document_item(src, DOC_LINK, _opts(upstream_id=DOC_ID))
     assert got == expected
     assert calls == ["state"]
