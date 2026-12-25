@@ -639,7 +639,7 @@ Writes need a nonempty namespace, and a ranked search asks for at most `searchTo
 
 `loomTools(agent, scope)` from `@clickhouse/loom/integrations/mastra` returns `AgentTools`
 as Mastra tools keyed by name, built with `createTool` from `@mastra/core`, an optional peer
-dependency (`@mastra/core` 1.83.x, whose dependencies need Node 22.22 or later).
+dependency (`@mastra/core` 1.83.x or 1.91.x, whose dependencies need Node 22.22 or later).
 `loomTools(agent, {}, { tools })` serves a loaded `ToolsetTools` in their place, and
 throws beside a scope or the verbs' options.
 `LoomMemoryStorage(agent, { resourceId, storeId? })` from the same entry point implements
