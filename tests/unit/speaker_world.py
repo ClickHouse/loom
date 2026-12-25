@@ -165,8 +165,10 @@ def stored(
     narrowed: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     reach: scopes.DecisionReach = "scope",
     org: str = ORG,
+    person_keys: Sequence[str] | None = (),
 ) -> str:
-    """The stored form of a request, as `prepare` writes it; `narrowed` names labels."""
+    """The stored form of a request, as `prepare` writes it; `narrowed` names labels, and
+    `person_keys` None stores it as a build before the person keys did."""
     return scopes.hash_speaker_scope(
         org,
         scopes.parse_speaker_scope(json.dumps(req)),
@@ -176,6 +178,7 @@ def stored(
             for ns, docs in (narrowed or {}).items()
         },
         decisions_reach=reach,
+        person_keys=person_keys,
     )
 
 
@@ -281,6 +284,15 @@ class World:
     outside: dict[tuple[str, str, str], OutsideRow] = field(default_factory=dict)
     # key -> the texts of a served decision, as `texts_of` answers them
     decision_texts: dict[MemoryKey, list[str]] = field(default_factory=dict)
+    # key -> its judgement over its versions; otherwise the one its pages found
+    judged: dict[MemoryKey, speaker_decisions.Judged] = field(default_factory=dict)
+    # namespace -> the decision keys a stored record of which holds the person's keys
+    holding: dict[str, list[MemoryKey]] = field(default_factory=dict)
+    # each change to a kept decision: (what, key, its argument); the records a rewrite
+    # leaves; key -> what a kept decision still holds by census key
+    kept_changes: list[tuple[str, MemoryKey, Any]] = field(default_factory=list)
+    restamp_left: int = 0
+    kept_left: dict[MemoryKey, dict[str, int]] = field(default_factory=dict)
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -329,6 +341,7 @@ class World:
                 "turns": [{"hash": h} for h in m.turn_hashes],
             }
             rows.append((speaker_items.PREVIEW_DOC, ns, d.source_uri, speaker_items.dumps(value)))
+        rows.append((speaker_items.PREVIEW_PERSON_KEYS, "", "", "[]"))
         for kind, n, key, value in rows:
             self.item_store[(PREVIEW_ID, kind, n, key)] = value
 
@@ -559,8 +572,52 @@ class World:
 
         async def find_decisions(org: str, ns: str, runs: Mapping[str, Any], **kw: Any) -> Any:
             w.calls.append("find_decisions")
-            out = [f for u in sorted(runs) for f in w.quoting.get(u, [])]
-            return [f for f in out if f.quoting or (kw["include_naming"] and f.naming)]
+            return [f for u in sorted(runs) for f in w.quoting.get(u, [])]
+
+        async def judge_keys(
+            org: str, ns: str, keys: Any, quoted_of: Any, **kw: Any
+        ) -> dict[MemoryKey, speaker_decisions.Judged]:
+            w.calls.append("judge_keys")
+            found = [f for fs in w.quoting.values() for f in fs]
+            out: dict[MemoryKey, speaker_decisions.Judged] = {}
+            for k in keys:
+                mine = [f for f in found if f.key == k]
+                judged = (
+                    "quoting"
+                    if any(f.quoting for f in mine)
+                    else "naming"
+                    if any(f.naming for f in mine)
+                    else ""
+                )
+                out[k] = w.judged.get(k, speaker_decisions.Judged(judged))
+            return out
+
+        async def holding_pages(org: str, ns: str, person_keys: Any, *, limit: int) -> Any:
+            keys = sorted(w.holding.get(ns, [])) if person_keys else []
+            for i in range(0, len(keys), limit):
+                yield keys[i : i + limit]
+
+        async def decision_namespaces(org: str, where: str, params: Any) -> list[str]:
+            return sorted(w.holding)
+
+        async def restamp_kept(org: str, key: MemoryKey, scrub: Any, **kw: Any) -> int:
+            w.kept_changes.append(("restamp", key, (sorted(scrub), sorted(kw["person_keys"]))))
+            return w.restamp_left
+
+        async def scrub_versions(org: str, key: MemoryKey, scrub: Any, **kw: Any) -> None:
+            if scrub:
+                w.kept_changes.append(("scrub", key, {r: list(v) for r, v in scrub.items()}))
+
+        async def delete_proposals(org: str, key: MemoryKey, ids: Sequence[str]) -> None:
+            if ids:
+                w.kept_changes.append(("proposals", key, list(ids)))
+
+        async def clear_people(org: str, key: MemoryKey, person_keys: Any) -> int:
+            w.kept_changes.append(("clear", key, sorted(person_keys)))
+            return 1
+
+        async def kept_residue(org: str, key: MemoryKey, *a: Any, **kw: Any) -> dict[str, int]:
+            return dict(w.kept_left.get(key, {}))
 
         async def purge(org: str, keys: Sequence[MemoryKey], *, erasure_id: str) -> list[MemoryKey]:
             w.calls.append("purge_decisions")
@@ -723,6 +780,14 @@ class World:
         monkeypatch.setattr(legal_holds, "held_set", held_set)
         monkeypatch.setattr(legal_holds, "held_documents", held_documents)
         monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
+        monkeypatch.setattr(speaker_decisions, "judge_keys", judge_keys)
+        monkeypatch.setattr(speaker_decisions, "holding_pages", holding_pages)
+        monkeypatch.setattr(speaker_decisions, "decision_namespaces", decision_namespaces)
+        monkeypatch.setattr(speaker_decisions, "restamp_kept", restamp_kept)
+        monkeypatch.setattr(speaker_decisions, "scrub_versions", scrub_versions)
+        monkeypatch.setattr(speaker_decisions, "delete_proposals", delete_proposals)
+        monkeypatch.setattr(speaker_decisions, "clear_people", clear_people)
+        monkeypatch.setattr(speaker_decisions, "kept_residue", kept_residue)
         monkeypatch.setattr(speaker_decisions, "purge", purge)
         monkeypatch.setattr(speaker_decisions, "late_edges", late_edges)
         monkeypatch.setattr(speaker_decisions, "edge_clock", edge_clock)

@@ -419,18 +419,29 @@ def _summary(block: Mapping[str, Any]) -> list[str]:
     turns = sum(int(d.get("turns") or 0) for d in docs)
     found = _plural(len(docs), "document", "documents")
     parts = [f"{ns}: {found} ({how}), {_plural(turns, 'turn', 'turns')}"]
-    quoting = block.get("decisions_quoting") or []
+    listed = block.get("decisions_quoting") or []
+    quoting = [q for q in listed if not q.get("scrub_only")]
     if quoting:
         kept = sum(1 for q in quoting if q.get("frozen"))
         tail = f" ({kept} kept by a person)" if kept else ""
         parts.append(
             f"{_plural(len(quoting), 'decision quotes', 'decisions quote')} the person{tail}"
         )
+    if stays := len(listed) - len(quoting):
+        parts.append(
+            f"{_plural(stays, 'decision stays', 'decisions stay')} (the person's words are "
+            "removed from earlier versions and pending proposals)"
+        )
     naming = block.get("decisions_naming") or []
     if naming:
+        linked = sum(1 for d in naming if d.get("by_field"))
+        unlinked = (
+            f", {linked:,} unlinked from the person as owner or decision maker" if linked else ""
+        )
         parts.append(
             f"{_plural(len(naming), 'decision names', 'decisions name')} the person without "
-            "quoting them (an erasure keeps them unless asked to delete them too)"
+            "quoting them (kept unless asked to delete them too, the person's words removed "
+            f"from earlier versions and pending proposals{unlinked})"
         )
     if mentions := int(block.get("mentions") or 0):
         parts.append(

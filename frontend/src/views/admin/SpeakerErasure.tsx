@@ -81,7 +81,7 @@ const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
 };
 const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try again.";
 const STALE =
-  "This person's words in a selected document or an added row changed since the preview, the preview holds an added row you may not read, or Loom no longer holds the preview. Preview again; your choices are kept.";
+  "This preview can no longer be confirmed: a selected document or an added row changed, the preview holds an added row you may not read, or the preview expired or was made before an upgrade. Preview again; your choices are kept.";
 /** An older server answers `from_erasure` in `ignored_args`. */
 export const UNCARRIED = "This server cannot carry this erasure's added rows and leave-outs yet; nothing is listed.";
 /** An older server previews again instead of adding to the record. */
@@ -230,16 +230,23 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
     b.titles_naming.filter((t) => t.can_retitle).map((t) => `${b.namespace}/${t.source_uri}`),
   );
   const kept = titles.filter((t) => choices.keepTitles.includes(t)).length;
-  const quoting = answer.namespaces.reduce((n, b) => n + b.decisions_quoting.length, 0);
-  const naming = choices.includeNamingDecisions
-    ? answer.namespaces.reduce((n, b) => n + b.decisions_naming.length, 0)
-    : 0;
-  const decisions = quoting + naming;
+  const quotingAll = answer.namespaces.flatMap((b) => b.decisions_quoting);
+  const namingAll = answer.namespaces.flatMap((b) => b.decisions_naming);
+  const quoting = quotingAll.filter((d) => !d.scrub_only).length;
+  const decisions = quoting + (choices.includeNamingDecisions ? namingAll.length : 0);
   const lines = [
     `Erase this person's words? Their turns are removed from ${plural(selected.length, "document", "documents")}, ` +
       `${plural(titles.length - kept, "title is", "titles are")} rewritten, older versions are purged, and ` +
       `${plural(decisions, "decision is", "decisions are")} deleted. Later syncs will not bring them back. This cannot be undone.`,
   ];
+  const stays = quotingAll.length - quoting;
+  if (stays > 0) lines.push(`${staysLine(stays)}.`);
+  const unlinked = namingAll.filter((d) => d.by_field).length;
+  if (!choices.includeNamingDecisions && unlinked > 0) {
+    lines.push(
+      `${plural(unlinked, "decision that names this person stays", "decisions that name this person stay")}, no longer linked to this person as owner or decision maker.`,
+    );
+  }
   const names = [...new Set(selected.filter((d) => d.match_basis === "name_only").flatMap((d) => d.selected_names))];
   if (names.length > 0) {
     lines.push(
@@ -1712,13 +1719,29 @@ function Titles({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
   );
 }
 
+/** Kept decisions whose earlier versions or pending proposals quote the person. */
+function staysLine(n: number): string {
+  return `${plural(n, "decision stays", "decisions stay")}; this person's words are removed from ${n === 1 ? "its" : "their"} earlier versions and pending proposals`;
+}
+
 function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
-  const quoting = blocks.flatMap((b) => b.decisions_quoting);
+  const all = blocks.flatMap((b) => b.decisions_quoting);
+  const quoting = all.filter((q) => !q.scrub_only);
+  const stays = all.length - quoting.length;
   const naming = blocks.flatMap((b) => b.decisions_naming);
+  const unlinked = naming.filter((d) => d.by_field).length;
   const outside = blocks.reduce((n, b) => n + b.decisions_outside_scope, 0);
   const mentions = blocks.reduce((n, b) => n + b.mentions, 0);
   const kept = quoting.filter((q) => q.frozen).length;
-  if (!quoting.length && !naming.length && !outside && !mentions) return null;
+  const one = naming.length === 1;
+  const unlinking =
+    unlinked > 0
+      ? `, unlinking ${one ? "it" : `${unlinked.toLocaleString()} of them`} from this person as owner or decision maker`
+      : "";
+  const namingKept =
+    `An erasure keeps ${one ? "this decision" : "these decisions"} unless asked to delete ${one ? "it" : "them"} too, ` +
+    `and removes this person's words from ${one ? "its" : "their"} earlier versions and pending proposals${unlinking}.`;
+  if (!all.length && !naming.length && !outside && !mentions) return null;
   return (
     <section className="space-y-1 text-sm">
       {quoting.length > 0 && (
@@ -1728,6 +1751,7 @@ function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
           {kept > 0 ? `, ${kept.toLocaleString()} of them kept by a person` : ""}.
         </p>
       )}
+      {stays > 0 && <p>{staysLine(stays)}.</p>}
       {outside > 0 && (
         <p>
           {plural(outside, "decision that quotes or names", "decisions that quote or name")} this person{" "}
@@ -1737,8 +1761,7 @@ function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
       )}
       {naming.length > 0 && (
         <p>
-          {plural(naming.length, "decision names", "decisions name")} this person without quoting them; an erasure keeps
-          them unless asked to delete them too.
+          {plural(naming.length, "decision names", "decisions name")} this person without quoting them. {namingKept}
         </p>
       )}
       {mentions > 0 && (

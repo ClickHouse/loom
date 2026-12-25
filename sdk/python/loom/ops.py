@@ -16998,6 +16998,7 @@ class ErasureListRow(TypedDict, total=False):
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
+    decisions_person_removed: NotRequired[Optional[int]]
     derived_erased: NotRequired[Optional[dict[str, int]]]
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
@@ -17253,12 +17254,14 @@ class SpeakerQuotingDecision(TypedDict, total=False):
     frozen: Required[bool]
     frozen_by: NotRequired[str]
     source_uri: NotRequired[str]
+    scrub_only: NotRequired[bool]
 
 
 class SpeakerNamingDecision(TypedDict, total=False):
     memory_id: Required[str]
     namespace: Required[str]
     outcome: Required[str]
+    by_field: NotRequired[bool]
 
 
 class SpeakerMatchedId(TypedDict, total=False):
@@ -17394,6 +17397,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     titles_kept: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
     decisions_outside_scope: NotRequired[Optional[int]]
+    decisions_person_removed: NotRequired[Optional[int]]
     found_after_preview: NotRequired[Optional[int]]
     name_only_not_erased: NotRequired[Optional[int]]
     deleted_documents_purged: NotRequired[Optional[int]]

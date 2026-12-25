@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -22,7 +23,8 @@ from server.core import ch_params
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
-from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT
+from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG
+from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT, MemoryKey
 from server.memory.domain.vector_index import MEMORY_INDEX
 
 # Every table that holds an extractor decision's text, a copy of it, or what opens it,
@@ -522,3 +524,372 @@ async def rows_left(
             if n := int((r or {}).get("n") or 0):
                 out[table] = n
     return out
+
+
+# ---- A person erasure's kept decisions: people fields and scrubbed versions ----
+
+_DECISIONS: Final = _NS + " AND schema_name = 'decision'"
+# The record keys of a decision's owner and decision maker refs: compact JSON strings
+# whose `keys` are the person keys (`decision_people.to_record`).
+REF_FIELDS: Final = ("owner_ref", "decision_maker_ref")
+# The texts a scrubbed version's record empties, and its field rows lose.
+SCRUBBED_FIELDS: Final = ("scenario", "reasoning", "outcome", "alternatives", "due_text")
+# A record row (`record_json`) whose owner or decision maker holds one of the person's keys.
+_HOLDS_PERSON: Final = " OR ".join(
+    f"hasAny(JSONExtract(JSONExtractString(record_json, '{f}'), 'keys', 'Array(String)'),"
+    " {person_keys:Array(String)})"
+    for f in REF_FIELDS
+)
+# A field row of an owner or decision maker ref holding one of them.
+_FIELD_HOLDS_PERSON: Final = (
+    "field_name IN ('owner_ref', 'decision_maker_ref')"
+    " AND hasAny(JSONExtract(value_string, 'keys', 'Array(String)'), {person_keys:Array(String)})"
+)
+_OF_KEY: Final = _DECISIONS + " AND memory_key = {key:String}"
+_OF_KEYS: Final = _DECISIONS + " AND memory_key IN {keys:Array(String)}"
+
+
+def person_tags(person_keys: Collection[str]) -> list[str]:
+    """The people tags a decision's memory row carries for `person_keys`, sorted."""
+    return sorted(f"{prefix}{k}" for k in set(person_keys) for prefix in (OWNER_TAG, MAKER_TAG))
+
+
+@dataclass(frozen=True, slots=True)
+class HeldRecord:
+    record_id: str
+    version: int
+    status: str
+    record_json: str
+
+
+async def keys_holding(
+    org: str,
+    namespace: str,
+    person_keys: Sequence[str],
+    *,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[MemoryKey]:
+    """The decision keys of `namespace` after `after`, in key order, at most `limit`, a
+    stored record row of which holds one of `person_keys` as its owner or decision
+    maker: every status, writer and version (no FINAL), so a superseded, tombstoned or
+    history-only record and a lower version a rewrite left count. Each key comes with the
+    writer of its active record among those rows, else of its newest one. Sequential."""
+    if not person_keys:
+        return []
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT memory_key, argMax(tuple(identity_agent, user_id, session_id),"
+            " tuple(status = 'active', version)) AS writer"
+            f" FROM loom.memory_records WHERE {_DECISIONS} AND memory_key > {{after:String}}"
+            f" AND ({_HOLDS_PERSON}) GROUP BY memory_key ORDER BY memory_key"
+            " LIMIT {limit:UInt32}",
+            {
+                "org": org,
+                "ns": namespace,
+                "after": after,
+                "person_keys": sorted(set(person_keys)),
+                "limit": limit,
+            },
+        )
+    return [
+        (
+            namespace,
+            str(r["writer"][0]),
+            str(r["writer"][1]),
+            str(r["writer"][2]),
+            str(r["memory_key"]),
+        )
+        for r in rows
+    ]
+
+
+async def records_holding(
+    org: str,
+    namespace: str,
+    key: str,
+    person_keys: Sequence[str],
+    record_ids: Collection[str],
+    *,
+    after: str,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[HeldRecord]:
+    """The current (FINAL) row of each decision record of `key` whose id is in
+    `record_ids`, or one stored row of which holds one of `person_keys` (a row of
+    `loom.memory_records` without FINAL, of `loom.memory_record_versions`, or an owner or
+    decision maker ref row of `loom.memory_record_fields`): every status and writer, by
+    record id after `after`, at most `limit`. The match is `people_left`'s, so every row
+    it counts selects a record. Sequential."""
+    params = {
+        "org": org,
+        "ns": namespace,
+        "key": key,
+        "ids": sorted(set(record_ids)),
+        "person_keys": sorted(set(person_keys)),
+        "after": after,
+        "limit": limit,
+    }
+    held = (
+        f"SELECT record_id FROM loom.memory_records WHERE {_OF_KEY} AND ({_HOLDS_PERSON})"
+        f" UNION DISTINCT SELECT record_id FROM loom.memory_record_versions"
+        f" WHERE {_OF_KEY} AND ({_HOLDS_PERSON})"
+        f" UNION DISTINCT SELECT record_id FROM loom.memory_record_fields"
+        f" WHERE {_DECISIONS} AND {_FIELD_HOLDS_PERSON} AND record_id IN"
+        f" (SELECT record_id FROM loom.memory_record_versions WHERE {_OF_KEY})"
+    )
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT toString(record_id) AS rid, version, toString(status) AS state,"
+            f" record_json FROM loom.memory_records FINAL WHERE {_OF_KEY}"
+            " AND record_id > toUUID({after:String})"
+            f" AND (record_id IN {{ids:Array(UUID)}} OR record_id IN ({held}))"
+            " ORDER BY record_id LIMIT {limit:UInt32}",
+            params,
+        )
+    return [
+        HeldRecord(str(r["rid"]), int(r["version"]), str(r["state"]), str(r["record_json"]))
+        for r in rows
+    ]
+
+
+async def tagged_heads(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    person_keys: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str, str, str, str, str]]:
+    """The identity keys (org, namespace, agent, user, session, key) of the live memory
+    rows of `keys`, any writer's, whose tags hold one of the person's people tags."""
+    if not keys or not person_keys:
+        return []
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL"
+            f" WHERE {_NS} AND memory_key IN {{keys:Array(String)}}"
+            " AND tombstoned_at IS NULL AND hasAny(tags, {tags:Array(String)})",
+            {
+                "org": org,
+                "ns": namespace,
+                "keys": sorted(set(keys)),
+                "tags": person_tags(person_keys),
+            },
+        )
+    return sorted(
+        (
+            org,
+            namespace,
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
+        )
+        for r in rows
+    )
+
+
+async def people_left(
+    org: str,
+    namespace: str,
+    keys: Sequence[str],
+    person_keys: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """Rows of these decision keys still holding one of `person_keys`, by table: live
+    memory rows with one of the person's people tags, record rows (every version, status
+    and writer) whose owner or decision maker holds one, and owner or decision maker ref
+    rows of the keys' records holding one. One count() each, sequential; a table with
+    none is absent."""
+    if not keys or not person_keys:
+        return {}
+    client = ch or _default_client()
+    params = {
+        "org": org,
+        "ns": namespace,
+        "keys": sorted(set(keys)),
+        "person_keys": sorted(set(person_keys)),
+        "tags": person_tags(person_keys),
+    }
+    counts = {
+        "loom.memory": (
+            f"SELECT count() AS n FROM loom.memory FINAL WHERE {_NS}"
+            " AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL"
+            " AND hasAny(tags, {tags:Array(String)})"
+        ),
+        "loom.memory_records": (
+            f"SELECT count() AS n FROM loom.memory_records WHERE {_OF_KEYS} AND ({_HOLDS_PERSON})"
+        ),
+        "loom.memory_record_versions": (
+            "SELECT count() AS n FROM loom.memory_record_versions"
+            f" WHERE {_OF_KEYS} AND ({_HOLDS_PERSON})"
+        ),
+        "loom.memory_record_fields": (
+            f"SELECT count() AS n FROM loom.memory_record_fields WHERE {_DECISIONS}"
+            f" AND {_FIELD_HOLDS_PERSON} AND record_id IN"
+            f" (SELECT record_id FROM loom.memory_record_versions WHERE {_OF_KEYS})"
+        ),
+    }
+    out: dict[str, int] = {}
+    with sequential_reads():
+        for table, sql in counts.items():
+            r = await client.query_one(sql, params)
+            if n := int((r or {}).get("n") or 0):
+                out[table] = n
+    return out
+
+
+_PROPOSALS: Final = (
+    _NS + " AND agent = {agent:String} AND user_id = {user:String}"
+    " AND session_id = {session:String} AND memory_key = {key:String}"
+    " AND proposal_id IN {ids:Array(String)}"
+)
+
+
+def _key_params(key: MemoryKey, ids: Sequence[str]) -> dict[str, Any]:
+    ns, agent, user, session, memory_key = key
+    return {
+        "ns": ns,
+        "agent": agent,
+        "user": user,
+        "session": session,
+        "key": memory_key,
+        "ids": sorted(set(ids)),
+    }
+
+
+async def delete_proposals(
+    org: str, key: MemoryKey, proposal_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> None:
+    """Delete every version of these proposals of `key`, waited for on every replica:
+    the table carries no projection. A repeat deletes nothing."""
+    if not proposal_ids:
+        return
+    await (ch or _default_client()).execute(
+        f"DELETE FROM loom.decision_proposals WHERE {_PROPOSALS}{_SYNC}",
+        {"org": org, **_key_params(key, proposal_ids)},
+    )
+
+
+async def scrub_left(
+    org: str,
+    key: MemoryKey,
+    record_ids: Sequence[str],
+    memory_versions: Sequence[int],
+    proposal_ids: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """What a kept decision's scrubbed versions (`record_ids`, whose text the memory
+    versions `memory_versions` hold) and deleted proposals still hold, by table: a record
+    row not marked scrubbed or below its record's highest version, in both record tables;
+    a field row of a scrubbed text holding a value, or below its record's highest
+    version; a conflict row naming one (as `redaction.kind_record_scrubs` selects them); an
+    edge of the key with a quote supporting only them; one of the memory versions not redacted; a
+    proposal still stored. One count() each, sequential; a table with none is absent."""
+    params = {
+        **_key_params(key, proposal_ids),
+        "org": org,
+        "rids": sorted(set(record_ids)),
+        "vers": sorted(set(memory_versions)),
+        "texts": list(SCRUBBED_FIELDS),
+    }
+    of_records = _OF_KEY + " AND record_id IN {rids:Array(UUID)}"
+    counts: dict[str, str] = {}
+    if record_ids:
+        for table in ("loom.memory_records", "loom.memory_record_versions"):
+            counts[table] = (
+                f"SELECT count() AS n FROM {table} WHERE {of_records} AND"
+                " (NOT JSONExtractBool(record_json, 'scrubbed') OR (record_id, version) NOT IN"
+                f" (SELECT record_id, max(version) FROM {table} WHERE {of_records}"
+                " GROUP BY record_id))"
+            )
+        counts["loom.memory_record_fields"] = (
+            f"SELECT count() AS n FROM loom.memory_record_fields WHERE {_DECISIONS}"
+            " AND record_id IN {rids:Array(UUID)} AND ((field_name IN {texts:Array(String)}"
+            " AND value_state = 'value' AND value_string != '') OR (record_id, version) NOT IN"
+            " (SELECT record_id, max(version) FROM loom.memory_record_fields"
+            f" WHERE {_DECISIONS} AND record_id IN {{rids:Array(UUID)}} GROUP BY record_id))"
+        )
+        counts["loom.memory_record_conflicts"] = (
+            f"SELECT count() AS n FROM loom.memory_record_conflicts WHERE {_OF_KEY}"
+            " AND (prior_record_id IN {rids:Array(UUID)} OR incoming_record_id IN"
+            " {rids:Array(UUID)})"
+        )
+        # A quote tagged one, or tagged none on an edge naming only them, as
+        # `decision_sources.stamp_versions` empties them; every state, as it reads them.
+        counts["loom.decision_sources"] = (
+            "SELECT count() AS n FROM loom.decision_sources FINAL WHERE"
+            f" {_NS} AND memory_key = {{key:String}} AND arrayExists(q ->"
+            " JSONExtractString(q, 'record_id') IN {rids:Array(String)}"
+            " OR (JSONExtractString(q, 'record_id') = '' AND notEmpty(record_ids)"
+            " AND hasAll({rids:Array(String)}, record_ids)), JSONExtractArrayRaw(quotes))"
+        )
+    if memory_versions:
+        for table in ("loom.memory", "loom.memory_versions"):
+            counts[table] = (
+                f"SELECT count() AS n FROM {table} WHERE {_NS} AND agent = {{agent:String}}"
+                " AND user_id = {user:String} AND session_id = {session:String}"
+                " AND memory_key = {key:String} AND version IN {vers:Array(UInt64)}"
+                " AND redacted_at IS NULL"
+            )
+    if proposal_ids:
+        counts["loom.decision_proposals"] = (
+            f"SELECT count() AS n FROM loom.decision_proposals WHERE {_PROPOSALS}"
+        )
+    client = ch or _default_client()
+    out: dict[str, int] = {}
+    with sequential_reads():
+        for table, sql in counts.items():
+            r = await client.query_one(sql, params)
+            if n := int((r or {}).get("n") or 0):
+                out[table] = n
+    return out
+
+
+async def holding_of(
+    org: str,
+    namespace: str,
+    person_keys: Sequence[str],
+    keys: Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of the decision keys `keys` of `namespace`, those a stored record row of which, of
+    any status, writer or version, holds one of `person_keys` as its owner or decision
+    maker (`keys_holding`'s match). Sequential."""
+    if not person_keys or not keys:
+        return set()
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT memory_key FROM loom.memory_records WHERE {_OF_KEYS}"
+            f" AND ({_HOLDS_PERSON})",
+            {
+                "org": org,
+                "ns": namespace,
+                "keys": sorted(set(keys)),
+                "person_keys": sorted(set(person_keys)),
+            },
+        )
+    return {str(r["memory_key"]) for r in rows}
+
+
+async def version_ids(
+    org: str, key: MemoryKey, versions: Sequence[int], *, ch: _CHClient | None = None
+) -> dict[int, str]:
+    """version -> the memory id of each of `versions` of the memory row at `key`: a key
+    written again over a deleted head holds another id from then on."""
+    if not versions:
+        return {}
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT version, toString(memory_id) AS memory_id FROM loom.memory_versions"
+            f" WHERE {_NS} AND agent = {{agent:String}} AND user_id = {{user:String}}"
+            " AND session_id = {session:String} AND memory_key = {key:String}"
+            " AND version IN {vers:Array(UInt64)}",
+            {"org": org, **_key_params(key, ()), "vers": sorted(set(versions))},
+        )
+    return {int(r["version"]): str(r["memory_id"]) for r in rows}

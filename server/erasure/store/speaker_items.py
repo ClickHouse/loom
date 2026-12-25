@@ -51,6 +51,24 @@ PREVIEW_MIRRORED = "mirror"
 # before the first namespace's marker.
 PREVIEW_PERSON = "preview_person"
 PREVIEW_ADDED = "preview_added"
+# Beside the namespaces: one row (namespace and key '') with the sorted person keys of the
+# upstream ids the preview matched, `[]` when none matched. Every preview writes it, so a
+# record without it was written by an earlier build, which a confirmation refuses: only
+# the preview holds the matched ids in clear. A confirmation stores the keys in its scope
+# and no saga copies the row.
+PREVIEW_PERSON_KEYS = "preview_person_keys"
+# A person saga's decision items, each recorded before the writes it guards.
+# `decision_found`: each decision found through its sources or its stored people fields.
+# `decision_quote` (key: the decision key, a tab, a record or proposal id): a version or
+# pending proposal that quotes the person through an item the erasure removes, as the
+# page that found it read it, so the decision is judged on every page's quotes at once.
+# `decision_kept`: each kept decision the erasure changes, its value the earlier versions
+# it scrubs (record id -> the memory versions holding its text), the proposals it deletes
+# and whether its people fields lose the person's keys; a later judgement adds to it and
+# never drops an entry.
+DECISION_FOUND = "decision_found"
+DECISION_QUOTE = "decision_quote"
+DECISION_KEPT = "decision_kept"
 # not a setting: rows one insert or one page read carries
 WRITE_PAGE = 1000
 # not a setting: value bytes one insert of the record carries (a document's run hashes
@@ -83,6 +101,14 @@ def key_of(text: str) -> MemoryKey:
 
 def decision_item(key: MemoryKey) -> Item:
     return ("decision", key[0], key_text(key), "")
+
+
+def quote_item(key: MemoryKey, version_id: str) -> Item:
+    return (DECISION_QUOTE, key[0], quote_key(key, version_id), "")
+
+
+def quote_key(key: MemoryKey, version_id: str) -> str:
+    return f"{key_text(key)}\t{version_id}"
 
 
 def dumps(value: Mapping[str, Any]) -> str:
@@ -554,6 +580,9 @@ async def read_preview(
 
 
 __all__ = [
+    "DECISION_FOUND",
+    "DECISION_KEPT",
+    "DECISION_QUOTE",
     "KINDS",
     "PREVIEW_ADDED",
     "PREVIEW_CONFIRMABLE",
@@ -564,6 +593,7 @@ __all__ = [
     "PREVIEW_MIRRORED",
     "PREVIEW_NAMESPACE",
     "PREVIEW_PERSON",
+    "PREVIEW_PERSON_KEYS",
     "PREVIEW_ROWS",
     "PREVIEW_RUNS",
     "RUNS_PAGE",
@@ -588,6 +618,8 @@ __all__ = [
     "preview_page",
     "preview_person",
     "read_preview",
+    "quote_item",
+    "quote_key",
     "values",
     "write_preview",
 ]

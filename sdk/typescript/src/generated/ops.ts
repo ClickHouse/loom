@@ -6037,6 +6037,7 @@ export interface ErasureListRow {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  decisions_person_removed?: number | null;
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
@@ -6245,12 +6246,14 @@ export interface SpeakerQuotingDecision {
   frozen: boolean;
   frozen_by?: string;
   source_uri?: string;
+  scrub_only?: boolean;
 }
 
 export interface SpeakerNamingDecision {
   memory_id: string;
   namespace: string;
   outcome: string;
+  by_field?: boolean;
 }
 
 export interface SpeakerMatchedId {
@@ -6407,6 +6410,7 @@ export interface ErasureStatusOutput {
   titles_kept?: number | null;
   decisions_purged?: number | null;
   decisions_outside_scope?: number | null;
+  decisions_person_removed?: number | null;
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
   deleted_documents_purged?: number | null;

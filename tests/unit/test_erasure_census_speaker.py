@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from server.erasure.domain.per_item_rows import PERSON_PER_ITEM_MIGRATION
-from server.erasure.domain.scopes import SPEAKER_ERASURE_MIGRATION
+from server.erasure.domain.scopes import PERSON_DECISION_MIGRATION, SPEAKER_ERASURE_MIGRATION
 from server.erasure.store import census
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -30,6 +30,12 @@ def test_the_per_item_gate_names_the_migration_that_adds_the_outside_rows_column
         " ADD COLUMN IF NOT EXISTS `per_item` UInt8 DEFAULT 0,"
         " ADD COLUMN IF NOT EXISTS `mirror_line` LowCardinality(String) DEFAULT '';"
     )
+
+
+def test_the_person_decision_gate_names_its_comment_only_migration() -> None:
+    [migration] = MIGRATIONS.glob("*_person_decision_versions_gate.sql")
+    assert int(migration.name.split("_", 1)[0]) == PERSON_DECISION_MIGRATION
+    assert all(ln.startswith("--") for ln in migration.read_text().splitlines() if ln.strip())
 
 
 def test_eight_tables_belong_to_a_speaker_step() -> None:
@@ -61,6 +67,8 @@ def test_the_suppressions_are_a_guard_a_speaker_census_does_not_count() -> None:
         ({"decisions:pg:memory_current": 1}, {"speaker.decisions"}),
         ({"notes:loom.knowledge_source_rules": 1}, {"speaker.rewrite"}),
         ({"loom.decision_sources": 3}, {"speaker.decisions"}),
+        ({"decision_scrub:loom.memory_record_fields": 1}, {"speaker.decisions"}),
+        ({"decision_people:loom.memory": 2}, {"speaker.decisions"}),
         ({"loom.read_receipts_private": 1}, {"speaker.receipts"}),
         ({"events:loom.agent_events": 2}, {"speaker.receipts"}),
         ({"events:loom.agent_spend_hourly": 1}, {"speaker.receipts"}),

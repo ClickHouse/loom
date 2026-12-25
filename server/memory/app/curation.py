@@ -851,13 +851,15 @@ async def redact_version(
     reason: str,
     redacted_by: str,
     gated: bool = True,
+    keep_records: bool = False,
 ) -> MemoryRedactOutput:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
     rows, the link and kind suggestions bound to its text, and the caches and precedents
-    quoting them. With `gated` False (`loom reconcile` running a recorded redaction again)
-    no lock refuses it: the redaction was allowed when it was made. The live head is
-    refused either way."""
+    quoting them. With `gated` False (`loom reconcile` running a recorded redaction again,
+    a person erasure) no lock refuses it: the redaction was allowed when it was made. With
+    `keep_records` the version's typed records stay: a person erasure rewrites a scrubbed
+    decision version's record itself and keeps it. The live head is refused either way."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -918,6 +920,7 @@ async def redact_version(
             through=through,
             reason=reason,
             redacted_by=redacted_by,
+            keep_records=keep_records,
         )
 
 
@@ -933,6 +936,7 @@ async def _scrub_version(
     through: int,
     reason: str,
     redacted_by: str,
+    keep_records: bool = False,
 ) -> MemoryRedactOutput:
     """`redact_version`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
@@ -967,7 +971,9 @@ async def _scrub_version(
     )
     if head_now is not None and head_now.redacted_at is not None:
         head_now = None
-    records = await _purge_kind_records(org, target, [version, *copies], head_now)
+    records = (
+        0 if keep_records else await _purge_kind_records(org, target, [version, *copies], head_now)
+    )
     scrubs = await memory_repo.key_derivative_scrubs(
         org,
         target.namespace,

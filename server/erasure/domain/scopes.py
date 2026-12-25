@@ -59,6 +59,14 @@ HOLD_WAITS_MIGRATION = 253
 # tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
 SPEAKER_ERASURE_MIGRATION = 261
 
+# The comment-only migration of the first build whose person erasure judges a decision
+# version by version and matches its owner and decision maker by the person's keys: its
+# stored scope carries `person_keys`, which an earlier build's parser refuses, so every
+# confirmation waits until every live replica runs it, and a decision's people fields,
+# versions and proposals are written only from then on.
+# tests/unit/test_erasure_census_speaker.py ties it to the file. Not a setting.
+PERSON_DECISION_MIGRATION = 408
+
 # The comment-only migration of the first build whose speaker saga runs `speaker.derived`:
 # a confirmation whose preview record holds a derived document, memory or shadow row is
 # accepted only once every live replica runs it, so no older build resumes the saga without
@@ -404,6 +412,7 @@ _STORED_KEYS = _REQUEST_KEYS | {
     "report",
     "added_namespaces",
     "added_sha256",
+    "person_keys",
 }
 _IDENTIFIER_KINDS = ("emails", "slack_user_ids", "speaker_names")
 _SLACK_ID = re.compile(r"^[UW][A-Z0-9]{2,20}$")
@@ -450,6 +459,9 @@ class SpeakerScope:
     # stored: the hash of the added rows the erasure changes, as `prepare` checked them,
     # which the saga's copy of the record must match; '' for none
     added_sha256: str = ""
+    # stored: the person keys of the upstream ids the preview matched, which a decision's
+    # owner and decision maker are matched by; None for a scope an earlier build stored
+    person_keys: tuple[str, ...] | None = None
 
 
 def _strings(value: object, what: str) -> tuple[str, ...]:
@@ -593,6 +605,9 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
     added_sha256 = parsed.get("added_sha256", "")
     if added_sha256 and not (isinstance(added_sha256, str) and _HASH.match(added_sha256)):
         raise ValueError("speaker scope_value: added_sha256 is a 64-hex hash")
+    person_keys = (
+        _strings(parsed["person_keys"], "person_keys") if "person_keys" in parsed else None
+    )
     return SpeakerScope(
         namespaces=namespaces,
         emails=emails,
@@ -612,6 +627,7 @@ def parse_speaker_scope(scope_value: str) -> SpeakerScope:
         added_left_out=_left_out(parsed.get("added_left_out", [])),
         added_namespaces=tuple(_strings(parsed.get("added_namespaces", []), "added_namespaces")),
         added_sha256=str(added_sha256 or ""),
+        person_keys=person_keys,
     )
 
 
@@ -635,12 +651,14 @@ def hash_speaker_scope(
     report: tuple[str, str] = ("", ""),
     added_namespaces: Sequence[str] = (),
     added_sha256: str = "",
+    person_keys: Sequence[str] | None = None,
 ) -> str:
     """The stored form of a request's scope: every identifier and selected label as its
     `person_hash`, the title token hashes added; `narrowed` holds name hashes already.
     The added rows' leave-outs, namespaces and hash only when there are any, so a scope
-    with none reads as an earlier build stored it. Sorted keys, compact: the text the
-    ledger and every fence reader hold."""
+    with none reads as an earlier build stored it; `person_keys` (the upstream ids' person
+    keys the preview recorded) sorted and distinct whenever given, `[]` included. Sorted
+    keys, compact: the text the ledger and every fence reader hold."""
     stored = {
         "v": _STORED,
         "preview_id": scope.preview_id,
@@ -669,6 +687,8 @@ def hash_speaker_scope(
         stored["added_namespaces"] = sorted(set(added_namespaces))
     if added_sha256:
         stored["added_sha256"] = added_sha256
+    if person_keys is not None:
+        stored["person_keys"] = sorted(set(person_keys))
     return json.dumps(stored, sort_keys=True, separators=(",", ":"))
 
 

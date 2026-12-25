@@ -90,6 +90,7 @@ from server.erasure.domain.scope_sentences import (
     OUTSIDE_LINE,
 )
 from server.erasure.domain.scopes import (
+    PERSON_DECISION_MIGRATION,
     PERSON_DERIVED_MIGRATION,
     SESSION_ERASURE_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
@@ -212,9 +213,10 @@ async def require_speaker_rollout() -> None:
     knows it (rolling-upgrade rule): a build before it reads no speaker scope and would
     rewrite the row without its counts. It also waits for the migration of the read
     receipts' person columns and private store: a build before it would resume the saga
-    without `speaker.receipts`, and its census would pass with the receipts left. Until
-    then a retryable 503."""
-    gate = max(SPEAKER_ERASURE_MIGRATION, read_receipts.MIGRATION_V2)
+    without `speaker.receipts`, and its census would pass with the receipts left; and for
+    the one of the scope's `person_keys`, which a build before it refuses to parse and
+    whose saga judges a decision by its active record alone. Until then a retryable 503."""
+    gate = max(SPEAKER_ERASURE_MIGRATION, read_receipts.MIGRATION_V2, PERSON_DECISION_MIGRATION)
     await machines.require_fleet(ch.get_client(), gate)
 
 
@@ -366,6 +368,9 @@ async def _request_speaker(
     # Before prepare, which loses model_fields_set and stores the scope without the keys.
     ignored = [*_removed_purge(input), *names_ignored_keys(input.scope_value)]
     reach = await speaker_saga.authorize(input, auth)
+    # Before every fleet gate: a record an earlier build wrote is refused whatever the fleet
+    # runs, as waiting cannot clear it.
+    person_keys = await speaker_saga.recorded_person_keys(input)
     await require_speaker_rollout()
     await require_derived_rollout(input)
     await require_per_item_rollout(input)
@@ -379,6 +384,7 @@ async def _request_speaker(
         input,
         decisions_reach=reach,
         report=("", "") if report is None else (report["namespace"], report["report_id"]),
+        person_keys=person_keys,
     )
     erasure_id = await _run_for_report(input, report, started_s)
     with ch.sequential_reads():
@@ -1312,6 +1318,7 @@ _SPEAKER_COUNTS = (
     "titles_kept",
     "decisions_purged",
     "decisions_outside_scope",
+    "decisions_person_removed",
     "found_after_preview",
     "name_only_not_erased",
     "deleted_documents_purged",

@@ -47,7 +47,7 @@ from server.erasure.app import (
 )
 from server.erasure.domain.held_scope import include
 from server.erasure.domain.speaker_match import HashedPerson
-from server.erasure.store import census, derived_rows, steps_principals
+from server.erasure.store import census, derived_rows, speaker_items, steps_principals
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
@@ -287,20 +287,33 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
-    """The speaker erasure's census of one decision the saga recorded."""
+    """The speaker erasure's census of one decision the saga recorded, and of one it kept
+    with an earlier version scrubbed, a proposal deleted and the person's keys cleared."""
+    kept = ("docs", "notes", "-", "-", "decision-2")
+    change = {"scrub": {"00000000-0000-0000-0000-0000000000a1": [3]}, "proposals": ["p1"]}
 
     async def recorded(kind: str, namespace: str | None, **_: Any) -> AsyncIterator[list[Item]]:
         if kind == "decision":
             yield [decision_item(("docs", "notes", "-", "-", "decision-1"))]
+        if kind == speaker_items.DECISION_KEPT:
+            value = speaker_items.dumps({**change, "clear": True})
+            yield [(kind, "docs", speaker_items.key_text(kept), value)]
+
+    async def values(kind: str, namespace: str, keys: Any) -> dict[str, str]:
+        return {}
 
     run = SimpleNamespace(
         org="acme",
-        scope=SimpleNamespace(namespaces=()),
+        scope=SimpleNamespace(namespaces=(), person_keys=("pk-1",)),
         recorded=recorded,
+        values=values,
         person=HashedPerson("acme", frozenset(), frozenset(), frozenset()),
         principals={},
     )
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
+    # The kept decision's reads are among those checked.
+    for table in ("loom.decision_proposals", "loom.memory_record_fields", "loom.memory FINAL"):
+        assert any(f"count() AS n FROM {table}" in sql for sql, _ in client.sent), table
 
 
 async def _speaker_release(client: _SettingsRecorder) -> None:

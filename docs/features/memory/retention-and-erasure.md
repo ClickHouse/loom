@@ -1264,7 +1264,12 @@ answers, per namespace:
   need no action;
 - names the person may appear under, with a count and a sample turn, never a bot's;
 - titles that name the person, and the decisions that quote them, or name them without
-  quoting them, and how many mentions by other speakers there are;
+  quoting them, and how many mentions by other speakers there are. Each decision is
+  judged over its versions and pending proposals and listed once: among those that quote
+  the person when its current version does, marked `scrub_only` when only an earlier
+  version or a pending proposal does (the erasure keeps it), and among those that name
+  them otherwise, marked `by_field` when a stored record or a pending proposal links the
+  person as owner or decision maker;
 - the documents, memories and shadow rows built from the listed items (their recorded
   `derived_from` link or edge), or from the person's copies behind a mirror line (a
   document's `derived_from` link, or a shadow row whose label carries the copy; listed for
@@ -1333,7 +1338,13 @@ once.
 person's turns and participant entries in each selected document, the titles that name
 them (`Meeting · <start> UTC`; Slack keeps its channel names), every older version of
 those documents, deleted ones for good (they can no longer be restored), and the
-decisions that quote them. It also erases, with every version, the documents, memories
+decisions whose current version quotes them. A decision it keeps (one only an earlier
+version or a pending proposal quotes, or one that only names the person) has those
+earlier versions' texts and quotes scrubbed, its pending proposals that quote or link
+the person deleted, and the person's keys removed from its owner and decision maker on
+every stored record and from its people tags, with its names, status and said time kept
+([decisions version by version](../../architecture/speaker-erasure.md#decisions-version-by-version)).
+It also erases, with every version, the documents, memories
 and shadow rows built from the person's items whose current text quotes the person's
 words from those items, or, for one its writer deleted, any version it still stores, and
 removes from the ones it keeps the earlier versions that quote them;
@@ -1355,14 +1366,15 @@ before anything is sent, and the dashboard offers no **Continue**, since the
 change-history rows and mirror copies it lists are for review only. The body never grows
 with the person's documents, and no count of them refuses a request or stops an erasure:
 the saga reads every list a page at a time. A person's words that changed in a selected
-document or an added row since the preview, or a preview Loom no longer confirms (more
-than 89 days old, or taken by an earlier release), answer `PRECONDITION_FAILED`
+document or an added row since the preview, or a preview Loom no longer holds or cannot
+confirm (more than 89 days old, or taken by an earlier release), answer `PRECONDITION_FAILED`
 `preview_stale`: preview again. A request with no `preview_id`, built by a dashboard tab
 loaded before an upgrade or an earlier CLI or SDK, answers `preview_stale` too: reload the
 dashboard, or upgrade the CLI or SDK, then preview again. A `preview_turns` key is ignored
 and named in `ignored_args`. The request answers `in_progress`; follow it with `erasure.status`, which
 counts the documents rewritten, turns removed, titles rewritten and kept, decisions
-deleted, documents found after the preview, name-only documents not erased and deleted
+deleted, the kept decisions it removed the person from (`decisions_person_removed`),
+documents found after the preview, name-only documents not erased and deleted
 documents purged, and, once the erasure has judged its derived rows, those erased and
 scrubbed by kind (`derived_erased`, `derived_scrubbed`) and those left outside its reach
 (`derived_outside_scope`); `erasure.list` answers the same three counts. A row stored in

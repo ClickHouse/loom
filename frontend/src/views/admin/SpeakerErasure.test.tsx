@@ -824,7 +824,7 @@ describe("SpeakerErasure", () => {
               decisions_citing: 0,
             },
           ],
-          decisions_quoting: Array.from({ length: 9 }, (_, i) => ({
+          decisions_quoting: Array.from({ length: 10 }, (_, i) => ({
             memory_id: `m${i}`,
             namespace: "eng",
             memory_key: `k${i}`,
@@ -832,8 +832,9 @@ describe("SpeakerErasure", () => {
             frozen: i < 2,
             frozen_by: i < 2 ? "pinned" : "",
             source_uri: "",
+            scrub_only: i === 9,
           })),
-          decisions_naming: [{ memory_id: "n1", namespace: "eng", outcome: "" }],
+          decisions_naming: [{ memory_id: "n1", namespace: "eng", outcome: "", by_field: true }],
           decisions_outside_scope: 2,
         }),
       ),
@@ -847,7 +848,12 @@ describe("SpeakerErasure", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "1 decision names this person without quoting them; an erasure keeps them unless asked to delete them too.",
+        "1 decision stays; this person's words are removed from its earlier versions and pending proposals.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "1 decision names this person without quoting them. An erasure keeps this decision unless asked to delete it too, and removes this person's words from its earlier versions and pending proposals, unlinking it from this person as owner or decision maker.",
       ),
     ).toBeInTheDocument();
     expect(
@@ -979,6 +985,40 @@ describe("SpeakerErasure", () => {
       });
       expect(kept[0]).toContain("0 titles are rewritten");
       expect(kept).toContain("1 title that names them is kept, and the erasure record lists it.");
+    });
+
+    it("counts the decisions that stay with this person removed apart from the ones deleted", () => {
+      const decision = (i: number, scrubOnly: boolean) => ({
+        memory_id: `m${i}`,
+        namespace: "eng",
+        memory_key: `k${i}`,
+        outcome: "",
+        frozen: false,
+        frozen_by: "",
+        source_uri: "",
+        scrub_only: scrubOnly,
+      });
+      const shown = answer(
+        block({
+          documents: [doc("zoom://a")],
+          decisions_quoting: [decision(1, false), decision(2, true), decision(3, true)],
+          decisions_naming: [
+            { memory_id: "n1", namespace: "eng", outcome: "", by_field: true },
+            { memory_id: "n2", namespace: "eng", outcome: "" },
+          ],
+        }),
+      );
+      const off = confirmSummary(shown, { keepTitles: [], includeNamingDecisions: false, retitleLater: true });
+      expect(off[0]).toContain("1 decision is deleted");
+      expect(off).toContain(
+        "2 decisions stay; this person's words are removed from their earlier versions and pending proposals.",
+      );
+      expect(off).toContain(
+        "1 decision that names this person stays, no longer linked to this person as owner or decision maker.",
+      );
+      const on = confirmSummary(shown, { keepTitles: [], includeNamingDecisions: true, retitleLater: true });
+      expect(on[0]).toContain("3 decisions are deleted");
+      expect(on.some((l) => l.includes("no longer linked"))).toBe(false);
     });
 
     it("disables Continue while the selection changed since the preview", async () => {
@@ -1159,7 +1199,7 @@ describe("SpeakerErasure", () => {
       await userEvent.click(screen.getByRole("button", { name: "Erase" }));
       expect(
         await screen.findByText(
-          "This person's words in a selected document or an added row changed since the preview, the preview holds an added row you may not read, or Loom no longer holds the preview. Preview again; your choices are kept.",
+          "This preview can no longer be confirmed: a selected document or an added row changed, the preview holds an added row you may not read, or the preview expired or was made before an upgrade. Preview again; your choices are kept.",
         ),
       ).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();

@@ -382,12 +382,17 @@ class SpeakerQuotingDecision(BaseModel):
     frozen: bool
     frozen_by: str = ""  # pinned | attested | edited | outcome | restored
     source_uri: str = ""
+    # Kept: only earlier versions or pending proposals quote the person, and an erasure
+    # removes their words from those.
+    scrub_only: bool = False
 
 
 class SpeakerNamingDecision(BaseModel):
     memory_id: str
     namespace: str
     outcome: Annotated[str, CONTENT]
+    # A stored record or a pending proposal links the person as owner or decision maker.
+    by_field: bool = False
 
 
 class SpeakerDerivedRow(BaseModel):

@@ -81,6 +81,7 @@ def test_the_stored_form_parses_hashed_and_holds_no_clear_identifier() -> None:
         {"v": "speaker:v0"},
         {"identifiers": {"speaker_names": ["\u3000 "]}},  # a name that normalizes to blank
         {"selection": {"eng": {"kb://eng/m1": ["  "]}}},
+        {"person_keys": ["k1"]},  # only the server stores them, from the preview's record
     ],
 )
 def test_a_shape_outside_the_wire_contract_is_refused(changes: dict[str, Any]) -> None:
@@ -115,6 +116,25 @@ def test_the_stored_form_keeps_the_added_rows_hash_only_when_there_is_one() -> N
     forged = {**json.loads(stored("")), "added_sha256": "not a hash"}
     with pytest.raises(ValueError, match="added_sha256"):
         scopes.parse_speaker_scope(json.dumps(forged))
+
+
+def test_the_stored_form_keeps_the_person_keys_and_marks_a_scope_stored_without_them() -> None:
+    scope = scopes.parse_speaker_scope(_request())
+
+    def stored(person_keys: list[str] | None) -> str:
+        return scopes.hash_speaker_scope(
+            "o",
+            scope,
+            preview_sha256="b" * 64,
+            narrowed={},
+            decisions_reach="scope",
+            person_keys=person_keys,
+        )
+
+    assert scopes.parse_speaker_scope(stored(["k2", "k1", "k2"])).person_keys == ("k1", "k2")
+    # Stored with none matched, and by a build before the keys: told apart.
+    assert scopes.parse_speaker_scope(stored([])).person_keys == ()
+    assert scopes.parse_speaker_scope(stored(None)).person_keys is None
 
 
 def test_a_scope_an_earlier_build_stored_parses_with_no_preview_id() -> None:

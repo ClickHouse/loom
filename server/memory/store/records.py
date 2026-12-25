@@ -1272,6 +1272,21 @@ async def _in_scope(
     return await label_scope.filled(sql, params, org=org, targets=[namespace]), params
 
 
+async def decision_namespaces(
+    org: str, where: str, params: Mapping[str, Any], *, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespaces of `org` holding a decision record of any status or writer, under
+    an org-wide view's `where` fragment over `namespace` (each term led by AND, bound in
+    `params`), in name order: where a person erasure looks for the decisions naming the
+    person by key."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT namespace FROM loom.memory_records WHERE org = {org:String}"
+        f" AND schema_name = {{schema:String}}{where} ORDER BY namespace",
+        params={**params, "org": org, "schema": SCHEMA_NAME},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
 async def namespaces_holding(
     org: str, key: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[str]:

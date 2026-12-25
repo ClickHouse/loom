@@ -834,6 +834,11 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
     `${n(status.turns_removed).toLocaleString()} turns removed`,
     `${n(status.titles_rewritten).toLocaleString()} titles rewritten`,
     `${n(status.decisions_purged).toLocaleString()} decisions deleted`,
+    ...(n(status.decisions_person_removed) > 0
+      ? [
+          `${n(status.decisions_person_removed).toLocaleString()} ${n(status.decisions_person_removed) === 1 ? "decision" : "decisions"} kept with this person removed`,
+        ]
+      : []),
   ].join(" · ");
   const outside = n(status.decisions_outside_scope);
   return (

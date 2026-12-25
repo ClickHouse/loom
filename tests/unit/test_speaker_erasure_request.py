@@ -411,3 +411,28 @@ def test_a_name_that_normalizes_to_blank_is_refused(req: dict[str, Any]) -> None
             requester="ops",
             preview_sha256="0" * 64,
         )
+
+
+async def test_the_person_keys_the_preview_recorded_are_stored_in_the_scope(world: World) -> None:
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d)
+    world.item_store[(PREVIEW_ID, speaker_items.PREVIEW_PERSON_KEYS, "", "")] = '["k2", "k1"]'
+    body = _body(world)
+    keys = await speaker_saga.recorded_person_keys(body)
+    assert keys == ["k1", "k2"]
+    out = await speaker_saga.prepare(body, decisions_reach="scope", person_keys=keys)
+    assert parse_speaker_scope(out.scope_value).person_keys == ("k1", "k2")
+
+
+async def test_a_record_an_earlier_build_wrote_is_refused_as_stale(world: World) -> None:
+    """Its upstream-id keys were never computed, and only the preview can: a request on it
+    is refused before any gate or write, naming the selected documents to preview again."""
+    d = sw.meeting(PLANNING, [("Ana Ruiz", SHIP)])
+    world.add(d)
+    world.preview(d)
+    del world.item_store[(PREVIEW_ID, speaker_items.PREVIEW_PERSON_KEYS, "", "")]
+    with pytest.raises(PreconditionFailedError) as e:
+        await speaker_saga.recorded_person_keys(_body(world, {PLANNING: ["Ana Ruiz"]}))
+    assert e.value.extra.get("reason") == "preview_stale"
+    assert e.value.extra.get("documents") == [{"namespace": NS, "source_uri": PLANNING}]

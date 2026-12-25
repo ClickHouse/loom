@@ -1017,9 +1017,9 @@ def test_a_stale_preview_keeps_the_file_and_says_to_preview_again(
     again = ["loom", "erasure", "speaker", "preview", "--from-preview", str(path)]
     assert code == 1
     assert err.strip() == (
-        "This person's words in a selected document or an added row changed since the "
-        "preview, the preview holds an added row you may not read, or Loom no longer holds "
-        "the preview (it is more than 89 days old). Preview again: "
+        "This preview can no longer be confirmed: a selected document or an added row "
+        "changed, the preview holds an added row you may not read, or the preview expired "
+        "or was made before an upgrade. Preview again: "
         + shlex.join([*again, "--save", str(path), "--org", "acme"])
     )
     assert path.exists()
@@ -1085,6 +1085,47 @@ def test_status_prints_the_speaker_counts_and_names_the_requester_through_actor_
         "later preview)",
         "Left behind: nothing outside legal holds · 1 document waits on H-7 (14 turns)",
     ]
+
+
+def test_the_summary_and_the_receipt_count_the_decisions_kept_with_the_person_removed() -> None:
+    """Fails when a kept decision whose earlier versions alone quote the person counts as
+    deleted, when the decisions that stay unlinked from the person go unsaid, or when the
+    receipt and the list leave out the kept decisions the erasure changed."""
+    from loom import cli_erasure, cli_erasure_saga
+
+    def decision(i: int, **extra: Any) -> dict[str, Any]:
+        return {"memory_id": f"m{i}", "namespace": "eng", "frozen": False, **extra}
+
+    block = {
+        "namespace": "eng",
+        "documents": [],
+        "decisions_quoting": [decision(1), decision(2, scrub_only=True)],
+        "decisions_naming": [decision(3, by_field=True), decision(4), decision(5)],
+    }
+    [summary] = cli_erasure._summary(block)
+    assert summary.split("; ")[1:] == [
+        "1 decision quotes the person",
+        "1 decision stays (the person's words are removed from earlier versions and "
+        "pending proposals)",
+        "3 decisions name the person without quoting them (kept unless asked to delete them "
+        "too, the person's words removed from earlier versions and pending proposals, 1 "
+        "unlinked from the person as owner or decision maker)",
+    ]
+    block["decisions_naming"] = [decision(4)]
+    assert cli_erasure._summary(block)[0].endswith(
+        "(kept unless asked to delete them too, the person's words removed from earlier "
+        "versions and pending proposals)"
+    )
+    status = {"decisions_purged": 9, "decisions_person_removed": 2}
+    assert cli_erasure_saga._speaker_lines(status)[0].endswith(
+        "decisions deleted 9 · decisions kept with this person removed 2"
+    )
+    assert "kept with" not in cli_erasure_saga._speaker_lines({"decisions_purged": 9})[0]
+    row = {"scope_type": "speaker", "decisions_purged": 9, "decisions_person_removed": 1}
+    assert (
+        "9 decisions, 1 decision kept with this person removed"
+        in (cli_erasure_saga.list_lines([row])[1])
+    )
 
 
 def test_status_prints_the_derived_counts_the_held_ones_and_the_fixed_lines() -> None:

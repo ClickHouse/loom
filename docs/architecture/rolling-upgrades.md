@@ -13160,6 +13160,29 @@ in ClickHouse as before.
      `derived_outside_scope`. `tests/unit/test_speaker_derived_step.py` checks the
      gate and `tests/unit/test_erasure_census_speaker.py` ties the constant to the file;
      the mixed-version gate does not check this rule.
+602. **A person erasure judges decisions version by version only once every process
+     does** (`408_person_decision_versions_gate.sql`; `scopes.PERSON_DECISION_MIGRATION`).
+     The migration has no statement. N's preview writes one `preview_person_keys` row in
+     its record, the person keys of the upstream ids it matched (`[]` when none), and N's
+     `erasure.request` stores them in the scope as `person_keys`, which N-1's parser
+     refuses as an unknown key; N-1's saga judges a decision by its active record alone
+     and would purge one only an earlier version quotes. So N answers every person
+     erasure confirmation with 503 `OVERLOADED`, reason `rollout_incomplete`, the text
+     `machines.ROLLOUT_INCOMPLETE` and a retry in 30 seconds, erasing nothing, until
+     `machines.fleet_at` says every live process runs migration 408
+     (`handlers.require_speaker_rollout`). Before that gate N refuses a confirmation
+     whose preview record has no `preview_person_keys` row with 409 `preview_stale`: an
+     N-1 preview, or one taken before the release, matched upstream ids N cannot
+     compute again, and waiting does not change it. A scope N-1 stored has no
+     `person_keys`: N's `speaker.decisions` fails such a run with 409 `preview_stale`
+     before it reads or writes, unless `replay_steps` started it, which judges with no
+     upstream-id key as N-1's step did. The new answer and status fields (`scrub_only`,
+     `by_field`, `decisions_person_removed`) are additions an N-1 client ignores. After a
+     rollback N-1 fails a saga N started on the unknown key, and N's
+     `loom erasure-re-verify --resume` finishes it.
+     `tests/unit/test_speaker_decisions_kept.py` checks the run that fails and the
+     replay, and `tests/unit/test_erasure_census_speaker.py` ties the constant to the
+     file; the mixed-version gate does not check this rule.
 
 ## What checks them
 

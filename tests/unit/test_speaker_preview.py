@@ -168,6 +168,8 @@ class World:
     holds_fail: bool = False
     tags_fail: bool = False
     decisions: list[FoundDecision] = field(default_factory=list)
+    # A decision's judgement over its versions by its memory key; otherwise its pages' own.
+    judged: dict[str, speaker_decisions.Judged] = field(default_factory=dict)
     sources: docs.SpeakerSources = field(
         default_factory=lambda: docs.SpeakerSources(ORG, (), {}, frozenset())
     )
@@ -406,6 +408,18 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def citing_counts(org: str, ns: str, uris: Any, *, excluding: Any) -> dict[str, int]:
         return {}
 
+    async def judge_keys(
+        org: str, ns: str, keys: Any, quoted_of: Any, **_: Any
+    ) -> dict[Any, speaker_decisions.Judged]:
+        out: dict[Any, speaker_decisions.Judged] = {}
+        for k in keys:
+            found = [f for f in w.decisions if f.key == k]
+            quoting = any(f.quoting for f in found)
+            naming = any(f.naming for f in found)
+            judged = "quoting" if quoting else "naming" if naming else ""
+            out[k] = w.judged.get(k[4], speaker_decisions.Judged(judged))
+        return out
+
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
     monkeypatch.setattr(speaker_items, "write_preview", write_preview)
@@ -442,6 +456,7 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(legal_holds.store, "source_tags_of", source_tags_of)
     monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
     monkeypatch.setattr(speaker_decisions, "citing_counts", citing_counts)
+    monkeypatch.setattr(speaker_decisions, "judge_keys", judge_keys)
 
     async def no_derived(*_a: Any, **_kw: Any) -> list[Any]:
         # No document or memory records a derived_from link here (test_derived_preview).
@@ -1169,6 +1184,35 @@ async def test_decisions_quoting_and_naming_are_listed_apart(world: World) -> No
     assert [d.memory_id for d in block.decisions_naming] == ["m2"]
 
 
+async def test_each_decision_is_listed_once_by_its_judgement_over_its_versions(
+    world: World,
+) -> None:
+    """Fails when a decision whose earlier versions alone quote the person is listed as one
+    an erasure deletes, when a decision linked by its people fields loses `by_field`, or when
+    a decision no version quotes or names is listed at all."""
+    world.docs = [_ana()]
+    world.decisions = [
+        _decision("m1", "eng", quoting=True),
+        _decision("m2", "eng", quoting=True),
+        _decision("m3", "eng", quoting=False),
+        _decision("m4", "eng", quoting=False),
+    ]
+    world.judged = {
+        "decision.m2": speaker_decisions.Judged("scrub_only", scrub={"r1": (1,)}),
+        "decision.m3": speaker_decisions.Judged("naming", by_field=True, clear=True),
+        "decision.m4": speaker_decisions.Judged(""),
+    }
+    block = (await _preview(world)).namespaces[0]
+    assert [(d.memory_id, d.scrub_only) for d in block.decisions_quoting] == [
+        ("m1", False),
+        ("m2", True),
+    ]
+    assert [(d.memory_id, d.by_field) for d in block.decisions_naming] == [("m3", True)]
+    # The record's person-keys row is written even when no upstream id matched.
+    [keys] = [v for k, v in world.record.items() if k[1] == speaker_items.PREVIEW_PERSON_KEYS]
+    assert keys == "[]"
+
+
 async def test_a_decision_naming_on_one_page_and_quoting_on_a_later_one_is_quoting_only(
     world: World,
 ) -> None:
@@ -1429,15 +1473,19 @@ async def test_a_namespace_answered_with_nothing_listed_keeps_its_marker(world: 
     assert sorted(k[1:] for k in world.record) == [
         (speaker_items.PREVIEW_NAMESPACE, "eng", ""),
         (speaker_items.PREVIEW_PERSON, "", ""),
+        (speaker_items.PREVIEW_PERSON_KEYS, "", ""),
     ]
 
 
-async def test_a_namespace_left_unchecked_writes_only_the_person_row(world: World) -> None:
+async def test_a_namespace_left_unchecked_writes_only_the_person_rows(world: World) -> None:
     world.docs = [_ana()]
     world.owed_too_many = {"eng"}
     out = await _preview(world)
     assert out.unchecked_namespaces == ["eng"]
-    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_PERSON, "", "")]
+    assert sorted(k[1:] for k in world.record) == [
+        (speaker_items.PREVIEW_PERSON, "", ""),
+        (speaker_items.PREVIEW_PERSON_KEYS, "", ""),
+    ]
 
 
 async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(

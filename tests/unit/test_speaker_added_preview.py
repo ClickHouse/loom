@@ -538,7 +538,7 @@ async def test_a_first_call_labels_its_added_rows_after_its_own_rows_are_written
         _input(preview_id=None, added_rows=[page]),
         None,
         (fresh, record),
-        sm.ClearPerson.of([EMAIL], [], []),
+        (sm.ClearPerson.of([EMAIL], [], []), frozenset()),
         ids,
         [],
         None,

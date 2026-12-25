@@ -847,13 +847,14 @@ class PreconditionFailedError(LoomServerError):
     `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
     `documents` (each `{namespace, source_uri}`) when the person's words in a selected
     document changed since the preview, or when Loom no longer holds the preview's record
-    (more than 89 days old, or made by an earlier release; `documents` names the documents
-    the selection edits): show the person's documents again and preview again. A request
-    with no `preview_id` was built by a client older than the server: reload the
-    dashboard, or upgrade the CLI or SDK, then preview again. It also answers it with
-    `reason: "suppressions_full"`, `namespace` and `setting` when a namespace already keeps
-    `erasure_keep_out_max_entries` erased people out of later syncs: remove entries no
-    longer needed, or have a platform admin raise the setting, then erase again.
+    or cannot confirm it (more than 89 days old, or made by an earlier release; `documents`
+    names the documents the selection edits): show the person's documents again and
+    preview again. A request with no `preview_id` was built by a client older than the
+    server: reload the dashboard, or upgrade the CLI or SDK, then preview again. It also
+    answers it with `reason: "suppressions_full"`, `namespace` and `setting` when a
+    namespace already keeps `erasure_keep_out_max_entries` erased people out of later
+    syncs: remove entries no longer needed, or have a platform admin raise the setting,
+    then erase again.
     `/v1/admin/settings.set` answers it with `reason: "fleet_not_ready"` and `setting`
     for a value that waits for every live process to run the release that applies it
     (`outbound_hosts_mode=enforce`, `knowledge_source_max_documents` above 200,000,
