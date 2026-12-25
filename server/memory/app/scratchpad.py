@@ -21,14 +21,20 @@ Inert by construction when no block exists for the scope: indexed point
 reads on the `working_memory` primary key, no LLM call. Under the Postgres
 authority the same reads go to Postgres's `loom.working_memory`, through its
 run and session indexes.
+
+A block has one head across its namespace and the namespace's derived shadow:
+each read keeps the newest row of a block the request's label scope admits. The
+blocks a rendering carries, in part or whole, are noted for the run's record
+(`note_served_blocks`); a block a read drops or the cut leaves out is not.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -46,6 +52,9 @@ class ScratchpadBlocks:
     block_keys: list[str] = field(default_factory=list)
     # "run" when at least one block came from the run scope, else "session".
     scope: str = ""
+    # The rows whose text `rendered` carries, in part or whole: those a read notes for the
+    # run's record.
+    served: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _real(value: Any) -> str:
@@ -57,6 +66,7 @@ def render(blocks: list[dict[str, Any]], *, max_chars: int) -> ScratchpadBlocks:
     marker. Pure; the unit under test."""
     parts: list[str] = []
     keys: list[str] = []
+    kept: list[dict[str, Any]] = []
     total = 0
     for row in blocks:
         key = str(row.get("block_key") or "").strip()
@@ -65,6 +75,7 @@ def render(blocks: list[dict[str, Any]], *, max_chars: int) -> ScratchpadBlocks:
             continue
         parts.append(f"## {key}\n{content}")
         keys.append(key)
+        kept.append(row)
         total += len(content)
     if not parts:
         return ScratchpadBlocks()
@@ -74,30 +85,67 @@ def render(blocks: list[dict[str, Any]], *, max_chars: int) -> ScratchpadBlocks:
         cut = max(0, max_chars - len(TRUNCATED_MARK))
         text = text[:cut].rstrip() + TRUNCATED_MARK
         truncated = True
+        kept = carried(kept, parts, cut)
     return ScratchpadBlocks(
         rendered=text,
         block_count=len(parts),
         total_chars=total,
         truncated=truncated,
         block_keys=keys,
+        served=kept,
     )
+
+
+def carried[R](rows: Sequence[R], parts: Sequence[str], cut: int, *, sep: str = "\n\n") -> list[R]:
+    """The rows of `parts`, one part each, whose part begins before `cut` once the parts
+    are joined by `sep`: the blocks a text cut there carries, in part or whole."""
+    out: list[R] = []
+    start = 0
+    for row, part in zip(rows, parts, strict=True):
+        if start >= cut:
+            break
+        out.append(row)
+        start += len(part) + len(sep)
+    return out
+
+
+def note_served_blocks(rows: Iterable[Mapping[str, Any]]) -> None:
+    """Note each served block with its label columns for the run's record
+    (`request_work.note_served_row`): a block from the derived shadow adds its label set,
+    and every block the removals it carries."""
+    for row in rows:
+        request_work.note_served_row(
+            str(row["namespace"]),
+            label_set_id=row.get("label_set_id"),
+            reach_removed=row.get("reach_removed"),
+        )
 
 
 async def _select(
     ch: Any, org: str, namespace: str, where: str, params: dict[str, Any], limit: int
 ) -> list[dict[str, Any]]:
     """The namespace's live blocks matching `where`, newest first, inside the request's
-    read scope, those its label scope admits (after FINAL, so a block's newest version
-    decides)."""
+    read scope: per block the newest row its label scope admits under either name (after
+    FINAL, so each name's newest version decides; a live row before a tombstone of the
+    same version), dropped when that is a tombstone."""
     params = {**params, "org": org, "lim": int(limit)}
     names = await label_scope.where(params, org=org, targets=[namespace])
-    where = f"org = {{org:String}} AND {names} AND tombstoned_at IS NULL AND {where}"
+    where = f"org = {{org:String}} AND {names} AND {where}"
     where += scope_and(request_scope(), params)
+    block = "agent, user_id, session_id, run_id, block_key"
     rows = await ch.query_all(
         f"""
-        SELECT block_key, content, version, updated_at
-        FROM loom.working_memory FINAL
-        WHERE {where}
+        SELECT block_key, content, version, updated_at, namespace, label_set_id,
+               reach_removed
+        FROM (
+            SELECT {block}, content, version, updated_at, tombstoned_at, namespace,
+                   label_set_id, reach_removed
+            FROM loom.working_memory FINAL
+            WHERE {where}
+            ORDER BY {block}, version DESC, isNull(tombstoned_at) DESC
+            LIMIT 1 BY {block}
+        )
+        WHERE tombstoned_at IS NULL
         ORDER BY updated_at DESC, block_key
         LIMIT {{lim:UInt32}}
         """,
@@ -164,7 +212,8 @@ async def load(
 ) -> ScratchpadBlocks | None:
     """Blocks for the identity, run scope first then session scope. None
     when the request names neither a session nor a run (no scope to read
-    a scratchpad for) or when nothing is stored."""
+    a scratchpad for) or when nothing is stored. The blocks the rendering
+    carries are noted for the run's record."""
     sid = _real(session_id)
     rid = _real(run_id)
     if not sid and not rid:
@@ -199,5 +248,6 @@ async def load(
     out = render(rows, max_chars=max_chars)
     if not out.block_count:
         return None
+    note_served_blocks(out.served)
     out.scope = scope
     return out

@@ -192,12 +192,14 @@ async def removals_ready() -> bool:
 
 async def capability() -> Literal["pending", "enforced"]:
     """Whether this deployment labels a write from what its caller read: `enforced` once
-    every live build stores labelled writes, since each runs
-    `label_scope.WRITE_LABELS_MIGRATION`, and `pending` before. The build before this one
-    stores them unlabelled, though this one stores them labelled while it serves."""
+    every live build labels each write that computes a label, the working-memory writes
+    included, since each runs `label_scope.LABELLED_BLOCKS_MIGRATION`, and `pending` before.
+    A build before `label_scope.WRITE_LABELS_MIGRATION` stores every such write unlabelled,
+    and one before the working-memory gate a working-memory write, though this one stores
+    them labelled while it serves."""
     from server.auth import machines
 
-    ready = await machines.fleet_at_cached(label_scope.WRITE_LABELS_MIGRATION)
+    ready = await machines.fleet_at_cached(label_scope.LABELLED_BLOCKS_MIGRATION)
     return "enforced" if ready else "pending"
 
 
