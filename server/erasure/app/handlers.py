@@ -12,7 +12,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -42,6 +42,7 @@ from server.core.listed_names import quoted_name
 from server.core.naming import RESERVED_REFUSED, sent_name_refusal
 from server.core.principals import COLLECTION_PREFIX, personal_name
 from server.erasure.api.erasure import (
+    AddedOutcome,
     CopyReachedOut,
     ErasureExportInput,
     ErasureExportOutput,
@@ -61,7 +62,7 @@ from server.erasure.api.erasure import (
     SpeakerReceiptMirror,
     WaitingOnHold,
 )
-from server.erasure.app import hold_waits, speaker_derived, speaker_saga
+from server.erasure.app import hold_waits, speaker_added, speaker_derived, speaker_saga
 from server.erasure.app.saga import (
     audit_namespace,
     begin_erasure,
@@ -83,6 +84,7 @@ from server.erasure.domain.receipts import (
     reached_stamp,
 )
 from server.erasure.domain.scope_sentences import (
+    ADDED_NAMESPACES_LABEL,
     DERIVED_LINE,
     HELD_SENTENCE,
     OUTSIDE_LINE,
@@ -1000,9 +1002,11 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     if row.get("mirror_marked") and not authz.is_platform_admin(auth):
         return ErasureStatusOutput.model_validate(codes_only(out.model_dump()))
     # After the withheld answer, as `erasure.list` withholds them: a mirror receipt names
-    # no derived row and no held document.
+    # no derived or added row and no held document.
     if scope_type == "speaker" and speaker_derived.ran(row.get("steps_completed") or ()):
         await _set_derived_fields(out, str(row["org"]), counts)
+    if scope_type == "speaker":
+        await _set_added_fields(out, str(row["org"]), speaker, _shown_by(auth, view), counts)
     fields = (
         await _hold_fields(
             "erasure.status",
@@ -1145,6 +1149,12 @@ def _detail_reached(detail: Mapping[str, Any]) -> list[str]:
     return [str(ns) for ns in reached] if isinstance(reached, list) else []
 
 
+def _shown_by(auth: AuthInfo | None, view: OrgWideView | None) -> Callable[[str], bool]:
+    """Whether a person receipt names a namespace past its scope to the caller: any for no
+    caller, else as the caller's `view` shows it (none with no view)."""
+    return lambda ns: auth is None or (view is not None and admits_org_wide(ns, view))
+
+
 def _set_outside_fields(
     out: ErasureStatusOutput,
     auth: AuthInfo | None,
@@ -1157,9 +1167,7 @@ def _set_outside_fields(
     with no view), and, when its saga recorded them, the copies it left outside its reach
     with who erases them."""
     out.reached_namespaces = reached_namespaces(
-        scope.namespaces if scope else (),
-        _detail_reached(detail),
-        lambda ns: auth is None or (view is not None and admits_org_wide(ns, view)),
+        scope.namespaces if scope else (), _detail_reached(detail), _shown_by(auth, view)
     )
     out.outside_left = outside_left(detail)
     out.outside_line = OUTSIDE_LINE if out.outside_left is not None else None
@@ -1262,6 +1270,37 @@ async def _set_derived_fields(
     fields = found[out.erasure_id]
     _set_derived_counts(out, fields)
     out.held_derived = [HeldDerived(namespace=ns, source_uri=uri) for ns, uri in fields.held]
+
+
+async def _set_added_fields(
+    out: ErasureStatusOutput,
+    org: str,
+    scope: SpeakerScope | None,
+    shown: Callable[[str], bool],
+    counts: Mapping[str, int],
+) -> None:
+    """A person receipt's rows added from the identifier search, each one the caller
+    reads (`speaker_added.status_fields`), and the namespaces reached only for them (as
+    its stored scope names them) under their label, as the caller's view shows them
+    (`shown`); the rows are left out, noted in `degraded`, when they cannot be read. An
+    erasure whose scope keeps no `added_sha256` changed no added row, so its step recorded
+    none: nothing is read."""
+    names = scope.added_namespaces if scope else ()
+    out.added_namespaces = [ns for ns in names if shown(ns)]
+    out.added_namespaces_label = ADDED_NAMESPACES_LABEL
+    if scope is None or not scope.added_sha256:
+        out.added_rows, out.added_rows_total = [], 0
+        out.added_erased = {"document": 0, "memory": 0}
+        return
+    try:
+        fields = await speaker_added.status_fields(org, out.erasure_id, counts)
+    except Exception as e:  # noqa: BLE001 — an answer never fails on its added rows
+        log.warning("erasure.status: added rows unread: %s", type(e).__name__)
+        degradations.partial("erasure.status", "added_rows_unread", e)
+        return
+    out.added_rows = [AddedOutcome.model_validate(r) for r in fields.rows]
+    out.added_rows_total = fields.total
+    out.added_erased = fields.erased
 
 
 def _parse_counts(raw: str | None) -> dict[str, int] | None:

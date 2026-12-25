@@ -656,7 +656,8 @@ with the kind of each change (`added`, `revised`, `retired`, `deleted` or `resto
 the two versions, the writer's `source_trace` and no memory text. Its `coverage` block
 has the shape described above, and `counts` holds the changed keys of each kind over the
 whole window on every page. A page never holds a key that a read by key would not serve,
-and the counts hold one only when its head changes while the read runs
+and the counts hold one only when its head changes while the read runs, or, with no
+retention window in force, when a `high` key's own expiry passes between two pages
 ([what changed between two times](./history-and-provenance.md#what-changed-between-two-times-memorychanges)).
 `memory.history` takes `since`, `until` and `cursor` to page one key's revisions in a
 period.

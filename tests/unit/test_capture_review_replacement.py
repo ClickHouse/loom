@@ -670,6 +670,8 @@ def _stored(mid: str, *, user_id: str = "-", **more: Any) -> SimpleNamespace:
         "content_sha256": sha256_value(f"text of {mid}"),
         "tags": ["source:claude-code", "topic:deploys", "decision:proposed"],
         "session_id": "s1",
+        # Written in Loom: a replaced row names no copied class.
+        "source_class": "asserted",
         **more,
     }
     return _head(mid, user_id=user_id, **fields)

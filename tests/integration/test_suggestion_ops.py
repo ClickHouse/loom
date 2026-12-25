@@ -80,6 +80,8 @@ def _expected(row: dict[str, Any], memory: MemoryRow, target: MemoryRow | None) 
         "target_set_aside": "",
         "reason": row["reason"],
         "quote": row["quote"],
+        # A suggestion stored `derived` whose ends were written in Loom names no class.
+        "source_class": "",
         "said_by": row["said_by"],
         "said_by_person": "ana@example.test" if row["said_by"] != "assistant" else "",
         "said_by_you": False,

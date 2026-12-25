@@ -3038,8 +3038,14 @@ and the lineage links `assert_lineage_links` erases.
   `LIGHTWEIGHT_PURGE_TABLES` names none: a lightweight delete only masks rows, and a part
   masked before an upgrade can keep them in its projection.
   `tests/unit/test_clickhouse_mutation_inventory.py` fails on a
-  `DELETE FROM` that names such a table, in the statement or through a constant of its
-  module; it does not see a table that a caller passes in or another module names.
+  `DELETE FROM` that names such a table, in the statement or through a constant its
+  module assigns or imports, and on one whose table it cannot name (a caller passes it
+  in, a loop picks it) unless the test lists that statement with its reason. It does not
+  check a listed statement's tables, so a table given a projection fails it too until the
+  test's `_PROJECTED` names the table. Nor does it see the table a caller passes to a
+  listed helper (`run_lightweight_delete`) or to a function that passes it on to one
+  (`delete_counted`), nor a table added to a list a listed loop walks
+  (`decision_purge._AFTER_GRAPH`), so none of those may be a table of `_PROJECTED`.
 
 - **The one-time identity pass** (`entity_redecide`) deletes the link rows of
   `loom.entity_edge_rows` and `loom.entity_triple_rows` that hold an endpoint it

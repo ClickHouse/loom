@@ -619,9 +619,9 @@ checkpoint naming every step that `loom restore-carry apply` writes in a restore
 with the census time it carries: a run from it, while it is the saga's latest ledger row,
 writes the receipt and the completed row only and keeps the turns, and one that reads a
 completed row of the apply writes nothing. A build from migration
-`205_session_erasure.sql` to 404 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 407 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
-holds erasures from the last time any build before migration `405_erasure_receipts.sql`
+holds erasures from the last time any build before migration `408_erasure_receipts.sql`
 ran, a `loom` command of one included, which the operator names, or from when that
 migration was applied when that is later: a later build writes the start row of a session
 saga such a build requested before running it again.
@@ -1179,7 +1179,7 @@ saga writes it before its completed row and fails when the write fails, which th
 worker runs again: it outlives the ledger row, a session erasure's after 7 days, and
 [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 names an erasure requested before the ledger it reads by it. A build before migration
-`405_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
+`408_erasure_receipts.sql` wrote it after the completed row on a best-effort basis. When
 the requester got no answer (a saga the recovery worker finished, one run detached, a call
 that timed out), read `erasure.status` within 89 days.
 
@@ -1625,7 +1625,9 @@ answers, per namespace:
   reaches that are past the list, in namespaces the caller does not administer or
   behind a label the caller cannot read are counted in `derived_more`, and those outside
   its reach in `derived_outside_scope`;
-- the forms a text may name the person by: emails, ids, `@` handles and names.
+- the forms a text may name the person by: emails, ids, `@` handles and names, which the
+  identifier search looks for elsewhere
+  ([rows found by the identifier search](#rows-found-by-the-identifier-search)).
 
 The preview changes nothing in the sources. It writes its record, which the erasure reads
 by the answer's `preview_id`: the addresses, revisions and name, turn and quote-run hashes
@@ -1721,9 +1723,10 @@ or stops an erasure: the saga reads every list a page at a time. A previewed pas
 the person removed since the preview refuses nothing unless its words moved into another
 author's turn: the receipt counts it as already removed when no stored version holds it,
 and the erasure purges every version of its document when one still does. A passage of the
-person that changed or moved, or a preview Loom no longer confirms (more than 89 days old,
-or taken by an earlier release), answers `PRECONDITION_FAILED` `preview_stale`, naming
-each changed document: preview again, which keeps your choices. A reply, or a change to
+person that changed or moved, a line of an added row that changed, or a preview Loom no
+longer confirms (more than 89 days old, or taken by an earlier release), answers
+`PRECONDITION_FAILED` `preview_stale`, naming each changed document and added row: preview
+again, which keeps your choices. A reply, or a change to
 another author's message, comment or block, never refuses. The erasure also takes the
 accounts its preview found by a participant's stored identity, whatever the request
 names: to spare a Slack member id that is not the person's, preview again with it in
@@ -1760,8 +1763,9 @@ or block the source credits to another author, the code-host and tracker kinds n
 "edits by others not checked" (`unattributed`), the same on every receipt, and what it
 covered, worded for the kind of view its requester confirmed it from, a namespace admin's,
 an org admin's or a platform admin's, the same on every receipt of that kind whoever reads
-it (`scope_sentence`). Every preview carries `derived_line`, and so does every receipt
-with the derived counts, with `held_sentence`: the same words for every person
+it, with how rows found by the identifier search join an erasure (`scope_sentence`). Every
+preview carries `derived_line`, and so does every receipt with the derived counts, with
+`held_sentence`: the same words for every person
 ([derived rows](../../architecture/speaker-erasure.md#derived-rows)).
 
 A legal hold wins: a held document keeps the person's turns, searchable, until the hold
@@ -1778,8 +1782,11 @@ are not held: those that quote the person go at once, even from a held document.
    `--unchecked-from ana.json --save ana-2.json`, and erase each file. For transcripts
    without a participant list, preview again with the names the person appears under
    (`--from-preview ana.json --speaker-name "Ana R."`): only a name finds them there.
-3. Leave out the documents that are another person of the same name
-   (`--skip-document NS/ADDRESS`), and decide which titles to keep (`--keep-title`).
+3. Run the identifier search the preview prints and add the file it writes
+   (`--from-preview ana.json --add-rows rows.json --save ana.json`). Leave out the
+   documents that are another person of the same name and the added rows that are not
+   about them (`--skip-document NS/ADDRESS` or `NS/MEMORY_ID`), and decide which titles
+   to keep (`--keep-title`).
 4. Erase with the request's ticket id, never the person's name or email, as the
    reference: `loom erasure speaker erase --preview-file ana.json --reference PRIV-4411
 --confirm erase`. The file, which holds the identifiers in clear, is deleted once the
@@ -1861,6 +1868,79 @@ How the steps, suppression, holds and recovery work:
 the request is built around the preview's `preview_id`, so that release refuses the request an
 earlier release's SDK or CLI sends, or one built by hand. The upgrade notes list every change:
 [the speaker erasure request](../../operations/upgrades.md#the-speaker-erasure-request).
+
+#### Rows found by the identifier search
+
+The preview finds the person in the sources it reads and in the rows built from their
+items. A text that names them anywhere else, such as a wiki page, an uploaded note or a
+memory an agent wrote, is found by searching for their forms: the CLI prints the search
+after the preview under "Search for rows this preview cannot find:", and the dashboard's
+**Copy search commands** copies it (where the browser refuses the clipboard, the script is
+shown selected). The script runs `loom call knowledge.grep` and `loom call memory.list`
+for each form over every namespace you list, reads every page, and appends each answer to
+`rows.json` ([the identifier search](../../guides/identifier-search.md)).
+
+Add that file unchanged: `loom erasure speaker preview --from-preview ana.json --add-rows
+rows.json`, or **Add rows found by search** on the preview. Loom reads each document and
+memory again and lists it with the lines that name the person now, and what an erasure
+does with it:
+
+- erased whole, every author's text, with every version; a synced document is also kept
+  out of later syncs while it holds the person's identifiers or names;
+- the person's own item in a namespace the preview did not search: only their units
+  removed;
+- a repository's document: its current text kept, since its repository writes it again,
+  and every version below it purged; edit the file, then follow up from the erasure's
+  **Preview again** within 89 days, or later with `--from-preview` from a preview file
+  kept with `loom erasure speaker erase --keep-preview`;
+- left: covered by the preview's own selection, matched by a name only, or in a namespace
+  this request may not erase.
+
+A key you cannot read and one that does not exist both answer "not found, or not
+readable by you", and so does a labelled row (one written from reads of other
+namespaces), which an erasure reaches through the sources it was derived from; a row
+whose current text names the person on no line is not added. A file that holds no search
+answer, or a value that is neither a `knowledge.grep` nor a `memory.list` answer, is
+refused with the same words in the CLI and the dashboard. Leave a row out with
+`--skip-document NS/ADDRESS` or `NS/MEMORY_ID` as its line ends (a token that names no
+added row is refused, nothing saved), or its checkbox on the tab. Leaving out a row the
+erasure leaves anyway changes nothing, so the tab shows no checkbox on one; a row covered
+by the preview's selection goes or stays with its document: the token leaves that
+document out of the selection too (an `--all-namespaces` preview, whose answer alone
+shows which namespaces it searches, runs again to do so), and on the tab you leave the
+document out in the preview's own list. An org-wide
+admin's erasure also erases added rows in namespaces the preview did not search that the
+admin administers; the receipt names them, and a confirmation by a caller who may not
+erase one of those namespaces is refused. The list of added rows shows only the rows you
+read: a row in a namespace you do not read, a copy withheld from every read and a row
+carrying a removal you do not hold are left out, as each is answered as not found when
+sent, and the receipt names none in a namespace you do not read or carrying a removal you do not
+hold. A key or a row whose grant could not be read is answered or left out the same way,
+and the answer's `degraded` notes say so; the CLI prints them and the dashboard shows
+them beside the rows: send the call again. **Preview again** on the tab lists the
+preview's rows again, so it carries such a row once its grant reads; `--from-preview`
+carries only the rows its file lists and repeats the file's note: add the search's file
+again with `--add-rows`. Each line is shown as `knowledge.get` serves it: a line inside
+a passage the original file hid is erased with the row but not shown. A row changed
+since the preview refuses the erasure `preview_stale`, naming it, and so does, unnamed,
+a row the erasure would change that the list leaves out for you, such as one another
+admin added that carries a removal you do not hold: preview again, and your own preview
+lists only rows you read. A namespace a row needs a keep-out entry in counts toward
+`erasure_keep_out_max_entries`. An erasure stops with `preview_stale` before it erases
+anything when a row it would change was added to its preview, or changed there, after
+the confirmation.
+
+The receipt lists each added row you can read with its outcome, in the same words in the
+CLI and the dashboard, and the source that holds a synced one upstream, counts those
+erased by kind, and names the repository documents to follow up. It lists 500 rows at
+most and counts every one: both print how many are not listed. A row whose grant could
+not be read is counted but not listed, and the receipt's note says so in the CLI and the
+dashboard. A completed person erasure's **Details** offers **Preview again** beside its
+added rows, within 89 days of its request: the preview carries the erasure's added rows
+and the rows it left out, 20 pages a call until all are carried, and names none in a
+namespace you do not read. How the rows
+are recorded and erased: [rows added from the identifier
+search](../../architecture/speaker-erasure.md#rows-added-from-the-identifier-search).
 
 #### Words kept out after erasures
 
@@ -2070,8 +2150,8 @@ when it did.
 
 **Who sees it.** `knowledge.get`, `knowledge.list`, `knowledge.source.list` and
 `knowledge.source.inspect` answer `on_hold` and `hold_ids` (and a source's
-`documents_on_hold`) to a namespace admin only. A writer's refused delete says a namespace
-admin preserves the document, and nothing more.
+`documents_on_hold`) to a namespace admin only, and on no read narrowed to an audience. A
+writer's refused delete says a namespace admin preserves the document, and nothing more.
 
 ```bash
 loom holds list --namespace legal

@@ -34,6 +34,7 @@ from server.core.hashing import sha256_value
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
+from server.core.repo_base import query_all_sliced
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
@@ -83,7 +84,7 @@ from server.memory.domain.decision_schema import SCHEMA_NAME, is_decision, is_de
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
-from server.memory.domain.provenance import CURATED_DOC_UNNAMED
+from server.memory.domain.provenance import CURATED_DOC_UNNAMED, copied_of, fenced_class
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import REDACTED_VALUE, records_of_versions
 from server.memory.domain.sensitivity import listed_text, value_reads_high
@@ -198,6 +199,8 @@ def _digest_rows(page: list[dict[str, Any]]) -> list[_DigestRow]:
             valid_at=r.get("valid_at"),
             created_at=r.get("created_at"),
             version=int(r.get("version") or 0),
+            # the class `verified_summary_page` draws from the digest's sources
+            source_class=str(r["source_class"]),
         )
         for r in page
     ]
@@ -286,6 +289,7 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
                     headline=headline,
                     key_facts=int(r.get("kf") or 0),
                     rows=int(r.get("df") or 0),
+                    source_class=str(r["source_class"]),
                 )
             )
     hubs: list[_OutlineHub] = []
@@ -334,9 +338,12 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
     """What points at one memory: version chain, digests whose lineage names it, typed links
     in and out, the links of the memories resting on it, evidence count, the memories
     sharing its entities and, for a decision key, the documents resting on it. Eight
-    indexed reads, no model call; a decision key adds the resting documents' reads (the
-    reverse link table's prefix, a readability read per namespace, the readable ones'
-    heads and the listed ones' titles)."""
+    indexed reads, no model call, and the classes of the sharing memories' keys: one read
+    of the namespace's version history per form field's worth of keys, which finds a key's
+    identities by its `by_key` projection, not a prefix of the table's sort key
+    (`_key_classes`). A decision key adds the resting documents' reads (the reverse link
+    table's prefix, a readability read per namespace, the readable ones' heads and the
+    listed ones' titles)."""
     from server.core.ch import get_client as _get_client
 
     ch = _get_client()
@@ -386,6 +393,9 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
         ),
         {"org": input.org, "ns": input.namespace, "k": input.memory_key, "lim": lim},
     )
+    classes = await _key_classes(
+        ch, input.org, input.namespace, [str(r.get("memory_key") or "") for r in related]
+    )
     resting = NONE_RESTING
     if is_decision_key(input.memory_key):
         try:
@@ -434,12 +444,26 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
             _BacklinkRelated(
                 memory_key=str(r.get("memory_key") or ""),
                 shared_entities=[str(e) for e in (r.get("shared") or [])],
+                # A key whose rows are gone is read as copied.
+                source_class=classes.get(str(r.get("memory_key") or ""), "imported"),
             )
             for r in related
         ],
         resting_documents=resting.listed,
         resting_documents_total=resting.total,
     )
+
+
+async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) -> dict[str, str]:
+    """The class each of `keys` is listed with (`provenance.copied_of`): copied when any
+    version under it in the namespace is (`graph_reads.KEY_CLASSES_SQL`). A key with no
+    version is absent. A keyed read per form field's worth of keys: the graph statement
+    that lists the keys reads no memory row."""
+    from server.memory.store import graph_reads
+
+    params = {"org": org, "ns": namespace, "keys": sorted(set(keys))}
+    rows = await query_all_sliced(ch, graph_reads.KEY_CLASSES_SQL, params, "keys")
+    return {str(r["memory_key"]): copied_of(*map(str, r["classes"])) for r in rows}
 
 
 # The most versions one further reading of a history page takes.
@@ -514,7 +538,7 @@ def history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         content_sha256=_served_sha256(r) if r.value and not withheld else "",
         withheld="refused" if guard.refused(r) else None,
         actor=r.actor,
-        source_class=r.source_class,
+        source_class=fenced_class(r.source_class),
         agent=r.agent,
         written_at=written_at,
         status=r.status,
@@ -748,7 +772,7 @@ async def fetch_timeline(
     # so count + page is one round-trip.
     sql = f"""
     SELECT
-        memory_key, memory_type, content_excerpt, version,
+        memory_key, memory_type, content_excerpt, version, source_class,
         valid_at, created_at, namespace, agent, user_id, session_id{named},
         label_set_id, reach_removed,
         count() OVER () AS total_matching
@@ -821,6 +845,7 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
             valid_at=r.get("valid_at"),
             created_at=r["created_at"],
             namespace=str(r["namespace"]),
+            source_class=copied_of(str(r.get("source_class") or "")),
         )
         for r in rows
     ]

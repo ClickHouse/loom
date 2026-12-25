@@ -894,9 +894,10 @@ async def heads_by_ids_for_write(
 
     No head is left out by the request's label scope: a write path rewrites every head it
     names, each carrying its label columns into the version written. A read that serves
-    rows calls `heads_by_ids`. On ClickHouse, a statement per slice of ids locates their
-    keys and one per slice of keys reads those keys' heads under FINAL, instead of two per
-    id."""
+    rows calls `heads_by_ids`. A person erasure's added rows read through it too
+    (`id_namespace.heads_with_admission`), which judges each head's admission itself. On
+    ClickHouse, a statement per slice of ids locates their keys and one per slice of keys
+    reads those keys' heads under FINAL, instead of two per id."""
     canonical: dict[str, str] = {}  # each spelling given -> the id
     for mid in map(str, memory_ids):
         try:
@@ -2316,8 +2317,8 @@ async def find_related_by_entities(
     min_overlap: int = 1,
     groups: Callable[[list[str]], Awaitable[list[list[str]]]] | None = None,
     ch: _CHClient | None = None,
-) -> tuple[list[str], list[dict[str, Any]]]:
-    """Return (source_entities, related_rows) for `memory.related`.
+) -> tuple[list[str], list[dict[str, Any]], str]:
+    """Return (source_entities, related_rows, source_class) for `memory.related`.
 
     Two-step query: first fetch the source row's entities, then scan the namespace for
     the rows that intersect them, ranked by overlap count desc. The scan leaves out what
@@ -2332,8 +2333,9 @@ async def find_related_by_entities(
       - source_entities: the entity list on the source row (may be []
         if the extractor hasn't processed it or is disabled).
       - related_rows: list of {memory_id, memory_key, memory_type, version, agent,
-        user_id, session_id, content_excerpt, overlap_count, shared_entities} for
-        matches. Self is excluded.
+        user_id, session_id, source_class, content_excerpt, overlap_count,
+        shared_entities} for matches. Self is excluded.
+      - source_class: the source row's class as stored ('' when it is missing).
 
     If source_entities is empty, related_rows is also empty (no query).
     Both statements stay inside `scope`. The scan and the excerpt fetch are not one
@@ -2352,7 +2354,7 @@ async def find_related_by_entities(
     source_scope = scope_and(scope, source_params)
     source = await ch.query_one(
         f"""
-        SELECT entities, sensitivity
+        SELECT entities, sensitivity, source_class
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {label_scope.namespaces_sql(label, source_params)}
@@ -2368,13 +2370,14 @@ async def find_related_by_entities(
     )
     # A row labelled high after the extractor ran keeps entities mined from its value.
     if source is None or source.get("sensitivity") == "high":
-        return ([], [])
+        return ([], [], "")
     source_entities: list[str] = list(source.get("entities") or [])
+    source_class = str(source.get("source_class") or "")
     if not source_entities:
-        return ([], [])
+        return ([], [], source_class)
     shared = await groups(source_entities) if groups else [[e] for e in source_entities]
     if not shared:
-        return (source_entities, [])
+        return (source_entities, [], source_class)
 
     # Rank on the columns that rank. The namespace scan reads `entities` (and
     # the key columns) for every candidate (about 1.4 MB), and the excerpts of
@@ -2400,6 +2403,7 @@ async def find_related_by_entities(
             agent,
             user_id,
             session_id,
+            source_class,
             arrayIntersect(entities, {{ents:Array(String)}}) AS shared_entities,
             arrayCount(g -> hasAny(entities, g), {{groups:Array(Array(String))}}) AS overlap_count
         FROM loom.memory FINAL
@@ -2420,7 +2424,7 @@ async def find_related_by_entities(
         params=related_params,
     )
     if not rows:
-        return (source_entities, rows)
+        return (source_entities, rows, source_class)
     # The scanned versions passed the whole condition; their excerpts need the names alone.
     excerpt_params: dict[str, Any] = {
         "org": identity.org,
@@ -2449,7 +2453,7 @@ async def find_related_by_entities(
         pair = (str(r["memory_id"]), int(r["version"]))
         if pair in by_pair:
             hits.append({**r, "content_excerpt": by_pair[pair]})
-    return (source_entities, hits)
+    return (source_entities, hits, source_class)
 
 
 # OFFSET pages need a total order: created_at is whole-second (a bulk write

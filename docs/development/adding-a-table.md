@@ -93,7 +93,9 @@ Test the step's statement shape with a stub client, as `tests/unit/test_erasure_
 
 An `ALTER TABLE loom.<t> UPDATE|DELETE` is a ClickHouse mutation: it rewrites parts asynchronously and is not transactional. `tests/unit/test_clickhouse_mutation_inventory.py` counts every visible one under `server/` against `_EXPECTED_MUTATIONS`. A new one fails until you add it there with a comment saying why. A ClickHouse lightweight `UPDATE … SET` is counted the same way against `_EXPECTED_LIGHTWEIGHT_UPDATES`; none goes on a governance or sync path.
 
-Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. A table that carries a projection takes no lightweight delete: the same test fails on a `DELETE FROM` that names one, in the statement or through a constant of its module, because a lightweight delete only masks rows, and a part masked before an upgrade can keep them in its projection ([rows that hold facts](../architecture/memory-architecture.md#rows-that-hold-facts)); delete from it with `ALTER TABLE … DELETE`. Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
+Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lightweight `DELETE FROM`. A table that carries a projection takes no lightweight delete: the same test fails on a `DELETE FROM` that names one, in the statement or through a constant its module assigns or imports, because a lightweight delete only masks rows, and a part masked before an upgrade can keep them in its projection ([rows that hold facts](../architecture/memory-architecture.md#rows-that-hold-facts)); delete from it with `ALTER TABLE … DELETE`. Never use a mutation as a claim or lock a request waits on; the task inbox claims through a `KeeperMap` lease table instead.
+
+A `DELETE FROM` whose table the test cannot name (a parameter, a loop variable) fails until you list it in `_UNRESOLVED_LIGHTWEIGHT_DELETES` with its reason, once you have checked that no table it can reach carries a projection: the test does not check a listed one's tables. For the same reason a new projection fails the test until you add its table to `_PROJECTED`, once no listed `DELETE FROM` reaches it. The test does not see the table you pass to a listed helper (`run_lightweight_delete`, `purge_tombstones`) or to a function that passes it on to one (`delete_counted`), nor a table you add to a list a listed loop walks (`decision_purge._AFTER_GRAPH`): pass or add no table of `_PROJECTED` there.
 
 ## Checklist
 
@@ -104,7 +106,8 @@ Prefer a new version row on a `ReplacingMergeTree`, a tombstone column, or a lig
       `memory_versions_mv` in the same migration.
 - [ ] Erasure classification: `_CENSUS` + saga step, `STEP_ONLY_TABLES`, or
       `NO_MEMORY_CONTENT` with a reason.
-- [ ] Any new mutation listed in the inventory test.
+- [ ] Any new mutation, projection (`_PROJECTED`) or `DELETE FROM` the test cannot name
+      (`_UNRESOLVED_LIGHTWEIGHT_DELETES`) listed in the inventory test.
 - [ ] A row in [storage layout](../architecture/storage-layout.md), in its family's table
       for a ClickHouse table (the `_` tables' section for a name that starts with `_`),
       with every column filled. `tests/unit/test_storage_layout_rows.py` checks that the

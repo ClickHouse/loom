@@ -819,6 +819,11 @@ fn memory_related() {
         "memory.related:audience"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.related:source_class"
+    );
+    assert_eq!(
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.related:reason"
@@ -3654,6 +3659,11 @@ fn memory_lineage() {
         encoded["source_resource_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.lineage:source_resource_id"
+    );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.lineage:source_class"
     );
     assert_eq!(
         encoded["mechanism"],
@@ -11197,6 +11207,31 @@ fn erasure_status() {
         "erasure.status:held_derived"
     );
     assert_eq!(
+        encoded["added_rows"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_rows"
+    );
+    assert_eq!(
+        encoded["added_rows_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_rows_total"
+    );
+    assert_eq!(
+        encoded["added_erased"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_erased"
+    );
+    assert_eq!(
+        encoded["added_namespaces"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_namespaces"
+    );
+    assert_eq!(
+        encoded["added_namespaces_label"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_namespaces_label"
+    );
+    assert_eq!(
         encoded["held_sentence"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:held_sentence"
@@ -11309,6 +11344,51 @@ fn erasure_speaker_preview() {
         encoded["outside_line"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "erasure.speaker_preview:outside_line"
+    );
+    assert_eq!(
+        encoded["continued"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.speaker_preview:continued"
+    );
+    assert_eq!(
+        encoded["added_rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:added_rows"
+    );
+    assert_eq!(
+        encoded["added_rows_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "erasure.speaker_preview:added_rows_total"
+    );
+    assert_eq!(
+        encoded["added_next"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.speaker_preview:added_next"
+    );
+    assert_eq!(
+        encoded["added_unrecorded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:added_unrecorded"
+    );
+    assert_eq!(
+        encoded["added_left_out"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:added_left_out"
+    );
+    assert_eq!(
+        encoded["carried_next"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.speaker_preview:carried_next"
+    );
+    assert_eq!(
+        encoded["not_searched_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.speaker_preview:not_searched_line"
+    );
+    assert_eq!(
+        encoded["follow_up_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.speaker_preview:follow_up_line"
     );
 }
 #[test]
@@ -12398,6 +12478,11 @@ fn memory_demonstrate() {
         "memory.demonstrate:few_shot_block"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.demonstrate:source_class"
+    );
+    assert_eq!(
         encoded["examined"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.demonstrate:examined"
@@ -12865,6 +12950,11 @@ fn namespace_get() {
         encoded["facet_person_grouping"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:facet_person_grouping"
+    );
+    assert_eq!(
+        encoded["label_person_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:label_person_writes"
     );
     assert_eq!(
         encoded["created_at"],
@@ -14331,6 +14421,11 @@ fn collection_settings_set() {
         encoded["attribution_preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:attribution_preview"
+    );
+    assert_eq!(
+        encoded["label_person_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_person_writes"
     );
 }
 #[test]
