@@ -883,8 +883,14 @@ async def _keys_and_fence(ch: RecordingCH, c: dict[str, Any]) -> None:
     # memory.keys' one read of the namespace, and the write fence's reads before an insert:
     # the versions above, then the column hashes of a copy and the row it copies
     await M.live_keys(ORG, NS, scope=WHOLE_NAMESPACE, limit=10, ch=ch)
-    # memory.export_evidence's read of the rows its links and chunks name
-    await M.hidden_keys(ORG, NS, ["k1", "k2"], scope=WHOLE_NAMESPACE, ch=ch)
+    # memory.export_evidence's read of the rows its links and chunks name, under each
+    # read scope
+    for read_scope in (
+        WHOLE_NAMESPACE,
+        ReadFilters(scope="own_user", user_id="u1", session_id=None),
+        ReadFilters(scope="own_session", user_id="u1", session_id="s1"),
+    ):
+        await M.hidden_keys(ORG, NS, ["k1", "k2"], scope=read_scope, ch=ch)
     row = {"agent": AGENT, "user_id": "-", "session_id": "-", "memory_key": "k", "version": 1}
     await M.versions_above(ORG, NS, [row], ch=ch)
     await M.copy_hashes(ORG, NS, [(AGENT, "-", "-", "k", 1), (AGENT, "-", "-", "k", 2)], ch=ch)

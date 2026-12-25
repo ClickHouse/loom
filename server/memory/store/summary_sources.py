@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 from uuid import uuid4
 
@@ -94,6 +94,7 @@ def _verified(
     org: str,
     namespace: str,
     rule: PackRule | None = None,
+    admits: Callable[[MemoryRow], bool] | None = None,
 ) -> list[dict[str, Any]]:
     now = naive_utc_now()
     result = []
@@ -103,7 +104,11 @@ def _verified(
         texts = []
         for key in row["derived_from"]:
             source = heads.get((org, namespace, *_identity(row), key))
-            if source is None or (rule and not rule.serves(source)):
+            if (
+                source is None
+                or (rule and not rule.serves(source))
+                or (admits and not admits(source))
+            ):
                 break
             text = source_text(source, now=now)
             if text is None:
@@ -121,17 +126,20 @@ async def current_summary_sources(
     org: str,
     namespace: str,
     rule: PackRule | None = None,
+    admits: Callable[[MemoryRow], bool] | None = None,
     classed: bool = False,
 ) -> list[dict[str, Any]]:
     """Withhold missing, unverifiable and rewritten lineage, including legacy digests, and
-    with a pack's `rule` a digest of any memory the pack would not serve: a digest repeats
-    its memories word for word. With `classed` each row comes back as a copy that names the
-    class its text is served with (`source_class`): copied when any of its sources is
-    (`provenance.copied_of`), the class of each read from the head it was verified by."""
+    with a pack's `rule` a digest of any memory the pack would not serve, and with `admits`
+    one of any memory it leaves out (a request's label scope, `label_scope.admits`): a
+    digest repeats its memories word for word. With `classed` each row comes back as a
+    copy that names the class its text is served with (`source_class`): copied when any of
+    its sources is (`provenance.copied_of`), the class of each read from the head it was
+    verified by."""
     if not rows:
         return []
     heads = await _source_heads(ch, rows, org=org, namespace=namespace)
-    verified = _verified(rows, heads, org=org, namespace=namespace, rule=rule)
+    verified = _verified(rows, heads, org=org, namespace=namespace, rule=rule, admits=admits)
     if not verified:
         return []
     policy = await blacklist_policy.current_policy().capture(org)

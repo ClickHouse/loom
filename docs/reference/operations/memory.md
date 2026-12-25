@@ -1232,7 +1232,7 @@ The raw chunks and session digests behind a namespace's memories, as portable ro
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `chunks` | `list[EvidenceChunk]` | `kind: chunks`: live chunks ordered by session then chunk index, each with its links to the rows you read; a chunk of a row you do not read is left out. |
-| `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id. |
+| `digests` | `list[EvidenceDigest]` | `kind: digests`: the latest live digest per session, ordered by session id; a digest of a row you do not read is left out. |
 | `edges` | `list[EvidenceEdge]` | `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less those that name a row you do not read. |
 | `has_more` | `bool` | True when more rows exist past this page. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty on the last page and always for digests. |

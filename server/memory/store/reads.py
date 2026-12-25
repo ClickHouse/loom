@@ -25,7 +25,6 @@ from server.core.tag_sql import TagFilter, tag_where
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     ReadFilters,
-    row_in_read_scope,
     scope_and,
     scope_where,
 )
@@ -2291,18 +2290,24 @@ async def evidence_marks(
     )
 
 
-# Each live row of some keys under the plain filter of a namespace and its derived shadow:
-# the label columns `label_scope.admits` tests and the identity columns the read scope
-# tests, once per distinct set of them.
+# The live rows of some keys under the plain filter of a namespace and its derived shadow,
+# one per key and set of the label columns `label_scope.admits` tests, with whether the
+# read scope reads any row of them (`in_scope`, at `/*in_scope*/`): a key answers as many
+# rows as it has label sets, however many users and sessions hold it.
 _KEY_LABELS_SQL = """
-        SELECT DISTINCT memory_key, namespace, user_id, session_id,
-               label_set_id, reach_removed, input_namespaces
+        SELECT memory_key, namespace, label_set_id, reach_removed, input_namespaces,
+               max(/*in_scope*/) AS in_scope
         FROM loom.memory FINAL
         WHERE org = {org:String}
           AND /*label*/
           AND memory_key IN {keys:Array(String)}
           AND tombstoned_at IS NULL
+        GROUP BY memory_key, namespace, label_set_id, reach_removed, input_namespaces
+        LIMIT {lim:UInt32}
         """
+# The label sets read for one slice of keys. More than these raise, since a set left out
+# could hide a key the caller reads, or show one it does not.
+_KEY_LABELS_MAX = 20_000  # not a setting: a scale bound
 
 
 async def hidden_keys(
@@ -2318,20 +2323,20 @@ async def hidden_keys(
     read scope (`scope`) admit none of them, so memory.list and memory.keys leave the key
     out. A key no live row holds is not hidden: a typed link or a chunk can name a digest
     or a deleted row. It reads every live row of the keys whatever their labels, serves
-    none, and reads ClickHouse's copy under the Postgres authority, as memory.keys does."""
+    none, and reads ClickHouse's copy under the Postgres authority, as memory.keys does.
+    Raises past `_KEY_LABELS_MAX` label sets in a slice of keys."""
     if not keys:
         return set()
     params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     every = label_scope.every_row(namespace, shadow_of(namespace))
-    sql = label_scope.fill(_KEY_LABELS_SQL, every, params)
+    in_scope = " AND ".join(scope_where(scope, params)) or "1"
+    sql = label_scope.fill(_KEY_LABELS_SQL, every, params).replace("/*in_scope*/", in_scope)
     with query_step_tag("hidden_keys"), decision_reads():
-        rows = await (ch or _default_client()).query_all(sql, params=params)
+        rows = await query_all_sliced(
+            ch or _default_client(), sql, params, "keys", ceiling=_KEY_LABELS_MAX
+        )
     label = await label_scope.scope(org, [namespace])
-    read = {
-        str(r["memory_key"])
-        for r in rows
-        if label_scope.admits(r, label) and row_in_read_scope(scope, r["user_id"], r["session_id"])
-    }
+    read = {str(r["memory_key"]) for r in rows if r["in_scope"] and label_scope.admits(r, label)}
     return {str(r["memory_key"]) for r in rows} - read
 
 

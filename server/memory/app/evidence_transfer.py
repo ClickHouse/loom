@@ -2,9 +2,9 @@
 
 Export pages `loom.memory_chunks` (with the chunk provenance links per chunk, in either
 link layout: per chunk, or compact per session), `loom.session_summaries` or
-`loom.operator_edges` for one namespace without embeddings. A chunk or a typed link
-follows the rows it names: one of a row the caller does not read is left out, and so is a
-chunk's link to such a row (`hidden_keys`).
+`loom.operator_edges` for one namespace without embeddings, inside the request's read
+scope. A chunk, a digest or a typed link follows the rows it names: one of a row the caller
+does not read is left out, and so is a chunk's link to such a row (`hidden_keys`).
 Import re-embeds with the server's embedder and inserts the rows under the
 importing identity, so the chunk leg — which filters on `embedding_model` —
 sees them on the next search. Same row shapes as the extraction pipeline's
@@ -32,6 +32,7 @@ from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.naming import named
 from server.embedding.documents import document_vectors
 from server.identity.app.request_scope import request_scope
+from server.identity.domain.read_scope import scope_where
 from server.memory.api.models_evidence_transfer import (
     EvidenceChunk,
     EvidenceDigest,
@@ -96,6 +97,11 @@ def _iso(v: Any) -> str:
     return str(v)
 
 
+def _encode_edge_cursor(from_key: str, to_key: str, relation: str) -> str:
+    raw = json.dumps([from_key, to_key, relation]).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
 def _decode_edge_cursor(cursor: str) -> tuple[str, str, str] | None:
     if not cursor:
         return None
@@ -145,8 +151,10 @@ async def _export_edges(input: MemoryExportEvidenceInput) -> MemoryExportEvidenc
     if has_more:
         # After the last link read, kept or not, so a page whose links all name hidden
         # rows still moves on.
-        last = [str(rows[-1][c]) for c in ("from_key", "to_key", "relation")]
-        next_cursor = base64.urlsafe_b64encode(json.dumps(last).encode()).decode().rstrip("=")
+        last = rows[-1]
+        next_cursor = _encode_edge_cursor(
+            str(last["from_key"]), str(last["to_key"]), str(last["relation"])
+        )
     return MemoryExportEvidenceOutput(
         edges=edges, has_more=has_more, next_cursor=next_cursor, own=input.own
     )
@@ -160,9 +168,10 @@ async def handle_memory_export_evidence(
     ch = get_client()
     params: dict[str, Any] = {"org": input.org, "lim": int(input.limit) + 1}
     # The chunks an export serves take the request's label condition (after FINAL); the
-    # digests, which hold no label column, the namespace's names alone.
+    # digests, which hold no label column, the namespace's names alone and the condition
+    # of the rows they repeat. Both stay inside the request's read scope.
     names, key = await label_scope.terms(params, org=input.org, targets=[input.namespace])
-    where = ["org = {org:String}", "tombstoned_at IS NULL"]
+    where = ["org = {org:String}", "tombstoned_at IS NULL", *scope_where(request_scope(), params)]
     if named(input.session_id):
         where.append("session_id = {sid:String}")
         params["sid"] = input.session_id
@@ -170,6 +179,7 @@ async def handle_memory_export_evidence(
     if input.kind == "digests":
         from server.memory.store.summary_pages import verified_summary_page
 
+        held = await label_scope.scope(input.org, [input.namespace])
         rows = await verified_summary_page(
             ch,
             org=input.org,
@@ -178,6 +188,9 @@ async def handle_memory_export_evidence(
             params=params,
             limit=input.limit,
             order="session",
+            # A digest repeats its source rows word for word: one of a row the caller does
+            # not read is left out.
+            admits=lambda source: label_scope.admits(source, held),
         )
         digests = [
             EvidenceDigest(
@@ -250,8 +263,11 @@ async def handle_memory_export_evidence(
         for r in shown
     ]
     # After the last chunk read, kept or not.
-    last = rows[-1] if has_more else None
-    next_cursor = _encode_cursor(str(last["session_id"]), int(last["chunk_index"])) if last else ""
+    next_cursor = (
+        _encode_cursor(str(rows[-1]["session_id"]), int(rows[-1]["chunk_index"]))
+        if has_more
+        else ""
+    )
     # A chunk stored without a vector holds a high shape, or the head or tail of one cut at
     # a chunk boundary, which its own text does not show.
     kept = await _exported(input, chunks, [int(r.get("embedding_dim") or 0) == 0 for r in shown])
