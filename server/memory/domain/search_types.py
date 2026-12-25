@@ -566,6 +566,13 @@ def is_shared_row(hit: Any) -> bool:
     return identity is not None and identity[0] == SHARED_AGENT
 
 
+def is_replaced(hit: Any) -> bool:
+    """Whether a later write replaced the row a hit came from, which is served only to a
+    search that asks (`include_superseded`). Such a row takes no place from a row that
+    holds."""
+    return str(getattr(hit, "status", "") or "") == "superseded"
+
+
 def names_row(hit: Any) -> bool:
     """Whether a hit's leg read the identity of its stored row."""
     return _identity(hit) is not None

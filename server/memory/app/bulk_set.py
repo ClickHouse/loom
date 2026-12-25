@@ -39,7 +39,7 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetOutput,
     _BulkSetEntry,
 )
-from server.memory.api.models_common import set_next_hint
+from server.memory.api.models_common import retired_next_hint, set_next_hint
 from server.memory.app import (
     after_write,
     blacklist_guard,
@@ -98,7 +98,7 @@ from server.memory.app.projections import (
 )
 from server.memory.app.provenance import evidence_stored, hold_mark, writer_actor
 from server.memory.app.reused_vectors import ReusedVectors
-from server.memory.app.set_commit import as_said, set_peers
+from server.memory.app.set_commit import as_said, restore_call, restore_calls, set_peers
 from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import reconcile_row_facts, write_derived_facts
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
@@ -654,7 +654,7 @@ async def _apply_verdicts(
     write_step_results(state, plan)
     if state.review:
         # A substitution a proposal cannot make answers `conflict`, before the insert.
-        _answer_conflict(state, plan, stamp_proposals(plan))
+        _answer_refines(state, plan, stamp_proposals(plan), {})
     if state.replaced:
         _mark_replacements(state, plan)
     state.memory_rows = plan.memory_rows
@@ -764,6 +764,7 @@ async def _bulk_intra_batch_pairs(
                     (i, j)
                     for i, j in intra_batch_supersessions(
                         [str(r.get("value") or "") for r in rows],
+                        [str(r["memory_key"]) for r in rows],
                         [str(r.get("memory_type") or "") for r in rows],
                     )
                     if id(rows[i]) in kept
@@ -824,22 +825,29 @@ def _settle_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             res.next = set_next_hint(res.conflict_verdict, res.peers)
 
 
-def _answer_conflict(
-    state: _BulkWriteState, plan: BulkVerdictPlan, held: dict[str, list[Any]]
+def _answer_refines(
+    state: _BulkWriteState,
+    plan: BulkVerdictPlan,
+    held: dict[str, list[Any]],
+    restore: dict[str, list[str]],
 ) -> None:
-    """The entries of `held` (key -> the peers left live) answer `conflict` with those
-    peers, not `refines`: each was left live and flagged beside the entry's row, as
-    `memory.set` answers, or, under the review rule, recorded on the proposal alone. The
-    `conflicted` list names the key once the flag landed (`state.flagged`), or under the
-    review rule from its conflict mark (`stamp_proposals`)."""
-    if not held:
-        return
+    """The `refines` entries as they landed. `restore`: key -> the memory.restore call of
+    each peer its row retired, named in `next`. The entries of `held` (key -> the peers
+    left live) answer `conflict` with those peers: each was left live and flagged beside
+    the entry's row, as `memory.set` answers, or, under the review rule, recorded on the
+    proposal alone. The `conflicted` list names the key once the flag landed
+    (`state.flagged`), or under the review rule from its conflict mark
+    (`stamp_proposals`)."""
     plan.refined = [k for k in plan.refined if k not in held]
     for res in state.results:
-        if res.conflict_verdict == "refines" and res.memory_key in held:
+        if res.conflict_verdict != "refines":
+            continue
+        if left := held.get(res.memory_key):
             res.conflict_verdict = "conflict"
-            res.peers = set_peers(ConflictResult(verdict="conflict", peers=held[res.memory_key]))
-            res.next = set_next_hint(res.conflict_verdict, res.peers)
+            res.peers = set_peers(ConflictResult(verdict="conflict", peers=left))
+        res.next = set_next_hint(
+            res.conflict_verdict, res.peers, restore=restore.get(res.memory_key, ())
+        )
 
 
 async def _bulk_insert(ch: Any, state: _BulkWriteState) -> None:
@@ -1246,6 +1254,20 @@ async def _record_intra_batch_retirements(
     )
 
 
+def _answer_retired(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+    """The entry whose row a later entry of the batch retired says so in `next`, after what
+    its verdict against the stored rows said there: it can have retired one itself."""
+    retired_by = {
+        (str(r["memory_id"]), int(r["version"])): state.key_of.get(str(r["superseded_by"]), "")
+        for r in state.memory_rows
+        if r.get("status") == "superseded"
+    }
+    for res in state.results:
+        if successor := retired_by.get((res.memory_id, res.version)):
+            undo = retired_next_hint(successor, restore_call(input, res.memory_key, input))
+            res.next = " ".join(filter(None, [res.next, undo]))
+
+
 async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
     """After the insert: the batch's templated pairs whose earlier row outranks the
     later one are flagged for review and recorded; neither row was retired."""
@@ -1273,9 +1295,48 @@ async def _refuse_intra_batch_outranked(input: MemoryBulkSetInput, state: _BulkW
 async def _bulk_settle_verdicts(
     ch: Any, input: MemoryBulkSetInput, state: _BulkWriteState, plan: BulkVerdictPlan
 ) -> None:
-    """Projection leg: settle the verdicts after the insert — peer conflict
-    marks, refines, the evidence events of merges, identity duplicates and
+    """Projection leg: settle the verdicts after the insert — refines, peer conflict
+    marks, the evidence events of merges, identity duplicates and
     restatements, then the same-key winner repair. Each step fail-open."""
+    if plan.refines:
+        from server.memory.app.auto_resolution import record_or_owe
+        from server.memory.app.conflicts import apply_refines
+
+        # One record per reason for the whole write, not one per verdict.
+        refined_out: dict[str, list[dict[str, Any]]] = {}
+        held: dict[str, list[Any]] = {}  # key -> its peers left live for their standing
+        restore: dict[str, list[str]] = {}
+        for new_id, new_key, refined in plan.refines:
+            refused: list[str] = []
+            replaced: list[Any] = []
+            try:
+                await apply_refines(
+                    org=input.org,
+                    namespace=input.namespace,
+                    new_memory_id=new_id,
+                    new_memory_key=new_key,
+                    refined_peers=refined,
+                    ch=ch,
+                    record_into=refined_out,
+                    refused=refused,
+                    replaced=replaced,
+                    flagged=state.flagged,
+                )
+            except Exception as e:  # noqa: BLE001 — the write stands
+                log.warning("bulk_set: apply_refines failed for %s: %s", new_id, e)
+            restore[new_key] = restore_calls(replaced, input)
+            if refused:
+                held[new_key] = [p for p in refined if str(p.memory_id) in refused]
+        _answer_refines(state, plan, held, restore)
+        for reason, retired in refined_out.items():
+            await record_or_owe(
+                org=input.org,
+                namespace=input.namespace,
+                retired=retired,
+                reason=reason,
+                agent=input.agent,
+            )
+    # After the retirements: a row one entry replaced is no side of another's conflict.
     if plan.conflict_marks:
         from server.memory.app.conflicts import mark_peers_conflicted
 
@@ -1298,40 +1359,6 @@ async def _bulk_settle_verdicts(
             # verdict): the row stays active, unflagged, as memory.set leaves it.
             plan.conflict_marks = [(n, p) for n, p in plan.conflict_marks if n not in clear]
             _settle_results(state, plan)
-    if plan.refines:
-        from server.memory.app.auto_resolution import record_or_owe
-        from server.memory.app.conflicts import apply_refines
-
-        # One record per reason for the whole write, not one per verdict.
-        refined_out: dict[str, list[dict[str, Any]]] = {}
-        held: dict[str, list[Any]] = {}  # key -> its peers left live for their standing
-        for new_id, new_key, refined in plan.refines:
-            refused: list[str] = []
-            try:
-                await apply_refines(
-                    org=input.org,
-                    namespace=input.namespace,
-                    new_memory_id=new_id,
-                    new_memory_key=new_key,
-                    refined_peers=refined,
-                    ch=ch,
-                    record_into=refined_out,
-                    refused=refused,
-                    flagged=state.flagged,
-                )
-            except Exception as e:  # noqa: BLE001 — the write stands
-                log.warning("bulk_set: apply_refines failed for %s: %s", new_id, e)
-            if refused:
-                held[new_key] = [p for p in refined if str(p.memory_id) in refused]
-        _answer_conflict(state, plan, held)
-        for reason, retired in refined_out.items():
-            await record_or_owe(
-                org=input.org,
-                namespace=input.namespace,
-                retired=retired,
-                reason=reason,
-                agent=input.agent,
-            )
     # A row a refused retirement flagged holds `conflicted`, as memory.set answers it.
     flagged_keys = {state.key_of.get(i, "") for i in state.flagged} - {""}
     plan.conflicted += sorted(flagged_keys - set(plan.conflicted))
@@ -2030,6 +2057,7 @@ def _bulk_output(
 ) -> MemoryBulkSetOutput:
     """The response: each entry's result, the verdict lists and the write's phase times."""
     advise_branches(state, input.entries)
+    _answer_retired(input, state)
     return MemoryBulkSetOutput(
         written=state.results,
         retyped=state.retyped,

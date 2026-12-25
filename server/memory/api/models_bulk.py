@@ -618,6 +618,9 @@ class _BulkSetResult(LabelReply):
     # Empty when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
+    # The op to reach for, as memory.set's `next`. For an entry a later one of this call
+    # replaced (stored `superseded`): that entry's key, and the memory.restore call that
+    # brings this one back.
     next: str = ""
     # With `pinned`, `memory_protected` or `rejected`: the row that refused the entry, as
     # memory.set's refusal names it ('' when it is outside the read scope).

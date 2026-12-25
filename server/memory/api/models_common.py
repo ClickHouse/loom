@@ -8,7 +8,7 @@ than duplicating.
 from __future__ import annotations
 
 import operator
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -186,6 +186,7 @@ def set_next_hint(
     relations_unlinked: str = "",
     merged_into_key: str = "",
     merged_into_user: str = "",
+    restore: Sequence[str] = (),
 ) -> str:
     """The `next` nudge on a write response: the same shape as
     `run_next_hint` — the exact op and field the agent should reach for, or
@@ -201,19 +202,30 @@ def set_next_hint(
     why (`relations_unlinked`: `UNLINKED_NOT_YOURS`, `UNLINKED_APART`). A merge into
     another key names that key (`merged_into_key`), with the user that holds it when that
     is another than the caller's (`merged_into_user`): the key the call named holds no
-    row, so a read of it misses. A first merge into a row the caller may not read, a
-    duplicate, a clear write: empty.
+    row, so a read of it misses. A write that replaced memories of other keys names the call
+    that brings each back (`restore`): the writer may have meant both. That is a `refines`,
+    or a `conflict` with the peers of higher standing it left live, named or outside the
+    caller's read scope. A first merge into a row the caller may not read, a duplicate, a
+    clear write: empty.
     """
+    undo = (
+        "this write replaces what another key held. If both are true, bring it back: "
+        f"{'; '.join(restore)}."
+        if restore
+        else ""
+    )
     if verdict == "conflict" and peers:
         p = peers[0]
         return (
             f"verdict=conflict: this write disagrees with {p.memory_key!r} "
             f"(similarity {p.similarity:.2f}). If the fact changed, revise that row: "
             f"memory.update(memory_key={p.memory_key!r}, value=...). "
-            "Writing a third copy will not settle it."
+            "Writing a third copy will not settle it." + (f" Also, {undo}" if undo else "")
         )
     if verdict == "rejected":
         return f"verdict=rejected: {pinned_peer_text(blocker_key)}"
+    if verdict in ("refines", "conflict") and undo:
+        return f"verdict={verdict}: {undo}"
     if verdict != "merge":
         return ""
     hints = []
@@ -241,6 +253,15 @@ def set_next_hint(
             "keeps it."
         )
     return "verdict=merge: " + " ".join(hints) if hints else ""
+
+
+def retired_next_hint(successor_key: str, restore: str) -> str:
+    """The `next` of a batch entry that a later entry of the same call retired. `restore`:
+    the memory.restore call that brings it back."""
+    return (
+        f"status=superseded: {successor_key!r}, later in this call, replaces this entry. If "
+        f"both are true, bring it back: {restore}."
+    )
 
 
 def proposal_next_hint(namespace: str) -> str:

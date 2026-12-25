@@ -33,7 +33,7 @@ from server.memory.domain import code_change, fact_scope, record_kinds
 from server.memory.domain.context_block import cap_rows_per_session, next_rows
 from server.memory.domain.memory_stage import may_be_undecided
 from server.memory.domain.request_repo import current_request_repos, parse_request_lineage
-from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.search_types import is_replaced, is_shared_row
 from server.observability import invocation
 from server.settings import settings
 
@@ -96,7 +96,8 @@ async def rising(
     """The rows a marked row of `window` may move below that stand just past it: the next
     memory rows of the ranked tail that no mark moves, as many as the move counts, [] when
     the tags the legs read lower no row of the window. Each clears the similarity floor and
-    the abstain threshold, repeats no row of the window and is one the authority serves."""
+    the abstain threshold, repeats no row of the window and is one the authority serves. A
+    replaced row does not rise: it does not hold."""
     places = settings.memory_search_code_changed_places
     if caller is None or not places:
         return []
@@ -117,6 +118,7 @@ async def rising(
         if tagged_row_hit(h)
         and 1.0 - h.distance >= least
         and not lowered(h)
+        and not is_replaced(h)
         and not code_change.marked_down(h)
         and not record_kinds.state_value(h.memory_type, h._row_tags or ())
     ]

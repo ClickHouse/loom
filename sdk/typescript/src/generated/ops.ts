@@ -2110,16 +2110,14 @@ export interface CodeEditContextInput {
   agent?: string;
   user_id?: string;
   consumer?: string;
-  /** Name, path:symbol, path:line, or file with clues. */
+  /** Name, path:symbol, path:line or clue file. */
   name?: string;
-  /** Text fragments or exact declarations. */
   clues?: string[];
-  /** Exact names or locations. */
   names?: string[];
-  /** Set false after reading extra bodies. */
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
+  /** Tokens for one reply or batch definitions, 0 uncapped. */
   token_budget?: number;
   include_per_item?: boolean | "own" | null;
 }
@@ -2219,6 +2217,7 @@ export interface CodeSymbolOutput {
   neighbour_tokens?: number;
   presence?: Array<Record<string, unknown>>;
   summary?: Record<string, string[]>;
+  edit_budget?: Record<string, unknown>;
   edit_targets?: CodeEditContextTarget[];
   at_commit?: Record<string, unknown>;
   names_not_read?: string[];
@@ -3013,13 +3012,14 @@ export interface CodeReadInput {
   consumer?: string;
   ranges?: string[] | Array<CodeReadRangeInput | string> | number[][];
   path?: string | null;
+  expected_commit?: string;
   start_line?: number | null;
   end_line?: number | null;
-  /** Path prefix to read as one bundle ('' = whole repository); not with path or ranges. */
+  /** Read one bundle ('' = repository). */
   prefix?: string | null;
-  /** Bundle cap in estimated tokens: default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
+  /** Bundle default 16000; over MCP at most 20000 and the reply budget, filled to 85%. */
   token_budget?: number | null;
-  /** With prefix: token counts per child directory and whether the bundle fits, no source. */
+  /** Bundle fit and tokens per child directory. */
   count_only?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -15567,6 +15567,64 @@ export interface KnowledgeSourceWorkerPutOutput {
   budget?: KnowledgeSourceWorkerBudget | null;
 }
 
+export interface KnowledgeSourceWorkerBatchEntry {
+  /** The host's id of the document, at most 2048 bytes. */
+  document_id: string;
+  /** The host's revision of the document, at most 2048 bytes. */
+  revision: string;
+  /** The SHA-256 of the document's text as UTF-8, or of the file's bytes for a document type, lower-case hex. */
+  text_sha256: string;
+  /** The document's title; stored without control characters, cut at 512 characters. */
+  title: string;
+  /** An https link to the document at the host, with no user name; '' for none. */
+  source_link?: string;
+  /** What the payload is: text/plain or text/markdown, or a document type the extractor converts (such as application/pdf), sent as base64. */
+  mime_type: string;
+  /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
+  modified_at?: string;
+  /** When the host created the document, ISO 8601 with an offset; '' for unknown, and not stored at the epoch instant, before 1970 or from 2100 on. */
+  created_at?: string;
+  /** Who created the document at the host, as a display name; stored on one line cut at 256 characters, and not stored when it holds an email address. */
+  source_author?: string;
+  /** The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. */
+  tags?: string[];
+  /** The document's text (`identity`), base64 of one gzip member of it (`gzip`), or base64 of the file's bytes (`base64`), at most 8,000,000 characters; a longer pay */
+  payload: string;
+  /** How `payload` carries the document: identity or gzip for a text type, base64 of the file's bytes for a document type. */
+  payload_encoding?: "identity" | "gzip" | "base64";
+  /** Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. */
+  access?: AccessListIn | null;
+  /** Namespaces the document's content came from beyond the run's reads; [] for content from outside Loom. Default none, read as []; a source that carries content bu */
+  labels?: string[] | null;
+  /** A run whose recorded reads the document derives from; they join its label. Default none. */
+  derived_from_run?: string;
+}
+
+export interface KnowledgeSourceWorkerPutBatchInput {
+  /** The org. */
+  org: string;
+  /** The namespace of the claimed source. */
+  namespace: string;
+  /** The claimed source's name. */
+  name: string;
+  /** The claim the turn was answered with. */
+  claim: string;
+  /** 1-500 documents, at most 4 of a document type, each document id once. */
+  entries: KnowledgeSourceWorkerBatchEntry[];
+}
+
+export interface KnowledgeSourceWorkerBatchResult {
+  status: string;
+  source_uri?: string;
+  reason?: string;
+  error_code?: string;
+  retry_after_s?: number;
+}
+
+export interface KnowledgeSourceWorkerPutBatchOutput {
+  results?: KnowledgeSourceWorkerBatchResult[];
+}
+
 export interface KnowledgeSourceWorkerIdentityUser {
   /** The upstream user id. */
   id: string;
@@ -26437,6 +26495,7 @@ export interface SearchQueryInput {
   reviewed_only?: boolean;
   /** True also returns memories kept for one session, branch or person, each labelled; pass true when the user refers to this task, session or branch; default false  */
   include_scoped?: boolean;
+  include_superseded?: boolean;
   page?: string;
   include_turns?: boolean;
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker" | "catalog"> | null;
@@ -29211,6 +29270,7 @@ export type OpName =
   | "knowledge.source.worker.claim"
   | "knowledge.source.worker.commit"
   | "knowledge.source.worker.put"
+  | "knowledge.source.worker.put_batch"
   | "knowledge.source.worker.put_identities"
   | "knowledge.source.worker.renew"
   | "knowledge.source.worker.stored"
@@ -29822,6 +29882,7 @@ export interface OpMap {
   "knowledge.source.worker.claim": { input: KnowledgeSourceWorkerClaimInput; output: KnowledgeSourceWorkerClaimOutput };
   "knowledge.source.worker.commit": { input: KnowledgeSourceWorkerCommitInput; output: KnowledgeSourceWorkerCommitOutput };
   "knowledge.source.worker.put": { input: KnowledgeSourceWorkerPutInput; output: KnowledgeSourceWorkerPutOutput };
+  "knowledge.source.worker.put_batch": { input: KnowledgeSourceWorkerPutBatchInput; output: KnowledgeSourceWorkerPutBatchOutput };
   "knowledge.source.worker.put_identities": { input: KnowledgeSourceWorkerPutIdentitiesInput; output: KnowledgeSourceWorkerPutIdentitiesOutput };
   "knowledge.source.worker.renew": { input: KnowledgeSourceWorkerRenewInput; output: KnowledgeSourceWorkerRenewOutput };
   "knowledge.source.worker.stored": { input: KnowledgeSourceWorkerStoredInput; output: KnowledgeSourceWorkerStoredOutput };
@@ -30433,6 +30494,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
+  { name: "knowledge.source.worker.put_batch", group: "knowledge", method: "sourceWorkerPutBatch", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: false, readOnly: false, clientTimeoutMs: 180000 },
   { name: "knowledge.source.worker.put_identities", group: "knowledge", method: "sourceWorkerPutIdentities", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.renew", group: "knowledge", method: "sourceWorkerRenew", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
@@ -30990,6 +31052,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_knowledge_source_worker_preview": "knowledge.source.worker_preview",
   "loom_knowledge_source_worker_profiles": "knowledge.source.worker_profiles",
   "loom_knowledge_source_worker_put": "knowledge.source.worker.put",
+  "loom_knowledge_source_worker_put_batch": "knowledge.source.worker.put_batch",
   "loom_knowledge_source_worker_put_identities": "knowledge.source.worker.put_identities",
   "loom_knowledge_source_worker_register": "knowledge.source.worker_register",
   "loom_knowledge_source_worker_renew": "knowledge.source.worker.renew",

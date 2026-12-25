@@ -35,6 +35,8 @@ from server.settings import settings
 
 # The word that says a put takes `created_at` and `source_author` and stores them.
 PUT_DATES: Final = "put_dates"
+# The word that says `knowledge.source.worker.put_batch` is served.
+PUT_BATCH: Final = "put_batch"
 # The words every claim answers as `server_features`: what this server serves of the
 # worker protocol. A worker sends a field only when its word is listed. The claim adds
 # a word that holds only while every live process serves it, as `access_lists`.
@@ -44,6 +46,7 @@ WORKER_FEATURES: Final = (
     PUT_DATES,
     CONTRACT_DECLARED,
     LINK_PATTERNS,
+    PUT_BATCH,
 )
 # Whom a worker turn's reservation is held for: the share every sync turn of the budget
 # splits.

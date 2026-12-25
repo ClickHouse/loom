@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.memory.api.models_search import SEARCH_TOP_K_MAX, MemorySearchInput
-from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK
+from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK, is_replaced
 from server.memory.domain.transcript_rows import HINT_KEY_PREFIX
 from server.settings import settings
 
@@ -189,16 +189,27 @@ def rows_per_key(query_shape: str) -> int:
     return int(settings.memory_search_per_key_cap)
 
 
+def key_item(hit: Any, namespace: str) -> tuple[str, str, bool]:
+    """What a caller that reads one item per key counts as one: the hit's namespace
+    (`namespace` when it names none) and memory_key. A replaced row, served only when asked
+    for, is an item of its own: it never stands in for the row of its key that holds."""
+    return (
+        str(getattr(hit, "namespace", "") or namespace),
+        str(hit.memory_key),
+        is_replaced(hit),
+    )
+
+
 def one_per_key(hits: list[Any], namespace: str, top_k: int | None = None) -> list[Any]:
-    """The first hit of each (namespace, memory_key) in the order given (callers pass a
-    ranked list), at most `top_k` of them, for a caller that reads one item per key: the
-    search serves a row per writer and session."""
-    seen: set[tuple[str, str]] = set()
+    """The first hit of each `key_item` in the order given (callers pass a ranked list),
+    at most `top_k` of them, for a caller that reads one item per key: the search serves a
+    row per writer and session."""
+    seen: set[tuple[str, str, bool]] = set()
     out: list[Any] = []
     for h in hits:
         if top_k is not None and len(out) >= top_k:
             break
-        key = (str(getattr(h, "namespace", "") or namespace), str(h.memory_key))
+        key = key_item(h, namespace)
         if key not in seen:
             seen.add(key)
             out.append(h)
@@ -206,8 +217,8 @@ def one_per_key(hits: list[Any], namespace: str, top_k: int | None = None) -> li
 
 
 def per_key_fetch(top_k: int) -> int:
-    """How many hits to ask for so `one_per_key` can still return `top_k` keys. It holds
-    under a positive per-key cap; with no cap, or for an aggregational query, one key can
-    fill more of the window."""
+    """How many hits to ask for so `one_per_key` can still return `top_k` items, each a
+    `key_item`: the search caps the rows of each item. It holds under a positive per-key
+    cap; with no cap, or for an aggregational query, one key can fill more of the window."""
     cap = max(1, int(settings.memory_search_per_key_cap))
     return min(SEARCH_TOP_K_MAX, top_k * cap)
