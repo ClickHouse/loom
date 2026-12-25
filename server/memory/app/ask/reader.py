@@ -66,10 +66,11 @@ class _AskReader:
             scratchpad=self.scratchpad,
         )
 
-    def later_kwargs(self, stage: str, raw_evidence: str = "") -> dict[str, Any]:
+    def later_kwargs(self, *, stage: str, raw_evidence: str = "") -> dict[str, Any]:
         """`first_kwargs` for a later call, with its own stage and source turns. It leaves
         out the ordering question's turns and their note: no benchmark has measured them
-        in a later call."""
+        in a later call. The stage is passed by keyword, the form the stage registry's
+        test reads (`tests/unit/test_llm_stage_registry.py`)."""
         return self.first_kwargs() | {
             "stage": stage,
             "raw_evidence": raw_evidence,
