@@ -12,12 +12,15 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import ANY
 
 import pytest
 
 from server.auth import machines
+from server.auth import reach as auth_reach
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.knowledge.app import catalog_fetch
+from server.knowledge.app import catalog_fetch, catalog_section
+from server.knowledge.app.catalog_section import RankedCard
 from server.knowledge.domain import catalog_card
 from server.live.app import broker, checklist, registrations
 from server.live.app import cards as live_cards
@@ -31,10 +34,12 @@ from server.live.domain.schema_text import ColumnSchema, ObjectSchema
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
 from server.settings import settings
+from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.clickhouse import clickhouse_registration, source_row
 from tests.fixtures.live.registrations import reach
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.principals import acting_as, principal
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW: dict[str, Any] = json.loads((ROOT / "tests/fixtures/live/spec_events.json").read_text())
@@ -528,6 +533,48 @@ async def test_an_operation_card_holds_its_call_and_its_parameters_text(
     ) in shown
     assert "## Schema cards\n- `live-card:src000:db.events`" in shown
     assert "## Ad hoc SQL\n- off" in shown
+
+
+@pytest.mark.parametrize(
+    ("read_for", "listed"),
+    [
+        (GROUP, ["errors_by_service", "recent", "search_events"]),
+        (ALONE, ["errors_by_service", "event", "recent", "search_events"]),
+    ],
+)
+async def test_a_card_read_for_an_audience_gives_calls_that_name_it(
+    monkeypatch: pytest.MonkeyPatch, read_for: auth_reach.Reach, listed: list[str]
+) -> None:
+    """Fails when a card read for an audience gives an operation's example call, or the
+    catalogue hit's `next` made from it, that names no audience, so an agent that follows
+    it reads for itself alone; when the call names an audience for the caller alone; or
+    when the card lists an operation kept to a role under the audience."""
+    _world(monkeypatch, 1)
+    real_reach(monkeypatch)
+    recent = RankedCard(
+        namespace="alpha",
+        card_type="operation",
+        card_key="src000/recent",
+        name="recent",
+        item_key="recent",
+    )
+    with acting_as(principal("admin", subject="sa:reader")), auth_reach.bound(read_for):
+        [card] = await live_cards.LiveCards().cards("acme", ["alpha"])
+        hit = catalog_section._hit(recent, card)
+    assert card.live is not None and [o.id for o in card.live.operations] == listed
+    sent = read_for.audience.echo()
+    audience = {"audience": sent} if sent else {}
+    for op in card.live.operations:
+        assert op.example.op == "live.query"
+        assert op.example.arguments["calls"] == [{"op": op.address, "params": ANY}]
+        assert {k: v for k, v in op.example.arguments.items() if k != "calls"} == audience
+    shown = catalog_fetch.render_card(card)
+    assert ('`live.query` `{"audience": "group:g", "calls": ' in shown) == bool(sent)
+    assert hit is not None and hit.next is not None
+    assert hit.next.arguments == {
+        "calls": [{"op": "alpha/src000/recent", "params": ANY}],
+        **audience,
+    }
 
 
 def _fleet(monkeypatch: pytest.MonkeyPatch, state: bool | None) -> list[int]:

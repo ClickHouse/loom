@@ -1200,10 +1200,12 @@ card of type `registration` per live registration, read in three statements what
 their number (the registrations, then their specs' operations and headers together, kept
 5 s), with the operations each reader's role and subject admit (under an audience that
 narrows the read, only the operations whose `audience` is empty), and an index line of each
-registration and operation once every replica runs migration 341. An operation's line
-names it, its title, the first sentence of its description, its parameters and its tags,
-and holds no probe state, so a probe never embeds a line again; its search hit takes the
-probe state from the card.
+registration and operation once every replica runs migration 341. Each operation's example
+call names the audience the request named (`reach.sent_argument`), so a call made from the
+card reads for that audience too. An operation's line names it, its title, the first
+sentence of its description, its parameters and its tags, and holds no probe state, so a
+probe never embeds a line again; its search hit takes the probe state from the card, and
+its `next` is the card's example call.
 `knowledge.catalog` narrows these cards by `sources` and `kinds` (`live_clickhouse`) as it
 does a source's, and `fields` without `mode` leaves out their mode. A registration's card
 is read at `catalog://<namespace>/registration/<source>`, so a document source and a live
