@@ -515,9 +515,10 @@ async def test_identity_sentinels_not_forwarded_as_filters(ask_env) -> None:
     si = ask_env.search_inputs[-1]
     assert si.user_id is None
     assert si.run_id is None
-    # Unset scope stays unset so the search handler applies the deployment
-    # default ("this"); the ask model does not pin all_mine.
-    assert si.namespace_scope is None
+    # An unset scope takes the deployment default ("this"), read once by the ask so its
+    # precedent key and each of its searches read one scope; the ask model does not pin
+    # all_mine.
+    assert si.namespace_scope == "this"
     assert si.search_mode == "rrf"  # the wire default, on both models
     # …but NOT pinned: an unpinned ask must let memory_search_default_mode
     # decide, exactly like an unpinned memory.search.

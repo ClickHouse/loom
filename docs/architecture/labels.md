@@ -514,9 +514,16 @@ version of a row matches alike; once it reads a label column (`LabelScope.reads_
 merges versions first. A cache of a read's answer keys on the scope beside the read's
 arguments (`LabelScope.cache_key`): a grant change moves the scope and leaves the rows and
 their namespace version as they were, so one reader's `memory.list` counts, query spellings
-or code search directories are never served to another. A search document carries its memory
-row's label set and removals, which the search legs test on the document. Each leg also
-reads the namespace its row is in, which the hit keeps off the wire beside the target its
+or code search directories are never served to another. A stored `memory.ask` answer (a
+precedent) keys on what the ask's search may read of each namespace it reads, that
+namespace's scope read alone as the search legs read it: the namespaces it reads beside the
+addressed one while every reader of each reads the same rows (`LabelScope.plain`), else
+each scope whole. An answer whose window holds a row of a namespace the key does not read,
+or a labelled row those scopes leave out, is not stored. Its evidence names a labelled row
+by the shadow it is stored in, read again under its target's scope, so it never shares an
+identity with the target's row of the same key. A search document carries its memory row's
+label set and removals, which the search legs test on the document. Each leg also reads the
+namespace its row is in, which the hit keeps off the wire beside the target its
 reply names (`search_types.stored_namespace`). Every later read of the row by its key (the
 guidance and review heads, the date window, the Postgres authority's check) reads a labelled
 row in its shadow, and only for the hits the legs' condition admitted. A `bodies="source"`

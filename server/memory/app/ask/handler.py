@@ -27,6 +27,9 @@ from server.memory.app.search.hit_labels import label_memory_hits
 from server.observability import degradations
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from server.core.label_scope import LabelScope
     from server.llm.client import LLMClient
     from server.memory.app.ask.result import MemoryAskResult
     from server.memory.app.ask.source_context import PreparedKnowledge
@@ -221,16 +224,18 @@ def _precedents_on(input: MemoryAskInput, settings: Any) -> bool:
     return bool(on) and input.allow_synthesis
 
 
-def _ask_precedent(input: MemoryAskInput, llm: Any, settings: Any) -> tuple[str, str]:
-    """(precedent key, request-shape digest); both '' when precedent reuse is off."""
-    precedent_key = ""
-    precedent_shape = ""
-    if _precedents_on(input, settings) and llm is not None:
-        from server.memory.domain.precedents import precedent_key as _pkey
+async def _ask_precedent(
+    input: MemoryAskInput, llm: Any, settings: Any
+) -> tuple[str, str, dict[str, LabelScope] | None]:
+    """(precedent key, request-shape digest, the label scopes the shape was hashed from);
+    '', '' and None when precedent reuse is off."""
+    if not (_precedents_on(input, settings) and llm is not None):
+        return "", "", None
+    from server.memory.domain.precedents import precedent_key
 
-        precedent_shape = ask_shape_sha256(input, settings)
-        precedent_key = _pkey(input.query, precedent_shape)
-    return precedent_key, precedent_shape
+    scopes = await precedent_scopes(input, settings)
+    precedent_shape = await ask_shape_sha256(input, settings, scopes)
+    return precedent_key(input.query, precedent_shape), precedent_shape, scopes
 
 
 async def handle_memory_ask_op(input: MemoryAskInput) -> MemoryAskOutput:
@@ -325,13 +330,19 @@ async def _handle_prepared_ask(
     if not scaffold:
         retrieval_query = input.query
 
+    # The live default is read once: the precedent's key and every search of the ask take
+    # the scope it settles.
+    if input.namespace_scope is None:
+        input = input.model_copy(
+            update={"namespace_scope": settings.memory_search_default_namespace_scope}
+        )
     search_input = _ask_search_input(input, retrieval_query, uid=uid, rid=rid, sid=sid)
 
     llm, llm_cheap, llm_mid, llm_cached, budget_capped, budget_ratio = await _ask_clients(
         input, settings
     )
 
-    precedent_key, precedent_shape = _ask_precedent(input, llm, settings)
+    precedent_key, precedent_shape, scopes = await _ask_precedent(input, llm, settings)
 
     # The run's own notes precede the memories in the prompt.
     scratchpad = ""
@@ -362,6 +373,7 @@ async def _handle_prepared_ask(
         gh_items_fallback=input.gh_items_fallback,
         precedent_key=precedent_key,
         precedent_shape=precedent_shape,
+        precedent_scopes=scopes,
         world_knowledge=(input.world_knowledge or None),
         recent_messages=[m.model_dump() for m in (input.recent_messages or [])],
         presupposition_rule=input.presupposition_rule,
@@ -758,18 +770,55 @@ def _shape_settings(settings: Any) -> dict[str, Any]:
     return shape
 
 
-def ask_shape_sha256(input: MemoryAskInput, settings: Any) -> str:
-    """sha256 over the ask's non-default, non-identity fields. A `user_id` or
-    `session_id` the read filters on is part of the shape, whatever the read
-    scope: a namespace-scoped ask that names no user shares its precedent
-    with the namespace's readers, and one filtered to a user (by the body or
-    by the token) never shares it with another user. The identity hashed is
-    the one the read runs under: the token's read filters are pinned first,
-    so a token bound to one end user never shares a precedent with another
-    user's token whatever the body names. The agent whose promoted rules the
-    knowledge passages serve is part of the shape when it is not the body's
-    agent ('-' when the body sends none), so a bot's token never reuses an
-    answer drawn from another bot's rule."""
+async def precedent_scopes(input: MemoryAskInput, settings: Any) -> dict[str, LabelScope]:
+    """The request's label scope of each namespace the ask's search reads, by namespace:
+    the addressed one, or under `all_mine` the caller's fan-out as the search splits it.
+    Each is read alone (`label_scope.scope(org, [namespace])`), the scope the search legs
+    and the ask's lookups read of that namespace, from the same request memo."""
+    from server.core import label_scope
+
+    targets = [input.namespace]
+    scope = input.namespace_scope or settings.memory_search_default_namespace_scope
+    if scope == "all_mine":
+        from server.auth.fanout import resolve_fanout
+
+        targets = (await resolve_fanout(input.org)).split(input.namespace).read
+    return {t: await label_scope.scope(input.org, [t]) for t in sorted(set(targets))}
+
+
+def _label_shape(namespace: str, scopes: Mapping[str, LabelScope]) -> dict[str, Any]:
+    """What the ask's search may read of the namespaces it reads (`precedent_scopes`).
+    Where every reader of each reads the same rows (`LabelScope.plain`) the shape names the
+    namespaces read beside the addressed one, which keys the precedent's row; otherwise
+    each scope whole (`LabelScope.cache_key`), so a reader who holds a label never shares
+    an answer with one who does not."""
+    if all(s.plain for s in scopes.values()):
+        return {"beside": [t for t in sorted(scopes) if t != namespace]}
+    return {"scopes": [_canonical(scopes[t].cache_key) for t in sorted(scopes)]}
+
+
+def _canonical(value: Any) -> Any:
+    """`value` with every set sorted, so its JSON is the same in every process."""
+    if isinstance(value, (set, frozenset)):
+        return sorted(_canonical(v) for v in value)
+    if isinstance(value, (tuple, list)):
+        return [_canonical(v) for v in value]
+    return value
+
+
+async def ask_shape_sha256(
+    input: MemoryAskInput, settings: Any, scopes: Mapping[str, LabelScope] | None = None
+) -> str:
+    """sha256 over the ask's non-default, non-identity fields and what its search may read
+    (`_label_shape` of `scopes`, read here when not given). A `user_id` or `session_id` the
+    read filters on is part of the shape, whatever the read scope: a namespace-scoped ask
+    that names no user shares its precedent with the namespace's readers, and one filtered
+    to a user (by the body or by the token) never shares it with another user. The identity
+    hashed is the one the read runs under: the token's read filters are pinned first, so a
+    token bound to one end user never shares a precedent with another user's token whatever
+    the body names. The agent whose promoted rules the knowledge passages serve is part of
+    the shape when it is not the body's agent ('-' when the body sends none), so a bot's
+    token never reuses an answer drawn from another bot's rule."""
     import hashlib
     import json
 
@@ -786,9 +835,15 @@ def ask_shape_sha256(input: MemoryAskInput, settings: Any) -> str:
     # An empty body agent is served as '-', so only a pin that changes the agent adds the key.
     if rule_agent != (input.agent or "-"):
         shape["rule_agent"] = rule_agent
-    # Absent, not empty, at every default: the shape a build without this key hashed.
+    # Absent, not empty, at every default, so a release that adds a setting keeps the
+    # stored precedents.
     if shaped := _shape_settings(settings):
         shape["settings"] = shaped
+    # Always set, so no precedent keyed by a shape without it, which every reader of the
+    # namespace shared, matches.
+    if scopes is None:
+        scopes = await precedent_scopes(input, settings)
+    shape["label_scope"] = _label_shape(input.namespace, scopes)
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

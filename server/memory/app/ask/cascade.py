@@ -630,6 +630,7 @@ async def _audit_answer(
             window=list(run.memories),
             synth_model=_prec_synth_model,
             retrieved_at=run.retrieved_at,
+            scopes=run.precedent_scopes,
         )
 
     _deferred_run: Any = None
