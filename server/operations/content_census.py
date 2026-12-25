@@ -1225,6 +1225,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_sources:KnowledgeSourceSetRulesOutput.removed": "server_text",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.extract_error": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.facet_rules": "count",
+    "server.knowledge.api.models_sources:KnowledgeSourceSync.failed_reasons": "error",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.links_refused": "count",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.outside_bound": "enum",
     "server.knowledge.api.models_sources:KnowledgeSourceSync.paused_until": "time",

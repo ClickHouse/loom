@@ -31,9 +31,11 @@ def admit(
     2. the namespace's memory protection: where it is on, a write that is not a person's
        own call changes no memory a person pinned or verified (`enforce_protection` over
        `protection`, read with the review rule);
-    3. the namespace's review rule: with the rule on, new shared content from a
-       `writer` who is not a person is refused (`enforce_policy` over `rules`, the
-       answer of the read the commit function made before its commit section);
+    3. the namespace's review rule: new shared content is refused from a `writer` who
+       is not a person while a rule is on, and from any writer `rules` names `required`
+       for, a person who is not the namespace's admin included (`enforce_policy` over
+       `rules`, the answer of the read the commit function made before its commit
+       section);
     4. the required regression suite: new served content under a key a required suite
        covers needs satisfied checks for that content (`suite`, the answer of the read
        the commit function made before its commit section).

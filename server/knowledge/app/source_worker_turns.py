@@ -200,7 +200,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
-from server.knowledge.domain.source_contract import WordResult, check_link_pattern
+from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -317,6 +317,12 @@ def _claim_parts(claim: str) -> tuple[TurnKind, int] | None:
 def _turn_id(version: int, holder: str) -> str:
     """A turn as the sync state names it: the row version it runs on and its holder."""
     return f"{version}.{holder}"
+
+
+def _same_registration(state: schedule.TurnState, version: int) -> bool:
+    """Whether the stored cursor is the registration's at row version `version`: a turn
+    of that version committed it. Another row version starts the listing over."""
+    return state.turn.startswith(f"{version}.")
 
 
 def _lost() -> ClaimLostError:
@@ -1028,8 +1034,8 @@ def _claimed(
             budget=started.budget,
             turn_kind=IDENTITIES,
         )
-    # A cursor is the registration's it was stored for: another row version starts over.
-    same = state.turn.startswith(f"{src.version}.")
+    same = _same_registration(state, src.version)
+    caps, _ = conformance.qualified(src, found.detail, digest=started.digest)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
         claim=claim,
@@ -1060,6 +1066,10 @@ def _claimed(
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
             qualify=started.qualify,
+            proven=[word for word in WORDS if caps.proven(word)],
+            cursor_hold_left=schedule.cursor_hold_left(found.detail)
+            if same
+            else schedule.CURSOR_HOLD_PASSES,
         ),
         budget=started.budget,
     )
@@ -1274,9 +1284,9 @@ async def handle_knowledge_source_worker_commit(
 
 
 def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
-    """Refuse a commit whose error code, checkpoint or count of observations is out of
-    bounds, or whose report names a reason only the server's leak probe gives, before any
-    read."""
+    """Refuse a commit whose error code, failure reason, checkpoint or count of
+    observations is out of bounds, or whose report names a reason only the server's leak
+    probe gives, before any read."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     report = input.qualification
@@ -1287,6 +1297,8 @@ def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
         raise ValidationError(
             f"qualification: a reason starting '{conformance.PROBE_REASON}' is the server's"
         )
+    if not input.failed_reasons.keys() <= set(schedule.FAILED_REASONS):
+        raise ValidationError(f"failed_reasons: each one of {', '.join(schedule.FAILED_REASONS)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
@@ -1360,7 +1372,12 @@ async def _commit(
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
-        after = _profile_read(detail, input, full=full, claimed_at=turn.claimed_at)
+        # Only a turn's last commit says it kept its cursor, so a turn counts once.
+        after = schedule.cursor_noted(
+            _profile_read(detail, input, full=full, claimed_at=turn.claimed_at),
+            kept=_same_registration(state, src.version) and input.checkpoint == state.checkpoint,
+            held=input.done and input.held,
+        )
         if input.done:
             after = schedule.ended(
                 after,
@@ -1378,6 +1395,7 @@ async def _commit(
                 disabled_action=observations.clean_text(input.disabled_action)
                 or domain.DISABLED_ACTION,
                 periodic=source_push_turns.periodic(turn.config),
+                held=input.held,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -1389,6 +1407,7 @@ async def _commit(
             turn_seq=input.seq,
             turn_done=input.done,
             counts=input.counts.model_dump(),
+            failed_reasons=input.failed_reasons,
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
             # A listing whose absence check did not run to its end clears no held count,
