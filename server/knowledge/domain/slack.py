@@ -235,7 +235,8 @@ ANSWER_APP_AUTHOR = "answer_app"
 EXCLUDE_AUTHORS_MAX = 100
 EXCLUDE_AUTHOR_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 # At most this many channels, and as many authors, whose bot-only threads a source keeps
-# (`source_controls.BotThreads`). not a setting: the wire's bound, as EXCLUDE_AUTHORS_MAX
+# (`source_controls.BotThreads`).
+# not a setting: the wire's bound, as EXCLUDE_AUTHORS_MAX
 BOT_THREAD_KEEPS_MAX = 100
 # The `excluded_author` removal's entry for a thread the bot thread rule left out: no
 # member or bot id, whose sha256 a removal records, nor `answer_app`, is this word.
