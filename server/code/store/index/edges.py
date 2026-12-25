@@ -615,8 +615,8 @@ class EdgesMixin(CodeRepoBase):
         0.6, and those are where `parse`/`check`-style name collisions live;
         graph expansion that ignores edge confidence ranks worse.
 
-        `with_sites` returns complete invocation ranges for a flow witness.
-        Leave an oversized group unverified instead of returning a prefix.
+        `with_sites` returns up to 32 invocation ranges for a flow witness.
+        A 33rd entry distinguishes overflow from an older row without evidence.
 
         `tests_only` filters call-site paths before LIMIT so production callers
         cannot crowd out test examples. `caller_revision` reads live incoming
@@ -663,9 +663,7 @@ class EdgesMixin(CodeRepoBase):
             ", toString(argMax(indexed_commit, version)) AS indexed_commit" if with_revision else ""
         )
         sites_sql = (
-            ", argMax(if(length(site_ranges) <= 32, site_ranges, []), version) AS site_ranges"
-            if with_sites
-            else ""
+            ", argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges" if with_sites else ""
         )
         tests_sql = "AND match(path, {test_path_pattern:String})" if tests_only else ""
         if production_only:

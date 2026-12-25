@@ -182,6 +182,8 @@ def call_groups(
             if key in facts.calls:
                 continue
             return [(rows, False)]
+        if len(ranges) > 32:
+            return [(rows, False)]
         for a, b in ranges:
             by_span[a, b].append(index)
     if not by_span:

@@ -92,4 +92,4 @@ async def test_flow_sites_are_bounded_and_absent_from_other_reads() -> None:
             "o", "n", ["a"], direction="callees", with_revision=True, with_sites=sites
         )
     assert "site_ranges" not in ch.calls[0][0]
-    assert "argMax(if(length(site_ranges) <= 32, site_ranges, []), version)" in ch.calls[1][0]
+    assert "argMax(arraySlice(site_ranges, 1, 33), version)" in ch.calls[1][0]

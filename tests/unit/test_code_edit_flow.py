@@ -736,6 +736,7 @@ async def test_unrelated_references_still_block_repeated_calls(graph):
         ("    return sink()", [(500, 506), (516, 522)]),
         ("    return sink(), (lambda: sink())", [(500, 506)]),
         ("    return sink()", [(500, 505)]),
+        ("    return sink()", [(500 + 8 * i, 506 + 8 * i) for i in range(33)]),
         ("    return sink(), sink()", [(0, 6), (8, 14)]),
     ],
 )
