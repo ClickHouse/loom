@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 324 tables + 8 views + 29 materialized views.
+-- Counts: 325 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (324)
+-- Tables (325)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3087,6 +3087,7 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `derived_from_run` String DEFAULT '',
     `host_document_id` String MATERIALIZED JSONExtractString(metadata, 'source_document_id'),
     `host_created_at` DateTime MATERIALIZED if((parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_created_at'), 0, 'UTC') IS NULL) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_created_at'), 0, 'UTC') < toDateTime64('1971-01-01 00:00:00', 0, 'UTC')) OR (parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_created_at'), 0, 'UTC') >= toDateTime64('2100-01-01 00:00:00', 0, 'UTC')), ingested_at, toDateTime(parseDateTime64BestEffortOrNull(JSONExtractString(metadata, 'source_created_at'), 0, 'UTC'))),
+    `unfurl_json` String DEFAULT '',
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4,
     CONSTRAINT access_list_in_mirror_only CHECK (access_json = '') OR match(namespace, '^acl-[0-9a-f]{24}$')
@@ -4363,7 +4364,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_controls
     `bot_threads_exclude` UInt8 DEFAULT 0,
     `bot_threads_keep_channels` Array(String) DEFAULT [],
     `bot_threads_keep_authors` Array(String) DEFAULT [],
-    `backfill_days` Nullable(UInt16) DEFAULT NULL
+    `backfill_days` Nullable(UInt16) DEFAULT NULL,
+    `unfurl_json` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name)
@@ -4527,6 +4529,31 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_stats
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_id, kind, computed_at, item_key, access_digest)
 TTL toDateTime(computed_at) + toIntervalDay(7)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_source_unread
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_unread
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `home_namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `listing_id` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `reason` LowCardinality(String),
+    `rule_id` String DEFAULT '',
+    `address` String,
+    `item_key` String DEFAULT '',
+    `item_private` Bool DEFAULT false,
+    `seen_at` DateTime64(3, 'UTC'),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_id, listing_id, reason, address)
+TTL toDateTime(seen_at) + toIntervalDay(30)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.knowledge_sources
@@ -5119,7 +5146,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     INDEX idx_memory_content_sha content_sha256 TYPE bloom_filter GRANULARITY 4,
     INDEX files_skip files TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX concepts_skip concepts TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8
+    INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
+    INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -6247,6 +6275,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX label_set_bloom label_set_id TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
     (
         SELECT

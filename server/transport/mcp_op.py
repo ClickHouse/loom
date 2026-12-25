@@ -806,6 +806,11 @@ _PERSON_FIELD_INSTEAD = {
         "--tier-override-reason <why>`. Tell the user the tiers differ. "
         f"{_NO_WORKAROUND}"
     ),
+    "unfurl": (
+        "A namespace admin sets which hosts a source unfurls links from, in the dashboard "
+        "(the source's details → Unfurl links) or with `loom knowledge source update "
+        f"--namespace <ns> --name <source> --unfurl-host <host>`. {_NO_WORKAROUND}"
+    ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),

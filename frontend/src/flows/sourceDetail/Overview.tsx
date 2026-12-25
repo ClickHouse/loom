@@ -9,9 +9,11 @@ import {
   DOCUMENTS_IN_LIBRARY,
   evidenceWords,
   fileTypePatterns,
+  hintShareText,
   isTrackerItem,
   kindLabel,
   LAST_FULL_LISTING,
+  LAST_HINT,
   linearDataSetNames,
   missingScopesLines,
   NO_DOCUMENT_LIMIT,
@@ -31,8 +33,14 @@ import {
   sourceConfigText,
   sourceItemText,
   syncBadge,
+  takesUnfurl,
   trackerItemText,
   turnTimesLine,
+  UNFURL_APPLIES,
+  UNFURL_LABEL,
+  UNFURL_PER_DOCUMENT,
+  unfurlCountsLine,
+  unfurlLine,
   UNSHARE_BOUND_LABEL,
   unshareLine,
   type KnowledgeSourceDetail,
@@ -64,7 +72,8 @@ function retentionShortens(detail: KnowledgeSourceDetail): string {
  * sync, its archive, how to leave one's messages out of a Slack source, and the documents
  * it wrote. Where the place's administrator excludes a listed document, `excludeButton`
  * draws its control on the row; `onEditCard` (the administrator) opens the Edit card
- * dialog.
+ * dialog. A source that takes an unfurl option shows it to every reader, with the last
+ * sync's counts; `onEditUnfurl` (the administrator) opens its dialog.
  */
 export function Overview({
   org,
@@ -74,6 +83,7 @@ export function Overview({
   version,
   excludeButton,
   onEditCard,
+  onEditUnfurl,
   onShowDocuments,
 }: {
   org: string;
@@ -85,6 +95,7 @@ export function Overview({
   version: number;
   excludeButton?: (uri: string, title: string) => ReactNode;
   onEditCard?: () => void;
+  onEditUnfurl?: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: () => void;
@@ -112,6 +123,16 @@ export function Overview({
   const copyAge = rolling ? rollingAgeLine(detail) : "";
   // A page store source's bound on serving a page unshared from its integration.
   const unshare = hidden ? null : unshareLine(detail);
+  const unfurl = takesUnfurl(detail) ? (detail.unfurl ?? null) : undefined;
+  // An assigned source's worker writes its items one by one: no sync turn counts them.
+  const unfurlCounts =
+    unfurl === undefined
+      ? ""
+      : assigned
+        ? unfurl?.active && unfurl.readable
+          ? UNFURL_PER_DOCUMENT
+          : ""
+        : unfurlCountsLine(detail.sync.unfurl);
   return (
     <div className="space-y-4">
       <CardBlock
@@ -276,6 +297,13 @@ export function Overview({
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
           {limit && <div>{limit}</div>}
         </MetaRow>
+        {/* Answered to the place's administrators alone, and by no older server. */}
+        {!!detail.sync.last_hint_at && (
+          <MetaRow label={LAST_HINT}>
+            <ListTime time={detail.sync.last_hint_at} />
+            {hintShareText(detail.sync.hint_share)}
+          </MetaRow>
+        )}
         {/* The upstream budget, answered to a namespace admin alone. The declared rate
             follows where the words show another figure, and a throttled source's words
             already count its rate-limited calls. */}
@@ -301,6 +329,26 @@ export function Overview({
               <div>
                 {LAST_FULL_LISTING} <ListTime time={detail.sync.last_full_at} />
               </div>
+            )}
+          </MetaRow>
+        )}
+        {/* Where the source takes an unfurl option, every reader sees it; the
+            administrator edits it. */}
+        {unfurl !== undefined && (
+          <MetaRow label={UNFURL_LABEL} tone={unfurl && !unfurl.readable ? "warn" : undefined}>
+            <div>{unfurlLine(unfurl)}</div>
+            {unfurlCounts && <div>{unfurlCounts}</div>}
+            <div className="text-xs text-text-muted">{UNFURL_APPLIES}</div>
+            {onEditUnfurl && (
+              <Button
+                type="secondary"
+                htmlType="button"
+                className="mt-1"
+                aria-label={`Edit ${UNFURL_LABEL.toLowerCase()}`}
+                onClick={onEditUnfurl}
+              >
+                Edit…
+              </Button>
             )}
           </MetaRow>
         )}

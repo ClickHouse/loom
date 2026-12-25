@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
+import os
 import shutil
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,17 @@ from loom_source_worker.conformance.harness import CheckResult
 _PAIR = PAIRS / "document_permissions" / "meets"
 _PATTERN = "https://docs.example.test/{id}"
 _LINK_CANARY = "cnry-link-5e2a"
+
+
+@pytest.fixture(autouse=True)
+def _process() -> Iterator[None]:
+    """What `main` sets for its process is put back: the umask and the log level."""
+    package = logging.getLogger("loom_source_worker")
+    level, umask = package.level, os.umask(0)
+    os.umask(umask)
+    yield
+    os.umask(umask)
+    package.setLevel(level)
 
 
 def _recording(tmp_path: Path, edit: Callable[[dict[str, Any]], None] | None = None) -> Path:

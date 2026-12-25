@@ -486,6 +486,14 @@ project's items strong. A relation the registry marks as a lead stays a lead wha
 the entry says. The preview names what made each link strong: the first entry that
 matched, or `relation:<name>`.
 
+A page a source quotes after an item's text
+([unfurling links](../features/knowledge.md#unfurling-links-to-allowlisted-hosts)) is not
+the item's own text. The rules that read text read the item's text with the quoted pages
+blanked, and read the pages apart; field and block rules never read them. A link found
+only in a quoted page is a lead whatever the trust entries say, counted under the item as
+`untrusted_links`, and a page names no alias for its item. The preview reads the pages as
+the derive does.
+
 ## Unresolvable schemes
 
 Loom checks whether the target of each link a source's items assert resolves to a stored

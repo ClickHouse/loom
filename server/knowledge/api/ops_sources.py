@@ -107,6 +107,10 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
     # Why a source of another tier than the deployment's belongs here is an admin's word.
     if input.tier_override_reason is not None:
         named.append("tier_override_reason")
+    # Which hosts a source's writes fetch pages from is an admin's choice; turning it off
+    # is not.
+    if input.unfurl is not None and input.unfurl.hosts:
+        named.append("unfurl")
     return tuple(named)
 
 

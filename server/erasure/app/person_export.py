@@ -13,9 +13,10 @@ exported, as the requester reads it now:
 - `derived_rows` and `decisions`: the derived documents, memories and shadow rows that
   quote or name the person, and the decisions that quote them, in a namespace the
   requester administers (a shadow row only where it reads every namespace of its label
-  and, for a label that carries items, every item's list admits it; never a row stored in
-  a mirror), with their current text, each once however many namespaces' items it was
-  found from. A row left out is in no figure of the export. A
+  and, for a label that carries items, every item's list admits it; a row built from the
+  person's copies behind a mirror line only where every such copy's list admits it; never
+  a row stored in a mirror), with their current text, each once however many namespaces'
+  items it was found from. A row left out is in no figure of the export. A
   memory's text is its head in the memory authority (`_memory_heads`), and a
   high-sensitivity one comes with its version beside its key and id, so the page audits
   it as a read by key;
@@ -48,13 +49,15 @@ from functools import partial
 from itertools import groupby
 from typing import Any, Final, cast
 
-from server.auth import aliases, authz
+from server.auth import aliases, authz, namespace_labels
 from server.auth.jwt import AuthInfo
 from server.core import label_scope, pg
 from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.label_scope import ItemRef
 from server.core.naming import is_mirror_name, is_shadow, shadow_of, target_of
 from server.erasure.api.erasure import ExportMatchedId, ExportPersonScope
 from server.erasure.app import speaker_added, speaker_preview
+from server.erasure.domain import per_item_rows
 from server.erasure.domain.keep_out import FormKind
 from server.erasure.domain.scope_sentences import (
     EXPORT_OUTSIDE_SENTENCE,
@@ -466,9 +469,10 @@ async def _decision_rows(
 async def _derived_rows(
     p: Person, reached: Sequence[_Reached], shadows: _Shadows
 ) -> list[tuple[int, dict[str, Any]]]:
-    """Each reached derived row with its current text, as `_Shadows.serves` admits it;
-    one gone since never."""
+    """Each reached derived row with its current text, as `_Shadows.serves` and
+    `_copies_admitted` admit it; one gone since never."""
     # person-only: an admin's export of a person serves the derived rows that quote them
+    reached = await _copies_admitted(p.org, reached)
     parsed = [(i, derived_rows.parse_key(key)[1], v) for i, key, v in reached]
     memories = [cast(MemoryKey, parts) for _i, parts, v in parsed if v.get("kind") != "document"]
     heads = await _memory_heads(p.org, memories)
@@ -497,6 +501,18 @@ async def _derived_rows(
         served = {"namespace": target_of(h.namespace), "key": h.memory_key}
         out.append((i, {**common, **served, "memory_id": h.memory_id, "text": h.value, **_high(h)}))
     return out
+
+
+async def _copies_admitted(org: str, reached: Sequence[_Reached]) -> list[_Reached]:
+    """The rows of `reached` whose copies behind a mirror line the request's per-item
+    check all admits, as the preview lists such a row: one check over the page's distinct
+    copies, and none under a `none` ceiling, which leaves out every row with a copy."""
+    copies = [(r, per_item_rows.copies(r[2].get("sources") or ())) for r in reached]
+    wanted = per_item_rows.distinct_items(c for _r, c in copies)
+    admitted: frozenset[ItemRef] = frozenset()
+    if wanted and label_scope.lets_in_per_item():
+        admitted = await namespace_labels.items_admitted(org, wanted)
+    return [r for r, c in copies if not c or per_item_rows.admitted(c, admitted)]
 
 
 async def _memory_heads(

@@ -571,11 +571,21 @@ class World:
             return stored_page(erasure_id, kind, None, after, limit)
 
         async def preview_keys(
-            org: str, preview_id: str, kind: str, keys: Sequence[str], **kw: Any
+            org: str,
+            preview_id: str,
+            kind: str,
+            keys: Sequence[str],
+            *,
+            except_states: Collection[str] = (),
+            **kw: Any,
         ) -> set[str]:
-            return {k for (e, kd, _n, k) in w.item_store if (e, kd) == (preview_id, kind)} & set(
-                keys
-            )
+            return {
+                k
+                for (e, kd, _n, k), v in w.item_store.items()
+                if (e, kd) == (preview_id, kind)
+                and k in keys
+                and not (except_states and json.loads(v or "{}").get("state") in except_states)
+            }
 
         async def count(org: str, erasure_id: str, kind: str, **kw: Any) -> int:
             return sum((e, kd) == (erasure_id, kind) for (e, kd, _n, _k) in w.item_store)
@@ -669,6 +679,7 @@ class World:
                 turn_ids=m.turn_ids,
                 participants=m.participants,
                 retitle_at=retitle_at,
+                unfurled=d.unfurled,
             )
             revision = d.row.revision + 1
             row = d.row.model_copy(

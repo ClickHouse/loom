@@ -887,6 +887,7 @@ async def _rewrite_threads(
             participants=_unheard(d.turn_map, expired),
             retitle_at=None,
             placeholder="",
+            unfurled=d.unfurled,
         )
         cuts.append((d, r))
     if cuts:

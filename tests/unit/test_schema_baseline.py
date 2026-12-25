@@ -530,6 +530,10 @@ def test_the_journal_files() -> None:
         "428_entity_catalog_gate.sql",
         "429_live_source_tier.sql",
         "430_person_erasure_per_item_rows.sql",
+        "431_standard_webhooks_gate.sql",
+        "432_unfurl.sql",
+        "433_person_erasure_mirrored_rows.sql",
+        "434_knowledge_source_unread.sql",
     ]
 
 

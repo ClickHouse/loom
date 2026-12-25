@@ -125,6 +125,10 @@ def test_ignored_labels_and_authors_compare_in_any_case() -> None:
     assert github.ignored(_entry(), item) == "label"
     assert github.ignored(_entry(), {"ignore_issue_authors": ["ANA".lower()]}) == "issue_author"
     assert github.ignored(_entry(), {"ignore_labels": ["wontfix"]}) == ""
+    # The label an unread record names is the list's own spelling, the issue's first.
+    assert github.ignored_label(_entry(), {"ignore_labels": ["area: planner", "bug"]}) == "bug"
+    assert github.ignored_label(_entry(), item) == "area: planner"
+    assert github.ignored_label(_entry(), {"ignore_issue_authors": ["ana"]}) == ""
     record = github.record_of(
         _entry(), [_comment(author={"login": "Ben", "databaseId": 502})], REPO
     )

@@ -7,8 +7,8 @@ retention). Each method is one statement (two for the credited-keys
 pair) and returns plain values; the mentor decides what they mean.
 
 A `ProfileReads` statement over labelled rows renders the label scope it was handed,
-which the mentor resolves for its caller (`mentor._label_scope`) before the agent's read
-runs in a context that binds no caller. One handed none is not sent
+which the mentor resolves for its caller (`insights.app.mentor._label_scope`) before the
+agent's read runs in a context that binds no caller. One handed none is not sent
 (`LabelScopeUnresolved`): it never falls back to the plain namespace filter."""
 
 from __future__ import annotations
