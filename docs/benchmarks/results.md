@@ -2708,14 +2708,15 @@ whose op or setting the build lacks is withheld as "not built":
   table is created, so the codec is reported, not set.
 - `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
   searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
-  codes-first statement and once by the exact one, up to the first scope past both bars.
-  For each statement, straight lines of CPU and p95 against rows give the rows where
-  either reaches its bar; the lower, rounded down to 10,000, sets
-  `vector_method_threshold_<class>` for the codes-first statement and
-  `vector_method_threshold_exact_<class>` for the exact one. A fit with R² under 0.9 is
-  unresolved and sets nothing. The load mix withholds the leg only when it fell short of
-  its schedule or reached its spend cap, never for the entries it leaves out as not
-  built. `vector_method_not_helping_share` is not measured and keeps its default.
+  codes-first statement and once by the exact one, up to the first scope past both bars
+  once three are measured, the fewest a line is fitted to. For each statement, straight
+  lines of CPU and p95 against rows give the rows where either reaches its bar; the
+  lower, rounded down to 10,000, sets `vector_method_threshold_<class>` for the
+  codes-first statement and `vector_method_threshold_exact_<class>` for the exact one.
+  A fit with R² under 0.9 is unresolved and sets nothing. The load mix withholds the leg
+  only when it fell short of its schedule or reached its spend cap, never for the
+  entries it leaves out as not built. `vector_method_not_helping_share` is not measured
+  and keeps its default.
 - `graph`: the graph's loaded bytes per quantization against the block model (off by a
   share of the loaded bytes, as `bench/vector_loaded_bytes.py` counts it), its cold-load
   time and its merge-rebuild CPU, on scratch tables of one and eight parts; and on the
@@ -2737,8 +2738,9 @@ whose op or setting the build lacks is withheld as "not built":
   `vector_filter_postfilter_min_share` and `vector_filter_fetch_multiplier`. The cell of
   least CPU whose every filter meets a mean recall of 0.95 and a p95 of 1,500 ms, with no
   statement asking for more than `vector_index_candidate_ceiling` rows, sets both. A
-  search the graph did not rank withholds the leg, unless its filter kept too few of the
-  graph's rows (`filtered`), which reads the scan as the settings ask.
+  cell beside a withheld load mix, or with a search the graph did not rank, withholds the
+  leg and ends the sweep there. A search whose filter kept too few of the graph's rows
+  (`filtered`) reads the scan as the settings ask and withholds nothing.
 - `concurrency`: withheld as not built: the server has no
   `vector_scan_concurrent_read_min_rows`.
 - `scoped`: each scoped class at ten times its largest expected scope, beside the load
@@ -2754,8 +2756,9 @@ written through `/v1/admin/settings.set` with the value in force at the start as
 `expected`, so a value an administrator changed during the run is kept and its row says
 so, and every write shows in `settings.history`. A setting the server does not list is
 withheld unsent. A leg that moves a setting to measure it restores the value in force
-when it ends, whatever stops it. A setting it cannot set back is named in the report's
-`restore_failed` and fails the run, and its row in the apply names it.
+when it ends, whatever stops it, a set whose answer never came included. A setting it
+cannot set back is named in the report's `restore_failed` and fails the run, and its row
+in the apply names it.
 
 Before any leg, the run searches a documents scope it loaded through the server and
 refuses a server that returns no hit: every leg moves the settings of that server, and
