@@ -26,13 +26,14 @@ from server.core import replicas, set_ids
 from server.core.label_scope import AdmitContext, entry_parts, set_admitted
 from server.core.set_ids import set_id
 from server.erasure.app.speaker_preview import MAX_DECISIONS_LISTED
-from server.erasure.domain.speaker_match import QUOTE_RUN
+from server.erasure.domain.speaker_match import QUOTE_RUN, quote_runs, quoted_runs
 from server.knowledge.api.models_vector_search import (
     ClassStatus,
     ScopeStatus,
     VectorSearchStatusOutput,
 )
-from server.memory.domain import run_reads
+from server.memory.app.decisions import decision_key
+from server.memory.domain import lineage, run_reads
 from server.memory.store import label_sets_pg
 from server.observability import otel_probes
 from server.operations.arguments import CARRIED_KEYS
@@ -106,6 +107,7 @@ def test_every_body_the_legs_write_out_is_one_its_op_takes() -> None:
         "knowledge.add",
         "grants.create",
         "erasure.status",
+        "decision.record",
     } <= sent
     for (line, op), d in bodies.items():
         keys = [k.value for k in d.keys if isinstance(k, ast.Constant)]
@@ -426,6 +428,36 @@ def test_catch_up_polls_again_past_a_replica_it_cannot_read(
     monkeypatch.setattr(gov.time, "sleep", clock.sleep)
     assert gov.wait_caught_up(gov.parse_shape(_shape("shared"))) == gov.CATCH_UP_POLL_S
     assert readings == []
+
+
+@pytest.mark.parametrize(
+    ("last", "named"),
+    [
+        (gov.ReplicaUnread("replica ch-1 answered 516: Authentication failed"), True),
+        ([3, 40], False),
+    ],
+)
+def test_catch_up_past_its_wait_names_why_the_last_read_failed(
+    monkeypatch: pytest.MonkeyPatch, last: Any, named: bool
+) -> None:
+    unread = gov.ReplicaUnread("replica ch-2: ConnectError: refused")
+    clock = ManualClock(t=1_000.0)
+
+    def query(_replica: Any, _sql: str) -> list[Any]:
+        # Every read fails until the wait is over; the last one is `last`.
+        reading = last if clock.t - 1_000.0 > gov.CATCH_UP_S else unread
+        if isinstance(reading, Exception):
+            raise reading
+        return [reading]
+
+    monkeypatch.setattr(gov, "replica_query", query)
+    monkeypatch.setattr(gov.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(gov.time, "sleep", clock.sleep)
+    with pytest.raises(gov.Halt) as halted:
+        gov.wait_caught_up(gov.parse_shape(_shape("shared")))
+    wait = f"the replicas did not catch up within {gov.CATCH_UP_S:.0f} s"
+    tail = "; the last read: replica ch-1 answered 516: Authentication failed"
+    assert str(halted.value) == wait + (tail if named else "")
 
 
 # --- the failover leg ---------------------------------------------------------------------
@@ -1243,37 +1275,93 @@ def test_the_receipt_counts_each_derived_and_added_row() -> None:
 
 
 def test_the_receipts_must_count_the_rows_outside_the_requesters_view() -> None:
-    assert gov.outside_misses({"derived_outside_scope": 200}, 200) == []
-    assert gov.outside_misses({"derived_outside_scope": 150}, 200) == [
-        "derived_outside_scope 150, under the 200 derived rows outside the view"
+    total = {"derived_outside_scope": 200, "decisions_outside_scope": 100}
+    assert gov.outside_misses(total, 200, 100) == []
+    short = {"derived_outside_scope": 150, "decisions_outside_scope": 60}
+    assert gov.outside_misses(short, 200, 100) == [
+        "derived_outside_scope 150, under the 200 derived rows outside the view",
+        "decisions_outside_scope 60, under the 100 decisions outside the view",
     ]
-    assert gov.outside_misses({"derived_outside_scope": None}, 0) == []
+    assert gov.outside_misses({"derived_outside_scope": None}, 0, 0) == []
 
 
-def _closing(monkeypatch: pytest.MonkeyPatch, why: str) -> gov.Gov:
-    """A governance state whose `restrict` answers `why`, closed with 200 derived rows."""
+def _closing(
+    monkeypatch: pytest.MonkeyPatch, why: str, edged: int = 100
+) -> tuple[gov.Gov, dict[str, Any]]:
+    """A governance state whose `restrict` answers `why`, closed with 200 derived rows and
+    100 decisions recorded, `edged` of them with an edge; its seed summary."""
     monkeypatch.setattr(gov, "restrict", lambda _g: why)
     run = type("Run", (), {"env": {}, "result": {}, "out": ""})()
     leg = gov.Leg("governance", run)  # type: ignore[arg-type]
     g = gov.Gov(leg, None, {}, Path("."), "clickhouse")  # type: ignore[arg-type]
-    gov.close_outside(g, 200)
-    return g
+    return g, gov.close_outside(g, 200, 100, edged)
 
 
-def test_the_rows_outside_the_view_are_expected_once_closed_and_decisions_are_withheld(
+def test_the_rows_outside_the_view_are_expected_once_closed_and_withheld_when_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    closed = _closing(monkeypatch, "")
-    assert closed.outside == 200
-    assert closed.leg.parts_withheld == [gov.OUTSIDE_DECISIONS_WITHHELD]
-    assert closed.leg.row()["verdict"] == "withheld"
-    refused = _closing(monkeypatch, "grants.create on gov-restricted-a-0 answered 403: no")
-    assert refused.outside == 0
+    closed, summary = _closing(monkeypatch, "")
+    assert (closed.outside, closed.outside_decisions) == (200, 100)
+    assert closed.leg.parts_withheld == []
+    assert summary == {
+        "namespaces": gov.RESTRICTED_NAMESPACES,
+        "derived": 200,
+        "decisions": 100,
+        "decision_edges": 100,
+        "closed": True,
+    }
+    unedged, summary = _closing(monkeypatch, "", edged=0)
+    assert (unedged.outside, unedged.outside_decisions) == (200, 0)
+    assert unedged.leg.parts_withheld == [
+        "decisions outside the requester's view: 100 recorded, none with an edge to its meeting"
+    ]
+    assert unedged.leg.row()["verdict"] == "withheld"
+    refused, summary = _closing(monkeypatch, "grants.create on gov-restricted-a-0 answered 403: no")
+    assert (refused.outside, refused.outside_decisions) == (0, 0)
     assert refused.leg.parts_withheld == [
-        gov.OUTSIDE_DECISIONS_WITHHELD,
         "rows outside the requester's view: grants.create on gov-restricted-a-0 answered 403: no",
     ]
     assert refused.leg.misses == []
+    # The seeded rows are reported as seeded, beside a close that did not happen.
+    assert (summary["derived"], summary["closed"]) == (200, False)
+
+
+def test_the_decisions_outside_the_view_quote_the_person_from_a_meeting_left_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def write_all(_run: Any, token: str, calls: Any, step: str) -> list[Any]:
+        assert (token, step) == ("tok", "outside-decisions")
+        sent.extend(calls)
+        # The first is refused, the rest stored.
+        return [None, *({"memory_key": "k"} for _ in calls[1:])]
+
+    monkeypatch.setattr(gov, "write_all", write_all)
+    monkeypatch.setattr(gov, "token_of", lambda _headers: "tok")
+    run = type("Run", (), {"admin": {}, "result": {}, "out": ""})()
+    g = gov.Gov(gov.Leg("governance", run), None, {}, Path("."), "clickhouse")  # type: ignore[arg-type]
+    flat = [("gov-person-main", f"meetings/item-{i}", i) for i in range(10)]
+    g.shared = {f"gov-person-main/meetings/item-{i}" for i in range(6)}
+    assert gov.seed_outside_decisions(g, flat) == gov.RESTRICTED_ROWS - 1
+    assert len(sent) == gov.RESTRICTED_ROWS
+    assert {op for op, _b in sent} == {"decision.record"}
+    keys = set()
+    for _op, body in sent:
+        _served("decision.record", body)
+        assert body["namespace"] in g.restricted
+        assert body["agent"] == lineage.EXTRACTOR_AGENT
+        keys.add(decision_key(body["category"], body["scenario"]))
+        cited = lineage.parse_citation(body["source_resource_id"])
+        assert cited is not None
+        ns, uris = cited
+        idx = int(uris[0].rsplit("-", 1)[1])
+        # A meeting the leg leaves as it is, which the requester reads.
+        assert ns == "gov-person-main" and idx >= 6
+        turn = gov.person_turn(idx, g.canary, "a")
+        assert quoted_runs([body["outcome"]], quote_runs([turn]))
+        assert g.canary not in json.dumps(body)
+    assert len(keys) == gov.RESTRICTED_ROWS  # one decision each, none recorded over another
 
 
 def test_the_restricted_namespaces_are_closed_by_a_person_granted_admin(

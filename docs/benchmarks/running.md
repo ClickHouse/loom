@@ -1639,8 +1639,9 @@ starts each of them. Without it the leg is withheld and the others run:
 both actions.) `kind` is `shared` (at least two replicas), `three_zone` (three replicas in
 three zones, one Keeper node in each) or `two_replica` (two replicas and three Keeper
 nodes, one in a zone that holds no replica); `authority` is the memory authority the
-deployment runs, and a file naming another one than the first server's `/v1/health`
-withholds the leg. An unknown or missing key refuses the file, naming it.
+deployment runs, and the leg is withheld when the file names a different authority from
+the one the first server's `/v1/health` reports. An unknown or missing key refuses the
+file, naming it.
 `PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_governance.py shape.json` checks
 a file offline. Each action runs as its argv with no shell and a 600-second timeout; the
 action of a replica whose host holds a Keeper node stops both, and a start that fails
@@ -1690,13 +1691,13 @@ not its default, or when the bench org holds fewer namespaces than the class. It
 last because it erases the largest collection, which the next run loads again. Its
 identifier search runs the shell script `loom erasure speaker preview` prints, so the
 host needs `sh` and `jq`. It also seeds five namespaces of derived memories and documents
-built from the person's items, which a person granted admin there then restricts: the
-requester, the bench's admin token, names none of them and holds no grant there, so its
-org-wide view leaves them out, and the receipts must count their rows in
-`derived_outside_scope`. A confirmation counts a decision outside its reach only when the
-decision cites a document it searched, and the extractor writes an imported meeting's
-decisions beside the meeting, so the leg can seed none for `decisions_outside_scope`:
-that part is withheld, and the leg cannot pass. It spends on top of the load mix's
+built from the person's items, and of decisions that quote the person and cite one of
+their meetings, recorded with `decision.record` under the decision extractor's identity
+so that the decision cascade gives each an edge to that meeting. A person granted admin
+there then restricts the namespaces: the requester, the bench's admin token, names none
+of them and holds no grant there, so its org-wide view leaves them out, and the receipts
+must count the derived rows in `derived_outside_scope` and the decisions with an edge in
+`decisions_outside_scope`. It spends on top of the load mix's
 `assistant.ask` answers: seeding the person uploads 13,020 meetings and makes about
 40,000 embedded derived-row writes (the extractor's decisions among them) and 20,000
 links, about 8 million embedding tokens at about 200 tokens a row, besides the

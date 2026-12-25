@@ -20,8 +20,8 @@ report reads.
   moves and no write fails.
 - `governance` (`--plan-rates`; runs last, since it erases the largest collection):
   92 days of audit and receipt history at the planned rates, a user, a person with items
-  in hundreds of namespaces and derived rows of every kind, derived memories and
-  documents also in restricted namespaces the requester cannot read, then a user
+  in hundreds of namespaces and derived rows of every kind, derived memories, documents
+  and decisions also in restricted namespaces the requester cannot read, then a user
   erasure, the person's erasure (identifier search, org-wide previews under the shipped
   caps, changes between preview and confirmation, exports), a second person's erasure
   past a refused confirmation, and the largest collection's export and erasure; every
@@ -95,6 +95,7 @@ from server.erasure.domain.speaker_match import QUOTE_RUN
 from server.knowledge.domain.discussion import TURN_MAPPED_DOC_SQL
 from server.knowledge.domain.legal_holds import parse_hold_label
 from server.memory.domain.labels import run_key
+from server.memory.domain.lineage import EXTRACTOR_AGENT, citation_prefix
 from server.memory.domain.run_reads import READ as RUN_READ
 from server.memory.store import label_sets_pg
 from server.observability.audit import audit_row
@@ -123,15 +124,7 @@ DOCS_LISTED_CAP: Final = 1_000  # the shipped caps the previews run under
 DERIVED_LISTED_CAP: Final = MAX_DECISIONS_LISTED  # imported, so the bench follows the cap
 ADDED_ROWS_ONE_NS: Final = 1_000  # memories naming the person that only the search finds
 RESTRICTED_NAMESPACES: Final = 5  # restricted, so the requester reads none of their rows
-RESTRICTED_ROWS: Final = 100  # derived memories and as many documents across them
-# A confirmation counts a decision outside its reach only when the decision's edges cite a
-# document it searched, and the extractor writes an imported meeting's decisions beside
-# the meeting: the bench can seed no decision outside the view that cites the person's
-# items, so that part is withheld and the leg cannot pass on it.
-OUTSIDE_DECISIONS_WITHHELD: Final = (
-    "decisions outside the requester's view: the extractor writes an imported meeting's "
-    "decisions beside the meeting, so none outside the view cites the person's items"
-)
+RESTRICTED_ROWS: Final = 100  # derived memories, documents and decisions, each, across them
 PREVIEW_DEADLINE_S: Final = 3_600  # a passing earlier run's lower time is the bound instead
 SEARCH_DEADLINE_S: Final = 3_600
 EDITED_DESCRIPTIONS: Final = 20  # the second person's items a bot edits between the calls
@@ -550,17 +543,20 @@ def caught_up(readings: Iterable[Sequence[Any]]) -> bool:
 
 
 def wait_caught_up(shape: Shape) -> float:
-    """Seconds until every replica has caught up; Halt past `CATCH_UP_S`."""
-    t0 = time.monotonic()
+    """Seconds until every replica has caught up; Halt past `CATCH_UP_S`, naming why the
+    last read failed when it did."""
+    t0, unread = time.monotonic(), ""
     while True:
         try:
             readings = [replica_query(r, CATCH_UP_SQL)[0] for r in shape.replicas]
-        except ReplicaUnread:
-            readings = [[1, 1]]
+            unread = ""
+        except ReplicaUnread as e:
+            readings, unread = [[1, 1]], str(e)
         if caught_up(readings):
             return round(time.monotonic() - t0, 1)
         if time.monotonic() - t0 > CATCH_UP_S:
-            raise Halt(f"the replicas did not catch up within {CATCH_UP_S:.0f} s")
+            last = f"; the last read: {unread}" if unread else ""
+            raise Halt(f"the replicas did not catch up within {CATCH_UP_S:.0f} s{last}")
         time.sleep(CATCH_UP_POLL_S)
 
 
@@ -2858,13 +2854,19 @@ def receipt_misses(
     return misses
 
 
-def outside_misses(total: Mapping[str, Any], derived: int) -> list[str]:
-    """The receipts must count, in `derived_outside_scope`, every derived row seeded
-    where the requester cannot read, left in place."""
-    got = int(total.get("derived_outside_scope") or 0)
-    if got < derived:
-        return [f"derived_outside_scope {got}, under the {derived} derived rows outside the view"]
-    return []
+def outside_misses(total: Mapping[str, Any], derived: int, decisions: int) -> list[str]:
+    """The receipts must count every row seeded where the requester cannot read, left in
+    place: the derived rows in `derived_outside_scope`, the decisions in
+    `decisions_outside_scope`."""
+    misses = []
+    for name, want, what in (
+        ("derived_outside_scope", derived, "derived rows"),
+        ("decisions_outside_scope", decisions, "decisions"),
+    ):
+        got = int(total.get(name) or 0)
+        if got < want:
+            misses.append(f"{name} {got}, under the {want} {what} outside the view")
+    return misses
 
 
 def history_misses(histories: Mapping[str, Any], canary: str) -> list[str]:
@@ -3036,6 +3038,7 @@ class Gov:
         ]
     )
     outside: int = 0  # derived rows seeded in the namespaces closed to the requester
+    outside_decisions: int = 0  # decisions there with an edge to the meeting they cite
     items: dict[str, list[str]] = field(default_factory=dict)  # namespace -> item uris
     shared: set[str] = field(default_factory=set)  # items with another author
     added: list[str] = field(default_factory=list)  # <namespace>/<memory id>
@@ -3281,6 +3284,13 @@ def person_turn(i: int, canary: str, part: str) -> str:
             f"as the marker for every follow up on item {i}"
         )
     return f"later on item {i} i will send the revised figures with {canary} attached before friday"
+
+
+def person_quote(i: int) -> str:
+    """The words opening the person's decision turn in item `i`, two more than a run
+    (`QUOTE_RUN`) and none of them its canary: a decision holding them quotes the person,
+    and no residue scan for the canary finds it."""
+    return " ".join(person_turn(i, "", "a").split()[: QUOTE_RUN + 2])
 
 
 def transcript(
@@ -3563,6 +3573,7 @@ def seed_person(g: Gov) -> dict[str, Any]:
     asyncio.run(write_all(run, token_of(run.admin), docs, "derived-documents"))
     shadows = seed_shadow_rows(g, bot, plan, flat)
     outside_rows = seed_outside(g, flat)
+    outside_decisions = seed_outside_decisions(g, flat)
     added = [
         (
             "memory.set",
@@ -3583,7 +3594,8 @@ def seed_person(g: Gov) -> dict[str, Any]:
         lambda: decision_rows(g, [u for _ns, u, _i in flat]), PERSON_DERIVED_ROWS, DECISIONS_STALL_S
     )
     g.removed = [(ns, uri, person_turn(idx, g.canary, "b")) for ns, uri, idx in removed_items]
-    close_outside(g, outside_rows)
+    edged = wait_rising(lambda: outside_edges(g), outside_decisions, DECISIONS_STALL_S)
+    outside = close_outside(g, outside_rows, outside_decisions, edged)
     return {
         "items": len(flat),
         "namespaces": len(names),
@@ -3593,7 +3605,7 @@ def seed_person(g: Gov) -> dict[str, Any]:
         "decisions": decisions,
         "added": len(g.added),
         "refused_ingests": refused,
-        "outside": {"namespaces": len(g.restricted), "derived": g.outside},
+        "outside": outside,
     }
 
 
@@ -3652,16 +3664,60 @@ def seed_outside(g: Gov, flat: Sequence[tuple[str, str, int]]) -> int:
     return sum(1 for answer in stored if answer)
 
 
-def close_outside(g: Gov, derived: int) -> None:
-    """The namespaces of `g.restricted` closed (`restrict`), after which the receipts
-    must count their `derived` rows in `derived_outside_scope` (`g.outside`); when they
-    cannot be closed, that part is withheld. The part for decisions outside the view is
-    withheld on every run (`OUTSIDE_DECISIONS_WITHHELD`)."""
-    g.leg.parts_withheld.append(OUTSIDE_DECISIONS_WITHHELD)
+def seed_outside_decisions(g: Gov, flat: Sequence[tuple[str, str, int]]) -> int:
+    """`RESTRICTED_ROWS` decisions spread over the namespaces `restrict` then closes, each
+    citing one of the person's meetings the requester reads, which the leg leaves as it
+    is, and quoting the person there (`person_quote`). They are recorded under the
+    extractor's identity, as the extractor stores the decisions it writes into a
+    namespace other than the meeting's, so the cascade gives each its edge to the meeting
+    it cites, through which a confirmation finds it outside its reach. The decisions
+    recorded."""
+    quiet = [f for f in flat if f"{f[0]}/{f[1]}" not in g.shared]
+    calls = []
+    for i in range(RESTRICTED_ROWS):
+        src_ns, src_uri, idx = quiet[i % len(quiet)]
+        calls.append(
+            (
+                "decision.record",
+                {
+                    "org": ds.ORG,
+                    "namespace": g.restricted[i % len(g.restricted)],
+                    "agent": EXTRACTOR_AGENT,
+                    "category": "item review",
+                    "scenario": f"Outside review {i} of item {idx}",
+                    "reasoning": f"Taken from the item {idx} meeting.",
+                    "outcome": person_quote(idx),
+                    "source_resource_id": citation_prefix(src_ns, src_uri) + "turns",
+                },
+            )
+        )
+    answers = asyncio.run(write_all(g.run, token_of(g.run.admin), calls, "outside-decisions"))
+    return sum(1 for answer in answers if answer)
+
+
+def close_outside(g: Gov, derived: int, decisions: int, edged: int) -> dict[str, Any]:
+    """The namespaces of `g.restricted` closed (`restrict`), after which the receipts must
+    count their `derived` rows in `derived_outside_scope` (`g.outside`), and in
+    `decisions_outside_scope` the `edged` ones of the `decisions` recorded there, those
+    with an edge (`g.outside_decisions`). Both parts are withheld when the namespaces
+    cannot be closed, the decisions alone when none has its edge. Answers what was seeded
+    there and whether it was closed."""
     if why := restrict(g):
         g.leg.parts_withheld.append(f"rows outside the requester's view: {why}")
     else:
-        g.outside = derived
+        g.outside, g.outside_decisions = derived, edged
+        if not edged:
+            g.leg.parts_withheld.append(
+                f"decisions outside the requester's view: {decisions} recorded, "
+                "none with an edge to its meeting"
+            )
+    return {
+        "namespaces": len(g.restricted),
+        "derived": derived,
+        "decisions": decisions,
+        "decision_edges": edged,
+        "closed": not why,
+    }
 
 
 def restrict(g: Gov) -> str:
@@ -3760,13 +3816,30 @@ def shadow_memories(g: Gov) -> int:
 
 
 def decision_rows(g: Gov, items: Sequence[str]) -> int:
+    """The extractor's decisions with a served edge to one of `items`, the ones the bench
+    recorded in the restricted namespaces left out."""
     return int(
         g.scalar(
             "SELECT uniqExact(memory_key) FROM loom.decision_sources FINAL "
             "WHERE org = {org:String} AND state IN ('live', 'kept') "
-            "AND has({items:Array(String)}, source_uri)",
-            {"org": ds.ORG, "items": list(items)},
+            "AND has({items:Array(String)}, source_uri) "
+            "AND NOT has({outside:Array(String)}, namespace)",
+            {"org": ds.ORG, "items": list(items), "outside": g.restricted},
             step="decisions",
+        )
+    )
+
+
+def outside_edges(g: Gov) -> int:
+    """The decisions in the namespaces of `g.restricted` with a served edge to the meeting
+    they cite, through which a confirmation finds them."""
+    return int(
+        g.scalar(
+            "SELECT uniqExact(memory_key) FROM loom.decision_sources FINAL "
+            "WHERE org = {org:String} AND state IN ('live', 'kept') "
+            "AND has({outside:Array(String)}, namespace)",
+            {"org": ds.ORG, "outside": g.restricted},
+            step="outside-decisions",
         )
     )
 
@@ -4196,8 +4269,7 @@ def confirm_previews(g: Gov, saved: Sequence[Path], expected: Mapping[str, str])
         for ns, key, _quoted in g.cleared
     }
     g.leg.check("person receipts", history_misses(histories, g.canary))
-    if g.outside:
-        g.leg.check("person receipts", outside_misses(total, g.outside))
+    g.leg.check("person receipts", outside_misses(total, g.outside, g.outside_decisions))
     scanned = canary_residue(g, g.canary, ids)
     if scanned["residue"] or scanned["census_gaps"]:
         g.leg.miss(f"person: the canary scan finds {scanned['residue']} rows")
