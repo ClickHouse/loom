@@ -34,9 +34,9 @@ the flag, coding sessions have no dollar cap.
 - The cap never covers the blind judge, Loom's own model calls or setup.
 - The corrections study refuses the flag and stops between attempts with
   `--max-spend-usd`. `plan` and `run` refuse it with `--disable-prompt-caching`, and
-  `run` with `FACTORY_ANTHROPIC_WORKSPACE_MANIFEST` set, because those prompt-cache
-  checks need the session token totals a stopped session lacks. `--budget-usd`, a
-  gateway allowance, is refused.
+  `run` with `FACTORY_ANTHROPIC_WORKSPACE_MANIFEST` set: those prompt-cache checks
+  accept an attempt only when Claude Code reported its session token totals, which a
+  stopped session lacks. `--budget-usd`, a gateway allowance, is refused.
 
 ## Treatments
 
@@ -85,12 +85,13 @@ are measured against the unchanged base. A posthoc blind judge sees the original
 issue, public historical facts and candidate source differences; it cannot send
 feedback to the coding agent.
 
-Harbor's trajectory supplies total tool calls, Loom calls, generation cost and agent
-time, including recorded subagent activity. Session input, output and cache token
-totals come from the result event Claude Code prints when the session ends. Tokens
-already include cache usage in native prompt totals; reporting does not add cache
-tokens twice. Explicit test commands are observable in shell calls; tests hidden
-inside scripts are not classified as test runs.
+Harbor's trajectory supplies total tool calls, Loom calls and generation cost,
+including recorded subagent activity. Session input, output and cache token totals
+come from the result event Claude Code prints when the session ends, and agent time
+is the agent execution interval in Harbor's trial result. Tokens already include
+cache usage in native prompt totals; reporting does not add cache tokens twice.
+Explicit test commands are observable in shell calls; tests hidden inside scripts
+are not classified as test runs.
 
 Authenticated attempt subjects attribute Loom provider events and persisted
 memory versions. Initialization and refusal events retain their native scope

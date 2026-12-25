@@ -131,11 +131,12 @@ request to reset before reaching Loom. Closing each request avoids that stale
 connection across all Loom arms, without retries or execution deadlines. This
 does not change Loom's server defaults or the tools available to Claude.
 
-Harbor trajectories supply tool calls, tokens and native reported cost, with a
-marked estimate when reported cost is unavailable. Agent time is Harbor's native
-agent execution interval. End-to-end time also includes setup, artifact transfer,
-hidden verification and index audits. Explicit test commands can be counted from
-shell calls; commands that hide tests inside scripts are not classified as test runs.
+Harbor trajectories supply tool calls and native reported cost, with a marked
+estimate when reported cost is unavailable. Token totals come from the result event
+Claude Code prints when the session ends. Agent time is Harbor's native agent
+execution interval. End-to-end time also includes setup, artifact transfer, hidden
+verification and index audits. Explicit test commands can be counted from shell
+calls; commands that hide tests inside scripts are not classified as test runs.
 
 The trusted controller retains the dataset's evaluator and reference patches.
 Runtime outputs and task tokens belong outside version control. The resource

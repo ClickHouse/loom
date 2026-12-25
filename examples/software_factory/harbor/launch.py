@@ -40,8 +40,8 @@ ARMS = tuple(PRIMARY)
 IGNORED = {".git", ".venv", ".task-artifacts", "__pycache__", "node_modules", ".pytest_cache"}
 CAPPED_CACHE_REFUSAL = (
     "--attempt-budget-usd does not apply with --disable-prompt-caching or "
-    f"{MANIFEST_ENV}: their prompt-cache check needs the reported session token "
-    "counts, which a stopped session lacks"
+    f"{MANIFEST_ENV}: their prompt-cache check accepts an attempt only when Claude Code "
+    "reported its session token totals, which a stopped session lacks"
 )
 HOST_ENV = {
     "PATH",
@@ -906,7 +906,7 @@ def main(argv=None):
                 disable_prompt_caching=args.disable_prompt_caching,
                 attempt_budget_usd=args.attempt_budget_usd,
             )
-        except LaunchError as error:
+        except (LaunchError, OSError, ValueError) as error:
             print(f"Factory launcher refused ({type(error).__name__}): {error}", file=sys.stderr)
             return 2
         if args.json:

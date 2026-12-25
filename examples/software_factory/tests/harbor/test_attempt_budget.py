@@ -1,7 +1,9 @@
 """The launcher's per-attempt cap reaches the frozen plan and every live solver session,
 and a session it stops is graded, kept as an agent error, recorded as budget-stopped,
-leaves its session token totals unknown and counts only the tools that ran."""
+leaves its session token totals unknown, counts only the tools that ran and is counted in
+the run summary and attempts table."""
 
+import csv
 import io
 import json
 import os
@@ -24,7 +26,8 @@ from examples.software_factory.harbor.native_trace import summarize
 
 ROOT = Path(__file__).resolve().parents[4]
 # What the pinned Claude Code printed when `--max-budget-usd` stopped it: the response
-# that asked for a Bash call, then the result, with no tool result between them.
+# that asked for a Bash call, then the result, with no tool result between them. Ids are
+# zeroed; the init line and unread session fields are left out.
 STOP_STREAM = Path(__file__).parent / "fixtures/claude-code-budget-stop/stream.jsonl"
 STOP_COST = json.loads(STOP_STREAM.read_text().splitlines()[-1])["total_cost_usd"]
 OWNER = "a" * 32
@@ -156,6 +159,31 @@ class AttemptBudget(TestCase):
         self.assertEqual(result["status"], "agent_error")
         self.assertTrue(result["harbor_reward_valid"])
 
+    def test_run_summary_and_attempts_table_count_budget_stops(self):
+        records = [
+            {
+                "resolved": False,
+                "harbor_reward_valid": True,
+                "end_to_end_s": 60.0,
+                "generation_cost_usd": STOP_COST,
+                "budget_stopped": stopped,
+            }
+            for stopped in (True, False, None)
+        ]
+        self.assertEqual(study.arm_summary(records)["budget_stopped"], 1)
+        protocol = {
+            "schedule": [
+                {"order": order, "task_id": "task", "arm": "baseline", "repeat": order}
+                for order in range(3)
+            ]
+        }
+        entries = [{"order": order, "result": record} for order, record in enumerate(records)]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "attempts.csv"
+            study.write_attempts(path, protocol, entries)
+            rows = list(csv.DictReader(path.read_text().splitlines()))
+        self.assertEqual([row["budget_stopped"] for row in rows], ["True", "False", ""])
+
     def test_budget_stop_is_recorded_and_leaves_its_session_token_totals_unknown(self):
         # The fixture came from the pinned version; a new pin needs a new capture.
         solver = json.loads((ROOT / "examples/software_factory/harbor/agent.json").read_text())
@@ -166,6 +194,10 @@ class AttemptBudget(TestCase):
             (trial / "agent/claude-code.txt").write_text(STOP_STREAM.read_text())
             row = measurements({}, trial)
             requests = summarize(trial)["calls"]
+            # Without a result event, whether the session stopped stays unknown.
+            response = STOP_STREAM.read_text().splitlines()[0]
+            (trial / "agent/claude-code.txt").write_text(response + "\n")
+            self.assertIsNone(measurements({}, trial)["budget_stopped"])
         self.assertIs(row["budget_stopped"], True)
         self.assertIsNone(row["solver_token_source"])
         for key in ("model_input_tokens", "model_output_tokens", "model_total_tokens"):

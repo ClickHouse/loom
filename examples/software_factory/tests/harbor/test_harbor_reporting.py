@@ -302,6 +302,21 @@ class HarborReporting(unittest.TestCase):
         self.assertEqual(len(list((self.root / "reports/scenarios").glob("*.json"))), 3)
         self.assertEqual(report["primary_arms"]["baseline"]["mean_native_duration_s"], 36)
         self.assertEqual(report["primary_arms"]["baseline"]["mean_end_to_end_s"], 37.25)
+        self.assertEqual(report["primary_arms"]["baseline"]["budget_stopped"], 0)
+        self.assertNotIn("budget cap", (self.root / "reports/COMPARISON.md").read_text())
+
+    def test_budget_stops_are_counted_per_arm_and_in_the_comparison_text(self):
+        self.add(45)
+        # Orders 0 and 5 are no-Loom attempts; order 1 is the first tree-sitter attempt.
+        for order, stopped in ((0, True), (5, True), (1, False)):
+            self.entries[order]["result"]["budget_stopped"] = stopped
+        report = generate_reports(self.protocol, self.entries)
+        self.assertEqual(report["primary_arms"]["baseline"]["budget_stopped"], 2)
+        self.assertEqual(report["primary_arms"]["loom-treesitter"]["budget_stopped"], 0)
+        self.assertIn(
+            "The per-attempt budget cap ended 2 coding session(s).",
+            (self.root / "reports/COMPARISON.md").read_text(),
+        )
 
     def test_partial_reports_keep_expected_counts_and_null_cells(self):
         self.add(4)
