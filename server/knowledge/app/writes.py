@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 from server.auth.machines import fleet_at_cached, is_machine_subject
 from server.core import governance_journal, ifc, label_scope, naming, org_quota, pg
+from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
@@ -34,6 +35,7 @@ from server.core.errors import (
     DraftLimitError,
     HoldsUnreadableError,
     LegalHoldError,
+    LoomServerError,
     OverloadedError,
     PreconditionFailedError,
     ValidationError,
@@ -44,7 +46,12 @@ from server.core.pg_lease import PublicationPending
 from server.core.token_counter import TokenCounter
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
-from server.knowledge.api.models_anchors import ConfirmResultOut, DecisionWarningOut, MarkRef
+from server.knowledge.api.models_anchors import (
+    ConfirmResultOut,
+    DecisionWarningOut,
+    DerivedFromIn,
+    MarkRef,
+)
 from server.knowledge.api.models_knowledge import (
     DocumentChecksHeld,
     KnowledgeAddInput,
@@ -139,9 +146,10 @@ from server.memory.app import labels as write_labels
 from server.memory.app.provenance import acting_actor, writer_actor
 from server.memory.domain import labels as label_rules
 from server.memory.domain import trust
-from server.memory.domain.labels import LabelSet
+from server.memory.domain.labels import LabelSet, Pair, RowLabel
 from server.memory.domain.lineage import source_name_of
 from server.observability import audit, metrics
+from server.observability.event_args import validation_error_text
 from server.observability.otel import traced
 from server.settings import settings
 
@@ -149,6 +157,8 @@ log = logging.getLogger(__name__)
 
 
 if TYPE_CHECKING:
+    from fastapi import HTTPException
+
     from server.embedding import Embedder
     from server.knowledge.domain.discussion import TurnMap
     from server.knowledge.store.chunks import ChunkInsertRow
@@ -156,8 +166,9 @@ if TYPE_CHECKING:
 
 # The routes of a text write, which its effects name (`document_effects`).
 TextRoute = Literal["knowledge.add", "knowledge.upsert"]
-# The op whose wire handler labels the write (`handle_knowledge_upsert_op`).
+# The ops whose wire handlers label the write (`_labelled`).
 KNOWLEDGE_UPSERT: Final = "knowledge.upsert"
+KNOWLEDGE_BULK_ADD: Final = "knowledge.bulk_add"
 # A write's original: (blob_path, blob_size, blob_content_type, original_filename).
 _Original = tuple[str, int, str, str]
 
@@ -2138,85 +2149,131 @@ _REPLACES_APART: Final = (
 )
 
 
+@dataclass(frozen=True, slots=True)
+class _Labelled:
+    """A document write with its label computed: the body to store (in the target's
+    derived shadow for a label that names a namespace), the label, where the body is
+    stored, the authorship of a label that holds a person's entry (None for the caller's
+    own), and the documents at its address under the other name than that one, which it
+    replaces."""
+
+    body: KnowledgeUpsertInput
+    label: LabelSet
+    stored_in: str
+    stamp: dict[str, str] | None
+    elsewhere: tuple[DocumentRow, ...]
+
+
+def _refs(
+    namespace: str, derived_from: Sequence[DerivedFromIn] | None
+) -> tuple[write_labels.EvidenceRef, ...]:
+    """The documents a write's `derived_from` cites, as label evidence."""
+    return tuple(
+        write_labels.EvidenceRef("knowledge", d.namespace or namespace, d.source_uri)
+        for d in derived_from or ()
+    )
+
+
+async def _labelled(
+    ctx: write_labels.WriteContext,
+    input: KnowledgeUpsertInput,
+    label: LabelSet,
+    pair: Pair[DocumentRow],
+) -> _Labelled:
+    """`input` ready to store under `label` over the address's documents `pair`
+    (`source_claims.document_pair`): a label that holds a person's entry makes the
+    document that person's (`labels.person_user`); each document under the other name
+    than the one the write is stored under that the caller is served is judged as this
+    write over it (`_judge_removed`), so a write stored apart from a protected or mirrored
+    document is refused as a write over it is; a label that names a namespace addresses
+    the body to the target's derived shadow (`_apart`, which refuses `replaces`), and the
+    label's columns go on the body (`_label_columns`)."""
+    stamp = authorship(input)
+    if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
+        stamp["user_id"] = person
+    store_in = write_labels.store_namespace(input.namespace, label)
+    elsewhere = tuple(d for d in pair.live if d.namespace != store_in)
+    await _judge_removed(input.org, pair.admitted(elsewhere), ctx.op.name)
+    body = _apart(input, label) if store_in != input.namespace else input.model_copy()
+    body._label_columns = write_labels.label_columns(label)
+    return _Labelled(body, label, store_in, stamp if person else None, elsewhere)
+
+
+async def _write_labelled(
+    op: str, w: _Labelled, *, duplicate_hints: bool, review_route: str = ""
+) -> KnowledgeUpsertOutput:
+    """Store `w` as `op` stores a labelled write: its label set and removal entries once
+    the write is judged and prepared, before anything of it is stored
+    (`labels.record_write`); once it is published, the documents it replaces under the
+    other name go (`_supersede_other_name`). A stored write is counted
+    (`labels.count_stored`) and leaves one audit row with the label's fields and the
+    documents it cites."""
+    org, target = w.body.org, naming.target_of(w.body.namespace)
+
+    async def record() -> None:
+        await write_labels.record_write(org, target, w.label, actor=writer_actor() or "")
+
+    out = await handle_knowledge_upsert(
+        w.body,
+        duplicate_hints=duplicate_hints,
+        review_route=review_route,
+        stamp=w.stamp,
+        before_store=record,
+        scope=await label_scope.scope(org, [target]),
+    )
+    if out.outcome == "published" and w.elsewhere:
+        await _supersede_other_name(org, w.stored_in, w.body.source_uri)
+    if out.written or out.outcome == "draft":
+        write_labels.count_stored(op, w.label)
+        await audit.emit_unawaited(
+            event_type=op,
+            org=org,
+            namespace=target,
+            actor=writer_actor("-"),
+            subject={
+                "source_uri": w.body.source_uri,
+                "revision": out.revision,
+                **write_labels.audit_fields(w.label),
+            },
+        )
+    return out
+
+
 async def handle_knowledge_upsert_op(input: KnowledgeUpsertInput) -> KnowledgeUpsertOutput:
     """knowledge.upsert over the wire: the write's label is computed once, from the
     caller's reads and declarations, before any claim or retry, and stored with the
-    document: once the write is judged and prepared, before anything of it is stored
-    (`labels.record_write`), then its columns on the rows (`_label_columns`). A label that
-    names a namespace stores the document in the target's derived shadow (`_apart`, which
-    refuses `replaces` first): its head, claim, rows and effects are the shadow's, its
-    review and required suites the target's (`_verdict`, `_storable_and_admitted`), and
-    its reply names the target. A label that holds a person's entry makes the document
-    that person's (`labels.person_user`). A stored write is counted
-    (`labels.count_stored`) and leaves one audit row with the label's fields and the
-    documents it cites.
+    document (`_labelled`, `_write_labelled`). A label that names a namespace stores the
+    document in the target's derived shadow: its head, claim, rows and effects are the
+    shadow's, its review and required suites the target's (`_verdict`,
+    `_storable_and_admitted`), and its reply names the target.
 
     The address has one current document across the namespace and its derived shadow
     (`source_claims.document_pair`, read before the claim, as the label decides where the
     write is stored): the write keeps the label of the document its caller is served, and
     replaces each document under the other name than the one it is stored under. Each of
-    those the caller is served is judged first, as this write over it (`_judge_removed`),
-    so a write stored apart from a protected or mirrored document is refused as a write
-    over it is; once the write is published, they go (`_supersede_other_name`, which reads
-    them again under the claim). A document under the name the write lands in that the
-    caller is not served is written over as none (`commit_text`)."""
+    those the caller is served is judged first, as this write over it (`_judge_removed`);
+    once the write is published, they go (`_supersede_other_name`, which reads them again
+    under the claim). A document under the name the write lands in that the caller is not
+    served is written over as none (`commit_text`)."""
     # A list past its setting is refused before the label reads each of its sources.
     entry = link_targets.LinkEntry(input.source_uri, input.derived_from, input.replaces)
     link_targets.check_lengths([entry], bulk=False)
-    refs = [
-        write_labels.EvidenceRef("knowledge", d.namespace or input.namespace, d.source_uri)
-        for d in input.derived_from or ()
-    ]
     ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_UPSERT)
     # The document the caller is served at the address, under the namespace or its derived
     # shadow: a revision keeps every namespace its text came from.
     pair = await source_claims.document_pair(input.org, input.namespace, input.source_uri)
-    served = pair.served
     label = await write_labels.label_for_write(
         ctx,
-        write_labels.Declared.of(input, refs),
-        replaced=None if served is None else label_rules.row_label(served),
+        write_labels.Declared.of(input, _refs(input.namespace, input.derived_from)),
+        replaced=_row_label(pair.served),
     )
-    # A label that holds a person's entry makes the document that person's.
-    stamp = authorship(input)
-    if person := await write_labels.person_user(ctx, label, stamp["user_id"]):
-        stamp["user_id"] = person
-    store_in = write_labels.store_namespace(input.namespace, label)
-    elsewhere = [d for d in pair.live if d.namespace != store_in]
-    await _judge_removed(input.org, pair.admitted(elsewhere), KNOWLEDGE_UPSERT)
-    body = _apart(input, label) if store_in != input.namespace else input.model_copy()
-    body._label_columns = write_labels.label_columns(label)
-
-    async def record() -> None:
-        await write_labels.record_write(
-            input.org, input.namespace, label, actor=writer_actor() or ""
-        )
-
+    w = await _labelled(ctx, input, label, pair)
     # A write stored apart answers no hint about the shadow's other documents.
-    out = await handle_knowledge_upsert(
-        body,
-        duplicate_hints=store_in == input.namespace,
-        stamp=stamp if person else None,
-        before_store=record,
-        scope=await label_scope.scope(input.org, [naming.target_of(input.namespace)]),
+    out = await _write_labelled(
+        KNOWLEDGE_UPSERT, w, duplicate_hints=w.stored_in == input.namespace
     )
-    if out.outcome == "published" and elsewhere:
-        await _supersede_other_name(input.org, store_in, input.source_uri)
-    if out.written or out.outcome == "draft":
-        write_labels.count_stored(KNOWLEDGE_UPSERT, label)
-        await audit.emit_unawaited(
-            event_type=KNOWLEDGE_UPSERT,
-            org=input.org,
-            namespace=input.namespace,
-            actor=writer_actor("-"),
-            subject={
-                "source_uri": input.source_uri,
-                "revision": out.revision,
-                **write_labels.audit_fields(label),
-            },
-        )
     # A write stored in a shadow answers under its target's name.
-    shown: KnowledgeUpsertOutput = label_scope.present_answer(out, [store_in])
+    shown: KnowledgeUpsertOutput = label_scope.present_answer(out, [w.stored_in])
     return shown.model_copy(update=write_labels.reply_fields(label, stored=bool(out.written)))
 
 
@@ -4387,6 +4444,243 @@ async def handle_knowledge_bulk_add(
         embedding_model=embedder.model_name,
         embedding_dim=embedder.dim,
     )
+
+
+async def handle_knowledge_bulk_add_op(input: KnowledgeBulkAddInput) -> KnowledgeBulkAddOutput:
+    """knowledge.bulk_add over the wire: each entry labelled on its own before anything is
+    written, from one read of the request's run evidence (`labels.one_call`) and the label
+    of the document the caller is served at its address (version and label columns
+    only). An entry whose label a write of it alone would refuse answers `refused` with
+    that refusal's code, reason and message, and the others are stored. An entry whose
+    label names no namespace and drops none is written with the rest
+    (`handle_knowledge_bulk_add`); one whose label does is written alone, as
+    knowledge.upsert stores a labelled write (`_bulk_entry_alone`), `labels.ALONE_AT_ONCE`
+    at once: the first `labels.ALONE_MAX` of them, each one past them refused
+    `labelled_entries_over_limit`. The link counts, `unchanged` and
+    `skipped_checks_required` take in the entries written alone, in request order, and
+    `labels_applied` counts the entries whose `labels` were applied. The batch leaves one
+    audit row (`_audit_batch`), each entry written alone its own. A failed read refuses
+    the whole call before any write; a 5xx of an entry written alone fails the call once
+    the batch and every other entry written alone have ended, which a retry restates."""
+    _refuse_access_lists(input.entries)
+    uris = [e.source_uri for e in input.entries]
+    _refuse_repeated(uris)
+    # A list past its setting is refused before the labels read each entry's sources.
+    link_targets.check_lengths(
+        [link_targets.LinkEntry(e.source_uri, e.derived_from, e.replaces) for e in input.entries],
+        bulk=True,
+    )
+    served = await source_claims.served_documents(input.org, input.namespace, uris)
+    ctx = write_labels.WriteContext.current(input.org, input.namespace, KNOWLEDGE_BULK_ADD)
+    with write_labels.one_call():
+        found = [
+            await write_labels.entry_label(
+                ctx,
+                write_labels.Declared.of(e, _refs(input.namespace, e.derived_from)),
+                replaced=_row_label(served.get(e.source_uri)),
+            )
+            for e in input.entries
+        ]
+    outcomes: dict[str, _KnowledgeBulkEntryOutcome] = {}
+    plain: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
+    apart: list[tuple[_KnowledgeBulkEntry, LabelSet]] = []
+    for e, f in zip(input.entries, found, strict=True):
+        if isinstance(f, ValidationError):
+            outcomes[e.source_uri] = _refused_as_alone(e.source_uri, f)
+        else:
+            (apart if write_labels.carries_label(f) else plain).append((e, f))
+    past = write_labels.past_alone_max()
+    for e, _ in apart[write_labels.ALONE_MAX :]:
+        outcomes[e.source_uri] = _refused_as_alone(e.source_uri, past)
+    apart = apart[: write_labels.ALONE_MAX]
+    if plain:
+        batch = input.model_copy(update={"entries": [e for e, _ in plain]})
+        out = await handle_knowledge_bulk_add(batch)
+        await _audit_batch(batch, out, [f for _, f in plain])
+    else:
+        embedder = get_embedder()
+        out = KnowledgeBulkAddOutput(
+            written=[],
+            sources_linked=0,
+            replaces_linked=0,
+            embedding_model=embedder.model_name,
+            embedding_dim=embedder.dim,
+        )
+    batch_labels = {e.source_uri: f for e, f in plain}
+    for o in out.outcomes or ():
+        if o.written or o.outcome == "draft":
+            write_labels.count_stored(KNOWLEDGE_BULK_ADD, batch_labels[o.source_uri])
+        update = write_labels.reply_fields(batch_labels[o.source_uri], stored=o.written)
+        outcomes[o.source_uri] = o.model_copy(update=update)
+    written = {w.source_uri: w for w in out.written}
+    ended = await bounded_gather(
+        write_labels.ALONE_AT_ONCE,
+        [_bulk_entry_alone(ctx, input, e, label, written) for e, label in apart],
+        return_exceptions=True,
+    )
+    held = list(out.skipped_checks_required)
+    for (e, _), got in zip(apart, ended, strict=True):
+        if isinstance(got, BaseException):
+            raise got
+        o, entry_held = got
+        held.extend(entry_held)
+        outcomes[e.source_uri] = o
+        if o.written or o.outcome == "unchanged":
+            # As the batch counts the links of an entry written or rebuilt.
+            out.sources_linked = (out.sources_linked or 0) + len(e.derived_from or ())
+            out.replaces_linked = (out.replaces_linked or 0) + len(e.replaces or ())
+    out.written = [written[u] for u in uris if u in written]
+    out.outcomes = [outcomes[u] for u in uris]
+    place = {u: n for n, u in enumerate(uris)}
+    out.skipped_checks_required = sorted(held, key=lambda h: place[h.source_uri])
+    out.unchanged = [u for u in uris if input.replace and outcomes[u].outcome == "unchanged"]
+    out.labels_applied = sum(
+        e.labels is not None and isinstance(f, LabelSet)
+        for e, f in zip(input.entries, found, strict=True)
+    )
+    return out
+
+
+def _row_label(row: DocumentRow | Mapping[str, Any] | None) -> RowLabel | None:
+    """The label of a served document (its row, or its version and label columns), None
+    for none."""
+    return None if row is None else label_rules.row_label(row)
+
+
+async def _audit_batch(
+    batch: KnowledgeBulkAddInput, out: KnowledgeBulkAddOutput, found: Sequence[LabelSet]
+) -> None:
+    """The one audit row of the entries of `batch` (each labelled `found`) the batch path
+    stored, published or held as a draft, as memory.bulk_set leaves for its batch: their
+    addresses and revisions, the writer rule and kind and, by address, the other label
+    fields of each entry whose label is not computed from the writer's reads alone
+    (`labels.bulk_audit_fields`). None when it stored nothing."""
+    revisions = {
+        o.source_uri: o.revision for o in out.outcomes or () if o.written or o.outcome == "draft"
+    }
+    stored = [
+        (e, f) for e, f in zip(batch.entries, found, strict=True) if e.source_uri in revisions
+    ]
+    if not stored:
+        return
+    named = stored[: write_labels.AUDITED_ENTRIES]
+    await audit.emit(
+        event_type=KNOWLEDGE_BULK_ADD,
+        org=batch.org,
+        namespace=batch.namespace,
+        actor=writer_actor() or "-",
+        subject={
+            "count": len(stored),
+            "source_uris": [e.source_uri for e, _ in named],
+            "revisions": [revisions[e.source_uri] for e, _ in named],
+            **write_labels.bulk_audit_fields([(e.source_uri, f) for e, f in named]),
+        },
+    )
+
+
+def _refused_as_alone(uri: str, e: HTTPException | LoomServerError) -> _KnowledgeBulkEntryOutcome:
+    """The outcome of an entry its label, or its write alone, refused with the 4xx `e`: the
+    code, reason and message it would answer alone, the message as the request's transport
+    words it (`labels.refused_detail`)."""
+    detail = write_labels.refused_detail(e)
+    return _KnowledgeBulkEntryOutcome(
+        source_uri=uri,
+        outcome="refused",
+        revision=0,
+        written=False,
+        refused=_KnowledgeEntryRefusal(
+            code=str(detail.get("code", "")),
+            reason=str(detail.get("reason", "")),
+            refused_action=str(detail.get("refused_action", "") or "bulk_add"),
+            message=str(detail.get("message", "")),
+        ),
+    )
+
+
+async def _bulk_entry_alone(
+    ctx: write_labels.WriteContext,
+    input: KnowledgeBulkAddInput,
+    e: _KnowledgeBulkEntry,
+    label: LabelSet,
+    written: dict[str, _KnowledgeBulkEntryResult],
+) -> tuple[_KnowledgeBulkEntryOutcome, list[DocumentChecksHeld]]:
+    """`e` written alone under `label` as knowledge.upsert stores a labelled write
+    (`_labelled` over the address's documents under both names, `_write_labelled`), its
+    result added to `written` when it stored the document: its outcome, and a required
+    suite's hold, which the caller lists where the batch lists it. A 4xx refusal of it (a
+    required suite, a protected document, the review, an invalid field) answers as the
+    batch answers one. A 5xx fails the call."""
+    from fastapi import HTTPException
+    from pydantic import ValidationError as InvalidBody
+
+    try:
+        body = KnowledgeUpsertInput.model_validate(
+            {
+                **input.model_dump(include=_BULK_CALL_FIELDS),
+                **e.model_dump(include=_BULK_ENTRY_FIELDS),
+            }
+        )
+    except InvalidBody as err:
+        refused = ValidationError(validation_error_text(err.errors()))
+        return _refused_as_alone(e.source_uri, refused).model_copy(
+            update=write_labels.reply_fields(label, stored=False)
+        ), []
+    try:
+        pair = await source_claims.document_pair(input.org, input.namespace, e.source_uri)
+        w = await _labelled(ctx, body, label, pair)
+        r = await _write_labelled(
+            KNOWLEDGE_BULK_ADD, w, duplicate_hints=False, review_route=KNOWLEDGE_BULK_ADD
+        )
+    except (HTTPException, LoomServerError) as err:
+        if err.status_code >= 500:
+            raise
+        held = (
+            [DocumentChecksHeld(**h.wire(narrowed=err.narrowed)) for h in err.held]
+            if isinstance(err, ChecksRequiredError)
+            else []
+        )
+        return _refused_as_alone(e.source_uri, err).model_copy(
+            update=write_labels.reply_fields(label, stored=False)
+        ), held
+    if r.written:
+        written[e.source_uri] = _KnowledgeBulkEntryResult(
+            source_uri=e.source_uri, doc_id=r.doc_id, chunks_created=r.chunks_created
+        )
+    return _KnowledgeBulkEntryOutcome(
+        source_uri=e.source_uri,
+        outcome=_bulk_outcome(r),
+        revision=r.revision or 0,
+        written=bool(r.written),
+        conflict=r.conflict,
+        current=r.current,
+        draft_id=r.draft_id,
+        content_sha256=r.content_sha256,
+        anchor_warnings=r.anchor_warnings,
+        properties_skipped=r.properties_skipped,
+        link_warnings=r.link_warnings,
+        marks_cleared=r.marks_cleared,
+        marks_open=r.marks_open,
+        **write_labels.reply_fields(label, stored=bool(r.written)),
+    ), []
+
+
+def _bulk_outcome(r: KnowledgeUpsertOutput) -> write_outcome.BulkOutcome:
+    """An upsert's outcome as a bulk entry answers it; an upsert answers no other."""
+    match r.outcome:
+        case "published" | "unchanged" | "conflict" | "draft" as outcome:
+            return outcome
+        case _:
+            raise AssertionError(f"knowledge.upsert answered outcome {r.outcome!r}")
+
+
+# The fields of a bulk add's call and of its entry that a labelled entry's write alone
+# takes as its own.
+_BULK_CALL_FIELDS: Final[set[str]] = set(KnowledgeUpsertInput.model_fields) & (
+    set(KnowledgeBulkAddInput.model_fields) - {"entries"}
+)
+_BULK_ENTRY_FIELDS: Final[set[str]] = set(KnowledgeUpsertInput.model_fields) & set(
+    _KnowledgeBulkEntry.model_fields
+)
 
 
 # ============================================================

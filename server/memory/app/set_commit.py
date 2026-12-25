@@ -689,8 +689,9 @@ async def _audit_set_receipt(
     actor: str,
 ) -> None:
     """A committed point write's receipt, never its value, and of a `high` one no hash
-    (`sensitivity.receipt_hash`): with the write's label fields, and the references it
-    cited, when its wire handler computed one."""
+    (`sensitivity.receipt_hash`), under the op that wrote it (`_audited_as`): with the
+    write's label fields, and the references it cited, when its wire handler computed
+    one."""
     from server.memory.app import labels
     from server.observability import audit as _audit_mod
 
@@ -700,7 +701,7 @@ async def _audit_set_receipt(
     destination = {} if native else {"ch": ch}
     try:
         await emit(
-            event_type="memory.set",
+            event_type=input._audited_as,
             org=input.org,
             namespace=input.namespace,
             actor=actor,
@@ -1005,30 +1006,27 @@ async def _set_conflict_verdict(
     peers_out = set_peers(conflict_result)
     if conflict_result.verdict == "rejected" and input.dry_run:
         # A dry run answers the question it was asked — "what would happen?"
-        # — as a verdict, not as the 409 the real write would raise. Nothing
-        # is written or counted.
-        return (
-            _cfg,
-            conflict_result,
-            peers_out,
-            MemorySetOutput(
-                retyped_from=retyped_from,
-                version=0,
-                pinned=input.pinned,
-                memory_id=memory_id,
-                content_sha256=new_sha,
-                namespace=input.namespace,
-                memory_key=input.memory_key,
-                degraded=_degradations.current(),
-                conflict_verdict="rejected",
-                peers=peers_out,
-                next=set_next_hint(
-                    "rejected", peers_out, blocker_key=pinned_blocker(conflict_result)[1]
-                ),
-                noop=True,
-                dry_run=True,
+        # — as a verdict, not as the 409 the real write would raise, which it keeps for
+        # an in-process caller. Nothing is written or counted.
+        out = MemorySetOutput(
+            retyped_from=retyped_from,
+            version=0,
+            pinned=input.pinned,
+            memory_id=memory_id,
+            content_sha256=new_sha,
+            namespace=input.namespace,
+            memory_key=input.memory_key,
+            degraded=_degradations.current(),
+            conflict_verdict="rejected",
+            peers=peers_out,
+            next=set_next_hint(
+                "rejected", peers_out, blocker_key=pinned_blocker(conflict_result)[1]
             ),
+            noop=True,
+            dry_run=True,
         )
+        out._refusal = pinned_peer_refusal(conflict_result).detail
+        return _cfg, conflict_result, peers_out, out
     if conflict_result.verdict == "rejected":
         # Counted at the handler boundary via _WRITE_OUTCOME_BY_ERROR_CODE.
         raise pinned_peer_refusal(conflict_result)
@@ -1236,8 +1234,8 @@ async def _set_merge(
             dry_run=True,
         )
     # Auto-reinforce: bump evidence_count on the existing row when the
-    # namespace policy is "auto_reinforce". Fire-and-forget.
-    if merged_into_id and not apart:  # never a row outside the read scope
+    # namespace policy is "auto_reinforce", unless the caller asked for none. Fire-and-forget.
+    if merged_into_id and not apart and input._reinforce:  # never a row outside the read scope
         await _cf.auto_reinforce_peer(input, merged_into_id, ch=ch, cfg=_cfg)
     if input.relations and own_row is not None and not apart:
         # The row keeps its value, so it dropped no fact: nothing to reconcile.

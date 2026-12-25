@@ -269,7 +269,7 @@ async def _guard_existing_row(
             return restated, None
         if input.dry_run:
             return restated, _pinned_dry_run_output(
-                input, over.extra["memory_id"], retyped_from, over.message
+                input, over.extra["memory_id"], retyped_from, over.message, over.to_detail()
             )
         await change_requests.explain(over)
         raise over
@@ -287,17 +287,18 @@ async def _guard_existing_row(
     else:
         blocker = pin_guard.blocker_id(holder)
         change = pin_guard.held_change(holder, input, input.value)
+    refusal = await pin_guard.offered_refusal(input.memory_key, blocker, change)
     if input.dry_run:
         return restated, _pinned_dry_run_output(
-            input, blocker, retyped_from, pinned_key_text(input.memory_key)
+            input, blocker, retyped_from, pinned_key_text(input.memory_key), refusal.detail
         )
-    raise await pin_guard.offered_refusal(input.memory_key, blocker, change)
+    raise refusal
 
 
 def _pinned_dry_run_output(
-    input: MemorySetInput, blocker: str, retyped_from: str, why: str
+    input: MemorySetInput, blocker: str, retyped_from: str, why: str, refusal: dict[str, Any]
 ) -> MemorySetOutput:
-    return MemorySetOutput(
+    out = MemorySetOutput(
         retyped_from=retyped_from,
         version=0,
         pinned=False,
@@ -310,6 +311,8 @@ def _pinned_dry_run_output(
         noop=True,
         dry_run=True,
     )
+    out._refusal = refusal
+    return out
 
 
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, get_args
 
 from server.core.datetimes import to_naive_utc_second
 from server.core.hashing import hash_text
@@ -17,6 +17,21 @@ from server.memory.domain.conflicts import conflict_date
 from server.memory.domain.temporal_sql import LIVE_STATUSES, PROPOSED_STATUS, SUPERSEDED_STATUS
 
 Outcome = Literal["written", "held", "skipped", "refused"]
+# The reasons of an entry refused for its label, as a write of the entry alone would be:
+# its bulk result's verdict. An import takes no more entries than a bulk call writes alone
+# (`labels.ALONE_MAX`), so none is refused for that bound.
+LabelRefusal = Literal[
+    "derivation_required",
+    "derivation_unknown",
+    "derived_from_mirror",
+    "label_too_wide",
+    "label_shadow",
+    "label_person",
+    "label_alias",
+    "declares_derivation_required",
+    "person_entry_user",
+]
+LABEL_REFUSALS: Final[frozenset[str]] = frozenset(get_args(LabelRefusal))
 # Why an entry was not plainly written; the values are listed in
 # docs/features/memory/writing.md#importing-from-another-memory-system.
 Reason = Literal[
@@ -44,6 +59,9 @@ Reason = Literal[
     "duplicate",
     "conflicted",
     "refines",
+    LabelRefusal,
+    # An entry written alone for its label whose write refused it with another code.
+    "write_refused",
 ]
 
 # Why an entry's category is not linked to its key ('' when it is): the same docs section.
