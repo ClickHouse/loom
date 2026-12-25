@@ -11276,6 +11276,11 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:outside_line"
     );
+    assert_eq!(
+        encoded["user_erasure_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:user_erasure_sentence"
+    );
 }
 #[test]
 fn erasure_export() {
@@ -11389,6 +11394,11 @@ fn erasure_list() {
         encoded["truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "erasure.list:truncated"
+    );
+    assert_eq!(
+        encoded["user_erasure_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.list:user_erasure_sentence"
     );
 }
 #[test]

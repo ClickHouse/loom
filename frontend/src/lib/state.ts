@@ -726,7 +726,7 @@ export interface AppState {
    *  cleared by the tab's chip. */
   recallRunFilter: string | null;
   /** What the speaker erasure page starts with when a removal request opens it: set by the
-   *  request's Start a speaker preview, taken once by the Erasures tab. Never in the
+   *  request's Preview their words and items, taken once by the Erasures tab. Never in the
    *  address, which would carry the person's email. */
   speakerErasureStart: SpeakerErasureStart | null;
   setSpeakerErasureStart: (start: SpeakerErasureStart | null) => void;

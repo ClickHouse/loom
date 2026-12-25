@@ -48853,6 +48853,8 @@ pub struct ErasureListOutput {
     pub next_cursor: Option<String>,
     #[serde(default = "default_erasure_list_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_erasure_list_output_user_erasure_sentence")]
+    pub user_erasure_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50224,6 +50226,8 @@ pub struct ErasureStatusOutput {
     pub outside_left: Option<Integer>,
     #[serde(default = "default_erasure_status_output_outside_line")]
     pub outside_line: Option<String>,
+    #[serde(default = "default_erasure_status_output_user_erasure_sentence")]
+    pub user_erasure_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67492,6 +67496,19 @@ pub struct ResolutionActionWire {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum KnowledgeReportDetailTargetDiscussion {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "page")]
+    Page,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum KnowledgeReportDetailResolutionKind {
     #[serde(rename = "")]
     Empty,
@@ -67559,6 +67576,8 @@ pub struct KnowledgeReportDetail {
     pub remove_what: String,
     #[serde(default = "default_knowledge_report_detail_resolution_action")]
     pub resolution_action: Option<ResolutionActionWire>,
+    #[serde(default = "default_knowledge_report_detail_target_discussion")]
+    pub target_discussion: KnowledgeReportDetailTargetDiscussion,
     #[serde(default = "default_knowledge_report_detail_target_changed")]
     pub target_changed: bool,
     pub problem: String,
@@ -67779,6 +67798,19 @@ pub enum KnowledgeReportTargetKind {
     Document,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeReportTargetDiscussion {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "meeting")]
+    Meeting,
+    #[serde(rename = "chat")]
+    Chat,
+    #[serde(rename = "page")]
+    Page,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeReport {
@@ -67803,6 +67835,8 @@ pub struct KnowledgeReport {
     pub remove_what: String,
     #[serde(default = "default_knowledge_report_resolution_action")]
     pub resolution_action: Option<ResolutionActionWire>,
+    #[serde(default = "default_knowledge_report_target_discussion")]
+    pub target_discussion: KnowledgeReportTargetDiscussion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161848,6 +161882,9 @@ fn default_erasure_list_output_next_cursor() -> Option<String> {
 fn default_erasure_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_erasure_list_output_user_erasure_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_step_result_notes() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -162282,6 +162319,9 @@ fn default_erasure_status_output_outside_left() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_outside_line() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_user_erasure_sentence() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {
@@ -164700,6 +164740,9 @@ fn default_resolution_action_wire_reason() -> String {
 fn default_knowledge_report_detail_resolution_action() -> Option<ResolutionActionWire> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_report_detail_target_discussion() -> KnowledgeReportDetailTargetDiscussion {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_report_detail_target_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -164807,6 +164850,9 @@ fn default_knowledge_report_remove_what() -> String {
 }
 fn default_knowledge_report_resolution_action() -> Option<ResolutionActionWire> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_report_target_discussion() -> KnowledgeReportTargetDiscussion {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_reports_list_output_reports() -> Vec<KnowledgeReport> {
     serde_json::from_str("[]").expect("schema default")

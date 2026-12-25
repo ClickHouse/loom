@@ -82,6 +82,12 @@ erasure_status = Operation(
 )
 
 
+def _export_person_fields(input: ErasureExportInput) -> tuple[str, ...]:
+    # A person exports a person's words and items from the preview they read; MCP serves
+    # the other scopes.
+    return ("scope_type",) if input.scope_type == "speaker" else ()
+
+
 erasure_export = Operation(
     name="erasure.export",
     input_model=ErasureExportInput,
@@ -98,6 +104,7 @@ erasure_export = Operation(
     # eleven, each statement within `ch_timeout_read_s` (30 s by default), after the reads
     # that authorize it; a continuation reads one section.
     client_timeout_s=300,
+    person_fields=_export_person_fields,
 )
 
 

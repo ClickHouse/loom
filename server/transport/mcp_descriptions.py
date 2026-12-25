@@ -589,7 +589,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "erasure.export": (
         "Export the rows about a user, a namespace, a list of namespaces or a person from a "
         "preview, at most `section_limit` rows a section a page; a section's `next` reads "
-        "its next page."
+        "its next page. MCP refuses the `speaker` scope: a person exports it on the "
+        "dashboard's Erasures tab or with `loom erasure speaker export`."
     ),
     # ---- Namespace lifecycle + membership ----
     "namespace.register": (
