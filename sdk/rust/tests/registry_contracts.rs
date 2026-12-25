@@ -12735,6 +12735,11 @@ fn namespace_register() {
         "namespace.register:review_policy"
     );
     assert_eq!(
+        encoded["writer_proposals"],
+        serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
+        "namespace.register:writer_proposals"
+    );
+    assert_eq!(
         encoded["memory_protection"],
         serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
         "namespace.register:memory_protection"
@@ -13000,6 +13005,21 @@ fn namespace_get() {
         encoded["review_policy"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:review_policy"
+    );
+    assert_eq!(
+        encoded["writer_proposals"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:writer_proposals"
+    );
+    assert_eq!(
+        encoded["writer_proposals_exempt"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.get:writer_proposals_exempt"
+    );
+    assert_eq!(
+        encoded["writer_proposals_ready"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "namespace.get:writer_proposals_ready"
     );
     assert_eq!(
         encoded["memory_protection"],

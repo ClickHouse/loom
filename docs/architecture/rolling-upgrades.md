@@ -19917,7 +19917,7 @@ in ClickHouse as before.
      does not check this rule.
 
 826. **Typed records, their conflicts and recalled turns store their class**
-     (`411_record_turn_source_class.sql`, Postgres `163_record_source_class.sql`). Both
+     (`412_record_turn_source_class.sql`, Postgres `164_record_source_class.sql`). Both
      add a `source_class` column, '' by default: to `loom.memory_records`,
      `loom.memory_record_versions` (with `memory_record_versions_mv`),
      `loom.memory_record_conflicts` and `loom.memory_evidence`, and to the Postgres
