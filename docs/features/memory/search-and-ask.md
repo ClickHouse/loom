@@ -832,9 +832,9 @@ completion. No later leg reads a held row for what to fetch next, and the answer
 `identifier_chase_added` and `facet_memories_added` count only the rows that stay.
 `memory.ask` drops a held row from both the answer's `results` and its receipt; a read
 outside `memory.ask` still lists it, and an answer as of a past time keeps it in
-`results`. An injected chunk whose parent rows could not be read is held. An answer as of
-a past time holds out of synthesis an `external` hit whose version no attestation of that
-version covers; a shared copy at another time names `imported`, so it is never held
+`results`. A chunk a leg added whose parent rows could not be read is held. An answer as
+of a past time holds out of synthesis an `external` hit whose version no attestation of
+that version covers; a shared copy at another time names `imported`, so it is never held
 there. The rows the legs inject by identifier, complete by facet or key prefix and follow
 by key name the class their row stores and whether an attestation binds their text, as a
 search's fact hits do. A held row still takes one of the slots its leg's read is limited
