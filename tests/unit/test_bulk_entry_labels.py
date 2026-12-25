@@ -472,9 +472,7 @@ async def test_a_merge_reinforces_the_row_merged_into_only_when_asked(
     monkeypatch.setattr(set_commit, "record_drop", lambda *_, **__: None)
     body = MemorySetInput(org="acme", namespace="c", agent="a", memory_key="k", value="v")
     body._reinforce = reinforce
-    w = SimpleNamespace(
-        input=body, retyped_from="", version=1, new_sha="sha", stored_apart=False
-    )
+    w = SimpleNamespace(input=body, retyped_from="", version=1, new_sha="sha", stored_apart=False)
     verdict = SimpleNamespace(existing_memory_id="m0", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, verdict, [])
     assert (out.conflict_verdict, out.memory_id) == ("merge", "m0")
