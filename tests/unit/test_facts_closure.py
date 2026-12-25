@@ -127,12 +127,13 @@ def _row(
 async def _closure(monkeypatch: pytest.MonkeyPatch, ch: Any, **kw: Any) -> FactsTraverseOutput:
     monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
     args: dict[str, Any] = {
+        **SCOPE,
         "seed_entity": "checkout",
         "relations": ["depends_on"],
         "closure": "out",
         **kw,
     }
-    return await facts_handlers.handle_facts_traverse(FactsTraverseInput(**SCOPE, **args))
+    return await facts_handlers.handle_facts_traverse(FactsTraverseInput(**args))
 
 
 # checkout -> cart -> pricing -> tax -> checkout (a cycle); payment is a sibling that
@@ -298,7 +299,7 @@ async def test_an_alias_of_a_verb_not_marked_transitive_is_refused_in_the_verbs_
 
 def _unmarked(name: str) -> str:
     return (
-        f"relation {name} is not marked transitive in namespace n; an admin marks it with "
+        f"relation {name} is not marked transitive in namespace 'n'; an admin marks it with "
         f"`loom ontology set {name} --kind relation_verb --transitive --namespace n --apply` "
         "(namespace.register_ontology transitive=true)"
     )
@@ -316,7 +317,7 @@ def _unmarked(name: str) -> str:
             (RelationDef("caused_by", status="tombstoned"),),
             "causes",
             "caused_by",
-            "relation caused_by is retired in namespace n; an admin restores it with "
+            "relation caused_by is retired in namespace 'n'; an admin restores it with "
             "`loom ontology restore caused_by --kind relation_verb --namespace n --apply`, "
             "then marks it with "
             "`loom ontology set caused_by --kind relation_verb --transitive --namespace n --apply`",
@@ -325,7 +326,7 @@ def _unmarked(name: str) -> str:
             (RelationDef("depends_on", inverse="needed_by", status="pending"),),
             "needed_by",
             "depends_on",
-            "relation depends_on is pending in namespace n; an admin accepts and marks it "
+            "relation depends_on is pending in namespace 'n'; an admin accepts and marks it "
             "with `loom ontology set depends_on --kind relation_verb --status accepted "
             "--transitive --namespace n --apply` "
             "(namespace.register_ontology status=accepted transitive=true)",
@@ -336,7 +337,7 @@ def _unmarked(name: str) -> str:
             (RelationDef("fixed_by", status="pending"),),
             "fixed_by",
             "fixed_by",
-            "relation fixed_by is pending in namespace n; an admin accepts and marks it "
+            "relation fixed_by is pending in namespace 'n'; an admin accepts and marks it "
             "with `loom ontology set fixed_by --kind relation_verb --status accepted "
             "--transitive --namespace n --apply` "
             "(namespace.register_ontology status=accepted transitive=true)",
@@ -345,7 +346,7 @@ def _unmarked(name: str) -> str:
             (RelationDef("causes", status="tombstoned"),),
             "causes",
             "causes",
-            "relation causes is retired in namespace n; an admin restores it with "
+            "relation causes is retired in namespace 'n'; an admin restores it with "
             "`loom ontology restore causes --kind relation_verb --namespace n --apply`, "
             "then marks it with "
             "`loom ontology set causes --kind relation_verb --transitive --namespace n --apply`",
@@ -376,7 +377,7 @@ OWNS = RelationDef("owns", inverse="owned_by", aliases=("own_by",), transitive=T
 IS_A = RelationDef("is_a", inverse="has_instance", transitive=True)
 RETIRE = "`loom ontology retire {} --kind relation_verb --namespace n --apply`"
 TAKEN_OFF = (
-    "namespace n, so a closure cannot tell which relation those facts state until all but "
+    "namespace 'n', so a closure cannot tell which relation those facts state until all but "
     "one of them are taken off it: "
 )
 COLLISION = (
@@ -394,7 +395,7 @@ ALIAS_AND_INVERSE = (
 )
 OWN_BY = (
     "relation owns stores own_by and its inverse owned_by as the same verb own_by in "
-    "namespace n, so a closure cannot tell which way those facts read; an admin "
+    "namespace 'n', so a closure cannot tell which way those facts read; an admin "
     "removes own_by from its aliases with `loom ontology set owns --kind "
     "relation_verb --remove-alias own_by --namespace n --apply`"
 )
@@ -429,7 +430,7 @@ NO_VERB = (
             "precedes",
             "precedes",
             "relation precedes stores its name and its inverse preceded as the same verb "
-            "preced in namespace n, so a closure cannot tell which way its facts read; an "
+            "preced in namespace 'n', so a closure cannot tell which way its facts read; an "
             "admin gives it another inverse (namespace.register_ontology inverse=<name>)",
         ),
         # A name stored as one character: no command makes it walk, by the name or the
@@ -859,7 +860,7 @@ async def test_a_relation_not_marked_transitive_is_refused_before_the_seed_is_re
     assert refused.value.extra["reason"] == "relation_not_transitive"
     assert refused.value.extra["relation"] == "calls"
     assert str(refused.value) == (
-        "relation calls is not marked transitive in namespace n; an admin marks it with "
+        "relation calls is not marked transitive in namespace 'n'; an admin marks it with "
         "`loom ontology set calls --kind relation_verb --transitive --namespace n --apply` "
         "(namespace.register_ontology transitive=true)"
     )
@@ -878,7 +879,7 @@ def test_each_cause_of_a_refusal_names_its_command_for_the_namespace() -> None:
     retired = _index(RelationDef("calls", status="tombstoned"))
     text, name = not_transitive_text("call", "calls", retired, ns)
     assert name == "calls" and text == (
-        "relation calls is retired in namespace team a; an admin restores it with "
+        "relation calls is retired in namespace 'team a'; an admin restores it with "
         "`loom ontology restore calls --kind relation_verb --namespace 'team a' --apply`, "
         "then marks it with "
         "`loom ontology set calls --kind relation_verb --transitive --namespace 'team a' "
@@ -893,7 +894,7 @@ def test_each_cause_of_a_refusal_names_its_command_for_the_namespace() -> None:
         pending = _index(RelationDef("calls", status="pending", transitive=transitive))
         text, name = not_transitive_text("call", "calls", pending, ns)
         assert name == "calls" and text == (
-            "relation calls is pending in namespace team a; an admin accepts and marks it "
+            "relation calls is pending in namespace 'team a'; an admin accepts and marks it "
             "with `loom ontology set calls --kind relation_verb --status accepted "
             "--transitive --namespace 'team a' --apply` "
             "(namespace.register_ontology status=accepted transitive=true)"
@@ -903,6 +904,34 @@ def test_each_cause_of_a_refusal_names_its_command_for_the_namespace() -> None:
 
     text, name = not_transitive_text("call", "calls", _index(), ns)
     assert name == "calls" and text == (
-        "no relation calls in namespace team a; its relations are listed by "
+        "no relation calls in namespace 'team a'; its relations are listed by "
         "`loom ontology list --kind relation_verb --namespace 'team a'`"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("defs", "sent"),
+    [
+        ((RelationDef("calls"),), "calls"),
+        ((RelationDef("calls", status="pending"),), "calls"),
+        ((RelationDef("calls", status="tombstoned"),), "calls"),
+        ((), "audits"),
+        ((DEPENDS, RelationDef("depend_on")), "depends_on"),
+        ((RelationDef("precedes", inverse="preceded", transitive=True),), "precedes"),
+        ((OWNS,), "owns"),
+    ],
+)
+async def test_each_closure_refusal_quotes_the_namespace_it_names(
+    monkeypatch: pytest.MonkeyPatch, defs: tuple[RelationDef, ...], sent: str
+) -> None:
+    # Fails when a refusal writes the namespace bare: a name the request sent stands
+    # whole between quotes with its escapes (`quoted_name`), so a quote mark or a
+    # character that renders as nothing reads as the caller sent it.
+    _verbs(monkeypatch, *defs)
+    ns = "team's\u200bplan"
+    with pytest.raises(ValidationError) as refused:
+        await _closure(monkeypatch, ClosureCH(GRAPH), namespace=ns, relations=[sent])
+    assert refused.value.extra["reason"] == "relation_not_transitive"
+    assert "in namespace 'team\\x27s\\u200bplan'" in str(refused.value)
+    assert f"namespace {ns}" not in str(refused.value)

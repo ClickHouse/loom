@@ -620,28 +620,54 @@ adds, removes or re-signs a symbol changes the edges of untouched files that nam
 A Python, TypeScript or JavaScript module can also re-export a different definition
 without changing any symbol. Loom follows live `includes` edges back to importers of
 each changed module. This can revisit an importer after a body-only edit. It cannot
-find an import that never resolved to a file. Each reverse lookup reads at most 5,000
-edges for up to 1,000 module IDs.
+find an import that never resolved to a file.
 
-`code/app/index/dependents.py` re-extracts the affected files' edges at the same
-commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` (`dependents_pending`) and drains through reconciliation, or on
-every `code_ingest` pass while reconciliation is off. A
-reconciliation that re-ingests, backfills or tombstones files at the branch head changes
+`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up
+to 1,000 targets at a time. A file that calls a target thousands of times takes
+one place on the page. When the closure pass fills its site limit, the same walk
+checks the remaining declined sites for the names it considered. The commit
+spends up to eight reverse reads on 5,000 paths, with one path of lookahead per
+read. Each read has limits of 10 seconds, 2 million rows, 256 MiB each for
+input and memory, and 16 MiB for the result. A read that exceeds a limit fails
+the step and leaves the work owed.
+
+`server/code/app/index/dependents.py` re-extracts the affected files' edges at the
+same commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
+`code_index_state` and drains through reconciliation, or on every `code_ingest`
+pass while reconciliation is off. The `dependents_pending` queue keeps up to
+`LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans`
+holds the lookup keys and the last path covered. A drain with an empty queue
+stores one page of paths before advancing its cursor, staging one path at a
+time with the queue limit at zero. A restart can repeat a page. The drain
+puts failed paths behind outstanding lookups so a broken file cannot block
+other callers. Files the deadline left unstarted stay at the front of the
+path queue. Before the first index publishes `git_head`, each slice can
+drain two pages under a shared `LOOM_CODE_RECONCILE_HEAL_PER_PASS` budget
+with a minimum of one path.
+
+The cursor record has a 2 MiB limit including room for paths and retries.
+When only part of a commit fits, Loom saves the batches that fit and keeps
+the step owed. After a drain, a retry with the same revision and targets
+resumes at the first batch that did not fit. `code.index_status` warns
+while repairs remain. The value of `dependents_scans` counts pending lookups
+and retry batches. Its `since` records when the backlog began in Unix seconds.
+
+A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
 the same caps. Before each write, a commit's round of files and a reconciliation's batch
 record those files' symbols in their own `code_index_state` row (`dependents_owed`), which
 no queue writer rewrites, adding to any record already there. The step reads the change
 from the rows against that record, then drops the files it ran over from it. A worker that
 dies between the writes and the step, a commit sliced across passes, or a step that fails
-leaves them for the next commit's step or the next reconciliation; the watermark moves
-with the commit's last file whether or not its step ran. A commit, and
-`loom code reconcile --heal`, runs a record an earlier step left before it writes anything,
-at the revision whose writes the record holds, which the record keeps (the commit whose
-rounds wrote it, or the branch tip a `--heal` wrote at; the commit the index is at for a
-reconciliation's), sibling texts included, and fails until
-that step has run, so a file it changes again never keeps an older record that misses a
-name added and removed in between.
+leaves them for the next commit's step or the next reconciliation. The watermark moves
+with the commit's last file whether or not its step ran.
+
+The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
+finish an earlier record before writing new files. Each retries at the recorded revision,
+including reads of sibling files. A record without a revision uses the indexed head.
+This keeps the same checkpoint when the branch tip moves and preserves a name added
+by one commit and removed by the next. A scheduled reconciliation that finds an earlier
+record drains pending paths and retries the record before its next heal.
 
 ### An open pull request's files
 

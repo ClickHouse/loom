@@ -1479,7 +1479,7 @@ def _revocation_shown(
     item: revocation_queue.Revocation, *, admin: bool, counted: bool
 ) -> KnowledgeSourceRevocation:
     """A revocation entry as list and inspect answer it: the counts when `counted`, the
-    deferring holds to a namespace `admin` whose request is not narrowed to an audience."""
+    deferring holds to a namespace `admin`."""
     return KnowledgeSourceRevocation(
         state=item.state,
         learned_at=_iso(item.learned_at),
@@ -1488,7 +1488,7 @@ def _revocation_shown(
         removed=item.removed if counted else 0,
         purged=item.purged if counted else 0,
         deferred=item.deferred if counted else 0,
-        hold_ids=[hold_label(h) for h in item.hold_ids] if admin and not reach.narrowed() else None,
+        hold_ids=[hold_label(h) for h in item.hold_ids] if admin else None,
     )
 
 
@@ -1607,9 +1607,10 @@ class _Caller:
 
 
 class _WorkerViewer:
-    """Who the caller is to a namespace's sources: a namespace administrator, or a worker
-    registration's canonical owner who still writes there. Each grant and the caller's
-    subject are read at most once per request, and only once a source needs them."""
+    """Who the caller is to a namespace's sources: a namespace administrator, which no
+    request narrowed to an audience is, or a worker registration's canonical owner who
+    still writes there. Each grant and the caller's subject are read at most once per
+    request, and only once a source needs them."""
 
     def __init__(self, caller: _Caller) -> None:
         self._caller = caller
@@ -1632,7 +1633,7 @@ class _WorkerViewer:
         return await self.admin_in(src.org, src.namespace)
 
     async def admin_in(self, org: str, namespace: str) -> bool:
-        return await self._role(org, namespace, Role.ADMIN)
+        return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN)
 
     async def owner(self, src: KnowledgeSource) -> bool:
         if await self._caller.owner() != (src.org, src.owner_subject):
@@ -2602,11 +2603,12 @@ async def _fill_retirements(
     """How the source's documents were retired and removed over the last
     RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
     check); for a mirrored source, whose counts would tell of copies the caller may not
-    read, for a platform admin alone. Anyone else, and a failed read, leaves None."""
+    read, for a platform admin alone. Anyone else, a read narrowed to an audience and a
+    failed read leave None."""
     from server.knowledge.app import mirrors  # it imports this module
 
     if src.access == domain.MIRRORED_ACCESS:
-        if not authz.is_platform_admin(current_auth()):
+        if reach.narrowed() or not authz.is_platform_admin(current_auth()):
             return
     elif not await viewer.admin(src):
         return
