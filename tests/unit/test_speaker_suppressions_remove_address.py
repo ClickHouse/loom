@@ -1,7 +1,8 @@
 """`speaker_suppressions.remove_address`: the next version of a keep-out entry without one
 `added_sha256` hash, every other column carried as `entry` read it, written through
 `governed_write` against that row, so exactly one widening record names the hash and the
-guard counts nothing. A limited entry left holding no address ends in the same version."""
+guard counts nothing. A limited entry left holding no address ends in the same version.
+A whole-entry Remove is written against the row it read in the same way."""
 
 from __future__ import annotations
 
@@ -136,3 +137,16 @@ async def test_a_limited_entry_that_still_keeps_the_persons_words_out_stays(
     await store.remove_address(ORG, NS, read, KEPT, by=BY, ch=client)  # type: ignore[arg-type]
     (new,) = client.inserted
     assert (new["added_sha256"], new["state"]) == ([], "active")
+
+
+async def test_a_whole_entry_remove_is_compared_against_the_row_it_read(
+    records: Records,
+) -> None:
+    read = _read()
+    client = Client()
+    await store.mark_removed(ORG, NS, read, by=BY, ch=client)  # type: ignore[arg-type]
+    (new,) = client.inserted
+    assert (new["added_sha256"], new["state"], new["removed_by"]) == ([KEPT, ALSO], "removed", BY)
+    assert records.effects() == ["widening"]
+    assert _fields(records.changes[0]) == {"state": {"old": "active", "new": "removed"}}
+    assert governance_journal.bypasses() == []

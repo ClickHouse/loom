@@ -967,6 +967,7 @@ Erasure: saga recovery, reclaim, purge and the external backends it cascades to.
 | `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES` | `int` | `67108864` | live | Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it. |
 | `LOOM_ERASURE_LEDGER_DAYS` | `int` | `89` | live | Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it. |
 | `LOOM_ERASURE_KEEP_OUT_MAX_ENTRIES` | `int` | `10000` | live | People one namespace keeps out at most (erasures refused at it, writes stopped past it); each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000. |
+| `LOOM_ERASURE_HELD_OUT_READ_S` | `float` | `5.0` | live | Seconds the words-kept-out list gives its count of documents kept out whole, all its statements together (at most the read timeout); past it the page answers without it. |
 | `LOOM_ERASURE_PREVIEW_ORG_MAX_NAMESPACES` | `int` | `100000` | live | Namespaces with meetings or chats an org-wide person preview accepts, counted over the requester's view; more are refused 422 preview_org_too_large. |
 
 ### Org deletion
