@@ -34,11 +34,14 @@ class _Driver:
         self.insert_errors = list(insert_errors)
         self.command_error = command_error
         self.active = 1
+        self.total = 2
 
     async def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
         self.queries.append((sql, parameters))
         if sql.startswith("DESCRIBE TABLE "):
             return _Rows(["name", "type", "default_type"], [["a", "Int64", ""]])
+        if "total_replicas" in sql:
+            return _Rows(["n"], [[self.total]])
         return _Rows(["n"], [[self.active]])
 
     async def insert(self, table: str, data: Any, **kw: Any) -> None:
@@ -91,6 +94,26 @@ async def test_inserts_in_the_scope_are_quorum_inserts(monkeypatch):
         "insert_quorum_timeout": 35_000,
     }
     assert inside["insert_deduplication_token"]
+
+
+async def test_only_dropping_the_other_replica_makes_a_quorum_of_one(monkeypatch):
+    """A stopped replica still counts. A replacement counts from its first write."""
+    monkeypatch.setattr(ch_mod.settings, "ch_replicated_mergetree", True)
+    driver = _Driver()
+    c = _client(driver, monkeypatch)
+    with ch_mod.quorum_writes():
+        for total in (2, 1, 2, 0):
+            driver.total = total
+            await c.insert("loom.t", [{"a": total}])
+        driver.total = 1
+        await c.insert("loom.t", [{"a": 3}], settings={"insert_quorum": 2})
+    assert [i["settings"]["insert_quorum"] for i in driver.inserts] == [
+        "auto",
+        1,
+        "auto",
+        "auto",
+        2,
+    ]
 
 
 async def test_a_callers_quorum_wins(monkeypatch):

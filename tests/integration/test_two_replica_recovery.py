@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import subprocess
 import time
 import uuid
@@ -104,6 +105,8 @@ def deployment(request: pytest.FixtureRequest) -> Iterator[Deployment]:
     journal, under the authority the case names."""
     authority = request.param
     env = {
+        # Both servers and the rotation command must open the same audit key.
+        "LOOM_SEALING_SECRET": secrets.token_hex(32),
         "LOOM_BACKGROUND_WORKERS": "on",
         "LOOM_SUPERVISOR_LEASE_TTL_S": str(_LEASE_TTL_S),
         "LOOM_JWT_KEYRING_REFRESH_SECONDS": "2",

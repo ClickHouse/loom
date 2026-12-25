@@ -553,6 +553,10 @@ _MUTATION_RE = re.compile(
     + r"|DELETE\s+FROM\s+(\S+))",
     re.IGNORECASE,
 )
+TOTAL_REPLICAS = (
+    "SELECT max(total_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
 _ACTIVE_REPLICAS = (
     "SELECT max(active_replicas) AS n FROM system.replicas "
     "WHERE database = {db:String} AND table = {table:String}"
@@ -2614,7 +2618,7 @@ class CHClient:
         named_quorum = "insert_quorum" in (settings or {})
         quorum = quorum_writes_var.get() and not named_quorum
         if quorum:
-            settings = {**(settings or {}), **QUORUM_SETTINGS}
+            settings = {**(settings or {}), **await self._removal_quorum(table)}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -2793,6 +2797,16 @@ class CHClient:
                 observe(table, rows)
             except Exception:
                 log.debug("ch insert observer %r failed", observe, exc_info=True)
+
+    async def _removal_quorum(self, table: str) -> dict[str, Any]:
+        # After a replica is dropped, auto can wait for a second acknowledgement
+        # on a table with just one replica. A stopped replica still counts.
+        if settings.ch_replicated_mergetree:
+            db, name = split_table(table)
+            row = await self.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
+            if row and row["n"] == 1:
+                return {**QUORUM_SETTINGS, "insert_quorum": 1}
+        return QUORUM_SETTINGS
 
     async def _active_replicas(self, table: str) -> int:
         """How many replicas of `table` are active; 0 for a table that is not Replicated."""
