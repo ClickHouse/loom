@@ -5228,6 +5228,13 @@
           "type": "number",
           "description": "Seconds a live read may spend on authority checks and its worker request. At most 8, the default: a value can only shorten it."
         },
+        "knowledge_source_worker_max_original_bytes": {
+          "default": 268435456,
+          "maximum": 2147483648,
+          "minimum": 1048576,
+          "type": "integer",
+          "description": "Largest original a source worker uploads under its turn's claim (POST /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with 413, and a put naming a larger file answers `too_large` before any upload. A replica holds about five times this in memory while a worker uploads one or a put reads a transcript original back, apart from the plain uploads: lower it on a small pod."
+        },
         "knowledge_source_worker_publication_timeout_s": {
           "default": 2.0,
           "exclusiveMinimum": 0,

@@ -522,7 +522,8 @@ def test_the_journal_files() -> None:
         "422_memory_webhook_tag.sql",
         "423_owner_notice_gate.sql",
         "424_knowledge_source_tier.sql",
-        "425_erasure_receipts.sql",
+        "425_worker_originals_gate.sql",
+        "426_erasure_receipts.sql",
     ]
 
 

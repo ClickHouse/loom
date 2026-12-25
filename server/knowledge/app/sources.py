@@ -1333,6 +1333,8 @@ _MIRRORED_COUNTS = (
     "links_capped",
     "links_refused",
     "facets_dropped",
+    "pending_transcription",
+    *schedule.OBJECT_COUNTS,
 )
 
 

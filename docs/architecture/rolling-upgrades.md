@@ -20803,8 +20803,29 @@ in ClickHouse as before.
      needs no step of its own. `tests/integration/test_document_purge_pg.py` and
      `tests/integration/test_document_purge.py` check N's side; the mixed-version gate
      runs no purge by N-1.
-859. **An erasure's audit rows around its ledger rows** (migration
-     `425_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
+859. **A source worker puts originals** (`425_worker_originals_gate.sql`, no statement;
+     `worker_originals.WORKER_ORIGINALS_MIGRATION`; the claim mode of
+     `POST /v1/knowledge.upload`, `payload_kind` `original` and `transcript` on
+     `knowledge.source.worker.put`, and the source media jobs of kind `table` they
+     queue). N lists `originals` among a claim answer's `server_features`, and takes a
+     claim upload and a put of an original or a transcript, only once `machines.fleet_at`
+     says every live process runs the marker (503 `OVERLOADED`, reason
+     `rollout_incomplete`, `retry_after_s` 30 until then), so no N-1 process stores an
+     original's put as text, refuses its fields, or runs a `table` job, which N-1 fails
+     `unsupported_source`. The put's new fields are optional and its new statuses are
+     answered only to a put that sent an original; a worker that sees no `originals`
+     sends text, which both builds take. A claim upload holds its own admission pool,
+     `claim_upload_bytes`, five times `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES`
+     (1.25 GiB at the default) a process, taken only while a worker's body is read or a
+     put reads a transcript original back.
+
+     Rolled back to N-1, an open `table` job ends `unsupported_source` with nothing
+     written, the claim upload it held expires, and the worker, whose claims no longer
+     list `originals`, sends text again. The copies N wrote stay as the source's copies.
+     `tests/unit/test_worker_originals.py` and `tests/unit/test_schema_baseline.py`
+     check N's side; the mixed-version gate does not check this rule.
+860. **An erasure's audit rows around its ledger rows** (migration
+     `426_erasure_receipts.sql`, no schema change: its number tells N's heartbeats from
      N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and
@@ -20837,14 +20858,14 @@ in ClickHouse as before.
      request. N-1 writes both after those rows and passes a failed write, so a session
      erasure N-1 ran may have neither once the ledger's 6 days have passed, and the
      export neither carries nor names it. N-1 here is a build from migration
-     `205_session_erasure.sql`, which brought the session scope, to 424: a deployment
+     `205_session_erasure.sql`, which brought the session scope, to 425: a deployment
      upgraded from 1.4 by the full stop ran none before N. Every build before N writes
      any other saga's receipt after its completed row and passes a failed write, so an
      erasure it completed whose request is older than the export's ledger may have no
      receipt once the ledger's TTL drops its row, and the export does not name it. The
      export's file holds erasures from the last beat of a process of any build before N
      in `loom.instances`, plus a live window and the shutdown drain, or from when N's
-     first process applied migration 425 when that is later, or from when the last `loom`
+     first process applied migration 426 when that is later, or from when the last `loom`
      command of a build before N stopped when that is later, which beats into no row and
      which the export refuses to go without (`--older-commands-stopped`) once a process
      of such a build beat (`receipts_from`), and the apply refuses a point before then:
@@ -20877,7 +20898,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-860. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
+861. **A delete's and a clear's audit rows name the tombstones they wrote** (no migration,
      no stored form, no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

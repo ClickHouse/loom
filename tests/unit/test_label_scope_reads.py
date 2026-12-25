@@ -381,6 +381,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_candidates:statement",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
+            "server.memory.app.for_file:_naming_file",
             "server.memory.app.for_file:_own_sql",
             "server.memory.app.for_file:_select",
             "server.memory.app.for_file:_taken_up_sql",
