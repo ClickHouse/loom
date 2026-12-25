@@ -54,6 +54,8 @@ REASONS = {
     "writer": "a write reads the stored head to keep storage consistent",
     "offline": "an operator's command with no caller",
     "count": "it answers a number or a flag over stored rows and names no document",
+    "audit note": "it notes the label rows of addresses its caller named for the request's "
+    "audit rows and answers nothing: a note narrows who lists an audit row",
     "mirror": "it reads a mirror namespace, which holds no assigned source",
     "inner": "it is reached only through listed functions that applied the bound",
     "hold": "a legal hold's coverage, its refusals and its admin's list of what it "
@@ -89,6 +91,7 @@ READS: dict[str, frozenset[str]] = {
             "holds_protected",
             "known_uris",
             "label_hidden",
+            "label_split",
             "list_deleted",
             "list_rows_at",
             "list_with_chunk_counts",
@@ -303,6 +306,8 @@ APPLIES = frozenset(
         "knowledge.app.discussion_reads.turn_texts",
         "knowledge.app.doc_set_resolve._Reads._keep",
         "knowledge.app.document_reads._ordinary_get_row",
+        "knowledge.app.document_reads._served_heads",
+        "knowledge.app.document_reads.document_heads",
         "knowledge.app.document_reads.document_heads_split",
         "knowledge.app.document_reads.handle_knowledge_outline",
         "knowledge.app.document_reads.known_documents",
@@ -438,6 +443,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    "knowledge.app.document_reads.note_documents": "audit note",
     "knowledge.app.document_reads.shared_document_count": "count",
     "knowledge.app.source_profile.known_numbers": "count",
     # the texts of the items `_readable` served the preview

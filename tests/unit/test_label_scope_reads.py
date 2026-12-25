@@ -127,8 +127,9 @@ _PAIR = (
 )
 _LABEL_HEADS = (
     "the label columns of a key's heads under the target and its shadow, each judged with "
-    "`admits` and none served: a write's pair read for supersession, and stewardship's "
-    "test of a target `live_revisions` served no row for (`stewardship._unserved`)"
+    "`admits` and none served: a write's pair read for supersession, stewardship's test of "
+    "a target `live_revisions` served no row for (`stewardship._unserved`), and the note of "
+    "an assign's or a review's target (`stewardship._label_rows`)"
 )
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {

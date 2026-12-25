@@ -415,8 +415,16 @@ that a row every reader of the namespace reads cites no one user's document.
 Stewardship names no target whose head the condition hides, a memory's or a document's,
 while it lives and after it is deleted, as long as a row of it is left, since a tombstone
 carries the label of the row it replaced: its list leaves the item out of its items and
-counts, and its other ops answer as for a key with no item
-([stewardship](stewardship.md#how-a-state-is-derived)).
+counts, its other ops answer as for a key with no item, and the audit row of an assign or
+a review by a reader of the label carries it ([audit rows](#audit-rows-of-labelled-rows),
+[stewardship](stewardship.md#how-a-state-is-derived)). It judges a document, as a memory,
+by its rows under the namespace and its shadow, live ones first (`documents.label_split`),
+so a document a labelled write stored in the shadow stays hidden though its tombstone under
+the namespace carries no label. The heads without text above judge a head under the name
+they read and serve a live head only when its own row is admitted. The reads of an
+address's drafts and past versions judge it the same way, since what they serve are its
+rows under the namespace: `drafts.get_reads` and `drafts._lives` (a document's drafts),
+`past_time` (a point read with a time field) and `code_drafts`.
 
 A keyed or by-id memory read without a time field takes the condition the same way.
 `get_by_key` and `get_by_id` name the namespaces alone (`key_sql`) in the `PREWHERE` and
@@ -1158,18 +1166,26 @@ repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
 The ops that read a row with no label condition note it only when the request's label
 scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.restore`
 under ClickHouse, `memory.redact`, whose scrub writes no version row,
-`knowledge.update_metadata` and `knowledge.dedup_resolve`. A note of a row the caller is
-not served would drop the caller's audit row of the call from its own list, which would
-tell it the row exists. A row is noted under its org, its target and each of its key,
-id, URI, document id and content hash, and an audit row of that org and target takes the
-entry of each noted row one of whose identifiers is a value in its subject; the transport's
-row keeps the naming fields of an op's input as sent (`audit.input_subject`). An entry so
-rides only an audit row that names its row, or a value the row shares, which lists the audit
-row to fewer readers, never to more, and a request that touches many labelled rows hides no
-other row's audit row. The versions a keyed write or delete leaves behind without serving
-them to its caller, under the other name or hidden from it (`tombstone_unannounced`, a
-document's `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the
-caller's own audit row of the key or address is listed as it would be with no such version.
+`knowledge.update_metadata`, `knowledge.dedup_resolve`, and `stewardship.assign` and
+`stewardship.review`, whose head read notes the rows their target is judged by (an assign
+that reads no head notes them from its label read alone): its live rows under the namespace
+and its shadow, else its newest deleted one, each read with its label columns whatever the
+condition leaves out. Of a memory's rows the read notes those the scope admits, and of a
+document's, through `audit_label.note`, those `documents.label_split` admits. So the audit
+row of an assign of a deleted target, or of a document stored in the shadow, or under
+Postgres of a memory stored there, any of which reads `missing`, carries the label too,
+whether or not the assign changes the item. A note of a row the caller is not served would
+drop the caller's audit row of the call from its own list, which would tell it the row
+exists. A row is noted under its org, its target and each of its key, id, URI, document id
+and content hash, and an audit row of that org and target takes the entry of each noted row
+one of whose identifiers is a value in its subject; the transport's row keeps the naming
+fields of an op's input as sent (`audit.input_subject`). An entry so rides only an audit
+row that names its row, or a value the row shares, which lists the audit row to fewer
+readers, never to more, and a request that touches many labelled rows hides no other row's
+audit row. The versions a keyed write or delete leaves behind without serving them to its
+caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
+`_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
+own audit row of the key or address is listed as it would be with no such version.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
 namespace snapshot's audit tail and `erasure.export` serve such a row only when the
