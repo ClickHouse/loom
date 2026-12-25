@@ -1330,6 +1330,70 @@ its window covers. Live legs per question divide the legs of one window by the
 decomposition's questions, so they print only when the two windows cover the same UTC
 days, and otherwise read not measured with both windows.
 
+## Decision strata
+
+The decision strata measure decision mining per origin (`meeting`, `chat`, `email`,
+`issue`, `document`): whether it finds the decisions an item states, names who made them
+and who carries them out, reads their due dates, and joins the items that state one
+decision. The public stratum is a committed set of synthetic items with gold decisions,
+scored by `bench/decision_strata.py` ([commands](./running.md#decision-strata)); its last
+gated result is the [results page](./decision-strata.md). Decision mining is on by default
+only for the origins whose public stratum passed: `gate --write` writes them into
+`server/core/decision_origins.py`, and a unit test keeps that list equal to the committed
+result.
+
+**Gold holds references only.** A gold decision names its item and up to eight support
+spans, where the item states or confirms the decision. A span counts in the item's own
+turns: a 1-based turn and characters `[start, end)` of that turn's text, the whole turn, or
+characters of the whole text for an item with no turns. The decision maker and the owner
+are spans that name the person (a whole turn means its speaker), the due date is a calendar
+date, and `same_as` points at a span of another item of the same set that states the same
+decision. The names are read from the item when a report is computed, so no label holds an
+item's words. Each row carries its provenance: `unverified`, `person_written` or
+`person_verified`, with a pseudonymous `by` key for the last two.
+
+**Matching by quote position.** A mined decision matches a gold decision when one of its
+quotes lies in one of the gold decision's support spans. The run places each served quote
+by its text in the bench's copy of its item, with whitespace collapsed on both sides, and
+never by the served turn number: the server joins consecutive turns of one speaker into
+one, so its turn numbers shift. A quote found nowhere is dropped and counted as unplaced.
+Gold decisions joined by `same_as` within one scope are one decision there. Each mined
+decision pairs with at most one of them, by the most quotes that overlap, then the lowest
+gold reference, then the mined id; a second mined decision on a decision already paired is
+a split and counts as wrong.
+
+| Figure                   | Hits over n                                                                           | Origin it counts under |
+| ------------------------ | ------------------------------------------------------------------------------------- | ---------------------- |
+| decision precision       | paired mined decisions over all mined decisions                                       | the mined decision's   |
+| decision recall          | paired gold decisions over all gold decisions                                         | the gold item's        |
+| decision-maker precision | pairs whose stated maker is the gold maker over pairs with a stated maker             | the mined decision's   |
+| owner precision          | the same for the owner                                                                | the mined decision's   |
+| owner recall             | pairs whose owner is the gold owner over pairs whose gold names an owner              | the gold item's        |
+| due precision            | pairs whose due date is the gold due date over pairs with a due date                  | the mined decision's   |
+| lineage precision        | item pairs a mined decision joins that state one gold decision over item pairs joined | each item's            |
+| lineage recall           | gold same-decision item pairs one mined decision joins over all such pairs            | each item's            |
+
+A people field or due date whose basis is `self` (the writer named itself) or `asserted`
+(stated with no evidence) reads as not stated. Names compare after Unicode normalization, case folding and dropping
+punctuation, or by the local part when one side is an email address.
+
+**The gate.** Each figure prints its 95% Wilson interval. Decision precision passes when
+the interval's lower bound is at least 0.85; every other figure compares its point
+estimate: decision recall 0.60, decision-maker precision 0.90, owner precision 0.90, owner
+recall 0.60, due precision 0.90, lineage precision 0.90 and lineage recall 0.70. A
+precision figure over no items is not measured (the miner stated no such value); a recall
+figure over no gold fails. The free check requires per origin at least 30 gold decisions
+that name an owner and 30 same-decision item pairs, so both recall figures are measured on
+every origin. An origin passes only with at least 100 `person_verified` gold decisions and
+every figure passing or not measured; with fewer it reads `unverified`. A run cut by its
+timeout or its spend cap reads `broken` and scores nothing, so a cut never reads as low
+recall.
+
+**Why no model grades.** Quote positions answer the question exactly, so a judge would add
+cost and its own error without adding information, and would need its own fingerprint and
+trust checks ([judge trust](#judge-trust)). Each result records the miner's model; results
+of two miner models never compare.
+
 ## When two numbers compare
 
 All of these must match. If one differs, label the comparison non-comparable.

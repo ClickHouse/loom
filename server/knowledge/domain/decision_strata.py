@@ -1,0 +1,619 @@
+"""Decision strata: gold decisions, their free checks, the quote-position matcher and the
+quality figures with their intervals.
+
+A mined decision matches a gold decision when one of its quotes lies in one of the gold
+decision's support spans, counted in the item's own turns; no model grades. Gold holds
+references only (spans, a date), so no label holds an item's words. The public stratum
+(`bench/decision_strata.py`) and a deployment stratum score through this one module.
+
+Coordinates. A span names a 1-based turn of the item's turn map and characters [start, end)
+of that turn's text, or the whole turn (start == end == -1, for a person: its speaker), or,
+for an item with no turn map, characters of its whole text (turn 0). A server's turn ids are
+never compared with these: a server turn is a run of one speaker, so its ids shift.
+
+Gold decisions that state one decision on several items of a set are one group (the closure
+of `same_as`). Decisions join into one only within one scope, so a group's gold decisions in
+one scope are one gold decision there: a mined decision pairs with that whole unit, and a
+second mined decision on it is a split, counted wrong for precision.
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass, replace
+from datetime import date
+from itertools import combinations
+from typing import Any, Final, Literal
+
+from server.core.decision_origins import STRATUM_ORIGINS
+from server.tracker.domain.test_signal import wilson_interval
+
+Origin = Literal["meeting", "chat", "email", "issue", "document"]  # == STRATUM_ORIGINS
+FigureState = Literal["pass", "fail", "not_measured", "too_few"]
+
+# not a setting: the quality gate for mined decisions (methodology "Decision strata").
+# Decision precision compares its Wilson lower bound; every other figure its point estimate.
+GATE: Final[Mapping[str, float]] = {
+    "decision_precision": 0.85,
+    "decision_recall": 0.60,
+    "maker_precision": 0.90,
+    "owner_precision": 0.90,
+    "owner_recall": 0.60,
+    "due_precision": 0.90,
+    "lineage_precision": 0.90,
+    "lineage_recall": 0.70,
+}
+FIGURE_KEYS: Final = tuple(GATE)
+PRECISION_KEYS: Final = (
+    "decision_precision",
+    "maker_precision",
+    "owner_precision",
+    "due_precision",
+    "lineage_precision",
+)
+# not a setting: per origin, the fewest gold owners and same-decision item pairs a checked
+# public stratum holds, so its owner and lineage recall are measured on every origin
+RECALL_MINIMUM: Final = 30
+SUPPORT_MAX: Final = 8  # not a setting: the spans one gold decision's support holds at most
+
+_REF: Final = re.compile(r"[a-z0-9_-]{1,40}")
+_GOLD_KEYS: Final = frozenset({"ref", "item", "support", "maker", "owner", "due", "same_as"})
+_SPAN_KEYS: Final = frozenset({"turn", "start", "end"})
+
+
+@dataclass(frozen=True, slots=True)
+class Span:
+    turn: int = 0  # 1-based turn of the item's turn map; 0: the item has no turn map
+    start: int = -1  # [start, end) characters of the turn's text, or of the item's text at turn 0
+    end: int = -1  # start == end == -1 with turn > 0: the whole turn
+
+    @property
+    def whole_turn(self) -> bool:
+        return self.turn > 0 and self.start == -1
+
+    def overlaps(self, other: Span) -> bool:
+        """Same turn and either is the whole turn or the character ranges intersect."""
+        if self.turn != other.turn:
+            return False
+        if self.whole_turn or other.whole_turn:
+            return True
+        return self.start < other.end and other.start < self.end
+
+
+@dataclass(frozen=True, slots=True)
+class Pointer:
+    """A span of another item of the same set that states the same decision."""
+
+    item: str
+    span: Span
+
+
+@dataclass(frozen=True, slots=True)
+class GoldDecision:
+    ref: str  # [a-z0-9_-]{1,40}, unique within the gold set
+    item: str
+    support: tuple[Span, ...]  # 1..8: where the item states or confirms the decision
+    maker: Span | None = None  # where it names who decided; a whole turn means its speaker
+    owner: Span | None = None  # where it names who carries it out
+    due: date | None = None  # the due date it states, resolved to a calendar date
+    same_as: tuple[Pointer, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    id: str
+    origin: Origin
+    set_id: str  # '' for an item alone
+    scope: str  # decisions join into one only within one scope
+    turn_chars: tuple[int, ...]  # characters of each turn; (len(text),) with no turn map
+    turns: bool  # whether the item has a turn map
+
+
+@dataclass(frozen=True, slots=True)
+class MinedDecision:
+    id: str
+    origin: str
+    quotes: tuple[tuple[str, Span], ...]  # (item id, span) of each quote on an item of the set
+    maker: str = ""  # as served; '' when not stated
+    owner: str = ""
+    due: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Matching:
+    # (mined id, gold ref): each mined decision with the gold decisions it quotes of the one
+    # gold decision (a group within a scope) it pairs with; one to one at that level
+    pairs: tuple[tuple[str, str], ...]
+    split: tuple[str, ...]  # mined ids whose gold decision another mined decision holds
+    unmatched: tuple[str, ...]  # mined ids that quote no gold decision's support
+    missed: tuple[str, ...]  # gold refs no mined decision pairs with
+
+
+@dataclass(frozen=True, slots=True)
+class Figure:
+    key: str
+    hits: int
+    n: int
+    value: float | None
+    ci: tuple[float, float] | None
+    state: FigureState = "not_measured"
+
+
+# --- gold as JSON ---------------------------------------------------------------------------
+
+
+def _no_unknown(obj: Mapping[str, Any], allowed: frozenset[str], where: str) -> None:
+    unknown = sorted(set(obj) - allowed)
+    if unknown:
+        raise ValueError(f"{where}{unknown[0]}: unknown field")
+
+
+def _int(obj: Mapping[str, Any], key: str, where: str, default: int) -> int:
+    value = obj.get(key, default)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"{where}.{key}: needs an integer")
+    return value
+
+
+def span_from_json(obj: Any, where: str) -> Span:
+    """A span from `{"turn", "start", "end"}`, each key optional (`{"turn": 3}` is the whole
+    turn); ValueError("<field>: <problem>") on a malformed one."""
+    if not isinstance(obj, Mapping):
+        raise ValueError(f"{where}: needs an object of turn, start and end")
+    _no_unknown(obj, _SPAN_KEYS, f"{where}.")
+    span = Span(
+        _int(obj, "turn", where, 0), _int(obj, "start", where, -1), _int(obj, "end", where, -1)
+    )
+    if span.turn < 0:
+        raise ValueError(f"{where}.turn: needs 0 or more")
+    if span.start == span.end == -1:
+        if span.turn == 0:
+            raise ValueError(f"{where}: a whole turn needs a turn")
+    elif not 0 <= span.start < span.end:
+        raise ValueError(f"{where}: needs 0 <= start < end, or neither for a whole turn")
+    return span
+
+
+def span_to_json(span: Span) -> dict[str, int]:
+    out = {"turn": span.turn} if span.turn else {}
+    if not span.whole_turn:
+        out |= {"start": span.start, "end": span.end}
+    return out
+
+
+def _optional_span(obj: Mapping[str, Any], key: str) -> Span | None:
+    value = obj.get(key)
+    return None if value is None else span_from_json(value, key)
+
+
+def _due_from_json(value: Any) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) == 10:
+        with suppress(ValueError):
+            return date.fromisoformat(value)
+    raise ValueError("due: needs a date as YYYY-MM-DD")
+
+
+def _list(obj: Mapping[str, Any], key: str) -> list[Any]:
+    value = obj.get(key, [])
+    if not isinstance(value, list):
+        raise ValueError(f"{key}: needs a list")
+    return value
+
+
+def _pointer(obj: Any, where: str) -> Pointer:
+    if not isinstance(obj, Mapping) or not isinstance(obj.get("item"), str) or not obj["item"]:
+        raise ValueError(f"{where}.item: needs an item id")
+    _no_unknown(obj, frozenset({"item", "span"}), f"{where}.")
+    return Pointer(obj["item"], span_from_json(obj.get("span"), f"{where}.span"))
+
+
+def gold_from_json(obj: Mapping[str, Any]) -> GoldDecision:
+    """A gold decision from its JSON object; ValueError("<field>: <problem>") on a malformed
+    one. Counts and positions against the item are `check_gold`'s."""
+    _no_unknown(obj, _GOLD_KEYS, "")
+    ref, item = obj.get("ref"), obj.get("item")
+    if not isinstance(ref, str) or not _REF.fullmatch(ref):
+        raise ValueError("ref: needs 1 to 40 of a-z, 0-9, _ and -")
+    if not isinstance(item, str) or not item:
+        raise ValueError("item: needs an item id")
+    return GoldDecision(
+        ref=ref,
+        item=item,
+        support=tuple(
+            span_from_json(s, f"support[{i}]") for i, s in enumerate(_list(obj, "support"))
+        ),
+        maker=_optional_span(obj, "maker"),
+        owner=_optional_span(obj, "owner"),
+        due=_due_from_json(obj.get("due")),
+        same_as=tuple(_pointer(p, f"same_as[{i}]") for i, p in enumerate(_list(obj, "same_as"))),
+    )
+
+
+def gold_to_json(g: GoldDecision) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "ref": g.ref,
+        "item": g.item,
+        "support": [span_to_json(s) for s in g.support],
+    }
+    for key, span in (("maker", g.maker), ("owner", g.owner)):
+        if span is not None:
+            out[key] = span_to_json(span)
+    if g.due is not None:
+        out["due"] = g.due.isoformat()
+    if g.same_as:
+        out["same_as"] = [{"item": p.item, "span": span_to_json(p.span)} for p in g.same_as]
+    return out
+
+
+# --- the free checks ------------------------------------------------------------------------
+
+
+def _by_item(
+    items: Mapping[str, Item], gold: Iterable[GoldDecision]
+) -> dict[str, list[GoldDecision]]:
+    """Each item's gold decisions, in gold order; gold on an item outside `items` is left out."""
+    out: dict[str, list[GoldDecision]] = defaultdict(list)
+    for g in gold:
+        if g.item in items:
+            out[g.item].append(g)
+    return out
+
+
+def _stating(
+    by_item: Mapping[str, list[GoldDecision]], item: str, span: Span
+) -> list[GoldDecision]:
+    """The gold decisions of `item` whose support overlaps `span`."""
+    return [g for g in by_item.get(item, ()) if any(span.overlaps(s) for s in g.support)]
+
+
+def _span_problems(item: Item, span: Span) -> Iterator[str]:
+    n = len(item.turn_chars) if item.turns else 0
+    if span.turn > n:
+        yield f"turn {span.turn} is past the item's {n} turns"
+        return
+    if span.turn == 0 and item.turns:
+        yield f"turn 0 names no turn of the item's {n} turns"
+        return
+    if span.whole_turn:
+        return
+    if span.end > item.turn_chars[max(span.turn - 1, 0)]:
+        where = f"turn {span.turn}" if span.turn else "the item"
+        yield f"characters {span.start}-{span.end} are outside {where}"
+
+
+def _pointer_problems(
+    item: Item,
+    p: Pointer,
+    items: Mapping[str, Item],
+    by_item: Mapping[str, list[GoldDecision]],
+    resolve: bool,
+) -> Iterator[str]:
+    target = items.get(p.item)
+    if target is None or target.id == item.id or not item.set_id or target.set_id != item.set_id:
+        yield f"same_as names item {p.item}, which is not another item of set {item.set_id}"
+        return
+    yield from _span_problems(target, p.span)
+    if resolve:
+        stating = len(_stating(by_item, p.item, p.span))
+        if stating != 1:
+            how_many = "more than one" if stating else "no"
+            yield f"same_as points at {how_many} gold decision of item {p.item}"
+
+
+def _gold_problems(
+    g: GoldDecision,
+    items: Mapping[str, Item],
+    by_item: Mapping[str, list[GoldDecision]],
+    resolve: bool,
+) -> Iterator[str]:
+    item = items.get(g.item)
+    if item is None:
+        yield f"item {g.item} is not in the set"
+        return
+    if not 1 <= len(g.support) <= SUPPORT_MAX:
+        yield f"support needs 1 to {SUPPORT_MAX} spans"
+    for span in (*g.support, *(s for s in (g.maker, g.owner) if s is not None)):
+        yield from _span_problems(item, span)
+    for p in g.same_as:
+        yield from _pointer_problems(item, p, items, by_item, resolve)
+
+
+def _origin_problems(
+    items: Mapping[str, Item], gold: Sequence[GoldDecision], origins: Sequence[str], minimum: int
+) -> Iterator[str]:
+    placed = [(items[g.item].origin, g) for g in gold if g.item in items]
+    decisions: Counter[str] = Counter(o for o, _ in placed)
+    owners: Counter[str] = Counter(o for o, g in placed if g.owner is not None)
+    pairs = pairs_by_origin(items, gold)
+    least = RECALL_MINIMUM
+    for o in origins:
+        if decisions[o] < minimum:
+            yield f"origin {o}: {decisions[o]} gold decisions, fewer than {minimum}"
+        if owners[o] < least:
+            yield f"origin {o}: {owners[o]} gold decisions naming an owner, fewer than {least}"
+        if pairs.get(o, 0) < least:
+            yield f"origin {o}: {pairs.get(o, 0)} same-decision item pairs, fewer than {least}"
+
+
+def check_gold(
+    items: Mapping[str, Item],
+    gold: Sequence[GoldDecision],
+    *,
+    origins: Sequence[str] = STRATUM_ORIGINS,
+    minimum: int = 0,
+    resolve: bool = True,
+) -> list[str]:
+    """One line per problem of a gold set, in item order then gold order, then per origin when
+    `minimum` is above 0 (gold decisions, gold owners and same-decision item pairs); nothing
+    for a sound set. `resolve=False` leaves out whether each `same_as` points at exactly one
+    gold decision, for a label checked before the set's other items carry gold."""
+    position = {item_id: i for i, item_id in enumerate(items)}
+    ordered = sorted(enumerate(gold), key=lambda p: (position.get(p[1].item, len(position)), p[0]))
+    by_item = _by_item(items, gold)
+    seen: set[str] = set()
+    lines: list[str] = []
+    for _, g in ordered:
+        if g.ref in seen:
+            lines.append(f"gold {g.ref}: duplicate ref")
+        seen.add(g.ref)
+        lines += [f"gold {g.ref}: {p}" for p in _gold_problems(g, items, by_item, resolve)]
+    if minimum > 0:
+        lines += _origin_problems(items, gold, origins, minimum)
+    return lines
+
+
+# --- groups and pairs -----------------------------------------------------------------------
+
+
+def _groups(by_item: Mapping[str, list[GoldDecision]]) -> dict[str, str]:
+    """Each gold ref's group: the lowest ref of its `same_as` closure. A pointer joins only
+    when it states exactly one gold decision of another item."""
+    parent = {g.ref: g.ref for golds in by_item.values() for g in golds}
+
+    def root(ref: str) -> str:
+        while parent[ref] != ref:
+            parent[ref] = parent[parent[ref]]
+            ref = parent[ref]
+        return ref
+
+    for golds in by_item.values():
+        for g in golds:
+            for p in g.same_as:
+                stating = _stating(by_item, p.item, p.span)
+                if len(stating) == 1 and p.item != g.item:
+                    a, b = sorted((root(g.ref), root(stating[0].ref)))
+                    parent[b] = a
+    return {ref: root(ref) for ref in parent}
+
+
+def _gold_pairs(
+    items: Mapping[str, Item], by_item: Mapping[str, list[GoldDecision]]
+) -> set[tuple[str, str, str]]:
+    """(group, item, item) for each pair of items of one scope holding gold of one group."""
+    group = _groups(by_item)
+    holders: dict[str, set[str]] = defaultdict(set)
+    for item_id, golds in by_item.items():
+        for g in golds:
+            holders[group[g.ref]].add(item_id)
+    return {
+        (root, a, b)
+        for root, held in holders.items()
+        for a, b in combinations(sorted(held), 2)
+        if items[a].scope == items[b].scope
+    }
+
+
+def _origins_of(items: Mapping[str, Item], a: str, b: str) -> set[str]:
+    """An item pair counts under each of its items' origins, once when they share one."""
+    return {items[a].origin, items[b].origin}
+
+
+def pairs_by_origin(items: Mapping[str, Item], gold: Sequence[GoldDecision]) -> dict[str, int]:
+    """The gold same-decision item pairs per origin."""
+    counts: Counter[str] = Counter()
+    for _, a, b in _gold_pairs(items, _by_item(items, gold)):
+        counts.update(_origins_of(items, a, b))
+    return dict(counts)
+
+
+# --- matching -------------------------------------------------------------------------------
+
+
+def match(
+    items: Mapping[str, Item], gold: Sequence[GoldDecision], mined: Sequence[MinedDecision]
+) -> Matching:
+    """Pairs each mined decision with at most one gold decision, a group within a scope: its
+    candidates are the gold decisions whose support a quote overlaps. Pairs are taken greedily
+    by the quotes that overlap (most first), then by the lowest gold ref, then by mined id."""
+    by_item = _by_item(items, gold)
+    group = _groups(by_item)
+    edges: list[tuple[int, str, str, tuple[str, str], tuple[str, ...]]] = []
+    for m in mined:
+        overlap: Counter[tuple[str, str]] = Counter()
+        held: dict[tuple[str, str], set[str]] = defaultdict(set)
+        for item_id, span in m.quotes:
+            touched: dict[tuple[str, str], set[str]] = defaultdict(set)
+            for g in _stating(by_item, item_id, span):
+                touched[(group[g.ref], items[item_id].scope)].add(g.ref)
+            overlap.update(touched.keys())
+            for unit, stated in touched.items():
+                held[unit] |= stated
+        for unit, count in overlap.items():
+            refs = tuple(sorted(held[unit]))
+            edges.append((-count, refs[0], m.id, unit, refs))
+    paired_mined: set[str] = set()
+    paired_units: set[tuple[str, str]] = set()
+    pairs: list[tuple[str, str]] = []
+    for _, _, mined_id, unit, refs in sorted(edges):
+        if mined_id not in paired_mined and unit not in paired_units:
+            paired_mined.add(mined_id)
+            paired_units.add(unit)
+            pairs += [(mined_id, ref) for ref in refs]
+    candidates = {e[2] for e in edges}
+    paired_refs = {ref for _, ref in pairs}
+    return Matching(
+        pairs=tuple(sorted(pairs)),
+        split=tuple(m.id for m in mined if m.id in candidates and m.id not in paired_mined),
+        unmatched=tuple(m.id for m in mined if m.id not in candidates),
+        missed=tuple(g.ref for g in gold if g.item in items and g.ref not in paired_refs),
+    )
+
+
+# --- figures --------------------------------------------------------------------------------
+
+
+class _Tally:
+    """Hits and n per origin and figure key."""
+
+    def __init__(self) -> None:
+        self.counts: dict[str, dict[str, list[int]]] = {
+            o: {key: [0, 0] for key in FIGURE_KEYS} for o in STRATUM_ORIGINS
+        }
+
+    def add(self, origins: Iterable[str], key: str, hit: bool) -> None:
+        for o in origins:
+            if o in self.counts:
+                cell = self.counts[o][key]
+                cell[0] += hit
+                cell[1] += 1
+
+    def figures(self) -> dict[str, dict[str, Figure]]:
+        return {
+            o: {key: figure(key, hits, n) for key, (hits, n) in keys.items()}
+            for o, keys in self.counts.items()
+        }
+
+
+def figure(key: str, hits: int, n: int) -> Figure:
+    """A figure's value and its Wilson 95% interval, both None over no items."""
+    return Figure(key, hits, n, hits / n if n else None, wilson_interval(hits, n))
+
+
+def _people(
+    t: _Tally,
+    m: MinedDecision,
+    golds: Sequence[GoldDecision],
+    items: Mapping[str, Item],
+    person: Callable[[str, Span], str],
+) -> None:
+    """Attribution of one paired mined decision: precision under its origin against any gold
+    decision it pairs with, owner recall under each gold decision's item origin."""
+    for key, stated, field in (
+        ("maker_precision", m.maker, "maker"),
+        ("owner_precision", m.owner, "owner"),
+    ):
+        if stated:
+            named = [person(g.item, s) for g in golds if (s := getattr(g, field)) is not None]
+            t.add((m.origin,), key, any(same_person(n, stated) for n in named))
+    if m.due is not None:
+        t.add((m.origin,), "due_precision", any(g.due == m.due for g in golds))
+    for g in golds:
+        if g.owner is not None:
+            hit = bool(m.owner) and same_person(person(g.item, g.owner), m.owner)
+            t.add((items[g.item].origin,), "owner_recall", hit)
+
+
+def _lineage(
+    t: _Tally,
+    items: Mapping[str, Item],
+    by_item: Mapping[str, list[GoldDecision]],
+    mined: Sequence[MinedDecision],
+) -> None:
+    """Item pairs a mined decision joins against the gold same-decision item pairs."""
+    group = _groups(by_item)
+    joined: set[tuple[str, str, str]] = set()
+    for m in mined:
+        quoted: dict[str, set[str]] = defaultdict(set)  # item -> groups its quotes there state
+        for item_id, span in m.quotes:
+            if item_id in items:
+                quoted[item_id] |= {group[g.ref] for g in _stating(by_item, item_id, span)}
+        for a, b in combinations(sorted(quoted), 2):
+            same = quoted[a] & quoted[b] if items[a].scope == items[b].scope else set()
+            joined |= {(root, a, b) for root in same}
+            t.add(_origins_of(items, a, b), "lineage_precision", bool(same))
+    for root, a, b in sorted(_gold_pairs(items, by_item)):
+        t.add(_origins_of(items, a, b), "lineage_recall", (root, a, b) in joined)
+
+
+def figures(
+    items: Mapping[str, Item],
+    gold: Sequence[GoldDecision],
+    mined: Sequence[MinedDecision],
+    m: Matching,
+    *,
+    person: Callable[[str, Span], str],
+) -> dict[str, dict[str, Figure]]:
+    """Every figure per origin (each of `STRATUM_ORIGINS`): precision figures under a mined
+    decision's origin, recall figures under a gold decision's item origin, lineage figures
+    under each item's origin. `person(item_id, span)` names the person a gold span names: a
+    whole turn's speaker, else the span's text."""
+    t = _Tally()
+    by_item = _by_item(items, gold)
+    refs = {g.ref: g for golds in by_item.values() for g in golds}
+    paired: dict[str, list[GoldDecision]] = defaultdict(list)
+    for mined_id, ref in m.pairs:
+        paired[mined_id].append(refs[ref])
+    for d in mined:
+        t.add((d.origin,), "decision_precision", d.id in paired)
+        if d.id in paired:
+            _people(t, d, paired[d.id], items, person)
+    paired_refs = {ref for _, ref in m.pairs}
+    for ref, g in refs.items():
+        t.add((items[g.item].origin,), "decision_recall", ref in paired_refs)
+    _lineage(t, items, by_item, mined)
+    return t.figures()
+
+
+# --- the gate -------------------------------------------------------------------------------
+
+
+def _state(f: Figure, min_n: int) -> FigureState:
+    if min_n > 0 and f.n < min_n:
+        return "too_few"
+    if f.n == 0 or f.value is None:
+        # Precision over nothing: the miner stated no such value. Recall over nothing: the
+        # origin ran with no gold of a kind, which only the public stratum reaches.
+        return "not_measured" if f.key in PRECISION_KEYS else "fail"
+    measured = f.ci[0] if f.key == "decision_precision" and f.ci else f.value
+    return "pass" if measured >= GATE[f.key] else "fail"
+
+
+def gate(figs: Mapping[str, Figure], *, min_n: int = 0) -> dict[str, Figure]:
+    """Each figure with its state: `too_few` below `min_n` items (0 included, only when
+    `min_n` is above 0), then over no items `not_measured` for a precision figure and `fail`
+    for a recall figure, then the comparison with `GATE`."""
+    return {key: replace(f, state=_state(f, min_n)) for key, f in figs.items()}
+
+
+def passes(figs: Mapping[str, Figure]) -> bool:
+    """Every figure passes or was not measured."""
+    return all(f.state in ("pass", "not_measured") for f in figs.values())
+
+
+# --- people ---------------------------------------------------------------------------------
+
+
+def _person_key(name: str) -> str:
+    folded = unicodedata.normalize("NFKC", name).casefold()
+    kept = "".join(c for c in folded if c in "@." or not unicodedata.category(c).startswith("P"))
+    return " ".join(kept.split())
+
+
+def same_person(a: str, b: str) -> bool:
+    """Equal after NFKC, case folding, dropping punctuation other than `@` and `.` and
+    collapsing whitespace; or, when one side is an email address, equal local parts."""
+    x, y = _person_key(a), _person_key(b)
+    if not x or not y:
+        return False
+    if x == y:
+        return True
+    if "@" in x or "@" in y:
+        local_x, local_y = x.partition("@")[0], y.partition("@")[0]
+        return bool(local_x) and local_x == local_y
+    return False

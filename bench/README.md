@@ -821,6 +821,18 @@ MIN_RECALL=0.85 make bench-quality-gate      # stricter
 It is deliberately not in CI: CI runs fake providers, and recall measured there says
 nothing about real retrieval. See [docs/benchmarks/running.md](../docs/benchmarks/running.md).
 
+## Decision strata
+
+`decision_strata.py` scores decision mining per origin (meeting, chat, email, issue,
+document) against gold decisions matched by quote position, with no judge: decision
+precision and recall, decision-maker, owner and due attribution, and lineage across the
+items that state one decision, each with its Wilson interval. `check` runs free on
+`fixtures/decision_strata/` (`make bench-decision-strata-check`); `run` is dry unless
+`--paid --max-spend-usd`; `gate --write` commits the release result and the origins
+decision mining is on for by default
+([method](../docs/benchmarks/methodology.md#decision-strata),
+[commands](../docs/benchmarks/running.md#decision-strata)).
+
 ## Capture precision
 
 `capture_precision.py` measures whether a capture of a coding session stores a rule only

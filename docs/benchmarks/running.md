@@ -2402,6 +2402,68 @@ keep them out of the repository and commit only synthetic fixtures. The fixture'
 are written by `tests/unit/_goal_report_world.py`, and its `expected/` files by the
 command itself; neither is edited by hand.
 
+### Decision strata
+
+`bench/decision_strata.py` scores decision mining per origin against gold decisions
+matched by quote position ([method](./methodology.md#decision-strata)). Its free commands
+need no server; `bench/fixtures/decision_strata/` is a small example set with two items
+per origin, and the default `--dataset`:
+
+```bash
+make bench-decision-strata-check
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py check --minimum 100
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run \
+  --base-url http://localhost:7777 --out /tmp/decision_strata
+```
+
+`check` prints one line per problem of the gold set (a duplicate reference, a span outside
+its item, a `same_as` pointer that names another set or no gold decision, a row people
+verified with no `by` key) and exits 1 on any. `--minimum N` also requires per origin N
+gold decisions, 30 that name an owner and 30 same-decision item pairs. `run` without
+`--paid` prints the plan (items and gold per origin, how each origin is loaded, the budget
+and the wait) and calls nothing.
+
+A paid run mines every item and spends real model money, so it runs only on request:
+
+```bash
+export LOOM_TOKEN=<a token that administers the bench namespace>
+export LOOM_PUSH_TOKEN=<the push service account's token>
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run --paid --max-spend-usd 40 \
+  --push-subject <the push service account's subject> \
+  --base-url http://localhost:7777 --out /tmp/decision_strata
+```
+
+It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when the gold set
+fails `check`, and when `--out` holds a run. It registers a bench namespace, uploads each
+meeting as a WebVTT transcript and each document as a Markdown file into it with upload
+mining on, and pushes the chat, email and issue items as thread records through the SDK's
+push session to one mining source per origin, whose daily budget is the spend cap split
+over the origins. Every 30 seconds it reads each source's mining state, until nothing is
+queued or waiting and two reads of `decision.review_queue` agree. Past `--timeout-s` (3600),
+with a source queued past its budget or with the namespace's spend past the cap, the run is
+`broken`, scores nothing and exits 2. It writes `results.json` and `report.md` to `--out`
+and erases the namespace unless `--keep`. `--origins meeting,chat` runs a subset; `--org`
+defaults to `LOOM_ORG`, else `bench`.
+
+At a release, the release owner gates the run and commits its result:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py gate --results /tmp/decision_strata/results.json
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py gate --results /tmp/decision_strata/results.json --write
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py release-check
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py --check-doc
+```
+
+`gate` prints each origin's state and every figure with its interval, and exits 1 when an
+origin that is on by default no longer passes (`origin <o> is on by default and fails the
+gate: ...`), unless `--drop <o>` takes it off by default. `--write` copies the results to
+`docs/benchmarks/decision-strata.json`, writes the [results page](./decision-strata.md) and
+the passing origins into `server/core/decision_origins.py`. `release-check` exits 1 unless
+the committed result's gold version is the dataset's, its passing origins are the released
+default origins, and each of them reads `pass`. `--write-doc` writes the page again from
+the committed result and `--check-doc` fails when the two differ. Never commit a run's
+`--out` folder: the committed result holds no host, date or commit.
+
 ### Parity replay
 
 `bench/baseline_replay.py` measures a loaded Loom deployment against a baseline search
