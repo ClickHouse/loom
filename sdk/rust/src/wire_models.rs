@@ -2793,6 +2793,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("knowledge.vector_search_report", true, false, &["org"], &[]),
     ("knowledge.grep", true, true, &["namespace", "org"], &[]),
     ("knowledge.covering", true, true, &["namespace", "org"], &[]),
     (
@@ -2972,7 +2973,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
+            ("declassify_review", ""),
+            ("declassify_role", ""),
+            ("default_label", ""),
             ("dry_run", ""),
+            ("label_person_writes", ""),
+            ("working_for", ""),
         ],
     ),
     ("conflicts.allowlist_list", &[("audience", "audience")]),
@@ -3023,6 +3029,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "facts.traverse",
         &[("closure", ""), ("audience", "audience")],
     ),
+    ("grants.revoke", &[("dry_run", "dry_run")]),
     ("hypothesis.record", &[("audience", "audience")]),
     ("inbox.list", &[("audience", "audience")]),
     ("inbox.register", &[("audience", "audience")]),
@@ -3399,6 +3406,9 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("archived_on", ""),
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
+            ("declassify_review", ""),
+            ("declassify_role", ""),
+            ("default_label", ""),
             ("document_auto_anchors", "document_rules"),
             ("document_repo", "document_rules"),
             ("document_review", "document_rules"),
@@ -3407,6 +3417,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("link_suggestions", ""),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
+            ("working_for", ""),
         ],
     ),
     (
@@ -3648,6 +3659,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.source.worker_preview",
     "knowledge.source.worker_register",
     "knowledge.source.worker_resources",
+    "knowledge.vector_search_report",
     "memory.instructions_sync",
     "namespace.list",
     "org.create",
@@ -29646,6 +29658,23 @@ pub struct OptOutEntryOut {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LabelSettingsOut {
+    #[serde(default = "default_label_settings_out_default_label")]
+    pub default_label: Vec<String>,
+    #[serde(default = "default_label_settings_out_default_label_hidden")]
+    pub default_label_hidden: Integer,
+    #[serde(default = "default_label_settings_out_working_for")]
+    pub working_for: Vec<String>,
+    #[serde(default = "default_label_settings_out_declassify_role")]
+    pub declassify_role: String,
+    #[serde(default = "default_label_settings_out_label_person_writes")]
+    pub label_person_writes: bool,
+    #[serde(default = "default_label_settings_out_declassify_review")]
+    pub declassify_review: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CollectionEntry {
     pub namespace: String,
     pub parent: String,
@@ -29669,6 +29698,8 @@ pub struct CollectionEntry {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_entry_attribution_opt_out")]
     pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
+    #[serde(default = "default_collection_entry_label_settings")]
+    pub label_settings: Option<LabelSettingsOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29850,6 +29881,24 @@ pub struct AttributionPreview {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LabelPreview {
+    pub grant_holders: Integer,
+    pub persons_losing: Integer,
+    pub groups_losing: Integer,
+    #[serde(default = "default_label_preview_rows_withheld")]
+    pub rows_withheld: Integer,
+    #[serde(default = "default_label_preview_admins_losing")]
+    pub admins_losing: Vec<String>,
+    #[serde(default = "default_label_preview_admins_losing_total")]
+    pub admins_losing_total: Integer,
+    #[serde(default = "default_label_preview_caller_keeps")]
+    pub caller_keeps: bool,
+    #[serde(default = "default_label_preview_preview_sha256")]
+    pub preview_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CollectionSettingsSetOutput {
     pub namespace: String,
     pub changed: bool,
@@ -29861,6 +29910,10 @@ pub struct CollectionSettingsSetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_collection_settings_set_output_attribution_preview")]
     pub attribution_preview: Option<AttributionPreview>,
+    #[serde(default = "default_collection_settings_set_output_label_preview")]
+    pub label_preview: Option<LabelPreview>,
+    #[serde(default = "default_collection_settings_set_output_label_settings")]
+    pub label_settings: Option<LabelSettingsOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29920,6 +29973,36 @@ pub struct CollectionSettingsSetInput {
         deserialize_with = "present_nullable"
     )]
     pub preview_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub default_label: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub working_for: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub declassify_role: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub label_person_writes: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub declassify_review: Option<Option<bool>>,
 }
 impl Default for CollectionSettingsSetInput {
     fn default() -> Self {
@@ -29938,6 +30021,11 @@ impl CollectionSettingsSetInput {
             attribution_opt_out_remove: None,
             dry_run: None,
             preview_sha256: None,
+            default_label: None,
+            working_for: None,
+            declassify_role: None,
+            label_person_writes: None,
+            declassify_review: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -30019,6 +30107,49 @@ impl CollectionSettingsSetInput {
     }
     pub fn preview_sha256_null(mut self) -> Self {
         self.preview_sha256 = Some(None);
+        self
+    }
+    pub fn default_label(
+        mut self,
+        default_label: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.default_label = Some(Some(default_label.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn default_label_null(mut self) -> Self {
+        self.default_label = Some(None);
+        self
+    }
+    pub fn working_for(mut self, working_for: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.working_for = Some(Some(working_for.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn working_for_null(mut self) -> Self {
+        self.working_for = Some(None);
+        self
+    }
+    pub fn declassify_role(mut self, declassify_role: impl Into<String>) -> Self {
+        self.declassify_role = Some(Some(declassify_role.into()));
+        self
+    }
+    pub fn declassify_role_null(mut self) -> Self {
+        self.declassify_role = Some(None);
+        self
+    }
+    pub fn label_person_writes(mut self, label_person_writes: bool) -> Self {
+        self.label_person_writes = Some(Some(label_person_writes));
+        self
+    }
+    pub fn label_person_writes_null(mut self) -> Self {
+        self.label_person_writes = Some(None);
+        self
+    }
+    pub fn declassify_review(mut self, declassify_review: bool) -> Self {
+        self.declassify_review = Some(Some(declassify_review));
+        self
+    }
+    pub fn declassify_review_null(mut self) -> Self {
+        self.declassify_review = Some(None);
         self
     }
     pub async fn send(
@@ -41506,10 +41637,25 @@ impl GrantsPendingForMeInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct WithheldTarget {
+    pub namespace: String,
+    pub rows: Integer,
+    #[serde(default = "default_withheld_target_counted")]
+    pub counted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GrantsRevokeOutput {
     pub revoked: bool,
     #[serde(default = "default_grants_revoke_output_revoked_at")]
     pub revoked_at: Option<String>,
+    #[serde(default = "default_grants_revoke_output_dry_run")]
+    pub dry_run: bool,
+    #[serde(default = "default_grants_revoke_output_withheld")]
+    pub withheld: Vec<WithheldTarget>,
+    #[serde(default = "default_grants_revoke_output_withheld_truncated")]
+    pub withheld_truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41528,6 +41674,12 @@ pub struct GrantsRevokeInput {
     )]
     pub namespace: Option<String>,
     pub subject: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
 }
 impl GrantsRevokeInput {
     pub fn new(subject: impl Into<String>) -> Self {
@@ -41535,6 +41687,7 @@ impl GrantsRevokeInput {
             org: None,
             namespace: None,
             subject: subject.into(),
+            dry_run: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -41543,6 +41696,10 @@ impl GrantsRevokeInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub async fn send(
@@ -64555,6 +64712,277 @@ impl KnowledgeUpsertInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum VectorSearchReportEntryVectorClass {
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "entities")]
+    Entities,
+    #[serde(rename = "tracker")]
+    Tracker,
+    #[serde(rename = "other")]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchReportEntryScopeKind {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "derived")]
+    Derived,
+    #[serde(rename = "mirror")]
+    Mirror,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchReportEntryConfigured {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchReportEntryServing {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchReportEntryThresholdState {
+    #[serde(rename = "clear")]
+    Clear,
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "over")]
+    Over,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchReportEntryBinding {
+    #[serde(rename = "vector_rows")]
+    VectorRows,
+    #[serde(rename = "conflict_scan")]
+    ConflictScan,
+    #[serde(rename = "graph_memory")]
+    GraphMemory,
+    #[serde(rename = "graph_parts")]
+    GraphParts,
+    #[serde(rename = "graph_rebuild")]
+    GraphRebuild,
+    #[serde(rename = "filtered_share")]
+    FilteredShare,
+    #[serde(rename = "below_minimum")]
+    BelowMinimum,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchReportEntryRateSource {
+    #[serde(rename = "ledger")]
+    Ledger,
+    #[serde(rename = "default")]
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchReportEntryRecommendedItem {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchEstimate {
+    pub storage_bytes: Integer,
+    pub memory_bytes: Integer,
+    pub build_seconds: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchReportEntryFlagsItem {
+    #[serde(rename = "method_threshold_passed")]
+    MethodThresholdPassed,
+    #[serde(rename = "method_not_helping")]
+    MethodNotHelping,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchReportEntry {
+    pub org: String,
+    pub namespace: String,
+    #[serde(default = "default_vector_search_report_entry_label")]
+    pub label: String,
+    pub vector_class: VectorSearchReportEntryVectorClass,
+    pub scope: String,
+    pub scope_kind: VectorSearchReportEntryScopeKind,
+    pub configured: VectorSearchReportEntryConfigured,
+    pub serving: VectorSearchReportEntryServing,
+    pub threshold_state: VectorSearchReportEntryThresholdState,
+    pub not_helping: bool,
+    pub share: f64,
+    pub binding: VectorSearchReportEntryBinding,
+    pub scan_cpu_share: f64,
+    pub scope_vectors: Integer,
+    pub projected_p95_ms: f64,
+    pub cpu_ms_per_search: f64,
+    #[serde(default = "default_vector_search_report_entry_filtered_share")]
+    pub filtered_share: Option<f64>,
+    pub rate_source: VectorSearchReportEntryRateSource,
+    #[serde(default = "default_vector_search_report_entry_recommended")]
+    pub recommended: Vec<VectorSearchReportEntryRecommendedItem>,
+    #[serde(default = "default_vector_search_report_entry_cost")]
+    pub cost: Option<VectorSearchEstimate>,
+    #[serde(default = "default_vector_search_report_entry_flags")]
+    pub flags: Vec<VectorSearchReportEntryFlagsItem>,
+    pub evaluated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchReportOutput {
+    #[serde(default = "default_vector_search_report_output_entries")]
+    pub entries: Vec<VectorSearchReportEntry>,
+    #[serde(default = "default_vector_search_report_output_next_cursor")]
+    pub next_cursor: Option<String>,
+    #[serde(default = "default_vector_search_report_output_last_pass_at")]
+    pub last_pass_at: Option<String>,
+    pub report_share: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchReportInputVectorClass {
+    #[serde(rename = "documents")]
+    Documents,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "conversations")]
+    Conversations,
+    #[serde(rename = "entities")]
+    Entities,
+    #[serde(rename = "tracker")]
+    Tracker,
+    #[serde(rename = "other")]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct VectorSearchReportInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub org: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub vector_class: Option<Option<VectorSearchReportInputVectorClass>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub page_size: Option<Integer>,
+}
+impl Default for VectorSearchReportInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl VectorSearchReportInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            vector_class: None,
+            cursor: None,
+            page_size: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(Some(org.into()));
+        self
+    }
+    pub fn org_null(mut self) -> Self {
+        self.org = Some(None);
+        self
+    }
+    pub fn vector_class(mut self, vector_class: VectorSearchReportInputVectorClass) -> Self {
+        self.vector_class = Some(Some(vector_class));
+        self
+    }
+    pub fn vector_class_null(mut self) -> Self {
+        self.vector_class = Some(None);
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(Some(cursor.into()));
+        self
+    }
+    pub fn cursor_null(mut self) -> Self {
+        self.cursor = Some(None);
+        self
+    }
+    pub fn page_size(mut self, page_size: impl Into<Integer>) -> Self {
+        self.page_size = Some(page_size.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<VectorSearchReportOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.vector_search_report", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum VectorSearchSetOutputMethod {
     #[serde(rename = "brute_force")]
     BruteForce,
@@ -64615,14 +65043,6 @@ pub enum VectorSearchSetOutputMemoryCountedBy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct VectorSearchEstimate {
-    pub storage_bytes: Integer,
-    pub memory_bytes: Integer,
-    pub build_seconds: Integer,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct VectorSearchReference {
     pub chunks: Integer,
     pub dims: Integer,
@@ -64673,6 +65093,80 @@ pub struct VectorClassDefault {
     pub exact_tables: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputThresholdState {
+    #[serde(rename = "clear")]
+    Clear,
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "over")]
+    Over,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputEvaluatedMethod {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputBinding {
+    #[serde(rename = "vector_rows")]
+    VectorRows,
+    #[serde(rename = "conflict_scan")]
+    ConflictScan,
+    #[serde(rename = "graph_memory")]
+    GraphMemory,
+    #[serde(rename = "graph_parts")]
+    GraphParts,
+    #[serde(rename = "graph_rebuild")]
+    GraphRebuild,
+    #[serde(rename = "filtered_share")]
+    FilteredShare,
+    #[serde(rename = "below_minimum")]
+    BelowMinimum,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputRecommendedItem {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputRateSource {
+    #[serde(rename = "ledger")]
+    Ledger,
+    #[serde(rename = "default")]
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchSetOutputFlagsItem {
+    #[serde(rename = "method_threshold_passed")]
+    MethodThresholdPassed,
+    #[serde(rename = "method_not_helping")]
+    MethodNotHelping,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchSetOutput {
@@ -64714,6 +65208,32 @@ pub struct VectorSearchSetOutput {
     pub refusal: String,
     #[serde(default = "default_vector_search_set_output_class_defaults")]
     pub class_defaults: Vec<VectorClassDefault>,
+    #[serde(default = "default_vector_search_set_output_threshold_state")]
+    pub threshold_state: Option<VectorSearchSetOutputThresholdState>,
+    #[serde(default = "default_vector_search_set_output_evaluated_method")]
+    pub evaluated_method: Option<VectorSearchSetOutputEvaluatedMethod>,
+    #[serde(default = "default_vector_search_set_output_share")]
+    pub share: Option<f64>,
+    #[serde(default = "default_vector_search_set_output_binding")]
+    pub binding: Option<VectorSearchSetOutputBinding>,
+    #[serde(default = "default_vector_search_set_output_recommended")]
+    pub recommended: Vec<VectorSearchSetOutputRecommendedItem>,
+    #[serde(default = "default_vector_search_set_output_scope_vectors")]
+    pub scope_vectors: Option<Integer>,
+    #[serde(default = "default_vector_search_set_output_projected_p95_ms")]
+    pub projected_p95_ms: Option<f64>,
+    #[serde(default = "default_vector_search_set_output_cpu_ms_per_search")]
+    pub cpu_ms_per_search: Option<f64>,
+    #[serde(default = "default_vector_search_set_output_filtered_share")]
+    pub filtered_share: Option<f64>,
+    #[serde(default = "default_vector_search_set_output_scan_cpu_share")]
+    pub scan_cpu_share: Option<f64>,
+    #[serde(default = "default_vector_search_set_output_rate_source")]
+    pub rate_source: Option<VectorSearchSetOutputRateSource>,
+    #[serde(default = "default_vector_search_set_output_flags")]
+    pub flags: Vec<VectorSearchSetOutputFlagsItem>,
+    #[serde(default = "default_vector_search_set_output_evaluated_at")]
+    pub evaluated_at: Option<String>,
     #[serde(default = "default_vector_search_set_output_changed")]
     pub changed: bool,
 }
@@ -64842,6 +65362,80 @@ pub enum VectorSearchStatusOutputMemoryCountedBy {
     BlockCapacity,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputThresholdState {
+    #[serde(rename = "clear")]
+    Clear,
+    #[serde(rename = "report")]
+    Report,
+    #[serde(rename = "over")]
+    Over,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputEvaluatedMethod {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputBinding {
+    #[serde(rename = "vector_rows")]
+    VectorRows,
+    #[serde(rename = "conflict_scan")]
+    ConflictScan,
+    #[serde(rename = "graph_memory")]
+    GraphMemory,
+    #[serde(rename = "graph_parts")]
+    GraphParts,
+    #[serde(rename = "graph_rebuild")]
+    GraphRebuild,
+    #[serde(rename = "filtered_share")]
+    FilteredShare,
+    #[serde(rename = "below_minimum")]
+    BelowMinimum,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputRecommendedItem {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "codes_first")]
+    CodesFirst,
+    #[serde(rename = "hnsw")]
+    Hnsw,
+    #[serde(rename = "ivf")]
+    Ivf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputRateSource {
+    #[serde(rename = "ledger")]
+    Ledger,
+    #[serde(rename = "default")]
+    Default,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum VectorSearchStatusOutputFlagsItem {
+    #[serde(rename = "method_threshold_passed")]
+    MethodThresholdPassed,
+    #[serde(rename = "method_not_helping")]
+    MethodNotHelping,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct VectorSearchStatusOutput {
@@ -64883,6 +65477,32 @@ pub struct VectorSearchStatusOutput {
     pub refusal: String,
     #[serde(default = "default_vector_search_status_output_class_defaults")]
     pub class_defaults: Vec<VectorClassDefault>,
+    #[serde(default = "default_vector_search_status_output_threshold_state")]
+    pub threshold_state: Option<VectorSearchStatusOutputThresholdState>,
+    #[serde(default = "default_vector_search_status_output_evaluated_method")]
+    pub evaluated_method: Option<VectorSearchStatusOutputEvaluatedMethod>,
+    #[serde(default = "default_vector_search_status_output_share")]
+    pub share: Option<f64>,
+    #[serde(default = "default_vector_search_status_output_binding")]
+    pub binding: Option<VectorSearchStatusOutputBinding>,
+    #[serde(default = "default_vector_search_status_output_recommended")]
+    pub recommended: Vec<VectorSearchStatusOutputRecommendedItem>,
+    #[serde(default = "default_vector_search_status_output_scope_vectors")]
+    pub scope_vectors: Option<Integer>,
+    #[serde(default = "default_vector_search_status_output_projected_p95_ms")]
+    pub projected_p95_ms: Option<f64>,
+    #[serde(default = "default_vector_search_status_output_cpu_ms_per_search")]
+    pub cpu_ms_per_search: Option<f64>,
+    #[serde(default = "default_vector_search_status_output_filtered_share")]
+    pub filtered_share: Option<f64>,
+    #[serde(default = "default_vector_search_status_output_scan_cpu_share")]
+    pub scan_cpu_share: Option<f64>,
+    #[serde(default = "default_vector_search_status_output_rate_source")]
+    pub rate_source: Option<VectorSearchStatusOutputRateSource>,
+    #[serde(default = "default_vector_search_status_output_flags")]
+    pub flags: Vec<VectorSearchStatusOutputFlagsItem>,
+    #[serde(default = "default_vector_search_status_output_evaluated_at")]
+    pub evaluated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91276,6 +91896,8 @@ pub struct NamespaceGetOutput {
     pub archived_down_rank_factor: Option<f64>,
     #[serde(default = "default_namespace_get_output_attribution_opt_out")]
     pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
+    #[serde(default = "default_namespace_get_output_label_settings")]
+    pub label_settings: Option<LabelSettingsOut>,
     #[serde(default = "default_namespace_get_output_created_at")]
     pub created_at: Option<String>,
     #[serde(default = "default_namespace_get_output_updated_at")]
@@ -93127,6 +93749,10 @@ pub struct NamespaceRegisterOutput {
     pub document_rules: Option<DocumentRulesOut>,
     #[serde(default = "default_namespace_register_output_attribution_preview")]
     pub attribution_preview: Option<AttributionPreview>,
+    #[serde(default = "default_namespace_register_output_label_preview")]
+    pub label_preview: Option<LabelPreview>,
+    #[serde(default = "default_namespace_register_output_label_settings")]
+    pub label_settings: Option<LabelSettingsOut>,
     #[serde(default = "default_namespace_register_output_label_person_writes")]
     pub label_person_writes: Option<bool>,
 }
@@ -93888,7 +94514,31 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub default_label: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub working_for: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub declassify_role: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub label_person_writes: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub declassify_review: Option<Option<bool>>,
 }
 impl NamespaceRegisterInput {
     pub fn new(owner_email: impl Into<String>) -> Self {
@@ -93941,7 +94591,11 @@ impl NamespaceRegisterInput {
             attribution_opt_out_remove: None,
             dry_run: None,
             preview_sha256: None,
+            default_label: None,
+            working_for: None,
+            declassify_role: None,
             label_person_writes: None,
+            declassify_review: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -94337,12 +94991,47 @@ impl NamespaceRegisterInput {
         self.preview_sha256 = Some(None);
         self
     }
+    pub fn default_label(
+        mut self,
+        default_label: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.default_label = Some(Some(default_label.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn default_label_null(mut self) -> Self {
+        self.default_label = Some(None);
+        self
+    }
+    pub fn working_for(mut self, working_for: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.working_for = Some(Some(working_for.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn working_for_null(mut self) -> Self {
+        self.working_for = Some(None);
+        self
+    }
+    pub fn declassify_role(mut self, declassify_role: impl Into<String>) -> Self {
+        self.declassify_role = Some(Some(declassify_role.into()));
+        self
+    }
+    pub fn declassify_role_null(mut self) -> Self {
+        self.declassify_role = Some(None);
+        self
+    }
     pub fn label_person_writes(mut self, label_person_writes: bool) -> Self {
         self.label_person_writes = Some(Some(label_person_writes));
         self
     }
     pub fn label_person_writes_null(mut self) -> Self {
         self.label_person_writes = Some(None);
+        self
+    }
+    pub fn declassify_review(mut self, declassify_review: bool) -> Self {
+        self.declassify_review = Some(Some(declassify_review));
+        self
+    }
+    pub fn declassify_review_null(mut self) -> Self {
+        self.declassify_review = Some(None);
         self
     }
     pub async fn send(
@@ -97937,6 +98626,10 @@ pub enum OpsIncidentKind {
     Quota,
     #[serde(rename = "source_contract")]
     SourceContract,
+    #[serde(rename = "vector_method_threshold")]
+    VectorMethodThreshold,
+    #[serde(rename = "vector_method_not_helping")]
+    VectorMethodNotHelping,
     #[serde(other)]
     Unknown,
 }
@@ -108076,6 +108769,12 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub brute_force: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub top_k: Option<Integer>,
     #[serde(
         default,
@@ -108219,6 +108918,7 @@ impl SearchInput {
             uri_prefix: None,
             literal: None,
             min_similarity: None,
+            brute_force: None,
             top_k: None,
             tags: None,
             tags_every: None,
@@ -108301,6 +109001,10 @@ impl SearchInput {
     }
     pub fn min_similarity_null(mut self) -> Self {
         self.min_similarity = Some(None);
+        self
+    }
+    pub fn brute_force(mut self, brute_force: bool) -> Self {
+        self.brute_force = Some(brute_force);
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
@@ -124525,6 +125229,27 @@ fn default_collection_entry_archived_down_rank_factor() -> Option<f64> {
 fn default_collection_entry_attribution_opt_out() -> Option<Vec<OptOutEntryOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_label_settings_out_default_label() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_label_settings_out_default_label_hidden() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_label_settings_out_working_for() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_label_settings_out_declassify_role() -> String {
+    serde_json::from_str("\"admin\"").expect("schema default")
+}
+fn default_label_settings_out_label_person_writes() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_label_settings_out_declassify_review() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_collection_entry_label_settings() -> Option<LabelSettingsOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -124553,6 +125278,27 @@ fn default_attribution_preview_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_collection_settings_set_output_attribution_preview() -> Option<AttributionPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_label_preview_rows_withheld() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_label_preview_admins_losing() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_label_preview_admins_losing_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_label_preview_caller_keeps() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_label_preview_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_collection_settings_set_output_label_preview() -> Option<LabelPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_collection_settings_set_output_label_settings() -> Option<LabelSettingsOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_conflicts_allowlist_list_output_audience() -> Option<String> {
@@ -126388,6 +127134,18 @@ fn default_pending_for_me_entry_has_admin() -> bool {
 }
 fn default_grants_revoke_output_revoked_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_grants_revoke_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_withheld_target_counted() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_grants_revoke_output_withheld() -> Vec<WithheldTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_grants_revoke_output_withheld_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_grants_unshare_agent_output_revoked_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -130382,6 +131140,30 @@ fn default_knowledge_upsert_output_link_warnings() -> Vec<LinkWarningOut> {
 fn default_knowledge_upsert_output_decision_warnings() -> Vec<DecisionWarningOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_vector_search_report_entry_label() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_report_entry_filtered_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_report_entry_recommended() -> Vec<VectorSearchReportEntryRecommendedItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_report_entry_cost() -> Option<VectorSearchEstimate> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_report_entry_flags() -> Vec<VectorSearchReportEntryFlagsItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_report_output_entries() -> Vec<VectorSearchReportEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_report_output_next_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_report_output_last_pass_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_vector_search_set_output_reason() -> VectorSearchSetOutputReason {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -130429,6 +131211,47 @@ fn default_vector_class_default_exact_tables() -> Vec<String> {
 }
 fn default_vector_search_set_output_class_defaults() -> Vec<VectorClassDefault> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_set_output_threshold_state() -> Option<VectorSearchSetOutputThresholdState>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_evaluated_method(
+) -> Option<VectorSearchSetOutputEvaluatedMethod> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_binding() -> Option<VectorSearchSetOutputBinding> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_recommended() -> Vec<VectorSearchSetOutputRecommendedItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_set_output_scope_vectors() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_projected_p95_ms() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_cpu_ms_per_search() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_filtered_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_scan_cpu_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_rate_source() -> Option<VectorSearchSetOutputRateSource> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_flags() -> Vec<VectorSearchSetOutputFlagsItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_set_output_evaluated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_search_set_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -130478,6 +131301,48 @@ fn default_vector_search_status_output_refusal() -> String {
 }
 fn default_vector_search_status_output_class_defaults() -> Vec<VectorClassDefault> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_status_output_threshold_state(
+) -> Option<VectorSearchStatusOutputThresholdState> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_evaluated_method(
+) -> Option<VectorSearchStatusOutputEvaluatedMethod> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_binding() -> Option<VectorSearchStatusOutputBinding> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_recommended() -> Vec<VectorSearchStatusOutputRecommendedItem>
+{
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_status_output_scope_vectors() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_projected_p95_ms() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_cpu_ms_per_search() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_filtered_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_scan_cpu_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_rate_source() -> Option<VectorSearchStatusOutputRateSource> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_flags() -> Vec<VectorSearchStatusOutputFlagsItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_vector_search_status_output_evaluated_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_learnings_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -134496,6 +135361,9 @@ fn default_namespace_get_output_archived_down_rank_factor() -> Option<f64> {
 fn default_namespace_get_output_attribution_opt_out() -> Option<Vec<OptOutEntryOut>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_label_settings() -> Option<LabelSettingsOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -134807,6 +135675,12 @@ fn default_namespace_register_output_document_rules() -> Option<DocumentRulesOut
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_output_attribution_preview() -> Option<AttributionPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_output_label_preview() -> Option<LabelPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_output_label_settings() -> Option<LabelSettingsOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_output_label_person_writes() -> Option<bool> {

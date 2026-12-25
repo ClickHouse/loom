@@ -2,14 +2,17 @@
 few thousand search documents whose method is `hnsw` reaches `ready` with its recall
 check passed and every servable head in the index once, and an erasure, a purge
 request, revisions past the dead-row bound and the retention TTL each leave the index
-holding no copy its source no longer has.
+holding no copy its source no longer has. A `hnsw` row written in the index worker's own
+name, as a build of the index that chose its own namespaces left it, goes back to the
+scan and its partitions are dropped, while an admin's row beside it stays.
 
 A defect these fail on: a build that never reaches `ready` or passes a recall check
 below the floor, a servable head with no index row or one held twice, a user erasure
 whose rebuild copies a row of the user, a purge request that starts no rebuild or whose
 rebuild copies a deleted version, dead rows past the bound that start no build, an
 index a search may read while a process below the migration beats, a TTL that removes
-the documents and keeps their copies, and a statement ClickHouse refuses.
+the documents and keeps their copies, a worker's own `hnsw` row left serving or an
+admin's turned back, and a statement ClickHouse refuses.
 
 The method row is written with the selection's own writer and the documents straight
 into `loom.memory_embeddings`. Each test drives its own namespace's turns, so no other
@@ -33,6 +36,7 @@ from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
+from server.memory.app import vector_index_build
 from server.memory.app.vector_index_build import MEMORY
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import vector_index as repo
@@ -81,9 +85,11 @@ _HOURS_AGO = "SELECT toString(now64(3, 'UTC') - toIntervalHour({h:UInt32})) AS t
 async def _ch_connected(monkeypatch: pytest.MonkeyPatch):
     """The test the namespace's only writer, so no write is still in flight under a
     state it read before the method row or the drop, and no search holds a state older
-    than a `building` row."""
+    than a `building` row. The build takes the staging table's parts as they are once
+    their count stops falling."""
     monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
     monkeypatch.setattr(engine, "unread_after_ms", lambda: 0)
+    monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
     index_state.reset_cache()
     ch = get_client()
     await ch.connect()
@@ -125,21 +131,23 @@ class _Namespace:
 
     async def turn(self) -> str:
         below_age_ms, below_live = await instances.read_below(get_client(), MEMORY_INDEX.migration)
+        _, staging_live = await instances.read_below(get_client(), MEMORY_INDEX.staging_migration)
         env = engine.Pass(
             plane=MEMORY,
             model=MODEL,
             width=await self.width(),
             below_age_ms=below_age_ms,
             below_live=below_live,
+            staging_live=staging_live,
             limit=await budget.limit_bytes(),
         )
         return await engine.advance(await self.state(), env)
 
     async def until_ready(self) -> vi.IndexState:
         """Turns until the build is ready, half a second apart while it waits for the
-        merges that build the graphs."""
+        staging table's merges and the mutation that builds its graphs."""
         outcomes = [await self.turn()]
-        while outcomes[-1] != vi.READY and len(outcomes) < 40:
+        while outcomes[-1] != vi.READY and len(outcomes) < 120:
             await asyncio.sleep(0.5)
             outcomes.append(await self.turn())
         assert outcomes[-1] == vi.READY, outcomes
@@ -262,3 +270,29 @@ async def test_the_retention_ttl_removes_the_copies_with_their_documents() -> No
     finally:
         for table in tables:
             await get_client().execute(f"ALTER TABLE {table} REMOVE TTL")
+
+
+async def test_a_method_row_in_the_workers_name_goes_back_to_the_scan_and_its_index_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace built under a `hnsw` row the index worker wrote in its own name, and
+    another whose row an admin wrote: `clear_selection` writes the scan over the first
+    alone, and the turn of a namespace set to the scan drops its partitions."""
+    monkeypatch.setattr(vector_index_build, "_selection_cleared", False)
+    ns = _Namespace("mem-idx-chosen")
+    await ns.add(1, n=100)
+    actor = MEMORY_INDEX.actor
+    await index_state.request_reset(MEMORY_INDEX, ns.org, [ns.ns], vi.RESET_SET, actor=actor)
+    await index_state.write_method(MEMORY_INDEX, ns.org, ns.ns, vi.HNSW, actor=actor)
+    await ns.until_ready()
+    assert await ns.index_is_the_heads() == 100
+    await index_state.write_method(MEMORY_INDEX, ns.org, "chosen-by-admin", vi.HNSW, actor="test")
+    await ns.audit_due()  # no fill statement of the build can still commit
+
+    await vector_index_build.clear_selection()
+    index_state.forget(MEMORY_INDEX, ns.org)
+    assert (await ns.state()).method == vi.BRUTE_FORCE
+    admin = await index_state.build_state(MEMORY_INDEX, ns.org, "chosen-by-admin")
+    assert admin.method == vi.HNSW
+    assert await engine.turn_off(MEMORY, await ns.state()) == vi.OFF
+    assert await ns.rows(_INDEX_ROWS) == []

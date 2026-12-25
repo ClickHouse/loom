@@ -92,24 +92,114 @@ so every process reads the org's state again. A read that fails, or that meets
 `label_state_unavailable` (`retry_after_s` 5): no request is served as if no namespace had
 a setting.
 
-## A namespace with a default label
+## Default label
 
-This build applies no label, so a namespace whose settings name a default label is
-answered as missing everywhere:
+A namespace's `default_label` names the namespaces every row of it is labelled with: a
+request is served the namespace only while it reads each of them too. An org admin sets it
+on a namespace with `namespace.register` and on a collection with
+`collection.settings_set`. Both ops answer the settings as `label_settings`, and so do
+`namespace.get` and the collection list (`label_settings.settings_out`); it is null while
+every setting holds its default. The names of the label the caller cannot read are counted
+in `default_label_hidden` and never named.
 
-- The gate's last step, `namespace_labels.filter_reach` at the end of
-  `authz._check_authorized_claims`, refuses it in the words of a namespace that does not
-  exist, for every caller and with auth off. Every request form passes through it:
-  `check_authorized`, `row_reach`, `row_in_scope` and the cached gate. With auth off the
-  op gate checks no claim or grant, so it takes the label step alone
-  (`gates.authorize`).
-- An org-wide read leaves it out of its namespaces (`context.every_namespace_scope`, and
-  the org scope with auth off).
-- A copy rule from it stands as restricted, before any grant is read
-  (`copy_rule_standing`).
+### Setting it
+
+A change of `default_label` or `working_for` answers a dry run first and stores nothing.
+Its `label_preview` counts:
+
+- the people who hold a grant on the namespace, directly or through a group (on a
+  collection, a grant on it or on a collection above it);
+- the people and groups among them who read every namespace of the stored label and not
+  every one of the new label (`persons_losing`, `groups_losing`): only a namespace added
+  to the label takes reach away;
+- the rows the change withholds (`rows_withheld`), the estimated rows of every removal
+  entry of the namespace it lapses: those of a namespace taken out of the label, and the
+  `everyone` and `org_readable` ones once the change lets the public reach the namespace
+  as a working one ([lapsed removals](#lapsed-removals));
+- the namespace's admins among the people losing reach, at most 20 by subject, with their
+  total, who lose its administration too;
+- whether the caller keeps reach (`caller_keeps`), as the gate answers it.
+
+The call has one `preview_sha256` (`settings_preview.sha256`): a call that also changes
+the attribution opt-out lists answers one value for both, and the confirm sends it back.
+The label part hashes the change with the namespace's grants, its stored label and the
+removal entries that would lapse (`widening.decision_hash`), never the counts. A confirm
+whose hash no longer matches is refused 409 `PRECONDITION_FAILED` with reason
+`preview_changed`, and nothing is stored; a call without the hash answers the dry run
+again.
+
+Each refusal comes before any count or write:
+
+- 503 `OVERLOADED` with reason `rollout_incomplete` until every live build reads label
+  settings (`label_scope.LABEL_READER_MIGRATION`);
+- 403 `AUTH_INSUFFICIENT` unless an org admin changes `default_label` or `working_for`,
+  after the namespace's own admin check or the collection's gate;
+- 422 `VALIDATION_FAILED`:
+
+| Reason                             | When                                                                                                                                                                   |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `label_namespace_unreadable`       | The label names the namespace itself, a reserved name, or a namespace the caller cannot read, in the same words whether it exists or not; only a name added is checked |
+| `working_for_needs_default_label`  | `working_for` names a bot while the label is empty                                                                                                                     |
+| `working_for_unknown_bot`          | A bot added is not an active bot of the org                                                                                                                            |
+| `declassify_group_collection_only` | `declassify_role` names a group on a namespace that is not a collection                                                                                                |
+| `declassify_group_without_grant`   | The group holds no grant on the collection                                                                                                                             |
+
+A confirmed change of any label setting is written through the governance journal
+(`loom.namespace_label_settings`) and audited as `namespace.label_settings`, with the
+fields it changed, before and after, the counts and the preview hash. MCP refuses every
+label field at field level with `OP_NOT_ON_MCP`, a dry run's too: the dashboard's
+Governance tab and `loom namespace set` carry them.
+
+### Reading a labelled namespace
+
+The gate's last step, `namespace_labels.filter_reach` at the end of
+`authz._check_authorized_claims`, admits a namespace with a default label only when the
+request holds every namespace the label names: its caller reads each by its own reach
+(`authz.claims_reach`), and under a narrowed audience the audience reads it too
+(`authz.audience_withholds`). The default labels of those namespaces are not applied in
+turn, so a cycle refuses nobody. The caller's own check of each runs once per request
+(`namespace_labels.reads_memo`); the audience is asked at every check, since the gate can
+check a namespace before it binds the request's audience. A check whose grant could not be
+read holds nothing and marks the answer as the server's.
+
+- A caller who does not read one is refused in the words of a namespace that does not
+  exist.
+- A caller who reads them all while its audience does not is refused as an audience cut
+  (`LabelWithheld`), and the namespace is noted as withheld with reason `label`. The
+  coverage of `memory.search`, `knowledge.search`, the search fan-out and the context pack
+  counts those namespaces under `withheld.label` (`reach.withheld_counts`); a namespace
+  the audience alone cuts is not counted, and only marks the legs partly searched.
+
+Every request form passes through the step: `check_authorized`, `row_reach`,
+`row_in_scope` and the cached gate. An org-wide read and `collection.list` leave out each
+labelled namespace the request does not hold (`namespace_labels.hidden_names`), and a
+label set that names a labelled namespace is held only with that namespace's label
+(`_admission`). A copy rule from a labelled namespace is judged as any other, since its
+copies carry the label. With auth off every namespace is read, so the step admits each one
+and reads no label state.
 
 `authz.claims_reach`, which decides an authority Loom keeps for an owner rather than a
 read, does not take the label step.
+
+A namespace taken out of the label leaves the removal entries its rows carry in place.
+They lapse at read (`label_scope.lapsed`), so a reader who does not read the removed
+namespace now is no longer served those rows ([reading labelled rows](#reading-labelled-rows)).
+
+## Working for
+
+`working_for` names the registered bots a working namespace works for: such a namespace is
+read, for those bots, as the namespaces its default label names ([writer
+rules](#writer-rules)), so it needs a label. An org admin sets it with the same dry run
+and hash as the label.
+
+## Declassify role
+
+`declassify_role` names who may declassify the namespace's labelled rows: `admin`, its
+admins (the default), or, on a collection only, `group:<name>`, a group granted on it.
+With `declassify_review` on, the labelled rows written there are listed for review by
+them. A namespace admin sets these two and `label_person_writes` ([person
+entries](#person-entries)) without a dry run. The governance journal reads a group as
+widening and `admin` as restrictive.
 
 ## Reading labelled rows
 
@@ -268,6 +358,101 @@ dependent table without the condition and is not listed in its `LABEL_SCOPE_EXEM
 reason, for a converted read that keeps a namespace term of its own, and for a function
 that takes `label_scope.plain` without its reason in `PLAIN_SCOPE` or builds a `LabelScope`
 by hand.
+
+### Lapsed removals
+
+A grant or setting change hides rows in place: no row is rewritten, moved or embedded
+again. The lapse rule reads the org's primitives (`namespace_labels.primitives`): each
+namespace's incarnation and default label, the working namespaces, the collection tree,
+the collections granted to everyone and to the public, and the org-readable code
+namespaces. Each comes from its own cache and moves with its own watermark, so every
+replica applies a change within `acl_watermark_poll_seconds`, or `grant_cache_ttl_seconds`
+where no watermark is written. A collection is granted to everyone when it or an ancestor
+holds the grant (`label_scope.grant_facts`), walked up the tree as the gate walks it
+(`collection_tree.lineage`), while a public grant reaches only the collection it names.
+An entry lapses when:
+
+| Change                                                                                    | Entries that lapse                                                               |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `everyone` revoked on a collection, or on one above it                                    | `everyone` entries of it and of each one below it that holds no grant of its own |
+| a collection moved out from under a parent granted to everyone                            | its `everyone` entries                                                           |
+| `public` revoked on a collection                                                          | its `public` entries                                                             |
+| a code namespace no longer org-readable                                                   | its `org_readable` entries                                                       |
+| `public` granted on the target, or on every namespace of a working target's default label | the target's `everyone` and `org_readable` entries                               |
+| the target's default label narrowed                                                       | its `default_label` entries for the names it left out                            |
+| the target made a working namespace whose whole default label the public reaches          | the target's `everyone` and `org_readable` entries                               |
+| the removed namespace erased                                                              | every entry of the earlier incarnation                                           |
+
+The same rule over the primitives before and after a change (`label_scope.with_change`,
+`newly_lapsed`) names the entries the change would lapse. A dry run reads it
+(`namespace_labels.lapse_preview`): `grants.revoke` with `dry_run` for `everyone` or
+`public`, and the default label's dry run. A preview reads the summary entries that name
+the namespaces the change reaches, or those of the targets it changes, at most
+`ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
+that meets the bound logs the org and refuses 503 rather than undercount; only an org
+past `label_removals_max`, whose rows with an entry every read already hides, meets it.
+The preview lists each target with the rows its newly lapsed entries hold by estimate.
+The estimate is the summary's, over the target and its derived shadow, so it can count
+shadow rows the caller cannot read; an entry no count has estimated yet adds nothing, and
+its target is listed as not counted (`counted: false`), its rows a lower bound. A target
+is listed only when it holds rows, or entries not yet counted, and the caller reads it
+(`authz.row_reach` answers yes): a target the caller does not read, or whose reach cannot
+be verified, leaves no name, count or absence in the reply. The list is cut at
+`LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter. The default label's dry run applies
+both settings it changes, the default label and `working_for`, before it counts.
+
+A copy carries no label column as stored: it computes its own from what the source row
+passes on (`labels.label_for_copy`), so a removal the source carries, lapsed or not, stays
+in the copy's label or in its removals. A copy rule's copy is labelled as a workload's
+write citing the source: the source namespace's entries, its default label's, every entry
+of its label and the holder of every removal it carries. `memory.copy_to` and
+`memory.cross_promote` label their copy the same way as the caller's write into the
+destination, under its writer rules and the destination's facts as its `memory.set` reads
+them. A person's own reach stands in for what it reads where the destination does not
+label people's writes, so a person's copy there leaves the source namespace itself out;
+every other copy, a bot's among them, names it. A copy whose label holds a person's entry
+is that person's row, filed under the person as any such write is. A labelled copy is
+stored in the destination's shadow after its label set and removal entries are written,
+and supersedes the key's live version under the other name; a copy whose label cannot be
+stored is refused with the label rule's reason (`label_too_wide`, `derived_from_mirror`),
+the copy rule's refused item for a run.
+
+### The removal summary
+
+`label_removals` holds, per entry, `est_rows`, a planning estimate of the head rows that
+carry it, and `cleared`, set once a verifying count found no row carrying it. A head's
+chunks, embeddings and fields go with it, so the estimate counts them only for an entry no
+head carries. Neither decides a read: the predicate applies every lapsed entry, cleared or
+not. A dry run reports the estimates.
+
+The `label_upkeep` worker keeps the estimates. Each pass reads, per org, the entries due a
+count, the oldest count first and at most `RECOUNT_ENTRIES_PER_PASS` (500): those no count
+has estimated yet and those last counted a day ago or more, cleared ones included. For
+each target one statement counts the rows of the target and its shadow that carry each
+entry, over every table that carries `reach_removed`, head rows apart from dependent ones,
+with `FINAL` on a `ReplacingMergeTree` table and `max_execution_time` 120
+(`COUNT_SECONDS`) for the whole count; memory heads and working-memory blocks are counted
+in Postgres under its memory authority. A target is started only with room left in the
+pass for its count and its daily read. Each counted entry is written back whole by a
+waited insert: cleared with no row, live with its count otherwise. A cleared entry rows
+carry again is re-opened, and once a day per target the entries its rows carry and the
+summary lacks are added with their counts; each is counted in
+`loom.labels.summary_repaired`. An added entry moves the org's removal watermark, as a
+write's new entry does, since no process holds it yet. A count that fails or times out, or
+a read of what a target's rows carry that meets `CARRIED_MAX` (10,000) entries, leaves the
+target's entries as they were, and an org whose due entries cannot be read is left for the
+next pass; the pass goes on with the next target or org. Before it writes, the recount
+asks the erasure ledger for an erasure unfinished since it read the entries that may reach
+the target, and leaves such a target as it was: the erasure deletes its entries, and the
+write would bring them back. A target left as it was rests for an hour in the worker's
+process: the due read leaves its entries out, so they take no other entry's place and no
+pass time. A pass starts at the org the last one did not finish (the pass's resume
+cursor), so an org whose counts outlast a pass keeps no later org from its count. The
+recount moves `counted_at` at every count, so an erasure replay does not date the
+summary's writes by it: each entry is written with the rows that carry it, which date the
+write. `label_upkeep.rebuild_target` recounts every entry of one target and every one its
+rows carry; a read at its bound, the summary's or the rows', refuses rather than recount a
+part.
 
 ## Computing a write's label
 

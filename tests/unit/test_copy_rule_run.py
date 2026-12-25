@@ -23,6 +23,7 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.core.naming import shadow_of
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import copy_rules
@@ -30,6 +31,7 @@ from server.memory.app.copy_ops import copied_memory_row
 from server.memory.domain.copy_outcome import Outcome
 from server.memory.domain.copy_rules import MAX_CANDIDATES, MAX_PENDING
 from server.memory.domain.delete_marks import caller_trace, copy_rule_trace, set_aside_trace
+from server.memory.domain.labels import LabelSet
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import LocalCH, ddl
 from tests.unit.principals import ORG, acting_as, principal
@@ -450,7 +452,15 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
     import server.memory.store as memory_repo
     from server.memory.app import copy_ops
 
-    state = SimpleNamespace(source=_memory("a"), head=None, inserts=[], audits=[], checked=[])
+    state = SimpleNamespace(
+        source=_memory("a"),
+        head=None,
+        other=None,
+        inserts=[],
+        audits=[],
+        checked=[],
+        label=LabelSet((), (), "bot", "workload"),
+    )
 
     async def get_by_key(identity: Any, key: str, **named: Any) -> Any:
         assert (identity.namespace, identity.agent, key) == (SOURCE, "writer", "a")
@@ -458,9 +468,18 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
         return state.source
 
     async def heads(keys: list[Any], **named: Any) -> dict[Any, Any]:
-        assert keys == [(ORG, TEAM, "-", "-", "-", "a")]
+        # The copy's identity under the name it is stored in, then under the other one.
+        names = (TEAM, shadow_of(TEAM))
+        assert keys == [
+            (ORG, n, "-", "-", "-", "a") for n in (names[::-1] if state.label.entries else names)
+        ]
         assert (named["sequential"], named["include_tombstoned"]) == (True, True)
-        return {} if state.head is None else {keys[0]: state.head}
+        held = zip(keys, (state.head, state.other), strict=True)
+        return {key: row for key, row in held if row is not None}
+
+    async def label_for_copy(org: str, src: Any, target: str) -> LabelSet:
+        assert (org, src.memory_key, target) == (ORG, "a", TEAM)
+        return state.label
 
     async def insert(rows: list[Any], read: list[Any], **named: Any) -> int:
         state.inserts.append((rows[0], read[0], {k: v for k, v in named.items() if k != "ch"}))
@@ -478,6 +497,7 @@ def one(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
     monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", enforce)
     monkeypatch.setattr("server.observability.audit.emit", emit)
+    monkeypatch.setattr("server.memory.app.labels.label_for_copy", label_for_copy)
 
     async def copy() -> Outcome:
         with acting_as(ALICE):
@@ -555,6 +575,13 @@ async def test_a_new_match_is_written_as_the_owners_proposal(one: Any) -> None:
         "trigger": "request",
         "executed_as": "copy_rule:runbooks@3",
         "authorized_by": "alice",
+        # The copy's label, as a write's audit row carries it: a workload's write.
+        "writer_rule": "bot",
+        "writer_kind": "workload",
+        "label_checked": True,
+        "label_unchecked_reason": "",
+        "declaration": "",
+        "derived_from_run": "",
     }
 
 
@@ -597,6 +624,33 @@ async def test_a_copy_over_a_rejected_copy_keeps_its_id_and_one_over_a_tombstone
     # Each lands above the head it was judged against.
     assert first["version"] > first_head.version and second["version"] > second_head.version
     assert (first["status"], second["tombstoned_at"]) == ("proposed", None)
+
+
+async def test_a_labelled_copy_supersedes_the_version_under_the_other_name(
+    one: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A labelled copy is stored in the destination's shadow. Fails when the live version
+    of the key under the destination's own name is left served beside it, or is
+    tombstoned with another trace than every other write's supersede."""
+    from server.memory.app import labels
+
+    superseded: list[tuple[list[Any], str]] = []
+
+    async def supersede(rows: list[Any], *, trace: str) -> int:
+        superseded.append((rows, trace))
+        return len(rows)
+
+    async def record_write(*args: Any, **named: Any) -> None:
+        return None
+
+    monkeypatch.setattr(labels, "supersede", supersede)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    one.label = LabelSet(("k#0",), (), "bot", "workload")
+    one.other = _held(status="rejected", content_sha256=H2)
+    out = await one.copy()
+    [(row, _, _)] = one.inserts
+    assert (out.status, row["namespace"]) == ("applied", shadow_of(TEAM))
+    assert superseded == [([one.other], labels.SUPERSEDED_TRACE)]
 
 
 async def test_a_locked_head_is_not_replaced(one: Any) -> None:

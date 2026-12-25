@@ -99,6 +99,9 @@ class SearchInput(ReplyChars, AudienceInput):
     # out, nor under `literal: "auto"` a match by words or by key. Unset = the
     # deployment's floor.
     min_similarity: float | None = Field(default=None, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
+    # Rank the knowledge section by the exact scan of every namespace, whatever its vector
+    # search method: slower, highest recall; coverage names it `requested`. Default false.
+    brute_force: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # At most this many hits per section (1-100); tracker search caps it at 50,
     # duplicate checks at 10.
     top_k: int = Field(default=5, ge=1, le=100)

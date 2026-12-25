@@ -351,3 +351,185 @@ def test_the_text_ends_with_the_notes_and_the_json_form_prints_none(
     assert args.func(args) == 0
     printed = capsys.readouterr()
     assert json.loads(printed.out) == _answer() | NOTED and printed.err == ""
+
+
+ENTRY: dict[str, Any] = {
+    "org": "acme",
+    "namespace": "support",
+    "label": "",
+    "vector_class": "memory",
+    "scope": "shared",
+    "scope_kind": "memory",
+    "configured": "codes_first",
+    "serving": "codes_first",
+    "threshold_state": "report",
+    "not_helping": False,
+    "share": 0.92,
+    "binding": "vector_rows",
+    "scan_cpu_share": 0.31,
+    "scope_vectors": 984_400,
+    "projected_p95_ms": 230.0,
+    "cpu_ms_per_search": 460.0,
+    "filtered_share": 0.04,
+    "rate_source": "ledger",
+    "recommended": ["hnsw"],
+    "cost": {"storage_bytes": 1, "memory_bytes": 1288490189, "build_seconds": 2400},
+    "flags": ["method_threshold_passed"],
+    "evaluated_at": "2026-01-01T00:00:00Z",
+}
+MIRROR_ENTRY = ENTRY | {
+    "namespace": "handbook",
+    "vector_class": "documents",
+    "scope": "mirror",
+    "scope_kind": "mirror",
+    "recommended": [],
+    "cost": None,
+}
+
+
+def _report_server(
+    monkeypatch: pytest.MonkeyPatch, *pages: dict[str, Any], status: int = 200
+) -> list[Call]:
+    """A server that answers the report's pages in turn; each body it was sent."""
+    sent: list[Call] = []
+    answers = list(pages)
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append((op, body))
+        return status, answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(knowledge_source, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(knowledge_source, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return sent
+
+
+def _page(**over: Any) -> dict[str, Any]:
+    page = {
+        "entries": [ENTRY],
+        "next_cursor": None,
+        "last_pass_at": "2026-01-01T00:05:00Z",
+        "report_share": 0.8,
+    }
+    return page | over
+
+
+def test_report_posts_the_op_with_no_namespace_and_prints_three_lines_a_scope(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _report_server(monkeypatch, _page(entries=[ENTRY, MIRROR_ENTRY]))
+    args = _parse("report", "--org", "acme")
+    assert args.func(args) == 0
+    assert sent == [("knowledge.vector_search_report", {"org": "acme", "page_size": 50})]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:3] == [
+        " 1  memory  acme/support  shared  codes_first→codes_first  report  92% of the "
+        "codes_first row threshold",
+        "      scan CPU 31%; projected p95 230 ms, 460 ms CPU per search; filtered 4%",
+        "      recommended hnsw (hnsw: 1.2 GiB loaded, about 40 min to build)",
+    ]
+    assert lines[3].startswith(" 2  documents  acme/handbook  mirrored sources")
+    assert lines[5] == f"      {cli.no_recommendation('mirror')}"
+
+
+def test_report_every_org_sends_a_null_org(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _report_server(monkeypatch, _page(entries=[]))
+    args = _parse("report", "--every-org", "--class", "memory")
+    assert args.func(args) == 0
+    assert sent == [
+        ("knowledge.vector_search_report", {"org": None, "page_size": 50, "vector_class": "memory"})
+    ]
+    assert capsys.readouterr().out == "No scope is past 80% of its threshold.\n"
+
+
+def test_report_all_reads_every_page_and_prints_one_document(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _report_server(
+        monkeypatch,
+        _page(next_cursor="c1", degraded=["knowledge: watch_stale"]),
+        _page(entries=[MIRROR_ENTRY]),
+    )
+    args = _parse("report", "--org", "acme", "--all", "--json")
+    assert args.func(args) == 0
+    assert [body.get("cursor") for _, body in sent] == [None, "c1"]
+    merged = json.loads(capsys.readouterr().out)
+    assert merged == {
+        "entries": [ENTRY, MIRROR_ENTRY],
+        "last_pass_at": "2026-01-01T00:05:00Z",
+        "report_share": 0.8,
+        "degraded": ["knowledge: watch_stale"],
+    }
+
+
+def test_report_prints_the_state_line_and_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _report_server(monkeypatch, _page(entries=[], last_pass_at=None))
+    args = _parse("report", "--org", "acme")
+    assert args.func(args) == 0
+    assert capsys.readouterr().out.startswith("Not evaluated yet: the threshold watch")
+    refusal = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "every organization"}}
+    _report_server(monkeypatch, refusal, status=403)
+    args = _parse("report", "--every-org")
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.startswith("knowledge.vector_search_report → ")
+
+
+def test_report_against_a_server_without_the_op_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A build that predates the op answers its transport's 404, which names no Loom code."""
+    _report_server(monkeypatch, {"detail": "Not Found"}, status=404)
+    args = _parse("report", "--org", "acme")
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "knowledge.vector_search_report → HTTP 404 Not Found",
+        knowledge_source.UNSERVED_LINE.format(op=cli.REPORT_OP),
+    ]
+
+
+def test_status_prints_the_threshold_line_of_a_reported_scope(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.answer = _answer(
+        threshold_state="report",
+        evaluated_method="codes_first",
+        share=0.844,
+        binding="vector_rows",
+        projected_p95_ms=211.0,
+        cpu_ms_per_search=422.0,
+        filtered_share=None,
+        recommended=["hnsw"],
+        flags=["method_threshold_passed"],
+    )
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert (
+        "threshold report: 84% of the codes_first row threshold; projected p95 211 ms, "
+        "422 ms CPU per search (recommended hnsw)"
+    ) in capsys.readouterr().out.splitlines()
+
+
+def test_the_threshold_line_of_a_mirror_ends_with_its_sentence() -> None:
+    line = cli.threshold_line(MIRROR_ENTRY | {"filtered_share": None})
+    assert line == [
+        "threshold report: 92% of the codes_first row threshold; projected p95 230 ms, 460 ms "
+        f"CPU per search. {cli.no_recommendation('mirror')}"
+    ]
+    helping = ENTRY | {
+        "threshold_state": "clear",
+        "binding": "filtered_share",
+        "filtered_share": 0.8,
+        "flags": ["method_not_helping"],
+        "recommended": ["codes_first"],
+    }
+    assert cli.threshold_line(helping) == [
+        "not helping: 80% of reads filtered, key-range or version-resolved, which the graph "
+        "does not serve (recommended codes_first)"
+    ]
+    assert cli.threshold_line(_answer()) == []

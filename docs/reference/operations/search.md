@@ -28,6 +28,7 @@ Search every plane of the caller's Loom content in one call.
 | `uri_prefix` | `list[str]` | *(computed)* | Keep only documents whose address starts with one of these prefixes (at most 8); the other sections are skipped. |
 | `literal` | `Literal['auto', 'off']` | `'off'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents, and their hits rank first; off: no such passes. |
 | `min_similarity` | `float \| None` | `None` | Knowledge hits under this similarity are left out and counted in `coverage.trimmed.below_floor`; 0 turns the floor off. |
+| `brute_force` | `bool` | `False` | Rank the knowledge section by the exact scan of every namespace, whatever its vector search method: slower, highest recall; coverage names it `requested`. |
 | `top_k` | `int` | `5` | At most this many hits per section (1-100); tracker search caps it at 50, duplicate checks at 10. |
 | `tags` | `list[str]` | *(computed)* | Tag filter for the memory and knowledge legs, any one of these (every one under `tags_every`); profile, conversations and tracker search ignore it. |
 | `tags_every` | `bool` | `False` | Require every one of `tags` instead of any one, in the memory and knowledge legs; default off. |

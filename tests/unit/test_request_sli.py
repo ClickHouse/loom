@@ -1418,6 +1418,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A write's `derived_from` item whose reach cannot be read refuses the write 503
         # `derivation_pending`, which is the server's on its own.
         ("server/memory/app/labels.py", "_item", never),
+        # A default label naming a namespace whose reach cannot be read refuses the change
+        # 503 `label_state_unavailable`, the server's on its own.
+        ("server/identity/app/label_settings.py", "_validated", never),
+        # A namespace's label settings are served either way; this picks which namespaces
+        # of its default label are named and which only counted.
+        ("server/identity/app/label_settings.py", "settings_out", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer

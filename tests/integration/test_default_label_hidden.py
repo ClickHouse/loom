@@ -1,10 +1,11 @@
-"""A namespace with a default label reads as missing to every caller, its writer's own
-token included, until the setting is cleared: the gate refuses it in the words of a
-namespace the caller's claims do not name, and with auth off as a namespace it cannot
-access (docs/architecture/labels.md).
+"""A namespace with a default label reads as missing to a caller who does not read the
+namespace the label names, its writer's own token included, until the setting is cleared:
+the gate refuses it in the words of a namespace the caller's claims do not name
+(docs/architecture/labels.md#default-label).
 
-Writes the label setting straight to ClickHouse: no op sets one yet. A server process
-adopts it within one grant cache TTL. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+Writes the label setting straight to ClickHouse, past the op's dry run. A server process
+adopts it within one grant cache TTL. Skips without LOOM_BASE_URL and LOOM_CH_HOST, and
+with auth off, where every caller reads every namespace.
 """
 
 from __future__ import annotations
@@ -44,7 +45,9 @@ def test_a_namespace_with_a_default_label_reads_as_missing_until_cleared(
 
     # With auth on, a namespace the token's claim does not name is the missing one to match.
     missing = post(control_plane_url, writer, "memory.get", {**key, "namespace": absent})
-    want = missing.json()["detail"] if missing.status_code == 403 else None
+    if missing.status_code != 403:
+        pytest.skip("with auth off every caller reads every namespace")
+    want = missing.json()["detail"]
 
     def refused() -> bool:
         r = post(control_plane_url, writer, "memory.get", key)
@@ -52,8 +55,7 @@ def test_a_namespace_with_a_default_label_reads_as_missing_until_cleared(
             return False
         got = r.json()["detail"]
         assert got["code"] == "AUTH_INSUFFICIENT", r.text[:300]
-        if want is not None:
-            assert got["message"].replace(hidden, absent) == want["message"], r.text[:300]
+        assert got["message"].replace(hidden, absent) == want["message"], r.text[:300]
         return True
 
     _label(ch_client, org, hidden, [f"team-{tag}"])

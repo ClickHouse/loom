@@ -49,6 +49,7 @@ from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.knowledge.store import vector_method_watch as watch_store
 from server.settings import settings
 
 ORG, NS, MODEL, WIDTH = "acme", "docs", "m", 3072
@@ -75,6 +76,8 @@ class _World:
         self.refused: str | Exception = ""
         self.asked: list[budget.BuildRequest] = []
         self.parts = {"parts": 0, "n": 0, "estimate": 0, "disk_bytes": 0, "part_rows": []}
+        # The threshold watch's rows of the namespace's documents scope.
+        self.threshold: list[watch_store.SlotRow] | Exception = []
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -91,9 +94,13 @@ class _World:
         )
         state = vi.index_state(self.row)
         now = time.monotonic()
+        rows = [
+            {"namespace": NS, "slot": vi.METHOD, "value": vi.HNSW},
+            {"namespace": NS, "slot": "build", "value": build},
+        ]
         index_state._cache[(DOCUMENT_INDEX, ORG)] = (
             math.inf,
-            index_state._State([], frozenset({NS}), WIDTH),
+            index_state._State(rows, frozenset({NS}), WIDTH),
         )
         index_state._fleet[DOCUMENT_INDEX] = (now, 10**12)
         index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
@@ -165,6 +172,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(option, "get_embedder", lambda: _Embedder())
     monkeypatch.setattr(option, "get_client", lambda: object())
     monkeypatch.setattr(option, "writer_actor", lambda: "user:ada")
+
+    async def scope_slots(org: str, namespace: str, cls: str, scope: str) -> Any:
+        assert (org, namespace, cls, scope) == (ORG, NS, "documents", "")
+        return await value(w.threshold)
+
+    monkeypatch.setattr(option.watch_store, "scope_slots", scope_slots)
     vector_index_read.reset_skips()
     return w
 
@@ -478,7 +491,7 @@ async def test_status_serving_is_the_read_paths_test(
 
     answer = await _status()
 
-    assert answer.serving is (NS in plan.indexed)
+    assert answer.serving is (plan.leg(NS).method == "hnsw")
     assert answer.serving is (reason == "") and answer.reason == reason
     assert answer.detail == rules.detail(reason, over.get("limit", ""))
     # A ready row a search does not read as the index of its model is not `ready`, and
@@ -534,14 +547,18 @@ async def test_status_asks_the_plan_a_search_runs(
     world: _World, monkeypatch: pytest.MonkeyPatch, reranker: str, rows: int
 ) -> None:
     """A ready index the plan would not read is not reported as serving, and the plan
-    is asked for the rows of the reranker in force."""
+    is asked for the rows of the reranker in force, without the reader's label
+    removals: the status says what the namespace serves whoever reads it."""
     monkeypatch.setattr(settings, "knowledge_search_rerank_default", reranker)
     world.indexed(vi.READY)
     asked: list[search.HybridSearchQuery] = []
 
-    async def plan(q: search.HybridSearchQuery, ch: Any) -> vector_index_read.Plan:
+    async def plan(
+        q: search.HybridSearchQuery, ch: Any, *, removals: bool = True
+    ) -> vector_index_read.Plan:
+        assert removals is False
         asked.append(q)
-        return vector_index_read.Plan((), {NS: vi.SKIP_FAILED})
+        return vector_index_read.Plan((vector_index_read.LegPlan(NS, "exact", vi.SKIP_FAILED),))
 
     monkeypatch.setattr(vector_index_read, "plan", plan)
 
@@ -550,7 +567,8 @@ async def test_status_asks_the_plan_a_search_runs(
     assert (answer.serving, answer.reason, answer.state) == (False, "unverified", "ready")
     assert asked == [_default_search()]
     assert asked[0].top_k == rows
-    assert not search.filtered(asked[0]) and not asked[0].brute_force
+    assert not search._filters(asked[0])[0] and asked[0].record_ns is None
+    assert not asked[0].brute_force
 
 
 @pytest.mark.parametrize(
@@ -558,7 +576,7 @@ async def test_status_asks_the_plan_a_search_runs(
     [
         (41, vi.READY, "ready", ""),
         (42, vi.READY, "ready", "page_size"),
-        (42, vi.BUILDING, "building", "page_size"),
+        (42, vi.BUILDING, "building", "building"),
         (42, vi.FAILED, "failed", "building"),
     ],
 )
@@ -566,9 +584,9 @@ async def test_a_reranker_head_too_large_for_the_index_is_the_status_reason(
     world: _World, monkeypatch: pytest.MonkeyPatch, head: int, build: str, state: str, reason: str
 ) -> None:
     """A deployment reranker whose head is 42 or more makes a search that sets only
-    its query ask for over 1,000 candidates, which no index read serves: the status
-    answers the word that search is skipped with, whatever the build holds, except a
-    failed build, whose own reason comes first."""
+    its query ask for over 1,000 candidates, which no index read serves: the status of
+    a ready index answers the word that search is skipped with. A graph that is not
+    built keeps its own reason, as the plan does."""
     monkeypatch.setattr(settings, "knowledge_search_rerank_default", "builtin:openai")
     monkeypatch.setattr(settings, "knowledge_search_rerank_top", head)
     world.indexed(build)
@@ -579,7 +597,7 @@ async def test_a_reranker_head_too_large_for_the_index_is_the_status_reason(
     assert (answer.state, answer.serving, answer.reason) == (state, not reason, reason)
     assert answer.detail == rules.DETAIL.get(reason, "")
     if head == 42:
-        assert plan.skipped == {NS: vi.SKIP_PAGE_SIZE}
+        assert plan.leg(NS).skipped == (reason or None)
 
 
 @pytest.mark.parametrize(
@@ -620,9 +638,10 @@ async def test_a_withheld_source_is_the_status_reason_of_a_ready_index(
 
     assert (answer.state, answer.serving, answer.reason) == (state, not reason, reason)
     assert answer.detail == rules.DETAIL.get(reason, "")
-    assert plan.skipped == ({NS: reason} if reason else {})
-    # The status reads the sources through the handler's client, as the search does.
-    assert read == [(ORG, (NS,), client)] * 2
+    assert plan.leg(NS).skipped == (reason or None)
+    # The status reads the sources through the handler's client, as the search does; a
+    # graph that is not built is planned before any source is read.
+    assert read == [(ORG, (NS,), client)] * (2 if build == vi.READY else 0)
 
 
 async def test_an_index_of_another_width_than_the_embedders_is_not_serving(
@@ -697,9 +716,8 @@ async def test_the_budget_at_zero_refuses_and_reports_disabled(
     assert (answer.eligible, answer.refusal) == (False, rules.DISABLED)
     assert await index_state.indexed_namespaces(DOCUMENT_INDEX, ORG) == frozenset()
     assert await index_state.index_width(DOCUMENT_INDEX, ORG) == 0
-    assert await vector_index_read.plan(_default_search(), object()) == vector_index_read.Plan(
-        (), {}
-    )
+    plan = await vector_index_read.plan(_default_search(), object())
+    assert plan.leg(NS).method != "hnsw" and plan.leg(NS).skipped is None
     # At any other budget the same state is served.
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1)
     assert (await _status()).serving is True
@@ -821,3 +839,66 @@ async def test_brute_force_on_brute_force_writes_nothing(world: _World) -> None:
     world.row["method"] = vi.BRUTE_FORCE
     assert (await _set(vi.BRUTE_FORCE)).changed is False
     assert world.written == []
+
+
+_THRESHOLD_FIELDS = (
+    "threshold_state",
+    "evaluated_method",
+    "share",
+    "binding",
+    "recommended",
+    "scope_vectors",
+    "projected_p95_ms",
+    "cpu_ms_per_search",
+    "filtered_share",
+    "scan_cpu_share",
+    "rate_source",
+    "flags",
+    "evaluated_at",
+)
+
+
+@pytest.mark.parametrize("unread", [False, True])
+async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold_fields(
+    world: _World, unread: bool
+) -> None:
+    if unread:
+        world.threshold = RuntimeError("state down")
+    answer = await _status()
+    assert answer.recommended == [] and answer.flags == []
+    assert all(
+        getattr(answer, f) is None for f in _THRESHOLD_FIELDS if f not in ("recommended", "flags")
+    )
+
+
+async def test_the_status_carries_the_watchs_report_of_the_namespace(world: _World) -> None:
+    from datetime import UTC, datetime
+
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    detail = {
+        "vector_class": "documents",
+        "serving": "codes_first",
+        "share": 0.85,
+        "binding": "vector_rows",
+        "recommended": ["hnsw"],
+        "scope_vectors": 1_870_000,
+        "projected_p95_ms": 212.5,
+        "cpu_ms_per_search": 850.0,
+        "filtered_share": 0.1,
+        "scan_cpu_share": 0.4,
+        "rate_source": "ledger",
+        "evaluated_at": at.isoformat(),
+    }
+    world.threshold = [
+        watch_store.SlotRow(ORG, NS, "threshold/documents/", "report", detail, at),
+        watch_store.SlotRow(ORG, NS, "not_helping/documents/", "clear", detail, at),
+    ]
+    answer = await _status()
+    assert (answer.threshold_state, answer.evaluated_method, answer.binding) == (
+        "report",
+        "codes_first",
+        "vector_rows",
+    )
+    assert (answer.share, answer.scope_vectors, answer.recommended) == (0.85, 1_870_000, ["hnsw"])
+    assert (answer.filtered_share, answer.rate_source, answer.evaluated_at) == (0.1, "ledger", at)
+    assert answer.flags == ["method_threshold_passed"]

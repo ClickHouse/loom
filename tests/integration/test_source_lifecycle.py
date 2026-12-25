@@ -319,6 +319,7 @@ async def test_an_archive_field_waits_for_every_replica_and_writes_nothing(
     served: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.auth import machines
+    from server.core import instances
 
     org, ns = unique_org("lifecycle-gate"), f"wiki-{uuid.uuid4().hex[:6]}"
     admin = token(mint_test_token, org, [ns], "admin")
@@ -329,7 +330,7 @@ async def test_an_archive_field_waits_for_every_replica_and_writes_nothing(
     async def one_replica_behind(ch: Any, migration: int) -> bool | None:
         return False
 
-    monkeypatch.setattr(machines, "fleet_state", one_replica_behind)
+    monkeypatch.setattr(instances, "fleet_state", one_replica_behind)
     sent = {**at, "owner_email": OWNER, "archived_on": ARCHIVED_ON}
     r = await post(served, admin, "namespace.register", sent)
     assert r.status_code == 503, r.text[:300]

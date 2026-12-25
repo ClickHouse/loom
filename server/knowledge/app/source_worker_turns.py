@@ -84,9 +84,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.auth import agents, authz, machines
+from server.auth import agents, authz
 from server.auth.context import current_auth, current_caller
-from server.core import leases, naming, request_work, source_context
+from server.core import instances, leases, naming, request_work, source_context
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -403,7 +403,7 @@ async def handle_knowledge_source_worker_claim(
     answer = await _claim(input, lists_stored=lists_stored)
     # Every answer, `none` included: the list is how a worker learns that lists are stored.
     features = [ACCESS_LISTS_FEATURE] if lists_stored else []
-    if features and await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
+    if features and await instances.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
         features.append(DISCOVERABILITY_FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
@@ -1553,7 +1553,7 @@ async def upload_permissions(
     permissions = upload.access.to_domain(
         max_entries=int(settings.knowledge_source_acl_max_entries), now=now
     )
-    if permissions.discoverability and not await machines.fleet_at_cached(
+    if permissions.discoverability and not await instances.fleet_at_cached(
         access_list.DISCOVERABILITY_MIGRATION
     ):
         # A live older build reads a list with a key it does not know as unread, so the

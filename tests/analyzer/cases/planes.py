@@ -908,7 +908,15 @@ _INDEX_BUILD_ROWS = rows_by_substring(
         "SELECT DISTINCT _partition_id": [{"partition_id": "0a1b"}],
         "uniqExact(source_uri": [{"n": 1, "keys": 1, "dead": 0}],
         "FROM system.parts": [
-            {"parts": 1, "n": 1, "estimate": 1, "part_rows": [1], "disk_bytes": 0}
+            {
+                "partition_id": "0a1b",
+                "parts": 1,
+                "n": 1,
+                "estimate": 1,
+                "part_rows": [1],
+                "disk_bytes": 0,
+                "graphs": 0,
+            }
         ],
         "FROM loom.instances": [{"newest_age_ms": 1, "live": 0}],
         "is_done = 0": [],
@@ -921,9 +929,11 @@ _INDEX_BUILD_ROWS = rows_by_substring(
 
 async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the index build: its state read and write, the walk and its
-    counts, the checks, the reads of a stored vector's candidates, the read that loads
-    the graphs, the fleet read and the delete of a stray `build` row."""
+    counts, the fill of the staging table, its parts, the graphs' mutation and its
+    state, the swap, the checks, the reads of a stored vector's candidates, the read
+    that loads the graphs, the fleet read and the delete of a stray `build` row."""
     from server.core import instances
+    from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
@@ -944,21 +954,29 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await V.batch_end(ORG, NS, model="m", after="doc://a", rows=10, ch=ch)
-    await V.missing(ORG, NS, **span, ch=ch)
-    await V.fill(ORG, NS, **span, rows=10, ch=ch)
+    for staged in (False, True):
+        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://a", upto="doc://b", ch=ch)
     await V.counts(ORG, NS, model="m", after="doc://b", upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
+    await index_staging.parts(DOCS, ["0a1b"], ch=ch)
+    await index_staging.clock(ch=ch)
+    await index_staging.materialize(DOCS, "0a1b", ch=ch)
+    await index_staging.materialize_state(DOCS, "0a1b", since="2026-01-01 00:00:00.000", ch=ch)
+    await index_staging.replace(DOCS, "0a1b", ch=ch)
+    await index_staging.staged(DOCS, ch=ch)
+    await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("doc://a", 0, 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
     await V.candidates_of_stored(ORG, NS, **read, ch=ch)
-    await V.load_probe(ORG, NS, **read, ch=ch)
-    await V.nearest_keys(ORG, NS, **read, keys=20, ch=ch)
-    await V.exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
-    await V.held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
+    await V.staging_load_probe(ORG, NS, **read, ch=ch)
+    await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
+    await V.staging_held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
     await V.orphans(ch=ch)
     await instances.read_below(ch, 155)
     await steps_ledgers.delete_index_build_row(ORG, NS, ch=ch)
@@ -982,6 +1000,7 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
                 "estimate": 1,
                 "part_rows": [1],
                 "disk_bytes": 0,
+                "graphs": 0,
             }
         ],
     }
@@ -990,8 +1009,12 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
 
 async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the memory index: its writes and purge request, the build's
-    walk, counts and checks, the reads of a stored vector's candidates and the read
-    that loads the graphs."""
+    walk on the value leg alone or on both legs (`key_leg`), counts and checks, the fill
+    of the staging table, its parts, the graphs' mutation and its state, the swap, the
+    reads of a stored vector's candidates of each leg, the read that loads the graphs, a
+    search's candidates and the read of the selection rows."""
+    from server.core import instances
+    from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
     from server.memory.domain.vector_index import MEMORY_INDEX
@@ -1010,21 +1033,46 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     start = '["agent", "a", "-", "-", "k"]'
     span: dict[str, Any] = {"model": "m", "dim": 8, "after": "", "upto": start}
     await V.batch_end(ORG, NS, model="m", after="", rows=10, ch=ch)
-    await V.missing(ORG, NS, **span, ch=ch)
-    await V.fill(ORG, NS, **span, rows=10, ch=ch)
+    instances._fleet.put(V.KEY_LEG_MIGRATION, c["key_leg"])
+    for staged in (False, True):
+        await V.missing(ORG, NS, **span, staged=staged, ch=ch)
+        await V.fill(ORG, NS, **span, rows=10, staged=staged, ch=ch)
+        await V.partition_ids(ORG, NS, model="m", staged=staged, ch=ch)
+        await V.stored_key(ORG, NS, model="m", staged=staged, ch=ch)
+    instances._fleet.clear()
     await V.counts(ORG, NS, model="m", after="", upto=start, ch=ch)
     await V.counts(ORG, NS, model="m", after=start, upto=None, ch=ch)
     await V.parts(ORG, NS, model="m", ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=1, ch=ch)
-    await V.sample(ORG, NS, model="m", vectors=30, ch=ch)
-    own = ("agent", "a", "-", "-", "k", 1)
+    await index_staging.parts(MEMORY_INDEX, ["0a1b"], ch=ch)
+    await index_staging.materialize(MEMORY_INDEX, "0a1b", ch=ch)
+    await index_staging.materialize_state(
+        MEMORY_INDEX, "0a1b", since="2026-01-01 00:00:00.000", ch=ch
+    )
+    await index_staging.replace(MEMORY_INDEX, "0a1b", ch=ch)
+    await index_staging.staged(MEMORY_INDEX, ch=ch)
+    await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
+    own = ("agent", "a", "-", "-", "k", 1, "value")
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
     await V.candidates_of_stored(ORG, NS, **read, ch=ch)
-    await V.load_probe(ORG, NS, **read, ch=ch)
-    await V.nearest_keys(ORG, NS, **read, keys=20, ch=ch)
-    await V.exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
-    await V.held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+    await V.staging_load_probe(ORG, NS, **read, ch=ch)
+    await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
+    for leg in ("value", "key"):
+        of = (*own[:6], leg)
+        await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
+    await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+    await V.candidates(
+        ORG,
+        NS,
+        model="m",
+        scope="private",
+        vector=[0.0] * 8,
+        count=160,
+        candidate_list=256,
+        seconds=1,
+        ch=ch,
+    )
+    await V.selected(actor=MEMORY_INDEX.actor, ch=ch)
     await V.orphans(ch=ch)
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
 
@@ -1066,18 +1114,39 @@ _INDEX_READ_ROWS = rows_by_substring(
 
 async def _vector_index_read(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A document search through a namespace's vector index: the state it reads, the
-    candidate statement and the keyed read of `loom.chunks`."""
+    counts of the rows a filter keeps and of those label removals leave, the candidate
+    statement and the keyed read of `loom.chunks`."""
+    from server.core import label_scope
+    from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as S
-    from server.knowledge.app import vector_index_read
+    from server.knowledge.app import search, vector_index_read
     from server.knowledge.app.search import HybridSearchQuery
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX as DOCS
+    from server.knowledge.store import vector_index as repo
 
     await S.org_build_states(DOCS, ORG, ch=ch)
     query = HybridSearchQuery(
         org=ORG, namespaces=(NS,), embedding_model=MODEL, query_vec=SMALL_VEC, top_k=4
     )
+    filters, bound = search._filters(
+        HybridSearchQuery(
+            org=ORG,
+            namespaces=(NS,),
+            embedding_model=MODEL,
+            query_vec=SMALL_VEC,
+            top_k=4,
+            tags=["policy"],
+            since_seconds=3600,
+        )
+    )
+    await repo.filter_matches(ORG, NS, model=MODEL, filters=filters, params=bound, ch=ch)
+    removed = label_scope.LabelScope(targets=(NS,), unheld={NS: ("acme/private#0:everyone",)})
+    labelled: dict[str, Any] = {}
+    term = vector_index_read._readable(removed, NS, labelled)
+    await repo.filter_matches(ORG, NS, model=MODEL, filters=[term], params=labelled, ch=ch)
+    leg = vector_index_read.LegPlan(NS, "hnsw", count=vi.candidate_count(4))
     try:
-        assert await vector_index_read.page(query, (NS,), ch) is not None
+        assert not (await vector_index_read.page(query, vector_index_read.Plan((leg,)), ch)).fell
     finally:
         vector_index_read.reset_skips()
 
@@ -4207,7 +4276,7 @@ def cases() -> list[Case]:
             "memory_vector_index",
             "server.memory.store.vector_index",
             _memory_vector_index,
-            {},
+            {"key_leg": (False, True)},
             _MEMORY_INDEX_ROWS,
         ),
         Case(

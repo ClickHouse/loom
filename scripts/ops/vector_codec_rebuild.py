@@ -143,9 +143,11 @@ COPY_EXECUTION_TIME_S = COPY_RECEIVE_TIMEOUT_S - 200
 DEFAULT_CLUSTER = "default"
 # not a setting: the default of this operator tool's --statement-timeout-s flag
 DEFAULT_STATEMENT_TIMEOUT_S = 1800.0
-# The defaults of the recall gate's flags; a printed next step names any other.
+# The defaults of the recall gate's flags; a printed next step names any other. The
+# multiplier is the default every class's codes-first scan serves
+# (`vector_codes_first_multiplier_<class>`).
 # not a setting: the defaults of this operator tool's --gate-fetch-multiplier and --probes flags
-DEFAULT_GATE_FETCH_MULTIPLIER = 3.0
+DEFAULT_GATE_FETCH_MULTIPLIER = 5.0
 DEFAULT_PROBES = 20
 COUNT_SETTLE_ATTEMPTS = 8
 COUNT_SETTLE_SLEEP_S = 15

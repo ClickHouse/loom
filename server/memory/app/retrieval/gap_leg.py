@@ -140,12 +140,12 @@ def _numbered(i: int, vector: Sequence[float]) -> bytes:
 
 
 def gap_leg_sql(
-    q: SearchQuery, where: list[str], t: _FactRankTerms, key_axis: bool
+    q: SearchQuery, where: list[str], t: _FactRankTerms, key_axis: bool, *, keyed: bool = False
 ) -> tuple[str, ExternalData] | None:
     """The gap leg's statement, which reads the fact leg's parameters, and the tables it
     reads, or None when the overlay holds no document: the fact leg's select list (`t`,
-    `key_axis`), WHERE and order over the documents. The key vectors go only when the key
-    axis reads them."""
+    `key_axis`), WHERE and order over the documents, the order of a keyed fact statement
+    with `keyed` (`fact_order`). The key vectors go only when the key axis reads them."""
     if q.overlay is None or not q.overlay.documents:
         return None
     tables = q.overlay.tables
@@ -163,7 +163,7 @@ def gap_leg_sql(
 {fact_columns(t, key_axis)}
         FROM (SELECT r.*, {vectors}, {derived} FROM {joined}) AS e
         WHERE {" AND ".join(where)}
-        {fact_order(q)}
+        {fact_order(q, keyed=keyed)}
         LIMIT {{internal_limit:UInt32}}
     """
     return sql, data
@@ -176,18 +176,20 @@ def overlaid(
     *,
     mode: str,
     limit: int,
+    keyed: bool = False,
 ) -> list[dict[str, Any]]:
     """The fact leg's rows with the overlay's, the newer of the two for a key: a row of a
     key the overlay replaces through its version is dropped, as its publication will
     replace or retire it, and a gap row of a key ClickHouse already holds newer (a later
-    revision published first) is dropped. In the leg's order (`mode`'s), at most
-    `limit`."""
+    revision published first) is dropped. In the leg's order (`mode`'s, and a keyed fact
+    statement's with `keyed`: `fact_order`), at most `limit`."""
     replaced = overlay.replaced
     rows = [r for r in fact_rows if int(r["version"]) > replaced.get(key_in_namespace(r), -1)]
     stored = {key_in_namespace(r): int(r["version"]) for r in rows}
     rows += [r for r in gap_rows if int(r["version"]) > stored.get(key_in_namespace(r), -1)]
     if mode in VECTOR_MODES:
-        rows.sort(key=lambda r: float(r["value_distance"]))
+        distance = "distance" if keyed else "value_distance"
+        rows.sort(key=lambda r: float(r[distance]))
     else:
         rows.sort(key=lambda r: (-float(r["rank_score"]), float(r["distance"]), r["memory_key"]))
     return rows[:limit]

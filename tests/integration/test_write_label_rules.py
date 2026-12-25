@@ -31,7 +31,8 @@ import pytest
 import pytest_asyncio
 
 from server.auth import machines, namespace_labels
-from server.core import ch, label_scope, pg
+from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core import ch, instances, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import DerivationPendingError
 from server.erasure.store import census, steps_labels, steps_ledgers
@@ -111,7 +112,8 @@ async def test_a_persons_run_labels_their_write_where_the_target_asks(
     await run_reads.begin(org, "p0", PERSON)
     await _read(org, "run:p0", PERSON, "r1")
     assert (await _label(org, PERSON)).entries == ()
-    await namespace_labels.put_settings(org, "c", set_by="admin", label_person_writes=True)
+    person_writes = NamespaceLabelFacts(label_person_writes=True)
+    await namespace_labels.put_settings(org, "c", person_writes, set_by="admin")
     assert (await _label(org, PERSON)).entries == ("r1#0",)
     await run_reads._mark_incomplete(org, PERSON, ["run:p0"], run_reads.Ident())
     with pytest.raises(DerivationPendingError):
@@ -127,7 +129,8 @@ async def test_a_bots_write_for_one_person_carries_that_persons_entry(client: An
 
 async def test_a_working_namespace_passes_on_its_default_label(client: Any) -> None:
     org = unique_org("labels")
-    await namespace_labels.put_settings(org, "w", working_for=("x",), default_label=("k",))
+    working = NamespaceLabelFacts(default_label=("k",), working_for=("x",))
+    await namespace_labels.put_settings(org, "w", working)
     assert await run_reads.entries_of(org, {"w"}, bot="x") == [ServedEntry("k", 0)]
     assert await run_reads.entries_of(org, {"w"}, bot="y") == [
         ServedEntry("k", 0),
@@ -193,12 +196,12 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "trusted_callers", GATEWAY)
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     # The loader boot installs, with the memory plane's writer rules; put back after.
     monkeypatch.setattr(label_scope, "_loader", None)
     monkeypatch.setattr(namespace_labels, "_bot_of", namespace_labels._bot_of)
     namespace_labels.install(bot_of=run_reads.bot_family)
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     async with _in_process.stores() as store:
         await revocation.refresh()
@@ -210,7 +213,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
             transport=transport, base_url="http://test", timeout=60.0
         ) as http:
             yield store, http
-    machines._fleet.clear()
+    instances._fleet.clear()
     run_reads._families.clear()
     set_current_auth(None)
 

@@ -1928,3 +1928,98 @@ def test_a_part_the_base_build_answers_is_read_by_the_outcome_the_helper_names(
         ("http://base", "gate-n-1", "gate://gate-n-1/a"),
         ("http://head", "gate-n-1", "read"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("base", "failures"),
+    [
+        pytest.param((422, {"detail": {"code": "UNKNOWN_ARGUMENT"}}), 0, id="refused-by-n-1"),
+        pytest.param((200, {"revoked": False, "dry_run": True}), 0, id="served-by-n-1"),
+        pytest.param((422, {"detail": {"code": "VALIDATION_ERROR"}}), 1, id="refused-otherwise"),
+        # A build that ignores the key revokes the grant: the answer and both lists fail.
+        pytest.param((200, {"revoked": True}), 3, id="revoked-by-n-1"),
+    ],
+)
+def test_a_revoke_dry_run_is_refused_or_answered_as_one_and_revokes_nothing(
+    monkeypatch: pytest.MonkeyPatch, base: tuple[int, dict[str, object]], failures: int
+) -> None:
+    """Fails when a build answers a revoke dry run with other than 422 UNKNOWN_ARGUMENT
+    or a dry run's answer, or when the grant is not listed active on both builds after."""
+    revoked: list[bool] = []
+    subject = "gate-reader@example.com"
+
+    def post(url: str, **kwargs: object) -> SimpleNamespace:
+        assert url.endswith("/v1/grants.revoke") and kwargs["json"]["dry_run"] is True  # type: ignore[index]
+        status, body = (
+            base if url.startswith("http://base") else (200, {"revoked": False, "dry_run": True})
+        )
+        if body.get("revoked"):
+            revoked.append(True)
+        return SimpleNamespace(status_code=status, json=lambda: body, text=str(body))
+
+    class Build:
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def call(self, _token: str, op: str, _body: dict) -> dict:
+            if op == "grants.list":
+                return {"rows": [] if revoked else [{"subject": subject, "status": "active"}]}
+            return {}
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "token")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build("http://base"), "N": Build("http://head")}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.revoke_dry_run_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
+@pytest.mark.parametrize(
+    ("base", "stored", "failures"),
+    [
+        pytest.param("withholds", "removal", 0, id="both-withhold"),
+        pytest.param("serves", "removal", 1, id="n-1-keeps-serving"),
+        pytest.param("hides-all", "removal", 1, id="n-1-hides-the-holder-too"),
+        pytest.param("withholds", "none", 1, id="no-removal-stored"),
+    ],
+)
+def test_a_removal_lapses_on_both_builds_after_a_revoke(
+    monkeypatch: pytest.MonkeyPatch, base: str, stored: str, failures: int
+) -> None:
+    """Fails when a build serves the row to a reader of the place alone after N revoked
+    `everyone` on the collection it was written from, withholds it from a reader of the
+    collection, or N stored the row without a removal of the collection."""
+    revoked: list[bool] = []
+
+    def mint(org: str, ns: object, role: object = "admin", subject: str = "", **_: object) -> str:
+        return subject
+
+    class Build:
+        def __init__(self, behaviour: str) -> None:
+            self.behaviour = behaviour
+
+        def call(self, token: str, op: str, body: dict) -> dict:
+            if op == "grants.revoke":
+                revoked.append(True)
+            if op != "memory.list":
+                return {}
+            reader = token.startswith("gate-reader-")
+            shown = not revoked or (
+                self.behaviour == "serves" or (not reader and self.behaviour != "hides-all")
+            )
+            return {"entries": [{"memory_key": "lapse_plan"}] if shown else []}
+
+    def sql(port: int, query: str, params: dict[str, str] | None = None, **_: object) -> str:
+        assert params is not None
+        return f"col-{params['ns']}#0:everyone" if stored == "removal" else ""
+
+    monkeypatch.setattr(mixed_version, "mint", mint)
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    monkeypatch.setattr(mixed_version, "GRANT_WAIT_S", 0.0)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build(base), "N": Build("withholds")}  # type: ignore[dict-item]
+    scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
+    scenario.removal_lapse_across()
+    assert revoked == [True]
+    assert len(scenario.failures) == failures, scenario.failures

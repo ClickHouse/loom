@@ -509,6 +509,36 @@ First step: the cache size and the graphs' bytes on that replica. The other repl
 figures tell a replica whose cache was restarted or set smaller from one that is too
 small for every graph ([document vector index](deployment.md#document-vector-index)).
 
+## LoomVectorMethodThreshold
+
+A vector scope has been at or above 0.8 of its serving method's threshold for 15 minutes,
+by its class and method: the share of `loom.vector.threshold_share`, which the vector
+method threshold watch's lease holder reports from its last pass. A scan's threshold is
+the rows it scans (`vector_method_threshold_<class>`, `vector_method_threshold_exact_<class>`);
+a graph's is the largest of its loaded bytes against the org's share of the index memory,
+its parts against `vector_index_part_budget` and its rebuild time against 22 hours. A
+memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8 is the
+default of `vector_method_report_share`; a deployment that changes the setting reads the
+scopes listed at its own share in the report. The watch changes no method.
+
+First step: `loom knowledge vector-search report --every-org` lists each scope past the
+report share, ranked by its share of the scan CPU, with the methods that would bring it
+back under the share and the cost of the first. An admin of the namespace sets one of
+them; a scope with none recommended needs fewer rows, or a later release's methods.
+
+## LoomVectorMethodNotHelping
+
+A scope that holds a built graph has had it not helping for an hour: at least 100 of its
+reads in the last hour, and `vector_method_not_helping_share` of them, were filtered,
+key-range or version-resolved, which the graph does not serve, or its rows fell below
+half of `knowledge_vector_index_min_chunks`. Its reads scan either way, so the graph
+costs memory and builds for nothing. A scope whose graph was never built is never
+flagged.
+
+First step: the scope in `loom knowledge vector-search report --every-org`, which
+recommends `codes_first`. Setting it drops the graph; the flag clears once the scope no
+longer holds one.
+
 ## LoomAgentTrustSurging
 
 `loom.auth.trusts_surging` reads above 0: a workload trust made

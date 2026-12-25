@@ -134,7 +134,12 @@ Commands fall into three kinds:
     `not applied by this server: <field>, ...; try again after the upgrade` (after an add,
     which made the source, `...; the server stored the source without it`, then, for
     recording links, retention and exclusion rules, how to set them after the upgrade) and
-    exits 1. `ingest-transcript`, `import-native-memory`,
+    exits 1; `knowledge source sync-now` does the same for `qualify`, `profile_digest` and
+    `retry`. The `knowledge source`, `knowledge vector-search` and
+    `knowledge query-history` commands, answered 404 or 405 with no Loom refusal by a
+    server that does not serve their op, print
+    `this server does not serve <op>; try again after the upgrade` after the refusal line
+    and exit 1. `ingest-transcript`, `import-native-memory`,
     `export`, `import` and `reextract`, and `import-recall` and `import-brain` with
     `--base-url`, send many calls and print counts, so each prints, on standard error
     after its own output, one line for each distinct note its answers carried and the
@@ -496,6 +501,33 @@ text that holds a high shape (a credential, card number, SSN or stated PIN), sta
 home with it; `--include-high` releases them, and the server audits each released item.
 See [Export memory to Markdown](../features/integrations/okf.md) and
 [Exporting the action schema](./mcp.md#exporting-the-action-schema).
+
+### Qualify a source and retry its failed items
+
+```bash
+# Qualify the assigned spec of a worker source and print its report
+loom knowledge source sync-now --namespace docs --name decks --qualify
+# Qualify a revision mounted beside it, then approve it with the source's assignment
+loom knowledge source sync-now --namespace docs --name decks --qualify --profile-digest <sha256>
+loom knowledge source assign --namespace docs --name decks ... --profile-digest <sha256>
+# Give the items given up for a dependency one more try
+loom knowledge source sync-now --namespace docs --name decks --retry dependency
+```
+
+`--qualify` records the request, then reads `knowledge.source.inspect` every 10 seconds
+until the report lands, up to `--wait` seconds (600 by default, 0 to 3600; 0 returns once
+the request is recorded). It prints on standard error
+`waiting up to 10 min for the qualification report, checking every 10 s; Ctrl-C stops waiting and keeps the request`.
+A run that times out or is stopped names the `loom knowledge source inspect` that shows
+the report when it lands; the request stays recorded. With `--profile-digest` the
+command waits for the revision's report and ends with whether `assign --profile-digest`
+would approve it. `--retry` takes `item`, `dependency` or both, separated by a comma, and
+prints the answer's `requeued` counts. The command exits 0 once the request is recorded
+or the report printed; 1 when the server refused it or served it without `qualify`,
+`profile_digest` or `retry`, when the source's contract could not be read, and when a
+wait timed out or was stopped; 2 for flags it cannot run as given, such as `--wait`
+without `--qualify` or `--full` with `--qualify` or `--retry`
+([syncing a source](../features/knowledge.md#syncing-a-source)).
 
 ### Diagnose and repair
 
@@ -921,13 +953,13 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge` | Knowledge documents, their sources and their schema checks (`loom docs` reaches a server from any terminal with your stored session). |  |
 | `loom knowledge sync` | Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no… | `--org`, `--namespace`, `--source`, `--full` |
 | `loom knowledge source` | A namespace's document sources, over a running server. |  |
-| `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
+| `loom knowledge source list` | List the namespace's sources, items and sync state, with each source's contract words and sync health (knowledge.source.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source add` | Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--include`, `--meeting-id`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |
 | `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget` |
 | `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file` |
-| `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
+| `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). --qualify then waits for the qualification report… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent`, `--qualify`, `--retry`, `--wait`, `--profile-digest`, `--json` |
 | `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; who reads the copies is set by --access (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--access`, `--permission-lag-bound-s`, `--preview-sha256`, `--dry-run` |
 | `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--confirm`, `--delete-documents`, `--reason`, `--requester` |
 | `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's sync passes store the document no more. --id is a document's address, its source_uri as… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--id`, `--remove`, `--reason`, `--requester` |
@@ -953,6 +985,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
 | `loom knowledge vector-search status` | Print the namespace's method, the state of its index, the measured trade between the two methods and each vector class's default method (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
 | `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--apply`, `--json` |
+| `loom knowledge vector-search report` | List the vector scopes past their method's report share, or whose graph is not helping their searches, ranked by their share of the scan CPU (knowledge.vector_search_report). | `--org`, `--every-org`, `--class`, `--page-size`, `--cursor`, `--all`, `--json`, `--server`, `--token`, `--profile` |
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
 | `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |
 | `loom knowledge schema-checks run` | Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<target_key>`, `--kind`, `--agent`, `--all` |
@@ -1041,7 +1074,7 @@ python scripts/codegen/docs_reference.py
 | `loom bot disable` | Refuse its proofs and revoke the tokens it holds. | `--name` |
 | `loom identity` | The router's email-to-org index for this cell. |  |
 | `loom identity reindex` | Write every account's and email grant's row of the router's email-to-org index for this cell's orgs, and delete the rows nothing names any more. | `--org` |
-| `loom doctor` | Diagnose pre-boot misconfig (Python version, settings, JWT, CH reachability) and print the problem list /v1/health carries, each with its fix. | `--json`, `--client`, `--server-url`, `--pg-allow-role`, `--stray-orgs`, `--stray-orgs-budget`, `--capacity`, `--rollback-to`, `--quiet-s`, `--writers-window-s`, `--capacity-org`, `--capacity-namespace`, `--token` |
+| `loom doctor` | Diagnose pre-boot misconfig (Python version, settings, JWT, CH reachability) and print the problem list /v1/health carries, each with its fix. | `--json`, `--client`, `--server-url`, `--pg-allow-role`, `--stray-orgs`, `--stray-orgs-budget`, `--capacity`, `--rollback-to`, `--quiet-s`, `--writers-window-s`, `--check`, `--capacity-org`, `--capacity-namespace`, `--token` |
 | `loom report` | Print the bug form's Environment field: versions and the `loom doctor` checks (a report on a memory or a document is filed and read with `loom reports`). | `--open` |
 | `loom drops` | Print the memory ingest drop ledger (loom.memory_drops) for a namespace, by stage/reason — what the pipeline discarded, truncated or gave up on. | `--namespace`, `--org`, `--hours` |
 | `loom namespaces-gc` | List (default) or erase throwaway namespaces — finished bench runs under the bench prefixes that nobody registered and nobody has written to for --idle-hours — in one list-scoped erasure saga per… | `--org`, `--prefix`, `--namespace`, `--exclude-prefix`, `--idle-hours`, `--include-registered`, `--erase`, `--skip-external`, `--batch`, `--show`, `--requester`, `--worker-pass` |

@@ -203,7 +203,6 @@
 "setting:memory_search_digest_descent_k" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_digest_descent_top_m" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_entity_summaries_top_n" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
-"setting:memory_search_fact_codes_fetch_multiplier" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_fallback_max_llm_calls" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_fallback_max_vector_queries" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_graph_seed_recent_max" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }

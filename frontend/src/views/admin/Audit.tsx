@@ -231,7 +231,10 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
     case "grants.create":
       return `Granted ${s("role")} on ${s("namespace")} to ${s("subject")}`;
     case "grants.revoke":
-      return `Revoked access for ${s("subject")} on ${s("namespace")}`;
+      // A dry run counts what the revoke would withhold and changes nothing.
+      return subject["dry_run"] === true
+        ? `Previewed revoking access for ${s("subject")} on ${s("namespace")}`
+        : `Revoked access for ${s("subject")} on ${s("namespace")}`;
     case "grants.approve": {
       const decision = s("decision");
       const subject = s("subject");

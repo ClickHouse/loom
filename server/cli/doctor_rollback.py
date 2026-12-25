@@ -48,14 +48,15 @@ LIMIT 100"""
 
 # Writers under the bot rule, from the audit rows of the writes that compute a label,
 # which the ledger's private-namespace rule never drops: a point write's, a bulk write's
-# (its own, and one per entry written alone), and a source upload's or batch's. Grouped
-# by the `actor` column: the alias is `writer`.
+# (its own, and one per entry written alone), a source upload's or batch's, and a copy's.
+# Grouped by the `actor` column: the alias is `writer`.
 _AUDIT_WRITERS = """
 SELECT org, actor AS writer, toUnixTimestamp64Milli(max(ts)) AS last_ms
 FROM loom.audit_log
 WHERE event_type IN ('memory.set', 'memory.bulk_set', 'memory.import', 'knowledge.upsert',
                      'knowledge.bulk_add', 'knowledge.source.worker.put',
-                     'knowledge.source.worker.put_batch')
+                     'knowledge.source.worker.put_batch', 'memory.copy_to',
+                     'memory.cross_promote')
   AND ts >= now64(3) - toIntervalSecond({window:UInt32})
   AND JSONExtractString(subject, 'writer_rule') = 'bot'
 GROUP BY org, actor

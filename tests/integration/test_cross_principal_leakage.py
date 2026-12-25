@@ -10743,9 +10743,10 @@ def test_an_indexed_namespace_answers_no_other_principal(
 ) -> None:
     """Fails when a namespace searched through its document vector index tells another
     principal anything: its reader finds the canary through the index; a caller with no
-    role on it gets the answer a namespace that does not exist gives; and a caller of
-    another org that holds a namespace of the same name gets none of its rows and no
-    word of its index."""
+    role on it gets the answer a namespace that does not exist gives, and one whose
+    search fans out over every namespace it reads finds it in no vector leg, skip or
+    applied option; and a caller of another org that holds a namespace of the same name
+    gets none of its rows and no word of its index."""
     from tests.integration import _vector_index
 
     org, other_org = unique_org("leak-idx"), unique_org("leak-idx-other")
@@ -10780,6 +10781,29 @@ def test_an_indexed_namespace_answers_no_other_principal(
         assert "hnsw" not in refused.text and "vector_index" not in refused.text
         assert nonce not in refused.text.replace(text, "")
 
+    # A reader of a neighbouring namespace whose search fans out over every namespace it
+    # reads: the indexed one is in no vector leg, no skip and no applied option.
+    neighbour = f"plain-{uuid.uuid4().hex[:6]}"
+    reader = mint_test_token(org=org, namespaces=[neighbour], roles=["writer"], subject="erin")
+    near = {"org": org, "namespace": neighbour}
+    put = _post(
+        control_plane_url,
+        reader,
+        "knowledge.add",
+        {**near, "source_uri": "doc://n", "content": "minutes of the rowing club"},
+    )
+    assert put.status_code == 200, put.text[:300]
+    fanned = _post(
+        control_plane_url,
+        reader,
+        "knowledge.search",
+        {**near, **search, "namespace_scope": "all_mine", "coverage": "full"},
+    )
+    assert fanned.status_code == 200, fanned.text[:300]
+    legs = [v for leg in fanned.json()["coverage"]["legs"] for v in leg.get("vector") or []]
+    assert neighbour in [v["namespace"] for v in legs], fanned.text[:300]
+    assert ns not in fanned.text and nonce not in fanned.text.replace(text, "")
+
     # Another org with a namespace of the same name: its own rows, by its own method.
     there = {"org": other_org, "namespace": ns}
     stranger = mint_test_token(org=other_org, namespaces=[ns], roles=["writer"], subject="mallory")
@@ -10799,6 +10823,73 @@ def test_an_indexed_namespace_answers_no_other_principal(
     crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
     assert crossed.status_code == 403, crossed.text[:300]
     assert nonce not in crossed.text.replace(text, "") and "hnsw" not in crossed.text
+
+
+def test_a_memory_graph_serves_no_other_users_row(control_plane_url, mint_test_token) -> None:
+    """Fails when a memory search through its scope's vector graph serves a row of
+    another user. The private scope's graph holds every user's memories of the
+    namespace, so the nearest key the graph proposes to u-a's query is u-b's; the fact
+    statement that ranks the proposed keys keeps the read's own terms, and u-a, under a
+    token pinned to it, gets its own row alone and no word of u-b's. Positive control:
+    u-b finds its row through the graph by the same query."""
+    from server.memory.app.vector_index_build import MEMORY
+    from server.memory.domain.vector_index import MEMORY_INDEX
+    from tests.integration import _vector_index
+
+    org, tag = unique_org("leak-mem-graph"), uuid.uuid4().hex[:6]
+    ns = f"mem-graph-{tag}"
+    ident = {"org": org, "namespace": ns, "agent": "a"}
+    nonce = _canary()
+    theirs = f"The {nonce} vault ledger closes on the third weekday of each month"
+    texts = {"u-a": "Minutes of the rowing club are kept in the boathouse", "u-b": theirs}
+    tokens = {
+        user: mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            subject=user,
+            read_scope="own_user",
+            read_user_id=user,
+        )
+        for user in texts
+    }
+    for user, value in texts.items():
+        row = {**ident, "user_id": user, "memory_key": f"ledger-{user}", "value": value}
+        written = _post(control_plane_url, tokens[user], "memory.set", row)
+        assert written.status_code == 200, written.text
+
+    def search(user: str, query: str = theirs) -> dict[str, Any]:
+        body = {**ident, "user_id": user, "query": query, "search_mode": "semantic"}
+        r = _post(control_plane_url, tokens[user], "memory.search", {**body, "coverage": "full"})
+        assert r.status_code == 200, r.text[:300]
+        return dict(r.json())
+
+    def methods(answer: dict[str, Any]) -> list[str]:
+        legs = answer["coverage"]["legs"]
+        return [v["method"] for leg in legs for v in leg.get("vector") or []]
+
+    def finds_its_own(user: str) -> dict[str, Any] | None:
+        answer = search(user, texts[user])
+        keys = [h["memory_key"] for h in answer["results"]]
+        return answer if keys[:1] == [f"ledger-{user}"] else None
+
+    # Both rows are in the rows a search ranks before the build copies them.
+    model = wait_until(lambda: finds_its_own("u-b"), max_wait=30, interval=0.5)["embedding_model"]
+    wait_until(lambda: finds_its_own("u-a"), max_wait=30, interval=0.5)
+    _in_process.run(lambda: _vector_index.set_method(org, ns, spec=MEMORY_INDEX))
+    _in_process.run(lambda: _vector_index.build_until_ready(org, ns, model=model, plane=MEMORY))
+
+    def found_through_the_graph() -> bool:
+        answer = search("u-b")
+        keys = [h["memory_key"] for h in answer["results"]]
+        return methods(answer) == ["hnsw"] and keys[:1] == ["ledger-u-b"]
+
+    # The server reads the method row once its cached state of the org expires.
+    wait_until(found_through_the_graph, max_wait=90, interval=2.0, description="u-b's row")
+    mine = search("u-a")
+    assert methods(mine) == ["hnsw"], mine["coverage"]
+    assert [h["memory_key"] for h in mine["results"]] in ([], ["ledger-u-a"])
+    assert nonce not in json.dumps(mine).replace(theirs, "")
 
 
 def test_the_postings_leg_returns_no_row_of_another_scope(
@@ -15773,3 +15864,51 @@ async def test_an_account_that_comes_to_hold_a_verified_alias_reads_nothing_of_t
     zed = person("zed", [own_ns, old_ns], ["viewer"])
     assert _reads_copy(control_plane_url, zed, org, mine, nonce) is False
     assert _reads_copy(control_plane_url, xan, org, mine, nonce) is True
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", ["revoke", "detach", "narrowed_label"])
+def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, change: str
+) -> None:
+    """A bot's row in `t` written from `n` carries a removal of `n`, and each change here
+    lapses it: a revoke of `everyone` on `n`, a detach of `n` from the parent granted to
+    everyone, a cleared default label on `t`. Fails when a reader of `t` who cannot read
+    `n` then finds the row by key, by id, by search or in the list's count, or its text in
+    any reply; when a reader who holds `n` loses it; or, for the revoke, when its dry run
+    names `t` to an admin of `n` who does not read `t`, or leaves it out for one who does
+    (tests/integration/test_label_lapse.py)."""
+    from tests.integration import test_label_lapse as lapse
+
+    w = lapse.lapsed_world(change, control_plane_url, mint_test_token, ch_client)
+    wait_until(lambda: w.searched(w.holding), max_wait=60.0, description="searchable")
+    if change == "revoke":
+        body = {"org": w.org, "namespace": w.n, "subject": "everyone", "dry_run": True}
+        for namespaces, named in (([w.n], []), ([w.n, w.t], [w.t])):
+            admin = mint_test_token(
+                org=w.org, namespaces=namespaces, roles=["admin"], subject=w.owner_subject
+            )
+            r = _post(control_plane_url, admin, "grants.revoke", body)
+            assert r.status_code == 200, r.text[:300]
+            assert [p["namespace"] for p in r.json()["withheld"]] == named, r.text[:300]
+            assert (w.t in r.text) is bool(named), r.text[:300]
+
+    within = lapse.lapse(change, w, ch_client)
+    wait_until(lambda: not w.listed(w.lacking), max_wait=within, description="the row withheld")
+    at = {"org": w.org, "namespace": w.t, "agent": "bot"}
+    bodies = {
+        "memory.get": {**at, "memory_key": lapse._KEY},
+        "memory.search": {**at, "query": "quarterly plan goals"},
+        "memory.list": at,
+    }
+    replies = {op: _post(control_plane_url, w.lacking, op, b) for op, b in bodies.items()}
+    for op, r in replies.items():
+        assert r.status_code == 200, (op, r.text[:300])
+        assert lapse._TEXT not in r.text and w.memory_id not in r.text, (op, r.text[:300])
+    assert replies["memory.list"].json()["total"] == 0, replies["memory.list"].text[:300]
+    assert not w.found(w.lacking) and not w.searched(w.lacking)
+    assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
+
+    held = _post(control_plane_url, w.holding, "memory.list", at)
+    assert held.status_code == 200 and held.json()["total"] == 1, held.text[:300]
+    assert w.found(w.holding) and w.searched(w.holding)

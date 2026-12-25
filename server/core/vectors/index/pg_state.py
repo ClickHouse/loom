@@ -41,6 +41,7 @@ from server.core.datetimes import as_aware_utc
 from server.core.vectors.index.domain import (
     BUILD,
     FILL_STARTED_AT,
+    GRAPH,
     GRAPH_BYTES,
     HNSW,
     METHOD,
@@ -49,9 +50,12 @@ from server.core.vectors.index.domain import (
     PURGE_DUE,
     READY,
     READY_AT,
+    REPORT_KINDS,
     RESET,
+    SERVING,
     HeldBytes,
     IndexState,
+    ReportSlot,
     build_rows,
     fill_wait_ms,
     index_state,
@@ -76,6 +80,19 @@ _PENDING = f"'{json.dumps(PENDING_DETAIL, sort_keys=True)}'::jsonb"
 _UNLESS_PENDING = f" WHERE EXCLUDED.detail ? 'drop' OR NOT t.detail @> {_PENDING}"
 
 WRITE_METHOD = _INSERT + f"VALUES ($1, $2, '{METHOD}', $3, '{{}}', $4, {_NOW}) " + _REPLACE
+# The threshold watch's rows (`REPORT_KINDS`), their slots its parameters: a row of any
+# other slot is left out, so it writes no index slot.
+WRITE_REPORT_SLOTS = (
+    "INSERT INTO loom.chunk_vector_state AS t "
+    "(org, namespace, vector_class, slot, value, detail, actor, written_at) "
+    + f"SELECT r.org, r.namespace, r.cls, r.slot, r.value, r.detail::jsonb, $7, {_NOW} "
+    + "FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) "
+    + "AS r(org, namespace, cls, slot, value, detail) "
+    + "WHERE split_part(r.slot, '/', 1) = ANY($8::text[]) "
+    + "ON CONFLICT (org, namespace, slot) DO UPDATE SET vector_class = EXCLUDED.vector_class, "
+    + "value = EXCLUDED.value, detail = EXCLUDED.detail, actor = EXCLUDED.actor, "
+    + f"written_at = {_VERSION}"
+)
 WRITE_PURGE = _INSERT + f"VALUES ($1, $2, '{PURGE}', '', '{{}}', $3, {_NOW}) " + _REPLACE
 # The namespaces sorted in the key's byte order, whatever the database's collation.
 WRITE_RESET = (
@@ -152,12 +169,20 @@ WRITE_PURGE_DUE = (
     + f"), actor = EXCLUDED.actor, written_at = {_VERSION}"
 )
 
-# The value of every slot of the org's namespaces, and the reason its detail holds: what
-# the cached state holds. A `failed` build row of the release before this one, which gave
-# the reason `cache_too_small`, reads as held (`domain.slot_value`).
+# A `build` row, not `ready`, of a build that keeps the graph it replaces serving
+# (`domain.serves_graph`), of the table aliased `b`.
+_SERVES_GRAPH = (
+    f"COALESCE(b.slot = '{BUILD}' AND b.value <> '{READY}' "
+    f"AND b.detail ->> '{SERVING}' = '{HNSW}' "
+    f"AND jsonb_typeof(b.detail -> '{GRAPH}') = 'object', false)"
+)
+# The value of every slot of the org's namespaces, the reason its detail holds, and
+# whether it serves a graph beside a build: what the cached state holds. A `failed`
+# build row of the release before this one, which gave the reason `cache_too_small`,
+# reads as held (`domain.slot_value`).
 STATE = (
-    "SELECT namespace, slot, value, detail ->> 'reason' AS reason "
-    "FROM loom.chunk_vector_state WHERE org = $1"
+    f"SELECT namespace, slot, value, detail ->> 'reason' AS reason, {_SERVES_GRAPH} "
+    "AS serves_graph FROM loom.chunk_vector_state b WHERE org = $1"
 )
 # Postgres's clock in epoch milliseconds, read once for the statement.
 _NOW_MS = "(SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint) AS now_ms"
@@ -186,21 +211,24 @@ _FILL_STARTS = (
 )
 FILL_STARTS_ORG = _FILL_STARTS.replace("<of>", "")
 FILL_STARTS = _FILL_STARTS.replace("<of>", " AND namespace = ANY($3::text[])")
-# A build row's recorded graph bytes; a figure that is not a whole number counts 0.
+# A build row's recorded graph bytes, of the graph that serves beside a build where one
+# does; a figure that is not a whole number counts 0.
+_FACTS = f"(CASE WHEN {_SERVES_GRAPH} THEN b.detail -> '{GRAPH}' ELSE b.detail END)"
 _RECORDED = (
-    f"CASE WHEN jsonb_typeof(b.detail -> '{GRAPH_BYTES}') = 'number' "
-    f"AND (b.detail ->> '{GRAPH_BYTES}') ~ '^[0-9]+$' "
-    f"THEN (b.detail ->> '{GRAPH_BYTES}')::numeric ELSE 0 END"
+    f"CASE WHEN jsonb_typeof({_FACTS} -> '{GRAPH_BYTES}') = 'number' "
+    f"AND ({_FACTS} ->> '{GRAPH_BYTES}') ~ '^[0-9]+$' "
+    f"THEN ({_FACTS} ->> '{GRAPH_BYTES}')::numeric ELSE 0 END"
 )
-# The graph bytes of every build row that is ready, or has been and is catching up, of a
-# namespace whose method is `hnsw`, summed over the deployment, the org $1 and its
-# namespace $2.
+# The graph bytes of every build row that is ready, or has been and is catching up, or
+# serves a graph beside a build, of a namespace whose method is `hnsw`, summed over the
+# deployment, the org $1 and its namespace $2.
 GRAPH_BYTES_HELD = (
     f"SELECT COALESCE(SUM({_RECORDED}), 0) AS deployment, "
     f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1), 0) AS org_bytes, "
     f"COALESCE(SUM({_RECORDED}) FILTER (WHERE b.org = $1 AND b.namespace = $2), 0) "
     "AS namespace_bytes FROM loom.chunk_vector_state b "
-    f"WHERE b.slot = '{BUILD}' AND (b.value = '{READY}' OR b.detail ? '{READY_AT}') "
+    f"WHERE b.slot = '{BUILD}' AND (b.value = '{READY}' OR b.detail ? '{READY_AT}' "
+    f"OR {_SERVES_GRAPH}) "
     "AND EXISTS (SELECT 1 FROM loom.chunk_vector_state m WHERE m.org = b.org "
     f"AND m.namespace = b.namespace AND m.slot = '{METHOD}' AND m.value = '{HNSW}')"
 )
@@ -373,6 +401,26 @@ async def write_method(org: str, namespace: str, value: str, *, actor: str) -> N
     if pg.unstorable(org) or pg.unstorable(namespace):
         return
     await pg.execute(WRITE_METHOD, org, namespace, value, _actor(actor))
+
+
+async def write_report_slots(rows: Sequence[ReportSlot], *, actor: str) -> None:
+    """The threshold watch's rows, but for a name Postgres cannot store."""
+    kept = [r for r in rows if not pg.unstorable_key([r.org, r.namespace, r.slot])]
+    if not kept:
+        return
+    orgs, namespaces, classes, slots, values, details = (list(c) for c in zip(*kept, strict=True))
+    encoded_details = [json.dumps(encoded(d)) for d in details]
+    await pg.execute(
+        WRITE_REPORT_SLOTS,
+        orgs,
+        namespaces,
+        classes,
+        slots,
+        values,
+        encoded_details,
+        _actor(actor),
+        list(REPORT_KINDS),
+    )
 
 
 async def write_purge(org: str, namespace: str, *, actor: str) -> None:

@@ -1,0 +1,205 @@
+"""A vector scope's threshold report: its share of its serving method's threshold, the
+state that moves with hysteresis, whether its graph helps, and the methods recommended."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from server.knowledge.domain import vector_method_report as r
+from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION, report_detail
+
+SCAN = {"documents": 2_200_000, "memory": 1_070_000, "code": 1_070_000}
+EXACT = {"documents": 300_000, "memory": 160_000, "code": 160_000}
+GiB = 1024**3
+
+T = r.Thresholds(
+    scan_rows=SCAN,  # type: ignore[arg-type]
+    exact_rows=EXACT,  # type: ignore[arg-type]
+    report=0.8,
+    check=1.0,
+    clear=0.5,
+    not_helping=0.5,
+    min_rows=200_000,
+    graph_memory=8 * GiB,
+    part_budget=2_500,
+)
+
+
+def facts(**kw: object) -> r.ScopeFacts:
+    base: dict[str, object] = {
+        "org": "acme",
+        "namespace": "support",
+        "cls": "memory",
+        "scope": "shared",
+        "kind": "memory",
+        "configured": "codes_first",
+        "serving": "codes_first",
+        "served": frozenset({"exact", "codes_first", "hnsw"}),
+        "rows": 500_000,
+        "graph_built": False,
+        "model_bytes": GiB,
+        "rebuild_s": 2_400.0,
+    }
+    return r.ScopeFacts(**(base | kw))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("prev", "share", "state"),
+    [
+        ("clear", 0.79, "clear"),
+        ("clear", 0.8, "report"),
+        ("clear", 1.0, "over"),
+        ("over", 0.95, "report"),
+        ("report", 0.6, "report"),
+        ("report", 0.49, "clear"),
+        ("report", 1.2, "over"),
+    ],
+)
+def test_the_state_moves_with_hysteresis(prev: r.ReportState, share: float, state: str) -> None:
+    assert r.next_state(prev, share, T) == state
+
+
+def test_a_scan_scope_reads_the_share_of_its_serving_methods_threshold() -> None:
+    assert r.method_share(facts(rows=856_000), T) == (0.8, "vector_rows")
+    exact = facts(configured="exact", serving="exact", rows=80_000)
+    assert r.method_share(exact, T) == (0.5, "vector_rows")
+
+
+def test_a_graph_scope_reads_its_largest_term() -> None:
+    graph = facts(
+        configured="hnsw",
+        serving="hnsw",
+        graph_built=True,
+        loaded_bytes=2 * GiB,
+        parts=2_000,
+        rebuild_s=7_920.0,
+    )
+    assert r.method_share(graph, T) == (0.8, "graph_parts")
+    assert r.method_share(replace(graph, loaded_bytes=7 * GiB), T) == (0.875, "graph_memory")
+    assert r.method_share(replace(graph, parts=10, rebuild_s=79_200.0), T) == (1.0, "graph_rebuild")
+
+
+def test_a_memory_scope_under_the_report_share_takes_its_conflict_checks_share() -> None:
+    quiet = facts(rows=100_000, conflict_p95_ms=224.0)
+    j = r.judge(quiet, T, r.Prev())
+    assert (j.state, j.binding, j.share) == ("over", "conflict_scan", 1.12)
+    # Past the report share the rows bind, whatever the conflict check's share.
+    big = facts(rows=963_000, conflict_p95_ms=300.0)
+    assert r.threshold_share(big, T) == (0.9, "vector_rows")
+    # A document scope never reads one.
+    doc = facts(cls="documents", scope="", kind="namespace", rows=100_000, conflict_p95_ms=900.0)
+    assert r.threshold_share(doc, T)[1] == "vector_rows"
+
+
+def test_the_projection_scales_the_class_target_by_the_share() -> None:
+    j = r.judge(facts(rows=984_400), T, r.Prev())
+    assert j.share == 0.92
+    assert (j.projected_p95_ms, j.cpu_ms_per_search) == (230.0, 460.0)
+
+
+def test_not_helping_opens_and_clears_on_a_built_graph() -> None:
+    graph = facts(configured="hnsw", serving="hnsw", graph_built=True, rows=600_000)
+    filtered = replace(graph, reads=200, filtered=120)
+    assert r.not_helping_next(False, filtered, T)
+    # Under 100 reads the share is unknown: it neither opens nor holds it open.
+    assert not r.not_helping_next(False, replace(graph, reads=99, filtered=99), T)
+    assert not r.not_helping_next(True, replace(graph, reads=99, filtered=99), T)
+    # Open, it holds until the filtered share falls below half the cut.
+    assert r.not_helping_next(True, replace(graph, reads=200, filtered=60), T)
+    assert not r.not_helping_next(True, replace(graph, reads=200, filtered=40), T)
+    # A graph that shrinks below half the minimum opens it.
+    assert r.not_helping_next(False, replace(graph, rows=90_000), T)
+    # A scope that no longer holds a graph clears it.
+    assert not r.not_helping_next(True, replace(filtered, graph_built=False), T)
+
+
+def test_a_new_namespace_below_the_graph_minimum_is_never_flagged() -> None:
+    new = facts(
+        cls="documents",
+        scope="",
+        kind="namespace",
+        configured="hnsw",
+        serving="codes_first",
+        rows=50_000,
+        reads=500,
+        filtered=500,
+    )
+    j = r.judge(new, T, r.Prev())
+    assert not j.not_helping and j.state == "clear" and not j.listed
+    assert j.share == round(50_000 / 2_200_000, 4)
+
+
+def test_the_binding_of_a_scope_whose_threshold_is_clear_is_the_not_helping_one() -> None:
+    graph = facts(configured="hnsw", serving="hnsw", graph_built=True, rows=600_000, parts=5)
+    j = r.judge(replace(graph, reads=200, filtered=180), T, r.Prev())
+    assert (j.state, j.not_helping, j.binding) == ("clear", True, "filtered_share")
+    assert r.judge(replace(graph, rows=90_000), T, r.Prev()).binding == "below_minimum"
+    # Reported and not helping keeps the threshold's binding and its list.
+    both = replace(graph, reads=200, filtered=180, parts=2_100)
+    j = r.judge(both, T, r.Prev())
+    assert (j.state, j.not_helping, j.binding) == ("report", True, "graph_parts")
+    assert j.flags == ["method_threshold_passed", "method_not_helping"]
+    assert j.recommended == ("codes_first",)
+
+
+def test_recommend_lists_served_methods_cheapest_first() -> None:
+    j = r.judge(facts(rows=1_123_500), T, r.Prev())
+    assert j.state == "over"
+    # codes_first is the method set; the graph fits within the report share of its bounds.
+    assert j.recommended == ("hnsw",)
+    exact = facts(configured="exact", serving="exact", rows=150_000)
+    assert r.judge(exact, T, r.Prev()).recommended == ("codes_first", "hnsw")
+    # A class this release serves no graph for gets none.
+    code = facts(
+        cls="code",
+        scope="",
+        kind="namespace",
+        served=frozenset({"exact", "codes_first"}),
+        configured="exact",
+        serving="exact",
+        rows=150_000,
+    )
+    assert r.judge(code, T, r.Prev()).recommended == ("codes_first",)
+
+
+def test_recommend_gives_a_mirror_none_and_a_shadow_no_graph() -> None:
+    mirror = facts(cls="documents", scope="mirror", kind="mirror", rows=2_100_000)
+    assert r.judge(mirror, T, r.Prev()).recommended == ()
+    shadow = facts(scope="derived", kind="derived", rows=1_000_000)
+    assert "hnsw" not in r.judge(shadow, T, r.Prev()).recommended
+    # A graph past the report share of its bounds is no recommendation.
+    heavy = facts(rows=1_000_000, model_bytes=7 * GiB)
+    assert r.judge(heavy, T, r.Prev()).recommended == ()
+    off = replace(T, graph_memory=0)
+    assert r.judge(facts(rows=1_000_000), off, r.Prev()).recommended == ()
+
+
+def test_a_not_helping_scope_whose_threshold_is_clear_is_told_codes_first() -> None:
+    graph = facts(configured="hnsw", serving="hnsw", graph_built=True, rows=600_000, parts=5)
+    j = r.judge(replace(graph, reads=200, filtered=180), T, r.Prev())
+    assert j.recommended == ("codes_first",)
+
+
+def test_the_incident_detail_names_the_recommendation_or_why_there_is_none() -> None:
+    assert report_detail("vector_rows", 0.844, "codes_first", None, ["hnsw"], "shared") == (
+        "84% of the codes_first row threshold; recommended: hnsw"
+    )
+    mirror = report_detail("vector_rows", 0.92, "codes_first", None, [], "mirror")
+    assert mirror == f"92% of the codes_first row threshold. {NO_RECOMMENDATION['mirror']}"
+    other = report_detail("vector_rows", 1.3, "codes_first", None, [], "shared")
+    assert other.endswith(NO_RECOMMENDATION["other"])
+    assert "hnsw" not in mirror + other
+
+
+def test_scan_cpu_shares_sum_to_at_most_one() -> None:
+    shares = r.scan_cpu_shares({"a": 3.0, "b": 1.0, "c": 0.0})
+    assert shares == {"a": 0.75, "b": 0.25, "c": 0.0}
+    assert sum(r.scan_cpu_shares({i: 1.0 for i in range(7)}).values()) <= 1.0 + 1e-9
+    assert r.scan_cpu_shares({"a": 0.0}) == {"a": 0.0}
+
+
+def test_the_rate_is_measured_from_100_reads_and_one_a_second_below() -> None:
+    assert r.reads_per_hour(facts(reads=50, rate_source="default"), 3600) == 3600.0
+    assert r.reads_per_hour(facts(reads=7200, rate_source="ledger"), 3600) == 7200.0

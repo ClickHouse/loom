@@ -15,6 +15,8 @@ Pure: no I/O.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from typing import Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
@@ -103,6 +105,63 @@ DETAIL: Final[dict[str, str]] = {
     ),
     REASON_DISABLED: DISABLED,
 }
+
+
+# What a threshold report's `share` is a share of, by its binding: every surface that
+# words a report (the incident, the CLI, the dashboard) reads these templates. `{share}`
+# and `{filtered}` are whole percents, `{method}` the serving method.
+# frontend/src/lib/vectorMethods.ts holds the same map, and both are tested against
+# frontend/src/lib/vectorBindingText.fixture.json.
+BINDING_TEXT: Final[dict[str, str]] = {
+    "vector_rows": "{share}% of the {method} row threshold",
+    "conflict_scan": "write-time conflict check p95 at {share}% of its 200 ms target",
+    "graph_memory": "{share}% of the organization's share of index memory",
+    "graph_parts": "{share}% of the index part budget",
+    "graph_rebuild": "graph rebuild at {share}% of its 22-hour bound",
+    "filtered_share": (
+        "{filtered}% of reads filtered, key-range or version-resolved, which the graph does "
+        "not serve"
+    ),
+    "below_minimum": "fewer rows than half the graph minimum",
+}
+# What a report with no recommended method says in its place, by the scope's kind.
+NO_RECOMMENDATION: Final[dict[str, str]] = {
+    "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
+    "other": "No method this release serves would bring this scope below its threshold.",
+}
+
+
+def percent(share: float) -> int:
+    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
+    return math.floor(share * 100 + 0.5)
+
+
+def binding_text(binding: str, share: float, method: str, filtered: float | None) -> str:
+    """What `share` is a share of, in `BINDING_TEXT`'s words."""
+    return BINDING_TEXT[binding].format(
+        share=percent(share), method=method, filtered=percent(filtered or 0.0)
+    )
+
+
+def no_recommendation(scope: str) -> str:
+    """The sentence a report of `scope` with no recommended method ends with."""
+    return NO_RECOMMENDATION["mirror" if scope == "mirror" else "other"]
+
+
+def report_detail(
+    binding: str,
+    share: float,
+    method: str,
+    filtered: float | None,
+    recommended: Sequence[str],
+    scope: str,
+) -> str:
+    """One report as a line: its binding text, then the methods recommended, or the
+    sentence that says why there are none."""
+    text = binding_text(binding, share, method, filtered)
+    if recommended:
+        return f"{text}; recommended: {', '.join(recommended)}"
+    return f"{text}. {no_recommendation(scope)}"
 
 
 # A held build whose row names no setting: one the release before this one wrote as
@@ -248,8 +307,8 @@ def not_serving(
     ):
         return REASON_FLEET
     if skip == vi.SKIP_PAGE_SIZE:
-        # The plan refuses the request before it reads the build, so this is the word
-        # that search is skipped with whatever the build holds.
+        # The plan's word for a ready, verified index whose search asks for more
+        # candidates than the ceiling.
         return vi.SKIP_PAGE_SIZE
     if skip == vi.SKIP_FILTERED:
         # The plan's word for a ready, verified index of a namespace that holds a

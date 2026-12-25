@@ -1462,7 +1462,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `formats` | `list[str]` | *(computed)* | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or '' for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types` | `list[str]` | *(computed)* | Only chunks of these block types (`sql_statement`, `toml_table`, `toml_key`, `heading`, `paragraph`, `code`, `mixed`, ...). |
 | `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]", "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in… |
-| `brute_force` | `bool` | `False` | Rank this request by brute force even where a namespace's index is on: slower, highest recall. |
+| `brute_force` | `bool` | `False` | Rank this request by the exact scan of every namespace, whatever its method: slower, highest recall; coverage names it `requested`. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: search the passages `namespace` served at that instant, ranked with today's model, with a `coverage` block. |
 | `glossary` | `bool` | `False` | Experimental: also return, after the hits, passages that hold another name of a governed definition the query names (docs/features/knowledge.md). |
 | `glossary_namespaces` | `list[str]` | *(computed)* | With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the caller's personal collection), each one the caller may read, else the call is refused (403). |
@@ -1479,8 +1479,8 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search, or the collections inside a collection a "this" search, did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Candidates left out as not served: under the Postgres authority an older version being retired, a deleted document or a write not committed; under the ClickHouse authority the older version of a document being replaced. |
-| `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate) or both; empty when no vector leg ran. |
-| `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace whose method is `hnsw` that this search ranked by brute force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`; empty when there is none. |
+| `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (a scan of the chunks, exact or compressed codes first), `hnsw` (a namespace's vector index, approximate) or both; empty when no vector leg ran. |
+| `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace this search ranked otherwise than by its method, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`, `requested`, `unverified` or `failed`… |
 | `lexical_methods` | `list[str]` | What ranked the lexical leg: `postings` (a namespace's stored term counts), `text` (its chunks' text) or both, when the search read namespaces in both states; empty when no lexical leg ranked (`semantic` mode, `order: "recent"`). |
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
@@ -2907,6 +2907,26 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | `link_warnings` | `list[LinkWarningOut]` | Frontmatter `replaces` or `supersedes` entries stored but not linked; the document is stored either way. |
 | `decision_warnings` | `list[DecisionWarningOut]` | decisions: entries stored but not linked, or still linked to a decision that left, and decisions argument items not merged; the document is stored either way. |
 
+## `knowledge.vector_search_report`
+
+List the vector scopes past their method's report share, or whose graph is not helping their searches, ranked by their share of the deployment's scan CPU.
+
+`POST /v1/knowledge.vector_search_report` · not served over MCP · role `org_admin` · idempotent, no replay · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str \| None` | `None` | The org whose scopes are listed; null lists every org's, for a platform admin only. |
+| `vector_class` | `Literal['documents', 'memory', 'code', 'conversations', 'entities', 'tracker', 'other'] \| None` | `None` | Only this vector class's scopes; null lists every class. |
+| `cursor` | `str \| None` | `None` | `next_cursor` of the page before; null for the first page. |
+| `page_size` | `int` | `50` | Entries a page holds, 1 to 200. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `entries` | `list[VectorSearchReportEntry]` | In the order of their scan CPU share, highest first. |
+| `next_cursor` | `str \| None` | The cursor of the next page; null on the last. |
+| `last_pass_at` | `datetime \| None` | When the threshold watch last completed a pass; null before its first, or when it could not be read (`degraded` then names `watch_unread`). |
+| `report_share` | `float` | vector_method_report_share: the share past which a scope is listed. |
+
 ## `knowledge.vector_search_set`
 
 Set a namespace's document vector search method.
@@ -2945,6 +2965,19 @@ Set a namespace's document vector search method.
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
+| `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the watch has not listed it. |
+| `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
+| `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
+| `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
+| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would, or the scope is clear. |
+| `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
+| `projected_p95_ms` | `float \| None` | The p95 latency and the CPU time of one search, projected from `share`. |
+| `cpu_ms_per_search` | `float \| None` |  |
+| `filtered_share` | `float \| None` | The share of the scope's vector reads in the last hour that were filtered, key-range or version-resolved; null under 100 reads. |
+| `scan_cpu_share` | `float \| None` | The scope's share of the deployment's scan CPU. |
+| `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (one read a second) otherwise. |
+| `flags` | `list[Literal['method_threshold_passed', 'method_not_helping']]` | `method_threshold_passed` and `method_not_helping`, each when it holds. |
+| `evaluated_at` | `datetime \| None` | When the watch last evaluated the scope. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
 
 ## `knowledge.vector_search_status`
@@ -2984,5 +3017,18 @@ Read a namespace's document vector search method and the status of its index.
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
 | `refusal` | `str` | The sentence a set to 'hnsw' is refused with; '' when eligible. |
 | `class_defaults` | `list[VectorClassDefault]` | Every vector class with its default method, in the order documents, memory, code, conversations, entities, tracker, other. |
+| `threshold_state` | `Literal['clear', 'report', 'over'] \| None` | What the threshold watch last found of the namespace's whole document scope, each null (and `recommended` and `flags` empty) while the watch has not listed it. |
+| `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
+| `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
+| `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
+| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would, or the scope is clear. |
+| `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
+| `projected_p95_ms` | `float \| None` | The p95 latency and the CPU time of one search, projected from `share`. |
+| `cpu_ms_per_search` | `float \| None` |  |
+| `filtered_share` | `float \| None` | The share of the scope's vector reads in the last hour that were filtered, key-range or version-resolved; null under 100 reads. |
+| `scan_cpu_share` | `float \| None` | The scope's share of the deployment's scan CPU. |
+| `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (one read a second) otherwise. |
+| `flags` | `list[Literal['method_threshold_passed', 'method_not_helping']]` | `method_threshold_passed` and `method_not_helping`, each when it holds. |
+| `evaluated_at` | `datetime \| None` | When the watch last evaluated the scope. |
 
 <!-- prettier-ignore-end -->
