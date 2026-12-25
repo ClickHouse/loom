@@ -58,6 +58,9 @@ def test_blame_ledger_reads_the_trunk_of_a_main_repository(
     asked: list[tuple[str, str]] = []
 
     class _Repo:
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            return ""  # no step has run: the history is of the entry's name
+
         async def pr_history_in_window(self, org: str, ns: str, path: str, **kw: Any) -> list[Any]:
             asked.append((ns, kw["branch"]))
             return []

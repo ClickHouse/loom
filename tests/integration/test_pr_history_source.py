@@ -1199,7 +1199,7 @@ async def test_a_brief_or_a_verdict_holds_the_source_while_it_is_stored(
         row = build_row(
             table, org=cfg.org, namespace=cfg.namespace, pr_number=4, merge_sha="f" * 40
         )
-        await review_brief_build.store_brief(CodeRepo(), row, "fork/app")
+        await review_brief_build.store_brief(CodeRepo(), cfg.org, cfg.namespace, row, "fork/app")
     else:
         branch = {"namespace": "b", "branch": "1.0", "verdict": "covered", "epistemic": "exact"}
 

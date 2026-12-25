@@ -1681,11 +1681,12 @@ async def history_source(repo: Any, org: str, ns: str) -> str:
     return await pr_history_source.source(cfg, repo) if cfg else ""
 
 
-async def store_brief(repo: Any, row: dict[str, Any], read_from: str | None) -> None:
+async def store_brief(
+    repo: Any, org: str, ns: str, row: dict[str, Any], read_from: str | None
+) -> None:
     """Store a brief's row; `pr_history_source.SourceMoved` when the history it was made of
     is no longer the one read (`history_source`), or is not the remote's."""
-    cfg = repo_for_namespace(row["org"], row["namespace"])
-    async with pr_history_source.held(cfg, repo, read_from):
+    async with pr_history_source.held(repo_for_namespace(org, ns), repo, read_from):
         await repo.insert_rows("code_review_briefs", [row])
 
 
@@ -1770,7 +1771,7 @@ async def build_for_merge(
             payload["stored"] = False
         elif store:
             try:
-                await store_brief(repo, brief_row(org, ns, payload), read_from)
+                await store_brief(repo, org, ns, brief_row(org, ns, payload), read_from)
             except Exception as e:  # noqa: BLE001 — served now, stored on a later call
                 logger.warning(
                     "review_brief: store of PR %s failed (served unstored): %s", pr_number, e
@@ -2162,7 +2163,7 @@ async def build_for_open(
         elif store:
             try:
                 row = brief_row(org, ns, {**payload, "merge_sha": head_sha})
-                await store_brief(repo, row, read_from)
+                await store_brief(repo, org, ns, row, read_from)
             except Exception as e:  # noqa: BLE001 — served now, stored on a later call
                 logger.warning(
                     "review_brief: store of open PR %s failed (served unstored): %s", pr_number, e

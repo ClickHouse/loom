@@ -170,7 +170,7 @@ async def _run(result: CodePrHistoryResult) -> None:
         except EntryLockHeld:
             logger.info("code_pr_history: %s runs in another process; skipped", cfg.label)
         except pr_history_source.SourceMoved as e:
-            result.note = str(e)
+            result.note = e.message
             logger.info("code_pr_history: %s", e)
         except Exception as e:
             result.errors.append(f"{cfg.label}: {type(e).__name__}: {e}")
@@ -268,7 +268,7 @@ async def _backfill_windows(
                 wrote=wrote,
             )
         except pr_history_source.SourceMoved as e:
-            result.note = str(e)
+            result.note = e.message
             continue
         except Exception as e:  # one entry's walk must not stop the others'
             result.errors.append(f"{cfg.label} backfill: {type(e).__name__}")

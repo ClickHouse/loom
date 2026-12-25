@@ -659,7 +659,7 @@ async def _mark_found_nothing(
         marked["merge_sha"] = sha_text(row["merge_sha"])
         marked["built_at"] = row["built_at"]
         marked["version"] = int(row["version"]) + 1
-        await review_brief_build.store_brief(repo, marked, read_from)
+        await review_brief_build.store_brief(repo, org, ns, marked, read_from)
     except Exception as e:  # noqa: BLE001 — unmarked, a later read builds it again
         logger.warning(
             "code.review_brief: row of PR %s not read again or marked after its rebuild: %s",
