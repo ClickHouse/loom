@@ -328,11 +328,12 @@ def test_text_a_write_keeps_takes_the_strictest_class_of_its_sources(
     assert prov.strictest_of(own, *others) == stored
 
 
-def test_the_strictness_order_ranks_every_class_once() -> None:
-    """Fails when a source class has no rank, or two: `strictest_of` would find none for
-    it, or rank it twice."""
-    order = prov._STRICTEST_FIRST
-    assert len(order) == len(set(order)) and set(order) == prov.SOURCE_CLASSES
+def test_every_class_alone_is_stored_as_itself() -> None:
+    """Fails when `strictest_of` ranks no place for a source class (it would raise) or
+    names text of one class alone by another."""
+    assert {c: prov.strictest_of(c) for c in prov.SOURCE_CLASSES} == {
+        c: c for c in prov.SOURCE_CLASSES
+    }
 
 
 _CANDIDATE = "0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"
