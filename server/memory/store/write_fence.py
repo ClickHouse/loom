@@ -44,6 +44,7 @@ async def checked_write(
     *,
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None,
     ch: _CHClient,
+    timer_sources: Mapping[IdentityKey, MemoryRow | None] | None = None,
     refuse_values: bool = False,
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
@@ -65,7 +66,8 @@ async def checked_write(
     keys = {identity_key(r) for r in rows}
     if expected_heads is not None and not keys.issubset(expected_heads):
         raise ValueError("expected heads must include every inserted key")
-    fenced_keys = set(expected_heads) if expected_heads is not None else keys
+    checked_heads = dict(expected_heads or {})
+    fenced_keys = keys.union(checked_heads, timer_sources or {})
     from server.memory.store import refusals
 
     names = {lease_name(key) for key in fenced_keys}
@@ -104,11 +106,20 @@ async def checked_write(
             protection=rules.protection,
             suite=required,
         )
-        if expected_heads is not None:
+        # A concurrent capture can start a timer where there was none, or
+        # replace it with an interval of the same length starting later. A
+        # concurrent sweep can end it. Unrelated keys keep their write rules.
+        for key, read in (timer_sources or {}).items():
+            live = current.get(key)
+            if (read is not None and read.capture_demote_days is not None) or (
+                live is not None and live.capture_demote_days is not None
+            ):
+                checked_heads[key] = read
+        if checked_heads:
             # Clock skew lets independent writers choose the same head+2 version.
             if any(
                 memory_head_state(current.get(key)) != memory_head_state(head)
-                for key, head in expected_heads.items()
+                for key, head in checked_heads.items()
             ):
                 raise AdmissionContendedError("the memory changed while it was read")
         with traced("memory.write.refusals"):
