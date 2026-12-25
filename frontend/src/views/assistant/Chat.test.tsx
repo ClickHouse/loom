@@ -39,7 +39,7 @@ function sse() {
 type Call = {
   url: string;
   init: RequestInit;
-  body: { stream: boolean; messages: { role: string; content: string }[] };
+  body: { stream: boolean; messages: { role: string; content: string; speaker?: string }[] };
 };
 let calls: Call[] = [];
 let answers: Array<() => Response | ReturnType<typeof sse>> = [];
@@ -148,8 +148,8 @@ describe("AssistantChat", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument());
     await ask("Since when?");
     expect(calls[1].body.messages).toEqual([
-      { role: "user", content: `${ON_PAGE}Who owns billing?` },
-      { role: "assistant", content: "Ada does." },
+      { role: "user", content: `${ON_PAGE}Who owns billing?`, speaker: "asker" },
+      { role: "assistant", content: "Ada does.", speaker: "assistant" },
       { role: "user", content: `${ON_PAGE}Since when?` },
     ]);
   });
@@ -402,8 +402,10 @@ describe("AssistantChat", () => {
     }));
     const messages = conversation(turns, "now");
     expect(messages).toHaveLength(51);
-    expect(messages[0]).toEqual({ role: "user", content: "q5" });
+    expect(messages[0]).toEqual({ role: "user", content: "q5", speaker: "asker" });
+    expect(messages[49]).toMatchObject({ role: "assistant", speaker: "assistant" });
     expect(messages[49].content).toHaveLength(20_000);
+    // The question carries no label: the server reads it as the asker's.
     expect(messages[50]).toEqual({ role: "user", content: "now" });
   });
 
@@ -757,8 +759,52 @@ describe("AssistantChat", () => {
         { leg: "memory", state: "searched", reason: "" },
         { leg: "conversations", state: "cut_off", reason: "deadline" },
       ],
+      wrappedUp: false,
+      notChecked: [],
     });
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("says an answer that wrapped up stopped early, and keeps that with the conversation", async () => {
+    const s = sse();
+    answers.push(() => s);
+    const { container } = render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("Who approved the refund?");
+    const notChecked = [
+      { op: "search.query", label: "Searching Wiki" },
+      { op: "knowledge.get", label: "Reading Refund policy" },
+    ];
+    await act(async () => {
+      s.text("Finance approved it.");
+      s.raw(
+        `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "unsupported", wrapped_up: true, not_checked: notChecked })}\n\n`,
+      );
+      s.done();
+    });
+    expect(await screen.findByTestId("assistant-wrapped-up")).toHaveTextContent(
+      "I stopped early; not checked: Searching Wiki; Reading Refund policy.",
+    );
+    expect(useChat.getState().turns.at(-1)?.scope).toMatchObject({ wrappedUp: true, notChecked });
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it.each([
+    { what: "with no call refused after it", fields: { wrapped_up: true, not_checked: [] }, line: "I stopped early." },
+    { what: "from a server that sends no wrap-up", fields: {}, line: null },
+  ])("gives the wrap-up line of an answer $what", async ({ fields, line }) => {
+    const s = sse();
+    answers.push(() => s);
+    render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("Who approved the refund?");
+    await act(async () => {
+      s.text("Finance approved it.");
+      s.raw(
+        `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "unsupported", ...fields })}\n\n`,
+      );
+      s.done();
+    });
+    await screen.findByTestId("assistant-support");
+    expect(screen.queryByTestId("assistant-wrapped-up")?.textContent ?? null).toBe(line);
   });
 
   it("names each answer's Why button apart and ties it to its label", async () => {
@@ -983,6 +1029,75 @@ describe("an answer's steps", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  /** One answer whose last event lists `listed`, its "What it read" disclosure opened. */
+  async function finished(listed: object[]) {
+    const s = sse();
+    answers.push(() => s);
+    const view = render(<AssistantChat namespace="team" blocked={null} />);
+    await ask("How many incidents mention out of memory?");
+    await act(async () => {
+      s.text("Four.");
+      s.raw(
+        `data: ${JSON.stringify({ object: "loom.citations", id: "msg-1", choices: [], citations: [], support: "none", steps: listed })}\n\n`,
+      );
+      s.done();
+    });
+    await waitFor(() => expect(useChat.getState().answering).toBe(false));
+    await userEvent.click(screen.getByRole("button", { name: /^What it read/ }));
+    return view;
+  }
+  const twoSets = [
+    '-- doc_set oom: {"contains":"out of memory"}',
+    '-- doc_set slow: {"query":"slow"}',
+    "SELECT (SELECT count() FROM docs_oom), (SELECT count() FROM docs_slow)",
+  ].join("\n");
+  const counting = (statement: unknown) =>
+    step("insights.query", "Running a SQL query", { origin: "model_tool", phase: "counting", statement });
+
+  it("shows a SQL query's statement under its label, one comment line per set, and a search's none", async () => {
+    const { container } = await finished([step("knowledge.search", "Searching Wiki"), counting(twoSets)]);
+    const list = screen.getByTestId("assistant-steps");
+    const [searched, ran] = within(list).getAllByRole("listitem");
+    expect(within(searched).queryByTestId("assistant-step-statement")).toBeNull();
+    const code = within(ran).getByTestId("assistant-step-statement");
+    expect(code.textContent).toBe(twoSets);
+    expect((code.textContent ?? "").split("\n").filter((line) => line.startsWith("-- doc_set "))).toHaveLength(2);
+    // The view shows what ran and runs nothing: no control of its own but the copy.
+    expect(
+      within(ran)
+        .getAllByRole("button")
+        .map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Copy statement of step 2"]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("keeps a long statement in a box that scrolls, takes focus and copies it whole", async () => {
+    const long = `SELECT count() FROM docs_a WHERE title != '${"x".repeat(20_000 - 50)}'`;
+    const { container } = await finished([counting(long), counting(twoSets)]);
+    const [first, second] = screen.getAllByTestId("assistant-step-statement-region");
+    expect(first).toHaveClass("max-h-80", "overflow-auto");
+    expect(first).toHaveAttribute("tabIndex", "0");
+    expect(first).toHaveAccessibleName("Statement of step 1");
+    expect(second).toHaveAccessibleName("Statement of step 2");
+    const copy = screen.getByRole("button", { name: "Copy statement of step 1" });
+    // The button is outside the box, so it is reached without scrolling it.
+    expect(first.contains(copy)).toBe(false);
+    const user = userEvent.setup();
+    await user.click(copy);
+    expect(await navigator.clipboard.readText()).toBe(long);
+    // Tab moves from the copy button into the box it copies.
+    copy.focus();
+    await user.tab();
+    expect(first).toHaveFocus();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("shows no statement a server sends as anything but text", async () => {
+    await finished([counting(7)]);
+    expect(within(screen.getByTestId("assistant-steps")).getByText("Running a SQL query")).toBeInTheDocument();
+    expect(screen.queryByTestId("assistant-step-statement")).toBeNull();
+  });
+
   it("shows no step from a server whose steps carry no label", async () => {
     const s = sse();
     answers.push(() => s);
@@ -1041,8 +1156,8 @@ describe("asking again", () => {
     // Ask again goes once the answer starts: the focus is in the question field, not lost.
     expect(screen.getByLabelText("Question")).toHaveFocus();
     expect(calls[2].body.messages).toEqual([
-      { role: "user", content: `${ON_PAGE}Who owns billing?` },
-      { role: "assistant", content: "Ada does." },
+      { role: "user", content: `${ON_PAGE}Who owns billing?`, speaker: "asker" },
+      { role: "assistant", content: "Ada does.", speaker: "assistant" },
       { role: "user", content: `${ON_PAGE}Since when?` },
     ]);
     await act(async () => {

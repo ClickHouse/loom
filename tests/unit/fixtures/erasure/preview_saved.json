@@ -1,0 +1,40 @@
+{
+  "v": 1,
+  "server": "https://loom.example",
+  "org": "acme",
+  "request": {
+    "namespaces": [
+      "eng"
+    ],
+    "identifiers": {
+      "emails": [
+        "ana@acme.com"
+      ]
+    }
+  },
+  "answer": {
+    "namespaces": [
+      {
+        "namespace": "eng",
+        "documents": [],
+        "documents_more": 0,
+        "unchecked": [],
+        "resolved": [],
+        "name_suggestions": [],
+        "titles_naming": [],
+        "held": [],
+        "decisions_quoting": [],
+        "decisions_naming": [],
+        "decisions_outside_scope": 0,
+        "mentions": 0,
+        "changes": []
+      }
+    ],
+    "preview_id": "6f1c0f8e-2b4a-4c1e-9a57-0d3e5b7c9a10",
+    "preview_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "leads_with_unchecked": false,
+    "as_of": "2026-11-02T10:00:00Z",
+    "truncated": false,
+    "unchecked_namespaces": []
+  }
+}

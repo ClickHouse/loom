@@ -33,6 +33,7 @@ from server.auth.own_namespace import creator_owns
 from server.core import bm25, pg, scan_slots
 from server.core.ch import get_client
 from server.embedding import get_embedder
+from server.embedding.bound import fit_search_query
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import bm25 as bm25_app
 from server.knowledge.app import state_publish, thread_heads
@@ -129,6 +130,9 @@ class SessionPage:
     # The caller's writer list the page was read with (`my_writer_list`): whose sessions
     # the caller may delete (`conversations.deletable_sessions`).
     mine: tuple[str, ...] = ()
+    # The namespaces read that record conversations, each of whose sessions every reader
+    # of the namespace may read; elsewhere a turn is its writers' alone.
+    recording: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -169,7 +173,7 @@ async def _search(q: SessionQuery) -> SessionPage:
                 hits=[], empty_note=await _empty_note(q, reach, None), mine=reach.mine
             )
         window = leg_window(q.top_k)
-        turns = _turn_filter(q, reach)
+        turns = await session_lexical.with_label(_turn_filter(q, reach))
         reachable = [ns for ns in q.namespaces if ns in everyone or ns in mine_only]
         words_wanted = q.mode != "semantic" or q.phrase is not None
         meaning_wanted = (
@@ -199,7 +203,11 @@ async def _search(q: SessionQuery) -> SessionPage:
         metrics.record_session_hits(Counter((h.source, h.match) for h in hits))
         note = "" if hits else await _empty_note(q, reach, words.stats)
         return SessionPage(
-            hits=hits, lexical_truncated=words.truncated, empty_note=note, mine=reach.mine
+            hits=hits,
+            lexical_truncated=words.truncated,
+            empty_note=note,
+            mine=reach.mine,
+            recording=frozenset(ns for ns, r in reach.by_ns.items() if r.recording),
         )
 
 
@@ -414,7 +422,10 @@ async def _meaning(
     An embedder that fails leaves the words leg to answer alone."""
     embedder = get_embedder()
     try:
-        vector = await embedder.embed(q.query[:EMBEDDED_EXCERPT_CHARS])
+        # Cut from the whole query, as every leg of a search cuts it, then sliced: a cut
+        # depends on all of the text.
+        text = (await fit_search_query(embedder, q.query))[:EMBEDDED_EXCERPT_CHARS]
+        vector = await embedder.embed(text)
     except Exception as e:  # noqa: BLE001 — the words leg answers without the meaning leg
         log.warning("conversation search: query embedding failed: %s", type(e).__name__)
         degradations.partial("embedder", "conversation_semantic_dropped", e)

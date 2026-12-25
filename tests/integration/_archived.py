@@ -7,6 +7,7 @@ naming `new-wiki` and B's `handbook` as its replacements."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -27,6 +28,13 @@ OLD, NEW = "old-wiki", "new-wiki"
 
 @pytest_asyncio.fixture
 async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """`router`, for the test."""
+    async with router(monkeypatch) as client:
+        yield client
+
+
+@contextlib.asynccontextmanager
+async def router(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     """The real operations, gates, handlers and request tail, over HTTP and MCP, on a
     server that requires a token, in this process, beside this process's ClickHouse
     client; every replica runs this build's migrations."""
@@ -67,10 +75,14 @@ def token(mint: Any, org: str, namespaces: list[str], role: str, *, person: bool
     return mint(org=org, namespaces=namespaces, roles=[role], subject=subject)
 
 
-async def post(client: Any, bearer: str, op: str, body: dict[str, Any]) -> Any:
-    return await client.post(
-        f"/v1/{op}", json=body, headers={"Authorization": f"Bearer {bearer}"}, timeout=60.0
-    )
+async def post(
+    client: Any, bearer: str, op: str, body: dict[str, Any], *, acting_for: str = ""
+) -> Any:
+    """`op` as `bearer`, which acts for the subject `acting_for` names when set."""
+    headers = {"Authorization": f"Bearer {bearer}"}
+    if acting_for:
+        headers["X-Loom-On-Behalf-Of"] = acting_for
+    return await client.post(f"/v1/{op}", json=body, headers=headers, timeout=60.0)
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,11 @@ from typing import Any
 
 import pytest
 
+from server.core.label_scope import LabelScope
+
+# The plain label scope of the namespace the inputs name.
+_LABEL = LabelScope(targets=("ns",))
+
 
 async def test_unit_budget_buys_one_body_per_cited_entity_first(
     monkeypatch: pytest.MonkeyPatch,
@@ -132,8 +137,8 @@ def test_anchor_pool_where_carries_the_run() -> None:
     from server.memory.app.search import sql as h
 
     params: dict[str, Any] = {}
-    parts = h._anchor_pool_where(SimpleNamespace(run_id="r1"), params)
+    parts = h._anchor_pool_where(SimpleNamespace(run_id="r1"), params, _LABEL)
     assert "e.run_id = {run_id:String}" in parts and params["run_id"] == "r1"
     params = {}
-    parts = h._anchor_pool_where(SimpleNamespace(run_id=""), params)
+    parts = h._anchor_pool_where(SimpleNamespace(run_id=""), params, _LABEL)
     assert not any("run_id" in p for p in parts) and "run_id" not in params

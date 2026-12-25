@@ -17,8 +17,9 @@ from uuid import UUID, uuid4
 import pytest
 
 from server.core import jobs, pg
-from server.memory.app import record_publish
+from server.memory.app import record_publish, records
 from server.memory.store import pg_records, records_copy
+from server.memory.store.decision_purge import EXTRACTOR
 from server.memory.workers import pg_delivery
 from server.settings import settings
 from server.workers import pg_publish_jobs
@@ -291,6 +292,74 @@ async def test_a_key_postgres_cannot_store_leaves_the_other_keys_read(
     assert ["vendor:acme"] in reads[0] and ["vendor:acme"] in reads[1]
 
 
+async def test_the_key_heads_read_answers_each_storable_keys_newest_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A finding's head read under the Postgres authority: one statement binds the keys
+    column by column, sorted and once each, leaving out a key Postgres cannot store, and
+    keeps the newest version of each key (DISTINCT ON the key, `version DESC`); its rows
+    come back as record heads. The fake answers the statement as Postgres would over
+    `stored`."""
+    other = "00000000-0000-0000-0000-0000000000a3"
+    stored = [
+        _record(PRIOR, version=1),
+        _record(NEW, version=2),
+        _record(other, memory_key="vendor:globex", version=1),
+        _record(other, namespace="ops", version=3),
+    ]
+    reads: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        reads.append((sql, args))
+        org, *columns = args
+        wanted = set(zip(*columns, strict=True))
+        newest: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for r in sorted(stored, key=lambda r: -r["version"]):
+            key = (r["namespace"], r["schema_name"], r["memory_key"])
+            if r["org"] == org and key in wanted:
+                newest.setdefault(key, r)
+        return [
+            {
+                "namespace": r["namespace"],
+                "schema_name": r["schema_name"],
+                "memory_key": r["memory_key"],
+                "rid": str(r["record_id"]),
+                "identity_agent": r["identity_agent"],
+                "user_id": r["user_id"],
+                "session_id": r["session_id"],
+                "record_json": r["record_json"],
+            }
+            for r in newest.values()
+        ]
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    keys = [
+        ("team", "vendor", "vendor:globex"),
+        ("team", "vendor", "vendor:acme"),
+        ("team", "vendor", "vendor:acme"),
+        ("team", "vendor", "k\x00"),
+        ("team", "vendor", "vendor:none"),
+    ]
+    heads = await records.key_heads("acme", keys)
+
+    ((sql, args),) = reads
+    assert "DISTINCT ON (namespace, schema_name, memory_key)" in sql
+    assert sql.endswith("ORDER BY namespace, schema_name, memory_key, version DESC")
+    assert args == (
+        "acme",
+        ["team", "team", "team"],
+        ["vendor", "vendor", "vendor"],
+        ["vendor:acme", "vendor:globex", "vendor:none"],
+    )
+    assert {k: (h.record_id, h.agent) for k, h in heads.items()} == {
+        ("team", "vendor", "vendor:acme"): (NEW, "agent-1"),
+        ("team", "vendor", "vendor:globex"): (other, "agent-1"),
+    }
+    assert await records.key_heads("acme", [("team", "vendor", "k\x00")]) == {}
+    assert len(reads) == 1
+
+
 @pytest.fixture
 def postgres(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     """A transaction and a dedicated session on one recording connection; the scrub and
@@ -349,13 +418,46 @@ async def test_the_decision_purge_scrubs_what_it_read_and_every_head_it_deleted(
     its id scrubbed and answered so the ClickHouse deletes name it. A key Postgres cannot
     store is in no row and costs the others nothing."""
     keys = ["decision:a", "decision:\x00"]
-    gone = await pg_records.purge_decision_heads("acme", "team", keys, [PRIOR])
+    gone = await pg_records.purge_writer_heads(
+        "acme", "team", keys, [PRIOR], writer=EXTRACTOR, schemas=["decision"]
+    )
     assert gone == {"decision:a": {NEW}}
     lock, delete, scrub, commit, wait = postgres
     assert lock[2][2:] == (["decision"], ["decision:a"])
     assert "identity_agent = $5 AND user_id = $6" in delete[1]
+    assert delete[2][2:] == (["decision"], ["decision:a"], *EXTRACTOR)
     assert scrub[2] == [("team", UUID(PRIOR)), ("team", UUID(NEW))]
     assert (commit, wait) == ("commit", ("wait_out", [3.0]))
+
+
+async def test_a_derived_purge_locks_and_deletes_the_schemas_the_writer_holds(
+    postgres: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no schema named, the transaction reads the writer's (schema, key) pairs first
+    and takes and deletes exactly those, so another writer's head of the key stays."""
+
+    class _Pairs(_Conn):
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            self.log.append(("fetch", sql, args))
+            if sql.startswith("SELECT DISTINCT schema_name"):
+                return [{"schema_name": "task", "memory_key": "note:a"}]
+            return [{"memory_key": "note:a", "rid": NEW}]
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**kw: Any) -> AsyncIterator[_Conn]:
+        yield _Pairs(postgres)
+        postgres.append("commit")
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    writer = ("agent-x", "u1", "s1")
+    gone = await pg_records.purge_writer_heads(
+        "acme", "team", ["note:a"], [], writer=writer, schemas=None
+    )
+    assert gone == {"note:a": {NEW}}
+    read, lock, delete, *_ = postgres
+    assert read[2] == ("acme", "team", ["note:a"], *writer)
+    assert lock[2][2:] == (["task"], ["note:a"])
+    assert delete[2][2:] == (["task"], ["note:a"], *writer)
 
 
 @pytest.mark.parametrize("scope", ["USER_STEPS", "NAMESPACE_STEPS"])

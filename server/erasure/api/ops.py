@@ -44,6 +44,12 @@ from server.operations.reply_shape import ReplyShape
 # ============================================================
 
 
+def _request_person_fields(input: ErasureRequestInput) -> tuple[str, ...]:
+    # A user's, a namespace's, a namespace list's or a speaker's erasure reaches past the
+    # session an agent works in: a person asks for it. MCP serves one session's.
+    return ("scope_type",) if input.scope_type != "session" else ()
+
+
 erasure_request = Operation(
     name="erasure.request",
     input_model=ErasureRequestInput,
@@ -60,6 +66,7 @@ erasure_request = Operation(
     # A speaker scope is audited as its summary and the person's hashes, never clear.
     audit_subject=request_audit_subject,
     client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,
+    person_fields=_request_person_fields,
 )
 
 erasure_status = Operation(
@@ -81,10 +88,15 @@ erasure_export = Operation(
     output_model=ErasureExportOutput,
     handler=handle_erasure_export,
     idempotent=True,
+    # A page holds the subject's rows (a person's passages and identifiers): a replay kept
+    # in loom.idempotency would outlive their erasure. A retry reads the page again from
+    # its cursor.
+    replays=False,
     required_role=Role.ADMIN,
     audit=True,
-    # One answer runs seven section reads in turn, each within `ch_timeout_read_s` (30 s
-    # by default), after the reads that authorize it.
+    # A first page reads each section of its scope in turn, seven or for a person up to
+    # eleven, each statement within `ch_timeout_read_s` (30 s by default), after the reads
+    # that authorize it; a continuation reads one section.
     client_timeout_s=300,
 )
 

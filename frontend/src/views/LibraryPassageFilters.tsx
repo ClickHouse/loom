@@ -2,8 +2,8 @@
  * The filter row of the Library's passage search: the dates of the documents searched and
  * which date they compare, the tags chosen in the list, the folder their addresses start
  * with, the sources that wrote them, the mode, the order, every word and an exact text,
- * whole or not. The row's state is in the page's address, so a reload and a copied link
- * keep it.
+ * whole or not. The row's state, and the facet filters picked beside it
+ * (LibraryFacets.tsx), are in the page's address, so a reload and a copied link keep them.
  */
 import { memo, useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -17,6 +17,7 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { LoadingSkeleton } from "../components/ui/Loading";
 import { type RefusedSearchControl, errorLine } from "../lib/errorWords";
+import { facetFilters, readFacetPicks } from "../lib/facetAddress";
 import { FOLDER_LABEL, FOLDER_PLACEHOLDER } from "../lib/passageWords";
 import { setViewParam } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -30,6 +31,15 @@ const FOLDER_MAX = 1024;
  *  that refusal; where one raised it, the row still stops here. */
 export const SOURCES_MAX = 32;
 
+/** What `passage_date` holds: "" for each document's own kind of date. */
+export type DateBasis = "" | "modified" | "created";
+const DATE_BASES: readonly DateBasis[] = ["modified", "created"];
+
+/** The date basis an address value holds; "" for none or one this page does not know. */
+function dateOf(value: string | null): DateBasis {
+  return DATE_BASES.find((basis) => basis === value) ?? "";
+}
+
 /** What the row holds, as the person set it. */
 export interface PassageFilterState {
   /** Local days, `YYYY-MM-DD`; "" for no bound. */
@@ -37,8 +47,9 @@ export interface PassageFilterState {
   to: string;
   /** Only documents that carry every tag chosen in the list. */
   allTags: boolean;
-  /** The days compare when each document was created at its source, not its last change. */
-  created: boolean;
+  /** The date the days compare: "" each document's own kind (a meeting's start, else its
+   *  last change), or every document's last change or creation at its source. */
+  date: DateBasis;
   /** The mode "Words": match the query's words, not its meaning. */
   words: boolean;
   /** Newest first by the document's date, in either mode. */
@@ -51,6 +62,8 @@ export interface PassageFilterState {
   folder: string;
   /** Only documents these sources wrote, by name. */
   sources: string[];
+  /** The facet filters picked, as the address writes them (lib/facetAddress.ts). */
+  facets: string;
 }
 
 // The address keys (the Library's, in `VIEW_QUERY_KEYS` of lib/state.ts, so a navigation
@@ -67,7 +80,8 @@ export const PASSAGE_FILTER_KEYS = {
   folder: "passage_folder",
   // Names joined by commas: a source name holds none.
   sources: "passage_source",
-  created: "passage_date",
+  date: "passage_date",
+  facets: "passage_facets",
 } as const;
 const ON = {
   allTags: "all",
@@ -75,7 +89,6 @@ const ON = {
   recent: "recent",
   allWords: "all",
   whole: "whole",
-  created: "created",
 } as const;
 
 /** The source names an address value holds, each once, at most SOURCES_MAX. */
@@ -117,12 +130,13 @@ export function usePassageFilters(): {
   const folder = (useUrlParam(PASSAGE_FILTER_KEYS.folder) ?? "").slice(0, FOLDER_MAX);
   const sourcesValue = useUrlParam(PASSAGE_FILTER_KEYS.sources);
   const sources = useMemo(() => namesOf(sourcesValue), [sourcesValue]);
-  const created = useUrlParam(PASSAGE_FILTER_KEYS.created) === ON.created;
+  const date = dateOf(useUrlParam(PASSAGE_FILTER_KEYS.date));
+  const facets = useUrlParam(PASSAGE_FILTER_KEYS.facets) ?? "";
   // One object while the address holds the same row, and one `set`: the row is drawn again
   // only when it changes, not at each step of a search.
   const state = useMemo(
-    () => ({ from, to, created, allTags, words, recent, allWords, exact, whole, folder, sources }),
-    [from, to, created, allTags, words, recent, allWords, exact, whole, folder, sources],
+    () => ({ from, to, date, allTags, words, recent, allWords, exact, whole, folder, sources, facets }),
+    [from, to, date, allTags, words, recent, allWords, exact, whole, folder, sources, facets],
   );
   const set = useCallback((patch: Partial<PassageFilterState>) => {
     for (const [key, value] of Object.entries(patch)) {
@@ -139,7 +153,7 @@ export function usePassageFilters(): {
       set({
         from: "",
         to: "",
-        created: false,
+        date: "",
         allTags: false,
         words: false,
         recent: false,
@@ -148,6 +162,7 @@ export function usePassageFilters(): {
         whole: false,
         folder: "",
         sources: [],
+        facets: "",
       }),
   };
 }
@@ -155,16 +170,24 @@ export function usePassageFilters(): {
 /** What a search sends for the row: the days as instants and, with a day set, the date
  *  they compare; the tags when every one is asked for; the folder as typed without the
  *  spaces around it; the sources; the mode, the order, every word and the exact text, whole
- *  only with a text. A search at a record time (`pastTime`) is not ordered by date, filtered
- *  by source or dated by creation: it refuses all three. */
-export function passageFiltersSent(state: PassageFilterState, tags: string[], pastTime: boolean): PassageFilters {
+ *  only with a text; then the facet filters picked on the fields the place declares, read
+ *  by their declared types (null while those are not known: `facetFilters`), and the
+ *  fields counted. A search at a record time (`pastTime`) is sent no order by date,
+ *  source, date basis or facet: it refuses the order, a source, the creation date and a
+ *  facet. */
+export function passageFiltersSent(
+  state: PassageFilterState,
+  tags: string[],
+  pastTime: boolean,
+  facets: { counted: string[]; types: ReadonlyMap<string, readonly string[]> | null } = { counted: [], types: null },
+): PassageFilters {
   const since = dayBound(state.from);
   const until = dayBound(state.to, true);
   return {
     since,
     until,
     // The date compared narrows nothing without a day.
-    created: state.created && !!(since || until) && !pastTime,
+    date: (since || until) && !pastTime ? state.date || undefined : undefined,
     tagsEvery: state.allTags ? tags : [],
     words: state.words,
     recent: state.recent && !pastTime,
@@ -173,6 +196,8 @@ export function passageFiltersSent(state: PassageFilterState, tags: string[], pa
     whole: state.whole && !!state.exact,
     folder: state.folder.trim(),
     sources: pastTime ? [] : state.sources,
+    facets: pastTime ? {} : facetFilters(readFacetPicks(state.facets), facets.types),
+    facetCounts: pastTime ? [] : facets.counted,
   };
 }
 
@@ -186,7 +211,9 @@ const ORDERS = [
 ] as const;
 // The server orders by date through the words of the query alone, in either mode.
 const ORDER_NOTE = "Newest first matches by words only.";
+// Default sends no date: the server compares each document's own kind of date.
 const DATES_BY = [
+  { value: "default", label: "Default", hint: "Meetings by their start, everything else by its last change" },
   { value: "modified", label: "Modified" },
   { value: "created", label: "Created" },
 ] as const;
@@ -301,7 +328,7 @@ export const PassageFilterRow = memo(function PassageFilterRow({
   /** The tags chosen in the Library's list, as its documents store them. */
   tags: string[];
   /** The search reads at a record time, which takes no order by date, source or
-   *  creation date: the row offers none of them. */
+   *  creation date: the row offers none of them, nor a date basis. */
   pastTime: boolean;
   /** The server's words for a refusal, under the control its code names. */
   refused: { control: RefusedSearchControl; text: string } | null;
@@ -325,8 +352,8 @@ export const PassageFilterRow = memo(function PassageFilterRow({
         <ChoiceGroup
           label="Dates by"
           inline
-          value={state.created ? "created" : "modified"}
-          onChange={(basis) => set({ created: basis === "created" })}
+          value={state.date || "default"}
+          onChange={(basis) => set({ date: basis === "default" ? "" : basis })}
           options={DATES_BY}
         />
       )}

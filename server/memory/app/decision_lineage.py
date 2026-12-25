@@ -613,7 +613,7 @@ async def _restore_one(org: str, e: LineageEdge, versions: dict[MemoryKey, int])
         return "replaced"
     out = await restore_row(org, ns, key)
     if out is None:
-        return "replaced"  # a person deleted or blacklisted its text
+        return "replaced"  # its text was deleted or blacklisted, or its key is pinned
     if out.expired:
         return "expired"
     # Restored here, or found live under the same row (another restore got there first).
@@ -635,8 +635,9 @@ async def other_writer(org: str, namespace: str, memory_key: str) -> bool:
 
 
 async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestoreOutput | None:
-    """memory.restore of the extractor's row of the key; None when its text is refused: a
-    deletion's content refusal or a blacklist pattern, each a 422."""
+    """memory.restore of the extractor's row of the key; None when it is refused: its text
+    by a deletion's content refusal or a blacklist pattern, each a 422, or the row beside
+    the pinned one that holds its key (409 PINNED_CONFLICT)."""
     from server.memory.app.restore import handle_memory_restore
 
     try:
@@ -653,7 +654,8 @@ async def restore_row(org: str, namespace: str, memory_key: str) -> MemoryRestor
     except ValidationError:
         return None
     except HTTPException as e:
-        if e.status_code != 422:
+        pinned = isinstance(e.detail, dict) and e.detail.get("code") == "PINNED_CONFLICT"
+        if e.status_code != 422 and not pinned:
             raise
         return None
 

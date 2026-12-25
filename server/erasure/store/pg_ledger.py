@@ -93,39 +93,47 @@ async def mark_step(conn: Any, org: str, erasure_id: str, step: str) -> None:
     )
 
 
-async def mark_keys_deleted(conn: Any, org: str, erasure_id: str) -> None:
-    """Record on `conn`, in the transaction that deleted them, that saga `erasure_id`
-    deleted content keys: its `content_keys.rewrite` then rewrites their partition."""
-    await conn.execute(
-        "UPDATE loom.erasure_ledger SET keys_deleted = true "
-        "WHERE org = $1 AND id = $2 AND NOT keys_deleted",
+# Whether saga $2's deletes in org $1 are out of Postgres's files: every content key it
+# deleted sits under a wrap its org has retired and rewritten out of the wraps table
+# (`cleared_through`), every answer key its fence deleted is out of a rewrite of their table
+# (`covered`), and `pg_statistic` owes no rewrite where it deleted either or was requested
+# before migration 154 marked the catalog owed (`owed_since`, kept until the one rewrite),
+# whose keys were stored plain. NULL without a ledger row, and for keys of an org whose
+# deletion deleted its retirement row, wraps and all.
+_KEYS_RETIRED = """
+SELECT CASE WHEN l.key_generation IS NOT NULL AND r.org IS NULL THEN NULL ELSE
+       (l.key_generation IS NULL OR l.key_generation <= r.cleared_through)
+   AND (l.answer_key_seq IS NULL OR l.answer_key_seq <= coalesce(a.covered, 0))
+   AND (s.relation IS NULL OR s.deletes <= s.covered
+        OR l.key_generation IS NULL AND l.answer_key_seq IS NULL
+           AND l.requested_at >= s.owed_since)
+END
+FROM loom.erasure_ledger l
+LEFT JOIN loom.content_key_retirements r ON r.org = l.org
+LEFT JOIN loom.content_key_rewrites a ON a.relation = 'loom.answer_keys'
+LEFT JOIN loom.content_key_rewrites s ON s.relation = 'pg_catalog.pg_statistic'
+WHERE l.org = $1 AND l.id = $2
+"""
+
+
+async def keys_retired(org: str, erasure_id: str) -> bool | None:
+    """Whether the keys saga `erasure_id` deleted can no longer be read from Postgres's
+    files (`erasure.status`'s `keys_retired`); None when it has no ledger row, or its org's
+    deletion took the retirement row of the keys it deleted."""
+    retired = await pg.fetchval(_KEYS_RETIRED, org, UUID(erasure_id))
+    return None if retired is None else bool(retired)
+
+
+async def pin_person_hashes(org: str, erasure_id: str, hashes: Sequence[str]) -> None:
+    """Record the person hashes user saga `erasure_id` pins (`saga_steps.pin_person_hashes`),
+    keeping the first ones recorded: a replay after a ClickHouse restore keys the user's
+    entity rows by them, once the directory no longer ties the user's emails."""
+    await pg.execute(
+        "UPDATE loom.erasure_ledger SET person_hashes = $3 "
+        "WHERE org = $1 AND id = $2 AND person_hashes IS NULL",
         org,
         UUID(erasure_id),
-    )
-
-
-async def keys_deleted(org: str, erasure_id: str) -> bool:
-    """Whether saga `erasure_id` deleted a content key (`mark_keys_deleted`). A saga with
-    no ledger row may have: it counts as one that did, so its rewrite runs."""
-    return bool(
-        await pg.fetchval(
-            "SELECT coalesce((SELECT keys_deleted FROM loom.erasure_ledger "
-            "WHERE org = $1 AND id = $2), true)",
-            org,
-            UUID(erasure_id),
-        )
-    )
-
-
-async def step_marked(conn: Any, org: str, erasure_id: str, step: str) -> bool:
-    """Whether saga `erasure_id`'s row records `step` (`mark_step`), read on `conn`."""
-    return bool(
-        await conn.fetchval(
-            "SELECT $3 = ANY(pg_steps) FROM loom.erasure_ledger WHERE org = $1 AND id = $2",
-            org,
-            UUID(erasure_id),
-            step,
-        )
+        list(hashes),
     )
 
 
@@ -461,7 +469,8 @@ async def open_namespace_erasures(org: str) -> list[dict[str, Any]]:
 
 async def _rows(where: str, *args: Any) -> list[dict[str, Any]]:
     rows = await pg.fetch(
-        f"SELECT {', '.join(_COLUMNS)}, pg_steps FROM loom.erasure_ledger WHERE {where} "
+        f"SELECT {', '.join(_COLUMNS)}, pg_steps, person_hashes FROM loom.erasure_ledger "
+        f"WHERE {where} "
         "ORDER BY requested_at, org, id",
         *[as_aware_utc(a) for a in args],
     )

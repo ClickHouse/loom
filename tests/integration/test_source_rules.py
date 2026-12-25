@@ -259,8 +259,8 @@ async def test_a_document_rule_deletes_its_copy_at_once(
 
     records = await document_removals.removals_where(ORG, ns, state="removed", limit=100)
     assert [(r.source_uri, r.kind, r.cause) for r in records] == [(uri, "privacy", "rule")]
-    batch = await document_purge._purge_batch(ORG, ns, records, "p_rules")
-    assert await document_purge._record_run([batch], "p_rules") == Counter(purged=1)
+    batch = await document_removals.purge_batch(ORG, ns, records, "p_rules")
+    assert await document_purge._record(batch, "p_rules") == Counter(purged=1)
     [(versions,)] = ch_client.query(
         "SELECT count() FROM loom.documents WHERE org = {org:String} "
         "AND namespace = {ns:String} AND source_uri = {uri:String}",

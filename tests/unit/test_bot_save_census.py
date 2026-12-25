@@ -63,6 +63,7 @@ STORE_READS = frozenset(
         "active",
         "orgs_of",
         "naming",
+        "declared_labels",
         "listed",
         "of_issuer",
         "agent_trusts",

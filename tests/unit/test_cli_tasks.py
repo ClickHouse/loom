@@ -216,8 +216,9 @@ class _Server:
             return TaskGetOutput(found=held is not None, task=TaskPayload(**held) if held else None)
         if op == HISTORY:
             asked = TaskHistoryInput.model_validate(body)
-            events = [TaskEventPayload(**e) for e in self.events[: asked.limit]]
-            return TaskHistoryOutput(found=True, events=events)
+            after = [e for e in self.events if e["seq"] > asked.since_seq]
+            events = [TaskEventPayload(**e) for e in after[: asked.limit]]
+            return TaskHistoryOutput(found=True, events=events, truncated=len(after) > asked.limit)
         if op == INBOXES:
             listed = InboxListInput.model_validate(body)
             rows = [*self.inboxes, *(self.elsewhere if listed.mine_everywhere else [])]
@@ -698,21 +699,71 @@ def test_show_history_prints_one_line_an_event_and_json_adds_the_events(
     assert code == 0 and out.split("\n")[-3:] == ["  history", "    no event", ""]
 
 
-def test_show_history_says_when_the_events_listed_are_the_ops_most(
+def test_show_history_reads_on_from_the_last_seq_while_the_answer_says_there_is_more(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    beats = [_event(n, "heartbeat", AT) for n in range(1, cli_tasks.HISTORY_LIMIT + 2)]
+    limit = cli_tasks.HISTORY_LIMIT
+    beats = [_event(n, "heartbeat", AT) for n in range(1, 2 * limit + 2)]
     server = _wired(monkeypatch, tmp_path, _Server([_task()], beats))
-    cut = "loom tasks show: the first 1000 events are listed; the task may have more\n"
     code, out, err = _run(capsys, "show", TID, "--history")
-    assert (code, err) == (0, cut)
-    assert len(out.split("\n")[out.split("\n").index("  history") + 1 : -1]) == 1000
-    # The answer has no field that says it was cut, so the line is printed with --json too.
-    code, out, err = _run(capsys, "show", TID, "--history", "--json")
-    assert (code, err) == (0, cut) and len(json.loads(out)["events"]) == 1000
-    server.events = beats[:999]
-    code, _, err = _run(capsys, "show", TID, "--history")
     assert (code, err) == (0, "")
+    assert len(out.split("\n")[out.split("\n").index("  history") + 1 : -1]) == len(beats)
+    asked = {**SCOPE, "task_id": TID, "limit": limit}
+    assert server.calls[1:] == [
+        (HISTORY, asked),
+        (HISTORY, {**asked, "since_seq": limit}),
+        (HISTORY, {**asked, "since_seq": 2 * limit}),
+    ]
+    code, out, err = _run(capsys, "show", TID, "--history", "--json")
+    assert (code, err) == (0, "") and json.loads(out)["events"] == beats
+    # The notes of every page are printed.
+    server.extra = {HISTORY: {"degraded": ["events: partial"]}}
+    code, _, err = _run(capsys, "show", TID, "--history")
+    assert (code, err) == (0, "degraded: events: partial\n" * 3)
+    # A page that fills the limit and says no more is the last one read.
+    server.calls.clear()
+    server.extra = {}
+    server.events = beats[:limit]
+    code, out, err = _run(capsys, "show", TID, "--history")
+    assert (code, err) == (0, "") and server.ops() == [GET, HISTORY]
+    # An answer that says there is more but lists nothing past the seq sent ends the read,
+    # and a page already read is not printed again.
+    for listed in ([], beats[:2]):
+        server.calls.clear()
+        server.extra = {HISTORY: {"truncated": True, "events": listed}}
+        code, out, err = _run(capsys, "show", TID, "--history")
+        assert (code, err) == (0, "") and server.ops() == [GET, HISTORY, *[HISTORY] * bool(listed)]
+        printed = [*cli_tasks._history_lines(listed), ""]
+        assert out.split("\n")[-len(printed) :] == printed
+        code, out, err = _run(capsys, "show", TID, "--history", "--json")
+        assert (code, err) == (0, "") and json.loads(out)["events"] == listed
+
+
+def test_show_history_from_a_server_that_ignored_since_seq_exits_1(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a later page from a server a release behind, which answers a task's
+    first events again for `since_seq` and names it in `ignored_args`, is printed as the
+    rest of the history."""
+    limit = cli_tasks.HISTORY_LIMIT
+    first = [_event(n, "heartbeat", AT) for n in range(1, limit + 1)]
+    server = _wired(monkeypatch, tmp_path, _Server([_task()]))
+    older = {"truncated": True, "events": first}
+    server.extra = {HISTORY: older}
+    real = server._answer
+
+    def answer(op: str, body: dict[str, Any]) -> Any:
+        server.extra = {
+            HISTORY: {**older, "ignored_args": ["since_seq"]} if "since_seq" in body else older
+        }
+        return real(op, body)
+
+    monkeypatch.setattr(server, "_answer", answer)
+    code, out, err = _run(capsys, "show", TID, "--history")
+    assert (code, out) == (1, "")
+    assert err == "loom tasks: not applied by this server: since_seq; try again after the upgrade\n"
+    asked = {**SCOPE, "task_id": TID, "limit": limit}
+    assert server.calls[1:] == [(HISTORY, asked), (HISTORY, {**asked, "since_seq": limit})]
 
 
 def test_show_of_an_id_that_is_not_found_exits_1(
@@ -845,26 +896,103 @@ def test_a_lost_fence_says_the_task_was_taken_and_exits_1(
     assert code == 1 and "claimant (re\\x1b[31mporter) before" in err
 
 
+@pytest.mark.parametrize(
+    ("status", "refusal", "line"),
+    [
+        (
+            422,
+            {
+                "code": "VALIDATION_FAILED",
+                "message": "the outcome is too large",
+                "errors": [{"loc": ["outcome"], "msg": "at most 262144 bytes"}],
+            },
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused outcome; fix it and run the command again to"
+            " complete it",
+        ),
+        (
+            422,
+            {
+                "code": "VALIDATION_FAILED",
+                "message": "the outcome and the note are too large",
+                "errors": [
+                    {"loc": ["outcome"], "msg": "at most 262144 bytes"},
+                    {"loc": ["note"], "msg": "at most 8000 characters"},
+                ],
+            },
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused note, outcome; fix them and run the command again"
+            " to complete it",
+        ),
+        (
+            422,
+            {
+                "code": "VALIDATION_FAILED",
+                "message": "a field is refused",
+                "errors": [{"loc": ["out\x1bput"], "msg": "at most 262144 bytes"}],
+            },
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused out\\x1bput; fix it and run the command again to"
+            " complete it",
+        ),
+        (
+            422,
+            {"code": "VALIDATION_FAILED", "message": "the request is refused"},
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused its input; fix it and run the command again to"
+            " complete it",
+        ),
+        (
+            413,
+            {"code": "PAYLOAD_TOO_LARGE", "message": "the request body is over 33554432 bytes"},
+            "loom tasks complete: this run claimed the task, which stays in progress under that"
+            " claim, and the server refused its input; fix it and run the command again to"
+            " complete it",
+        ),
+        (
+            409,
+            {"code": "CONFLICT", "message": "the task changed under the call"},
+            "loom tasks complete: this run claimed the task and the call that completes it"
+            " failed; run the command again to complete it",
+        ),
+    ],
+    ids=[
+        "refused-input",
+        "refused-inputs",
+        "refused-name-escaped",
+        "refused-unnamed",
+        "body-too-large",
+        "other-failure",
+    ],
+)
 def test_a_complete_that_fails_after_its_own_claim_says_to_run_it_again(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    status: int,
+    refusal: dict[str, Any],
+    line: str,
 ) -> None:
+    """Fails when a complete that fails after this run's claim does not say the task stays
+    claimed and what to do: a refused input names the fields to fix, since the same call
+    is refused again; any other failure says to run the command again."""
     server = _wired(monkeypatch, tmp_path, _Server([_task(fence=3)]))
     # A refusal the transport never sends again.
-    large = {"code": "VALIDATION_FAILED", "message": "the outcome is too large"}
-    server.refusals[COMPLETE] = (422, large)
-    refused = "loom tasks: [VALIDATION_FAILED] the outcome is too large"
+    server.refusals[COMPLETE] = (status, refusal)
+    refused = f"loom tasks: [{refusal['code']}] {refusal['message']}"
+    # The CLI shows a server's text escaped, so a control character never reaches the terminal.
+    fields = [
+        f"  {e['loc'][0].encode('unicode_escape').decode()}: {e['msg']}"
+        for e in refusal.get("errors", ())
+    ]
     code, out, err = _run(capsys, "complete", TID)
     assert (code, out) == (1, "")
-    assert err.splitlines() == [
-        "loom tasks complete: this run claimed the task and the call that completes it "
-        "failed; run the command again to complete it",
-        refused,
-    ]
+    assert err.splitlines() == [line, refused, *fields]
     assert server.ops() == [GET, CLAIM, COMPLETE]
     # The task is now in progress under this run's claim: on a task read in progress
     # the same failure is the server's line alone.
     code, out, err = _run(capsys, "complete", TID)
-    assert (code, out, err) == (1, "", f"{refused}\n")
+    assert (code, out, err.splitlines()) == (1, "", [refused, *fields])
     # The second run completes with the fence it reads.
     del server.refusals[COMPLETE]
     server.calls.clear()

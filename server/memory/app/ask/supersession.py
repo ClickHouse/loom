@@ -85,9 +85,11 @@ async def superseded_rows_for_pool(
         }
     )
     # The successor subquery reads under the same identity as the retired row.
-    identity = memory_identity_where(search_input, alias="m")
-    successor = memory_identity_where(search_input)
-    if not keys or identity is None or successor is None:
+    if not keys:
+        return []
+    identity = await memory_identity_where(search_input, alias="m")
+    successor = await memory_identity_where(search_input)
+    if identity is None or successor is None:
         return []
     where, params = identity
     inner = successor[0]

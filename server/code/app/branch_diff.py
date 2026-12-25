@@ -574,14 +574,14 @@ async def _tree_holds(
 
 async def _refused_at_head(org: str, ns: str, head: str, paths: list[str]) -> set[str]:
     """The `paths` the namespace's own rules refuse at `head`: not under its prefixes, or
-    refused by its denylist with the ignore file and `.gitattributes` read at that head.
-    A file refused only as generated is not one of them: ingest still declares its definitions
-    (`declared=True`). The test ingest applies to a path (`ingest_pass._scope_of`), asked of
-    the rules the branch
-    is published under. A path refused there is one the index declines to hold, so its
-    tombstone is not a publish in progress, whether or not the file ever changed. Both rule
-    files are read inside one `code_branch_diff_divergence_timeout_s`; a read that runs past
-    it raises `gitrepo.GitTimedOut`, which `_tree_holds` reads as a fence it could not check."""
+    refused by its denylist with the ignore file and `.gitattributes` read at that head. A
+    file refused only as generated is not one of them: ingest still declares its definitions
+    (`declared=True`). The test ingest applies to a path (`denylist.scope_at`), asked of the
+    rules the branch is published under. A path refused there is one the index declines to
+    hold, so its tombstone is not a publish in progress, whether or not the file ever
+    changed. Both rule files are read inside one `code_branch_diff_divergence_timeout_s`; a
+    read that runs past it raises `gitrepo.GitTimedOut`, which `_tree_holds` reads as a
+    fence it could not check."""
     if not paths:
         return set()
     from server.code.app.index import gitrepo

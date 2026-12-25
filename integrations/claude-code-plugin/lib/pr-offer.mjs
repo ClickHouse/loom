@@ -14,10 +14,11 @@
 // `offer_hash`, which leaves out runs found by branch, is the one an apply stores.
 //
 // Silent, writing no state, when offers are off for the install or for the repository,
-// the session is off the record, there is no Loom token, the PR is not of the session's
-// repository, `gh pr view` or the read of the changed paths fails, the server lacks the
-// op, the answer is degraded or not for a github.com repository (the helper applies on
-// github.com alone), or the calls pass OFFER_BUDGET_MS.
+// the session is off the record or in the recall holdout (which still reports the PR),
+// `no_recall_agents` names the subagent that made the call, there is no Loom token, the PR
+// is not of the session's repository, `gh pr view` or the read of the changed paths fails,
+// the server lacks the op, the answer is degraded or not for a github.com repository (the
+// helper applies on github.com alone), or the calls pass OFFER_BUDGET_MS.
 
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -36,6 +37,8 @@ import {
   writePrivateFile,
 } from "./loom-client.mjs";
 import { prDecisionsSetting } from "./plugin-options.mjs";
+import { memoryFree } from "./recall-gate.mjs";
+import { recallArm } from "./recall-labels.mjs";
 import { prCallOf, prNumberOf } from "./run-code.mjs";
 import { readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { checkoutFacts, progressBody } from "./run-progress.mjs";
@@ -319,6 +322,7 @@ export async function offerFor(
   if (!call) return { skipped: "no gh pr create or edit ran" };
   if (!prDecisionsSetting(env).on) return { skipped: "offers are off" };
   if (offView(payload, { env }).off) return { skipped: "off the record" };
+  if (memoryFree(payload, env)) return { skipped: "memory-free subagent" };
   // The bearer every call sends: without one, no gh read holds up the tool result.
   const token = resolveToken();
   if (!token) return { skipped: "no token" };
@@ -337,6 +341,8 @@ export async function offerFor(
   const paths = await changedPaths(view, { gh, repo, n, deadline });
   if (!paths) return { skipped: "the changed paths were not read whole" };
   const reported = await reportedRun(call, payload, { env, scope, repo, view, n, post, token, deadline });
+  // The block's decisions are stored text.
+  if (recallArm(env, payload.session_id) === "holdout") return { skipped: "recall holdout" };
   const timeoutMs = deadline - Date.now();
   if (timeoutMs <= 0) return { skipped: "out of time" };
   const body = {

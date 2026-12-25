@@ -197,6 +197,16 @@ appends a row and updates none, so a reassignment keeps every review.
   claim, so
   concurrent calls can pass it by a few; a list reads up to 1,000 rows and fails past
   that instead of serving a cut list as whole.
+- **A dry run** (`dry_run: true`) passes the same checks and appends nothing. It answers
+  the refusal the call would get, or `changed` and the item derived with the row the
+  call would append as the target's newest assignment. The write answers that item
+  too: it is built before the insert, the call's last statement, so a call whose read
+  fails appends no row. `dry_run: true` in the answer says nothing was written, and the
+  audit row of a dry run carries the field. `loom stewardship assign` without `--apply`
+  sends one, so the command holds none of the checks: it prints the stored assignment
+  beside the answered one, or the refusal. It sends one only to a server whose
+  `ops.capabilities` lists `dry_run` among the op's request fields
+  ([rolling upgrades](#rolling-upgrades)).
 
 Two calls on one target at once each append a row, and the later one is the
 assignment. When each sends a different single field, the later row carries the stored
@@ -458,17 +468,26 @@ It holds no memory key, no document address, no hash and no content. The events 
 pass writes carry the actor `process:namespace_reminder` and `source_class` `derived`.
 
 **What holds a pass.** A pass reads nothing until every live replica has the migration
-that adds the setting, and until its process holds the revocation list: a steward whose
-sign-in is revoked must not read as able to act. A namespace is read only when the
-deployment's workers may read it: one whose classification cannot be read is skipped,
-and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. A restricted
-namespace that is served is read only after the pass has written its
-`namespace.restricted_access` audit row under the actor `worker:namespace_reminder`; a
-row that is not written ends the namespace's turn, and the counts of proposals, reports,
-drafts and schema checks are read after that row with the items. The two reads of the
-pass's own reminder tasks come before these gates, so a namespace that holds the week's
-task and no open one costs a handful of statements. The inbox is checked to be the
-namespace's own again at each post.
+that adds the setting and, where it starts, while the revocation list of its process is
+unread or was last read longer ago than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, the age
+past which a token is refused: a steward whose sign-in is revoked must not read as able
+to act. A process that runs the workers reads the list at its start and again every
+`jwt_revocation_cache_ttl_seconds`, whether it also serves requests or is the workers'
+own process, and logs each read that fails; a serving process with sign-in required also
+reports its own list on [`/v1/health`](../operations/monitoring.md#v1health) once it
+stopped refreshing, as `revocation_stale` and past the bound as `revocation_too_stale`.
+A pass the list holds posts and cancels nothing, and the next pass, an hour later, tries
+again. The list is judged once, where a pass starts; a pass that started runs to its
+end: it starts no namespace later than 600 seconds into the pass and its deadline is 900
+seconds. A namespace is read only when the deployment's workers may read it: one whose
+classification cannot be read is skipped, and so is a restricted one while
+`LOOM_RESTRICTED_SERVE` is false. A restricted namespace that is served is read only
+after the pass has written its `namespace.restricted_access` audit row under the actor
+`worker:namespace_reminder`; a row that is not written ends the namespace's turn, and
+the counts of proposals, reports, drafts and schema checks are read after that row with
+the items. The two reads of the pass's own reminder tasks come before these gates, so a
+namespace that holds the week's task and no open one costs a handful of statements. The
+inbox is checked to be the namespace's own again at each post.
 
 **Whether it works.** The `stewardship` section of
 [`curator.status`](curator.md#stewardship) serves a namespace's admin the counts the
@@ -557,21 +576,21 @@ removed.
 
 ## What fails closed
 
-| Condition                                                   | Answer                                                                                                                                                                                                                                                                                                        |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                                                                                                                                                                                                              |
-| A review by a service account, or with no principal         | 403, nothing written.                                                                                                                                                                                                                                                                                         |
-| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                                                                                                                                                                                                     |
-| A review of other content than the document holds           | 409 with the live hash; no review.                                                                                                                                                                                                                                                                            |
-| A document belongs to one user, or its row stores no hash   | It takes no steward (404 for a user's document, 422 for one without a hash); an item that came to hold such a head reads `missing` and takes no review.                                                                                                                                                       |
-| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                                                                                                                                                                                                     |
-| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                                                                                                                                                                                                     |
-| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                                                                                                                                                                                                           |
-| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing.                                                                                                                                                                                     |
-| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                                                                                                                                                                                                         |
-| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. While the head's delivery is parked, the call answers this 503 until the delivery is retried ([delivery](storage-authority.md#delivery)).                                                                                            |
-| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                                                                                                                                                                                                                 |
-| A reminder pass cannot read all it needs                    | Nothing is posted. An older live replica or an unloaded revocation list holds the pass. An unread classification, an unwritten audit row, an unread head or standing, an unread count, or source stamp, of the brief's `waiting` map, an unreadable erasure ledger or a busy task writer skips the namespace. |
+| Condition                                                   | Answer                                                                                                                                                                                                                                                                                                                                             |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                                                                                                                                                                                                                                                   |
+| A review by a service account, or with no principal         | 403, nothing written.                                                                                                                                                                                                                                                                                                                              |
+| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                                                                                                                                                                                                                                          |
+| A review of other content than the document holds           | 409 with the live hash; no review.                                                                                                                                                                                                                                                                                                                 |
+| A document belongs to one user, or its row stores no hash   | It takes no steward (404 for a user's document, 422 for one without a hash); an item that came to hold such a head reads `missing` and takes no review.                                                                                                                                                                                            |
+| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                                                                                                                                                                                                                                          |
+| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                                                                                                                                                                                                                                          |
+| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                                                                                                                                                                                                                                                |
+| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing.                                                                                                                                                                                                                          |
+| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                                                                                                                                                                                                                                              |
+| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. While the head's delivery is parked, the call answers this 503 until the delivery is retried ([delivery](storage-authority.md#delivery)).                                                                                                                                 |
+| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                                                                                                                                                                                                                                                      |
+| A reminder pass cannot read all it needs                    | Nothing is posted. An older live replica, or a revocation list that is unread or older than the stale bound, holds the pass. An unread classification, an unwritten audit row, an unread head or standing, an unread count, or source stamp, of the brief's `waiting` map, an unreadable erasure ledger or a busy task writer skips the namespace. |
 
 ## Rolling upgrades
 
@@ -587,6 +606,16 @@ rows a newer replica wrote out of its list and its counts, so it serves no docum
 under a memory's name; the same rule says what an operator sees meanwhile. After a
 rollback, an erasure the older build runs leaves the rows; the
 [rollback note](../operations/upgrades.md#rollback) says what to run again.
+
+A build that serves `stewardship.assign` without `dry_run` refuses the field with 422
+`UNKNOWN_ARGUMENT` and stores nothing, and one without that refusal stores the
+assignment a dry run asks it to judge. `loom stewardship assign` without `--apply`
+reads `ops.capabilities` first and sends the dry run only to a server that lists the
+field; to any other it sends nothing and says so. When a replica of an older build
+answers in that server's place, the refusal is printed as the server's own, with no
+word on `--apply`, and a stored assignment raises the SDKs' not-applied error
+(`stewardship.assign` in `server/operations/applied_fields.py`), which the command
+reports as an assignment a server of an older build made (rule 87).
 
 A build without the `target_revision` column writes a review that stores no revision
 and serves an item without `rewritten_since_review`; such a review never carries the

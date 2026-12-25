@@ -12,7 +12,8 @@ import pytest
 
 from server.memory.app import auto_resolution as ar
 from server.memory.app import standing as row_standing
-from server.memory.domain import standing
+from server.memory.domain import protection, standing
+from server.memory.store import protection_gate
 from tests.unit.test_auto_resolution import (
     _CH,
     _fake_supersede,
@@ -306,6 +307,36 @@ def test_a_locked_pinned_or_retired_row_is_left_without_a_review() -> None:
     assert t.outranked == []
 
 
+async def test_a_batch_refused_for_a_row_protected_since_retires_the_rest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person verifies `kept` between the read of the rows and the commit. The second pass
+    leaves it, retires `old`, and names the outranked row once."""
+    passes: list[str] = []
+
+    async def skipper(*_: Any, **__: Any) -> Any:
+        passes.append("pass")
+        verified = {"kept"} if len(passes) > 1 else set()
+        return lambda row: row.memory_id in verified
+
+    async def write(*, skip: Any, on_written: Any, **_: Any) -> int:
+        rows = [_stored("kept", "external"), _stored("old", "external"), _stored("hi", "asserted")]
+        written = [{"memory_id": r.memory_id} for r in rows if not skip(r)]
+        if {"memory_id": "kept"} in written:
+            raise protection.MemoryProtectedError(
+                "k", "verification", "retire", memory_id="kept", version=1
+            )
+        on_written(written)
+        return len(written)
+
+    monkeypatch.setattr(protection_gate, "skipper", skipper)
+    external = standing.class_standing("external")
+    t = ar.RetirementTracker(behind=dict.fromkeys(("kept", "old", "hi"), external))
+    assert await t.retire(write, org="o", namespace="ns", ch=None) == 1
+    assert (len(passes), t.ids, t.protected) == (2, {"old"}, {"kept"})
+    assert [r.memory_id for r in t.outranked] == ["hi"]
+
+
 def test_a_row_already_under_review_beside_its_successor_is_not_recorded_again() -> None:
     victims = [{"memory_id": m, "superseded_by": "n1", "superseded_by_key": "k"} for m in "ab"]
     rows = [
@@ -438,7 +469,9 @@ async def test_an_unverified_write_does_not_retire_a_verified_row_of_its_class(
     _one_refusal(emitted, "same_key_newest_wins", "o1", "n1")
 
 
-async def _refines(monkeypatch, new_class: str, *, peers: Any = None, **kw: Any) -> list[str]:
+async def _refines(
+    monkeypatch, new_class: str, *, peers: Any = None, namespace: str = "ns", **kw: Any
+) -> list[str]:
     from server.memory import store
     from server.memory.app.conflicts import apply_refines
 
@@ -456,7 +489,7 @@ async def _refines(monkeypatch, new_class: str, *, peers: Any = None, **kw: Any)
     refused: list[str] = []
     await apply_refines(
         org="o",
-        namespace="ns",
+        namespace=namespace,
         new_memory_id="n1",
         new_memory_key="user_city",
         refined_peers=peers or [_peer("o1"), _peer("o2")],
@@ -481,6 +514,29 @@ async def test_a_templated_substitution_from_a_lower_source_retires_only_its_equ
         "lower_standing_successor",
         "newest_wins_contradiction",
     )
+    assert [e["memory_id"] for e in subject["kept"]] == ["o1"]
+
+
+async def test_a_refusal_in_a_derived_shadow_is_recorded_and_flags_no_row(
+    monkeypatch, emitted
+) -> None:
+    """A labelled write refines rows of its own label set in the target's derived shadow:
+    one above its standing stays live and its refusal is recorded, but neither row is
+    flagged, since no operation settles a pair there and the conflict resolver reads none."""
+    from server.memory import store
+
+    async def flag(*a: Any, **k: Any) -> Any:
+        pytest.fail("a shadow row was read or written for a flag")
+
+    monkeypatch.setattr(store, "heads_by_ids", flag)
+    monkeypatch.setattr(store, "write_versions_by_ids", flag)
+    wrote = _fake_supersede(
+        monkeypatch, {"o1", "o2"}, current={"o1": _held("asserted"), "o2": _held("imported")}
+    )
+    flagged: set[str] = set()
+    refused = await _refines(monkeypatch, "imported", namespace="ns~derived", flagged=flagged)
+    assert wrote == ["o2"] and refused == ["o1"] and flagged == set()
+    (subject,) = _refusals(emitted)
     assert [e["memory_id"] for e in subject["kept"]] == ["o1"]
 
 

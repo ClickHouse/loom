@@ -33,6 +33,10 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `egress` | `Literal['off', 'report', 'pending', 'enforced']` | Additive: how outbound hosts are checked: `off`, `report` (an unlisted host is logged and called), `enforced` (it is refused, EGRESS_REFUSED) or `pending` (enforce is set, but a live process runs no check or still lists endpoint hosts). |
 | `access_lists` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process stores and checks a document's access list (a worker's put on a mirrored source); `pending` before, or when that is unread. |
 | `bot_flags` | `Literal['pending', 'enforced']` | Additive: whether every replica enforces bot flags; `pending` while one does not, and no input sets a flag before then. |
+| `audience` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process narrows a content read to its audience and reads `public` as the public principal; `pending` before, or when that is unread. |
+| `assistant_audience` | `Literal['unsupported', 'enforced']` | Whether the assistant answers under an audience; until enforced, assistant.ask and the chat route answer 403 assistant_audience_unsupported for an audience that narrows, an audience-bound token and a require_audience bot. |
+| `write_labels` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process labels a write with the namespaces its caller read and serves labelled rows only to readers of them; `pending` before. |
+| `audit_reads_required` | `Literal['off', 'bots', 'all'] \| None` | Additive: which reads commit their read receipts before the reply and are refused when they cannot: `off`, `bots` (a read a bot makes or is behind) or `all`. |
 
 ## `ops.health`
 
@@ -60,6 +64,9 @@ Whether Loom is degraded now, from its checks, providers, workers and calls.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | `''` | The tenant (first element of the identity tuple). |
 
 | Output field | Type | Meaning |
@@ -75,10 +82,11 @@ Whether Loom is degraded now, from its checks, providers, workers and calls.
 
 List recorded projection failures: derived rows (embeddings, graph edges, summaries) a write could not produce.
 
-`POST /v1/ops.projection_failures.list` · MCP `loom_ops_projection_failures_list` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+`POST /v1/ops.projection_failures.list` · not served over MCP · role `org_admin` · idempotent · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `projection` | `str` | `''` | Only failures of this projection (the derived table, such as `memory_chunks` or `entity_edges`); empty lists every projection. |
@@ -88,6 +96,7 @@ List recorded projection failures: derived rows (embeddings, graph edges, summar
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[ProjectionFailureRow]` | The recorded failures matching the filters, newest first. |
 | `total` | `int` | Number of rows returned (not the count beyond `limit`). |
 
@@ -95,7 +104,7 @@ List recorded projection failures: derived rows (embeddings, graph edges, summar
 
 Mark projection failures resolved by id without retrying them.
 
-`POST /v1/ops.projection_failures.resolve` · MCP `loom_ops_projection_failures_resolve` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/ops.projection_failures.resolve` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -110,7 +119,7 @@ Mark projection failures resolved by id without retrying them.
 
 Retry open projection failures for a namespace, optionally one projection kind.
 
-`POST /v1/ops.projection_failures.retry` · MCP `loom_ops_projection_failures_retry` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/ops.projection_failures.retry` · not served over MCP · role `org_admin` · idempotent · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

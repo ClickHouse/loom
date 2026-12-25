@@ -14,6 +14,10 @@ A file marked `oldest_clickhouse` asserts behaviour that depends on the ClickHou
 release. It runs in the ordinary parts, and CI's `integration-oldest` job runs it once
 more (`-m oldest_clickhouse`) on the oldest release Loom runs on.
 
+A test marked `replicated_ch` runs against two or three ClickHouse replicas
+(`two_replica_shape`, `two_replica_shape_pg`, `three_replica_shape`) and skips while their
+compose stack is not running.
+
 Prerequisites: an unset LOOM_BASE_URL skips the suite; a set but unhealthy
 one fails it, because a configured server that does not answer is a broken
 environment, not a missing one. ClickHouse is reached only at an explicit
@@ -61,7 +65,17 @@ import pytest_asyncio
 from tests import _loop_state
 from tests._per_item_scope import handlers_run_as_a_read  # noqa: F401 — a fixture
 from tests.integration import _moved_tables
+from tests.integration._bisect_links import bisect_world  # noqa: F401 — a fixture
 from tests.integration._redact import redact
+from tests.integration._replica_shapes import (  # noqa: F401 — fixtures
+    three_replica_shape,
+    two_replica_shape,
+    two_replica_shape_pg,
+)
+from tests.integration._required_receipts import (  # noqa: F401 — fixtures
+    receipts_required,
+    refusing_receipts,
+)
 from tests.integration._resources import (
     NO_CH_TARGET,
     ch_client_from_env,
@@ -74,6 +88,8 @@ from tests.integration._resources import (
     unique_org,
 )
 from tests.integration._tracker_contract_db import tracker_contract_db  # noqa: F401 — a fixture
+from tests.integration._tracker_loom_store import synced_issues_corpus  # noqa: F401 — a fixture
+from tests.integration._tracker_store_binding import tracker_store_binding  # noqa: F401 — a fixture
 
 _TIERS = {
     "slow": "spends seconds of wall clock on purpose (lapses, retries, refresh cycles)",
@@ -102,37 +118,27 @@ def pytest_configure(config: pytest.Config) -> None:
         config.addinivalue_line("markers", f"{name}: {doc}")
     config.addinivalue_line(
         "markers",
-        "lite_zero_server_uuid: starts a second Loom process on the store, whose "
-        "session-protection proof refuses while the engine reports a zero serverUUID(); "
-        "skips under the Lite harness while it does",
+        "oldest_clickhouse: asserts behaviour that depends on the ClickHouse release; "
+        "CI runs it once more on the oldest release Loom runs on",
     )
     config.addinivalue_line(
         "markers",
-        "oldest_clickhouse: asserts behaviour that depends on the ClickHouse release; "
-        "CI runs it once more on the oldest release Loom runs on",
+        "replicated_ch: runs against two or three ClickHouse replicas "
+        "(dev/docker-compose.ch-replicas-2.yml, -3.yml); skips while that stack is not "
+        "running (tests/integration/_replica_shapes.py)",
     )
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     # Under the Lite harness, a test that needs what Lite does not have by design
-    # (another ClickHouse user, a second writer killed mid-insert) skips with its
-    # reason, and one that starts a second Loom process on the store skips while the
-    # engine reports a zero serverUUID() (the harness says so).
+    # (another ClickHouse user, a second writer killed mid-insert) skips with its reason.
     lite = os.environ.get("LOOM_IT_LITE") == "1"
-    zero_uuid = lite and os.environ.get("LOOM_IT_LITE_ZERO_SERVER_UUID") == "1"
     for item in items:
         for fixture, tier in _TIER_BY_FIXTURE.items():
             if fixture in getattr(item, "fixturenames", ()):
                 item.add_marker(tier)
         if lite and (differs := item.get_closest_marker("lite_differs")):
             item.add_marker(pytest.mark.skip(reason=f"Loom Lite: {differs.args[0]}"))
-        if zero_uuid and item.get_closest_marker("lite_zero_server_uuid"):
-            item.add_marker(
-                pytest.mark.skip(
-                    reason="Loom Lite: a second Loom process's session-protection proof "
-                    "refuses (LatchUnavailable) while chdb-core reports a zero serverUUID()"
-                )
-            )
 
 
 @pytest.fixture(scope="session")
@@ -262,7 +268,8 @@ def worker_source_org(ch_client: Any) -> Iterator[Callable[[str], str]]:
 @pytest.fixture(scope="session", autouse=True)
 def _no_implicit_clickhouse() -> Iterator[None]:
     """Without LOOM_CH_HOST, building any ClickHouse client skips the test.
-    The driver's constructors are the choke point: the server package's
+    The driver's constructors, and the server's builder of a client for
+    another ClickHouse, are the choke point: the server package's
     settings default to localhost:8123. Session-scoped, so module fixtures
     that connect are covered too."""
     if ch_target_configured():
@@ -270,12 +277,15 @@ def _no_implicit_clickhouse() -> Iterator[None]:
         return
     import clickhouse_connect
 
+    from server.core import remote_ch
+
     def _refuse(*_: Any, **__: Any) -> Any:
         pytest.skip(NO_CH_TARGET)
 
     mp = pytest.MonkeyPatch()
     mp.setattr(clickhouse_connect, "get_client", _refuse)
     mp.setattr(clickhouse_connect, "get_async_client", _refuse)
+    mp.setattr(remote_ch, "driver_client", _refuse)
     try:
         yield
     finally:
@@ -377,6 +387,16 @@ async def _store_state_on_the_shared_loop(
     await pg.close_pool()
     if forgotten:
         pytest.fail(forgotten, pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_dependency_held() -> Iterator[None]:
+    """A dependency outage an in-process job or turn confirmed (`dependency_holds`) would
+    hold every later pass this process runs: each test ends with none held."""
+    from server.knowledge.app import dependency_holds
+
+    yield
+    dependency_holds._reset_for_tests()
 
 
 @pytest.fixture(autouse=True)

@@ -22,6 +22,13 @@ export interface SchemaField {
   identity: boolean;
 }
 
+/** Mirrors `server/memory/api/models_records.py::SchemaLinkInput`. */
+export interface SchemaLink {
+  relation: string;
+  address_field: string;
+  title_field: string | null;
+}
+
 /** Mirrors `server/memory/api/models_records.py::MemorySchemaSummary`. */
 export interface RecordSchema {
   schema_id: string;
@@ -30,6 +37,8 @@ export interface RecordSchema {
   /** `active`, `proposed` until an admin decides, or `rejected`. */
   status: string;
   fields: SchemaField[];
+  /** The link each record of the schema asserts from the item it names; null for none. */
+  link?: SchemaLink | null;
 }
 
 export async function listRecordSchemas(id: Scope, opts: RequestOpts = {}): Promise<{ schemas: RecordSchema[] }> {
@@ -153,7 +162,8 @@ export async function clearProfileSchema(id: Scope): Promise<ProfileSchema> {
 
 export type OntologyKind = "entity_type" | "relation_verb" | "attribute";
 
-/** `seed`: Loom's vocabulary, not stored for the namespace; `namespace`: registered here. */
+/** `seed`: Loom's vocabulary, whether or not the namespace stores a row of it; `namespace`:
+ *  registered here. */
 export type OntologyOrigin = "seed" | "namespace";
 
 export type RelationAuthority = "" | "strong" | "lead";
@@ -169,7 +179,10 @@ export interface RelationAttribute {
   required: boolean;
 }
 
-/** What a relation verb says about links; memory verbs ignore them. */
+/** What a relation verb says about links. A memory verb's aliases count for declared
+ *  cardinality, for a closure and for the ontology warnings. A closure also accepts the
+ *  verb's inverse, which walks the verb's facts the other way; facts stated under the
+ *  inverse are not walked. The other fields apply to links only. */
 export interface RelationFields {
   /** The relation's name read from the other end; "" for none. */
   inverse: string;
@@ -194,22 +207,6 @@ export const RELATION_DEFAULTS: RelationFields = {
   attributes: [],
   aliases: [],
 };
-
-/** The seed relations' names (server/identity/domain/relation_seed.py; tests/unit/test_relation_seed.py
- *  holds the two equal). A namespace entry of one of them can follow the seed again. */
-export const SEED_RELATIONS: readonly string[] = [
-  "references",
-  "duplicate_of",
-  "parent_of",
-  "blocks",
-  "fixes",
-  "reverts",
-  "backport_of",
-  "caused_by",
-  "mentions",
-  "member_of",
-  "moved_to",
-];
 
 export type OntologyStatus = "accepted" | "pending" | "tombstoned";
 
@@ -325,6 +322,51 @@ export interface OntologyEntry extends Partial<RelationFields> {
   /** An entity type's entity kind spec; null or unset when it has none, and unset from a
    *  server that predates entity kinds. */
   entity?: EntitySpec | null;
+  /** An entity type's parent type, "" for a top-level type; unset from a server that
+   *  predates parent types. */
+  parent_type?: string;
+  /** Digest of the namespace's own row for the term, `absent` when it stores none: a save
+   *  sends it back so it lands only over the term as read. Unset from a server a release
+   *  behind. */
+  sha256?: string;
+  /** A derived rule's path and facet; null for a stored relation, or a rule this server
+   *  cannot read, and unset from a server a release behind. */
+  derived?: DerivedRule | null;
+  /** A decision relation: links under it are written only by Loom, from decision lineage. */
+  reserved: boolean;
+  /** A relation of the namespace's own that shares a spelling with a decision relation, which
+   *  links read as the decision relation's: on a reserved entry, the namespace's row of its
+   *  name; on a namespace entry, the entry itself, named as a decision relation's inverse or
+   *  listing one of their spellings as its inverse or an alias. */
+  shadowed: boolean;
+  /** `seed` when the namespace keeps its own copy of a seed relation's fields, which later
+   *  changes to the seed then do not reach. Unset, as the four below, from a server a
+   *  release behind. */
+  copy_of?: "seed" | null;
+  /** Hidden in this namespace: listed as tombstoned, it applies nowhere here. */
+  hidden?: boolean;
+  /** A seed relation: whether memory facts use its aliases and inverse here; null for any
+   *  other term. */
+  memory_facts?: boolean | null;
+  /** The namespace chose that use itself (Use or Stop using). */
+  memory_facts_own?: boolean;
+  /** Problems with the term, each with how to fix it. */
+  warnings?: TermWarning[];
+}
+
+/** The spellings Loom's decision relations hold, their names and inverses, read off a listing's
+ *  reserved seed entries: links read each one as the decision relation's, whatever namespace
+ *  relation lists it. */
+export function decisionSpellings(entries: readonly OntologyEntry[]): ReadonlySet<string> {
+  const held = entries.filter((e) => e.reserved && e.origin === "seed").flatMap((e) => [e.name, e.inverse]);
+  return new Set(held.filter((s): s is string => !!s));
+}
+
+/** A problem with a term or with the vocabulary as a whole, and how to fix it
+ *  (`server/identity/api/models_namespace_catalog.py::TermWarning`). */
+export interface TermWarning {
+  code: string;
+  text: string;
 }
 
 /** Whether agents are told the namespace's terms, from a list of every accepted term
@@ -343,6 +385,9 @@ export interface VocabularyDelivery {
 export interface OntologyList {
   entries: OntologyEntry[];
   delivery: VocabularyDelivery | null;
+  /** Problems with the vocabulary as a whole, such as more accepted entity types than
+   *  extraction offers per input; none when unset. */
+  warnings?: TermWarning[];
 }
 
 /** An entry with the vocabulary fields a server before them leaves out, at their defaults,
@@ -361,6 +406,8 @@ function served(e: Partial<OntologyEntry> & Pick<OntologyEntry, "kind" | "name" 
     code_refs_unread: false,
     transitive: false,
     rejected: false,
+    reserved: false,
+    shadowed: false,
     ...e,
   };
 }
@@ -375,27 +422,24 @@ function marked(r: { entries: OntologyEntry[]; degraded?: string[] }): OntologyE
 /** Every term at every status, seed relations included, in the server's order (kind, then
  *  name), and whether agents are told them: the view filters by status. */
 export async function listOntology(id: Scope, opts: RequestOpts = {}): Promise<OntologyList> {
-  const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; delivery?: VocabularyDelivery | null }>(
-    "/v1/namespace.list_ontology",
-    { ...scope(id), status: null },
-    opts.signal,
-  );
-  return { entries: marked(r), delivery: r.delivery ?? null };
+  const r = await post<{
+    entries: OntologyEntry[];
+    degraded?: string[];
+    delivery?: VocabularyDelivery | null;
+    section_warnings?: TermWarning[];
+  }>("/v1/namespace.list_ontology", { ...scope(id), status: null }, opts.signal);
+  return { entries: marked(r), delivery: r.delivery ?? null, warnings: r.section_warnings ?? [] };
 }
 
-/** The namespace's stored terms of every status and kind whose name or alias the server
- *  folds as one of `names` (case, `-`, `_`, spaces, CamelCase and plurals). A seed relation
- *  the namespace never stored is left out: a register's fold check compares a new name with
- *  stored terms only, so an entity type `Block` registers beside the seed `blocks`. Both
- *  compare a term's aliases as the list serves them: a stored relation that follows the seed
- *  has the seed's, so `RelatedTo` is refused once `references` is stored. (A new
- *  relation's own spelling check, which does compare the seed, runs in TermDialog from the
- *  page's list.) A server that ignores `names` would answer every term: that answer throws
- *  NotAppliedError instead. */
+/** The terms of every status, kind and origin whose name or alias the server folds as one
+ *  of `names` (case, `-`, `_`, spaces, CamelCase and plurals), seed relations the namespace
+ *  never stored included, as a register's fold check compares a new name with them all. A
+ *  server that ignores `names` would answer every term: that answer throws NotAppliedError
+ *  instead. */
 export async function listOntologyNames(id: Scope, names: string[], opts: RequestOpts = {}): Promise<OntologyEntry[]> {
   const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; ignored_args?: string[] }>(
     "/v1/namespace.list_ontology",
-    { ...scope(id), status: null, origin: "namespace", names },
+    { ...scope(id), status: null, names },
     opts.signal,
   );
   return marked(requireApplied("namespace.list_ontology", r, ["names"]));
@@ -412,10 +456,43 @@ export interface TermChanges extends Partial<RelationFields> {
   transitive?: boolean;
   /** An entity type's entity kind spec; null clears it. Left out, the stored spec stays. */
   entity?: EntitySpec | null;
+  /** An entity type's parent type, "" for none. */
+  parent_type?: string;
 }
 
-/** The term a save is of: the stored one, or the kind and name of a new one. */
-export type TermKey = Pick<OntologyEntry, "kind" | "name" | "description" | "cardinality" | "status">;
+/** The term a save is of: the stored one, or the kind and name of a new one (`sha256`
+ *  `absent`, so it is added only while no term has the name). */
+export type TermKey = Pick<
+  OntologyEntry,
+  "kind" | "name" | "description" | "cardinality" | "status" | "sha256" | "origin"
+>;
+
+/** What a save answers: the term as stored, its digest, and `written: false` when the term
+ *  already stood as sent and nothing was stored. */
+export interface RegisterAnswer {
+  registered: boolean;
+  entry?: OntologyEntry | null;
+  sha256?: string;
+  written?: boolean;
+  ignored_args?: string[];
+}
+
+/** Who changed a term after it was read, from a save's 409 (`ontology_entry_moved`): the
+ *  digest the term holds now, which a save over the change sends, and who changed it when
+ *  (both "" for a term no longer stored). */
+export interface TermMoved {
+  sha256: string;
+  changed_by: string;
+  changed_at: string;
+}
+
+/** The change a save was refused over, null for any other failure. */
+export function termMoved(e: unknown): TermMoved | null {
+  if (!(e instanceof ApiError) || e.status !== 409 || e.detail.reason !== "ontology_entry_moved") return null;
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  const d = e.detail;
+  return { sha256: text(d.current_sha256), changed_by: text(d.changed_by), changed_at: text(d.changed_at) };
+}
 
 /** How a not-applied line names each optional field a server can ignore. */
 const FIELD_LABELS: Readonly<Record<string, string>> = {
@@ -430,25 +507,130 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   to_types: docsText("ui.structure.relation_to_types"),
   attributes: docsText("ui.structure.relation_attributes"),
   entity: docsText("ui.structure.entity_kind"),
+  parent_type: docsText("ui.structure.parent_type"),
 };
 
 /** POST /v1/namespace.register_ontology. The register replaces a term's description,
  *  cardinality and status with what it is sent, and stores an omitted status as accepted,
  *  so all three are always sent: the stored ones unless `changes` changes them (an edit of a
- *  pending term's notes leaves it pending). The other fields are sent only when changed,
- *  and a field the server ignored throws NotAppliedError (the rest was stored). */
+ *  pending term's notes leaves it pending). A seed relation's status is left out unless
+ *  `changes` sends one or it is hidden: the register keeps its stored status, which holds
+ *  whether it is hidden and whether memory facts use it, and a hidden one's `tombstoned`
+ *  keeps it hidden on a server a release behind, which stores an omitted status as
+ *  accepted. The other fields are sent only when changed, and a field the server ignored
+ *  throws NotAppliedError (the rest was stored). The term's `sha256`, when it has one,
+ *  goes as `if_match_sha256`: a term changed since it was read is refused with 409
+ *  (`termMoved`), and a server a release behind saves without the check and names
+ *  `if_match_sha256` in `ignored_args`, which the term dialog says. Saves of one namespace
+ *  take turns, and the server waits 5 s for its turn; a busy answer is sent once more after
+ *  the wait it names, since a few saves at once can queue past that. A second busy answer
+ *  throws. */
 export async function registerOntologyTerm(
   id: Scope,
   term: TermKey,
   changes: TermChanges = {},
-): Promise<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }> {
-  const { description = term.description, cardinality = term.cardinality, status = term.status, ...fields } = changes;
+): Promise<RegisterAnswer> {
+  const kept = term.origin === "seed" && term.status !== "tombstoned" ? undefined : term.status;
+  const { description = term.description, cardinality = term.cardinality, status = kept, ...fields } = changes;
   const sent = Object.keys(fields).filter((k) => fields[k as keyof typeof fields] !== undefined);
-  const answer = await post<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }>(
-    "/v1/namespace.register_ontology",
-    { ...scope(id), kind: term.kind, name: term.name, description, cardinality, status, ...fields },
-  );
+  const send = () =>
+    post<RegisterAnswer>("/v1/namespace.register_ontology", {
+      ...scope(id),
+      kind: term.kind,
+      name: term.name,
+      description,
+      cardinality,
+      ...(status ? { status } : {}),
+      ...fields,
+      ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
+    });
+  const answer = await sentTwiceIfBusy(send);
   return requireApplied("namespace.register_ontology", answer, sent, { labels: FIELD_LABELS });
+}
+
+/** A 503 `OVERLOADED` with no `reason`: load, such as another save holding the namespace's
+ *  vocabulary past the server's wait, which a second can end. One with a reason, such as
+ *  `rollout_incomplete`, waits for something a second does not change. */
+const isLoad = (e: unknown): e is ApiError =>
+  e instanceof ApiError && e.status === 503 && e.code === "OVERLOADED" && !e.detail.reason;
+
+/** `send`'s answer, sent once more after the wait a busy answer names: changes of one
+ *  namespace's vocabulary take turns, and a few at once can queue past the server's 5 s
+ *  wait. Nothing was written by the busy answer, and the same digest keeps the second send
+ *  off a change made during the wait. A second busy answer throws. */
+async function sentTwiceIfBusy<T>(send: () => Promise<T>): Promise<T> {
+  try {
+    return await send();
+  } catch (e) {
+    if (!isLoad(e)) throw e;
+    await wait(busyWaitS(e) * 1000);
+    return send();
+  }
+}
+
+/** What a namespace does with a seed term (`namespace.set_inherited_ontology`): follow drops
+ *  its copy of the relation fields, hide and show turn it off and on here, and the
+ *  memory-facts actions choose whether memory facts use a seed relation, or drop that choice
+ *  (`inherit_memory_facts`). */
+export type InheritedAction =
+  | "follow"
+  | "hide"
+  | "show"
+  | "use_for_memory_facts"
+  | "stop_using_for_memory_facts"
+  | "inherit_memory_facts";
+
+/** What a seed term's change answers: the term after it (as it would be, on a dry run) and
+ *  before it, which an Undo sends back; `written: false` when the term already stood so or
+ *  on a dry run; the change in one sentence; and the spellings a memory-facts change starts
+ *  or stops reading as the relation. */
+export interface InheritedAnswer {
+  entry: OntologyEntry;
+  previous: OntologyEntry;
+  written: boolean;
+  consequence: string;
+  folds: string[];
+}
+
+/** POST /v1/namespace.set_inherited_ontology. The term's `sha256` goes as `if_match_sha256`,
+ *  so a term changed since the list was read is refused with 409 (`termMoved`); a server
+ *  without the op answers as for an absent op (`isOpAbsent`). */
+export async function setInherited(
+  id: Scope,
+  term: Pick<OntologyEntry, "kind" | "name" | "sha256">,
+  action: InheritedAction,
+  { dryRun = false }: { dryRun?: boolean } = {},
+): Promise<InheritedAnswer> {
+  const r = await sentTwiceIfBusy(() =>
+    post<InheritedAnswer>("/v1/namespace.set_inherited_ontology", {
+      ...scope(id),
+      kind: term.kind,
+      name: term.name,
+      action,
+      dry_run: dryRun,
+      ...(term.sha256 ? { if_match_sha256: term.sha256 } : {}),
+    }),
+  );
+  return { ...r, entry: served(r.entry), previous: served(r.previous) };
+}
+
+/** A verb stored in the namespace's facts that no relation of its vocabulary resolves, as
+ *  facts store it, with the facts and memories that state it. */
+export interface OntologyVerb {
+  stored: string;
+  facts: number;
+  memories: number;
+}
+
+/** POST /v1/namespace.ontology_verbs: up to `limit` verbs outside the vocabulary, most
+ *  memories first, `truncated` when there are more; and the form each of `storedFormOf` is
+ *  stored as, which reads nothing. */
+export async function ontologyVerbs(
+  id: Scope,
+  { limit = 0, storedFormOf = [] }: { limit?: number; storedFormOf?: string[] },
+  opts: RequestOpts = {},
+): Promise<{ verbs: OntologyVerb[]; truncated: boolean; stored_forms: Record<string, string> }> {
+  return post("/v1/namespace.ontology_verbs", { ...scope(id), limit, stored_form_of: storedFormOf }, opts.signal);
 }
 
 /** What a confirmation answers: whether anything was flagged, the change commits it covers
@@ -567,6 +749,8 @@ export interface TryAnswer {
   /** The tokens a prompt's block may use. */
   budget_tokens: number;
   preview?: TryPreview | null;
+  /** With `entry`, on a seed relation: what saving it does. */
+  layer_effect?: LayerEffect | null;
 }
 
 /** POST /v1/namespace.try_ontology: what agents would be told for `prompt`, as the first
@@ -579,29 +763,102 @@ export async function tryOntology(
   return post("/v1/namespace.try_ontology", { ...scope(id), prompt, file_path: filePath, repo }, opts.signal);
 }
 
-/** The fields of a term that make its line, as an edit leaves them; a field left out keeps
- *  the stored value. */
-export interface TryTerm {
+/** The fields of a term that make its line, and a relation's other fields, which decide the
+ *  aliases it serves, as an edit leaves them; a field left out keeps the stored value. */
+export interface TryTerm extends Partial<RelationFields> {
   kind: OntologyKind;
   name: string;
-  status: OntologyStatus;
+  /** Left out for a seed relation, which keeps its stored status, as a save does. */
+  status?: OntologyStatus;
   description: string;
   usage_notes?: string;
   /** The whole list, as a save sends it: a kept ref in its id form, a new one as typed. */
   code_refs?: string[];
   transitive?: boolean;
-  aliases?: string[];
+  /** Sent when changed, so `layer_effect` says what the whole save does; a server a release
+   *  behind refuses the key. */
+  cardinality?: string;
+  /** An entity type's parent type as the edit leaves it, which the line names; a server a
+   *  release behind refuses the key. */
+  parent_type?: string;
 }
 
+/** On a seed relation: whether a save keeps following the seed or makes a copy of it. */
+export type LayerEffect = "follows" | "copies";
+
 /** POST /v1/namespace.try_ontology with `entry`: the line agents would read for a term as
- *  an edit leaves it, its refs checked as a save checks them, and nothing saved. */
+ *  an edit leaves it, its refs, name and aliases checked as a save checks them, and nothing
+ *  saved; on a seed relation, what the save does to it (`layer_effect`, null otherwise and
+ *  from a server a release behind). */
 export async function previewOntologyEntry(
   id: Scope,
   entry: TryTerm,
   opts: RequestOpts = {},
-): Promise<{ preview: TryPreview; budget_tokens: number }> {
+): Promise<{ preview: TryPreview; budget_tokens: number; layer_effect?: LayerEffect | null }> {
   const r = await post<TryAnswer>("/v1/namespace.try_ontology", { ...scope(id), entry }, opts.signal);
-  return { preview: r.preview as TryPreview, budget_tokens: r.budget_tokens };
+  return { preview: r.preview as TryPreview, budget_tokens: r.budget_tokens, layer_effect: r.layer_effect ?? null };
+}
+
+// ===== Derived rules =====
+
+/** One step of a derived rule's path: a stored relation followed `out` along it or `in`
+ *  against it. */
+export interface DerivedStep {
+  relation: string;
+  direction: "out" | "in";
+  /** The path may also end before this step; never on the first. */
+  optional: boolean;
+}
+
+/** A relation computed at read from a path of stored relations
+ *  (docs/architecture/links.md#derived-rules). */
+export interface DerivedRule {
+  path: DerivedStep[];
+  /** A facet field of the linked items returned with each derived link; "" for none. */
+  project: string;
+}
+
+/** The longest path a server a release behind is sent: it names no limit. */
+export const DERIVED_PATH_DEFAULT = 3;
+
+export interface DerivedRulesRead {
+  /** The derived rules of every status, by name. */
+  rules: OntologyEntry[];
+  /** The names of the accepted relations a step may follow, by name. */
+  relations: string[];
+  /** The most steps a path may have here; null from a server a release behind. */
+  maxPath: number | null;
+}
+
+/** The namespace's derived rules and the relations their steps may follow, in one read of
+ *  its relation verbs. */
+export async function listDerivedRules(id: Scope, opts: RequestOpts = {}): Promise<DerivedRulesRead> {
+  const r = await post<{ entries: OntologyEntry[]; degraded?: string[]; derived_max_path?: number | null }>(
+    "/v1/namespace.list_ontology",
+    { ...scope(id), kind: "relation_verb", status: null },
+    opts.signal,
+  );
+  const entries = marked(r);
+  return {
+    rules: entries.filter((e) => e.derived),
+    relations: entries.filter((e) => !e.derived && e.status === "accepted").map((e) => e.name),
+    maxPath: r.derived_max_path ?? null,
+  };
+}
+
+/** POST /v1/namespace.register_ontology with `derived`: stores the rule `name`, accepted
+ *  unless `status` says otherwise. A server that ignored `derived` throws NotAppliedError. */
+export async function registerDerivedRule(
+  id: Scope,
+  name: string,
+  rule: DerivedRule,
+  term: { description: string; status: OntologyStatus } = { description: "", status: "accepted" },
+): Promise<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }> {
+  const answer = await post<{ registered: boolean; entry?: OntologyEntry | null; ignored_args?: string[] }>(
+    "/v1/namespace.register_ontology",
+    { ...scope(id), kind: "relation_verb", name, cardinality: "", ...term, derived: rule },
+  );
+  return requireApplied("namespace.register_ontology", answer, ["derived"]);
 }
 
 // ===== Code ref suggestions =====

@@ -23,6 +23,7 @@ from loom_source_worker.loom_client import ClaimLost, HttpLoom, LoomError, LoomO
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits
 from loom_source_worker.sync_main import parse_settings, serve, stop_on_signals
+from loom_source_worker.sync_types import SyncDocument
 from turn_fakes import Loom, Pages, over_http, refusal
 
 _PAGES = {"reader": "pages", "documents": {"a": "text a", "b": "text b"}}
@@ -441,6 +442,61 @@ async def test_sigterm_ends_the_wait_a_rate_limit_asked(tmp_path: Path) -> None:
 
     # The refused put was not sent a second time, and no commit followed the stop.
     assert len(puts) == 1 and [name for name, _ in served.ops] == ["claim", "stored"]
+
+
+class _Fetched(Pages):
+    """Pages whose every fetch first GETs the document at the profile's origin, which
+    sends the profile's credential."""
+
+    async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        assert self.profile.upstream is not None
+        await self.profile.upstream.get("/" + document_id, deadline=deadline)
+        return await super().fetch(document_id, deadline=deadline)
+
+
+async def test_a_swapped_credential_file_is_used_by_the_next_turn(tmp_path: Path) -> None:
+    """Fails when a turn after an operator replaced the profile's credential file or the
+    Loom token file sends the value the file held before: each is read before each
+    request, so a rotation needs no restart."""
+    credential = table_fakes.secret(tmp_path / "upstream-credential", "upstream-a")
+    sent_upstream: list[str] = []
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        sent_upstream.append(request.headers["authorization"])
+        return httpx.Response(200, text="text")
+
+    document = {
+        "reader": "pages",
+        "origin": "https://docs.example.com",
+        "credential_file": str(credential),
+        "documents": {"a": "text a"},
+    }
+    profile = parse_profile(json.dumps(document).encode(), transport=httpx.MockTransport(upstream))
+    backend = ServiceBackend([profile], {"pages": _Fetched})
+    served = Loom(digest=backend.digests[0], due=2)
+    settings = _settings_with_token(tmp_path)
+    claims: list[str] = []
+
+    def swap_after_the_first_turn(op: str, request: httpx.Request) -> httpx.Response | None:
+        if op == "claim":
+            claims.append(request.headers["authorization"])
+        if op == "commit" and claims == ["Bearer token"]:
+            # Mounted secrets are replaced whole, as a secret store's volume does.
+            table_fakes.secret(credential, "upstream-b")
+            table_fakes.secret(Path(settings.loom_token_file), "token-b")
+        return None
+
+    loom = sync_main._loom(
+        settings, asyncio.Event(), transport=over_http(served, swap_after_the_first_turn)
+    )
+    try:
+        await _serve(loom, backend, _Waits(stop_after=1))
+    finally:
+        await loom.aclose()
+        await backend.aclose()
+
+    assert sent_upstream == ["Bearer upstream-a", "Bearer upstream-b"]
+    assert claims[:2] == ["Bearer token", "Bearer token-b"]
 
 
 async def test_a_turn_logs_one_line_with_its_source_and_no_text(

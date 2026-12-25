@@ -117,6 +117,21 @@ async def test_a_read_that_may_call_no_model_serves_no_rewrite(
     assert model.calls == 0
 
 
+async def test_a_deployment_with_no_model_serves_no_rewrite_and_notes_nothing(
+    world: tuple[_Model, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search under `LOOM_LLM_PROVIDER=none` asks for the model's answer,
+    notes the refused call as a dropped rewrite, or does not name the setting."""
+    model, embedded = world
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    with degradations.scoped():
+        vector, off = await rewrite_leg.resolve(_input(rewrite="on"))
+        noted = degradations.current()
+    assert vector == () and off is not None
+    assert (off.served, off.setting, off.reason) == ("off", "llm_provider", None)
+    assert (model.calls, embedded, noted) == (0, [], [])
+
+
 @pytest.mark.parametrize("error", [TimeoutError(), RuntimeError("provider down")])
 async def test_a_model_that_fails_or_outlasts_its_bound_serves_the_search_without_it(
     world: tuple[_Model, list[str]], error: Exception, caplog: pytest.LogCaptureFixture

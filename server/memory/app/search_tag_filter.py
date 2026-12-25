@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
 from server.core.tag_sql import tags_match
@@ -82,16 +83,19 @@ RowTags = dict[tuple[str, str], dict[tuple[str, str, str], tuple[str, ...]]]
 
 
 async def read_row_tags(org: str, namespaces: list[str], keys: list[str]) -> RowTags:
-    """One keyed statement: the tags of each live row of `keys` across `namespaces`."""
+    """One keyed statement: the tags of each live row of `keys` across `namespaces` that
+    the request reads (`label_scope.where`)."""
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
+    names = await label_scope.where(params, org=org, targets=namespaces)
     rows = await get_client().query_all(
-        """
+        f"""
         SELECT namespace, agent, user_id, session_id, memory_key, any(tags) AS tags
         FROM loom.memory_embeddings FINAL
-        WHERE org = {org:String} AND namespace IN {nss:Array(String)}
-          AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL
+        WHERE org = {{org:String}} AND {names}
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
         GROUP BY namespace, agent, user_id, session_id, memory_key
         """,
-        {"org": org, "nss": sorted(set(namespaces)), "keys": sorted(set(keys))},
+        params,
     )
     found: RowTags = {}
     for r in rows:

@@ -1,5 +1,9 @@
 {
   "input": {
+    "audience": {
+      "type": "null | string",
+      "required": false
+    },
     "cursor": {
       "type": "null | string",
       "required": false
@@ -110,6 +114,10 @@
       "required": true
     },
     "applied[].setting": {
+      "type": "null | string",
+      "required": false
+    },
+    "audience": {
       "type": "null | string",
       "required": false
     },
@@ -331,6 +339,10 @@
         "applied",
         "skipped"
       ]
+    },
+    "coverage.legs[].rerank.words": {
+      "type": "null | string",
+      "required": false
     },
     "coverage.legs[].retry_after_s": {
       "type": "null | number",
@@ -802,6 +814,34 @@
         "not_applicable",
         "withheld"
       ]
+    },
+    "repository_sets[].composite": {
+      "type": "CompositeCardView | null",
+      "required": false
+    },
+    "repository_sets[].composite.digest": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].composite.example": {
+      "type": "object",
+      "required": false
+    },
+    "repository_sets[].composite.params": {
+      "type": "object",
+      "required": false
+    },
+    "repository_sets[].composite.parts": {
+      "type": "array<map<string>>",
+      "required": false
+    },
+    "repository_sets[].composite.parts[]": {
+      "type": "map<string>",
+      "required": true
+    },
+    "repository_sets[].composite.parts[]{}": {
+      "type": "string",
+      "required": true
     },
     "repository_sets[].continued": {
       "type": "boolean",
@@ -1314,6 +1354,40 @@
       "type": "CardExample",
       "required": true
     },
+    "repository_sets[].examples[].expected_call": {
+      "type": "ExpectedCall | null",
+      "required": false
+    },
+    "repository_sets[].examples[].expected_call.arguments": {
+      "type": "object",
+      "required": false
+    },
+    "repository_sets[].examples[].expected_call.op": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "knowledge.get",
+        "knowledge.list",
+        "knowledge.search",
+        "search.query"
+      ]
+    },
+    "repository_sets[].examples[].expected_property": {
+      "type": "ExpectedProperty | null",
+      "required": false
+    },
+    "repository_sets[].examples[].expected_property.contains": {
+      "type": "null | string",
+      "required": false
+    },
+    "repository_sets[].examples[].expected_property.from_source": {
+      "type": "boolean",
+      "required": false
+    },
+    "repository_sets[].examples[].expected_property.min_hits": {
+      "type": "integer",
+      "required": false
+    },
     "repository_sets[].examples[].fields": {
       "type": "array<string>",
       "required": false
@@ -1434,6 +1508,139 @@
         "current"
       ]
     },
+    "repository_sets[].live": {
+      "type": "LiveCardView | null",
+      "required": false
+    },
+    "repository_sets[].live.active_spec": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.ad_hoc_sql": {
+      "type": "boolean",
+      "required": false
+    },
+    "repository_sets[].live.engine": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations": {
+      "type": "array<LiveOperationView>",
+      "required": false
+    },
+    "repository_sets[].live.operations[]": {
+      "type": "LiveOperationView",
+      "required": true
+    },
+    "repository_sets[].live.operations[].address": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].columns": {
+      "type": "array<array<any>>",
+      "required": false
+    },
+    "repository_sets[].live.operations[].columns[]": {
+      "type": "array<any>",
+      "required": true
+    },
+    "repository_sets[].live.operations[].description": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].example": {
+      "type": "NextCall",
+      "required": true
+    },
+    "repository_sets[].live.operations[].example.arguments": {
+      "type": "object",
+      "required": false
+    },
+    "repository_sets[].live.operations[].example.op": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].id": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].kind": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].params": {
+      "type": "array<LiveParamView>",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[]": {
+      "type": "LiveParamView",
+      "required": true
+    },
+    "repository_sets[].live.operations[].params[].description": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].max_range_s": {
+      "type": "null | number",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].name": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].params[].pair": {
+      "type": "null | string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].required": {
+      "type": "boolean",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].type": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].params[].values": {
+      "type": "array<string>",
+      "required": false
+    },
+    "repository_sets[].live.operations[].params[].values[]": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.operations[].probe_reason": {
+      "type": "string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].probe_state": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "failing",
+        "ok",
+        "unknown"
+      ]
+    },
+    "repository_sets[].live.operations[].probed_at": {
+      "type": "null | string",
+      "required": false
+    },
+    "repository_sets[].live.operations[].title": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.schema_cards": {
+      "type": "array<string>",
+      "required": false
+    },
+    "repository_sets[].live.schema_cards[]": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].live.source_name": {
+      "type": "string",
+      "required": true
+    },
     "repository_sets[].missing_fields": {
       "type": "array<string>",
       "required": false
@@ -1550,6 +1757,98 @@
       "type": "integer | null",
       "required": false
     },
+    "repository_sets[].mode_advice": {
+      "type": "ModeAdvice | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.computed_at": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves": {
+      "type": "array<ModeMove>",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[]": {
+      "type": "ModeMove",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].applicable": {
+      "type": "boolean",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].current": {
+      "type": "RungView",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].current.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].current.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "repository_sets[].mode_advice.moves[].current.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].data_set": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].reasons": {
+      "type": "array<string>",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].reasons[]": {
+      "type": "string",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].signals": {
+      "type": "map<number> | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].signals{}": {
+      "type": "number",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].to": {
+      "type": "RungView",
+      "required": true
+    },
+    "repository_sets[].mode_advice.moves[].to.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.moves[].to.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "repository_sets[].mode_advice.moves[].to.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "repository_sets[].mode_advice.window_days": {
+      "type": "integer",
+      "required": true
+    },
     "repository_sets[].name": {
       "type": "string",
       "required": true
@@ -1615,6 +1914,10 @@
       "type": "ExampleResult",
       "required": true
     },
+    "repository_sets[].probe.examples[].card_rank": {
+      "type": "integer | null",
+      "required": false
+    },
     "repository_sets[].probe.examples[].example": {
       "type": "integer",
       "required": true
@@ -1635,6 +1938,10 @@
     "repository_sets[].probe.failing": {
       "type": "boolean",
       "required": true
+    },
+    "repository_sets[].probe.hit_at_1": {
+      "type": "null | number",
+      "required": false
     },
     "repository_sets[].probe.ran_at": {
       "type": "string",
@@ -1692,6 +1999,7 @@
       "enum": [
         "behind",
         "current",
+        "failed",
         "not_syncing",
         "paused",
         "unknown"
@@ -1713,6 +2021,7 @@
       "type": "string",
       "required": false,
       "enum": [
+        "composite",
         "registration",
         "repository_set",
         "source"
@@ -1883,6 +2192,34 @@
         "not_applicable",
         "withheld"
       ]
+    },
+    "sources[].composite": {
+      "type": "CompositeCardView | null",
+      "required": false
+    },
+    "sources[].composite.digest": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].composite.example": {
+      "type": "object",
+      "required": false
+    },
+    "sources[].composite.params": {
+      "type": "object",
+      "required": false
+    },
+    "sources[].composite.parts": {
+      "type": "array<map<string>>",
+      "required": false
+    },
+    "sources[].composite.parts[]": {
+      "type": "map<string>",
+      "required": true
+    },
+    "sources[].composite.parts[]{}": {
+      "type": "string",
+      "required": true
     },
     "sources[].continued": {
       "type": "boolean",
@@ -2395,6 +2732,40 @@
       "type": "CardExample",
       "required": true
     },
+    "sources[].examples[].expected_call": {
+      "type": "ExpectedCall | null",
+      "required": false
+    },
+    "sources[].examples[].expected_call.arguments": {
+      "type": "object",
+      "required": false
+    },
+    "sources[].examples[].expected_call.op": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "knowledge.get",
+        "knowledge.list",
+        "knowledge.search",
+        "search.query"
+      ]
+    },
+    "sources[].examples[].expected_property": {
+      "type": "ExpectedProperty | null",
+      "required": false
+    },
+    "sources[].examples[].expected_property.contains": {
+      "type": "null | string",
+      "required": false
+    },
+    "sources[].examples[].expected_property.from_source": {
+      "type": "boolean",
+      "required": false
+    },
+    "sources[].examples[].expected_property.min_hits": {
+      "type": "integer",
+      "required": false
+    },
     "sources[].examples[].fields": {
       "type": "array<string>",
       "required": false
@@ -2515,6 +2886,139 @@
         "current"
       ]
     },
+    "sources[].live": {
+      "type": "LiveCardView | null",
+      "required": false
+    },
+    "sources[].live.active_spec": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.ad_hoc_sql": {
+      "type": "boolean",
+      "required": false
+    },
+    "sources[].live.engine": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations": {
+      "type": "array<LiveOperationView>",
+      "required": false
+    },
+    "sources[].live.operations[]": {
+      "type": "LiveOperationView",
+      "required": true
+    },
+    "sources[].live.operations[].address": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].columns": {
+      "type": "array<array<any>>",
+      "required": false
+    },
+    "sources[].live.operations[].columns[]": {
+      "type": "array<any>",
+      "required": true
+    },
+    "sources[].live.operations[].description": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].live.operations[].example": {
+      "type": "NextCall",
+      "required": true
+    },
+    "sources[].live.operations[].example.arguments": {
+      "type": "object",
+      "required": false
+    },
+    "sources[].live.operations[].example.op": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].id": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].kind": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].params": {
+      "type": "array<LiveParamView>",
+      "required": false
+    },
+    "sources[].live.operations[].params[]": {
+      "type": "LiveParamView",
+      "required": true
+    },
+    "sources[].live.operations[].params[].description": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].live.operations[].params[].max_range_s": {
+      "type": "null | number",
+      "required": false
+    },
+    "sources[].live.operations[].params[].name": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].params[].pair": {
+      "type": "null | string",
+      "required": false
+    },
+    "sources[].live.operations[].params[].required": {
+      "type": "boolean",
+      "required": false
+    },
+    "sources[].live.operations[].params[].type": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].params[].values": {
+      "type": "array<string>",
+      "required": false
+    },
+    "sources[].live.operations[].params[].values[]": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.operations[].probe_reason": {
+      "type": "string",
+      "required": false
+    },
+    "sources[].live.operations[].probe_state": {
+      "type": "string",
+      "required": false,
+      "enum": [
+        "failing",
+        "ok",
+        "unknown"
+      ]
+    },
+    "sources[].live.operations[].probed_at": {
+      "type": "null | string",
+      "required": false
+    },
+    "sources[].live.operations[].title": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.schema_cards": {
+      "type": "array<string>",
+      "required": false
+    },
+    "sources[].live.schema_cards[]": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].live.source_name": {
+      "type": "string",
+      "required": true
+    },
     "sources[].missing_fields": {
       "type": "array<string>",
       "required": false
@@ -2631,6 +3135,98 @@
       "type": "integer | null",
       "required": false
     },
+    "sources[].mode_advice": {
+      "type": "ModeAdvice | null",
+      "required": false
+    },
+    "sources[].mode_advice.computed_at": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].mode_advice.moves": {
+      "type": "array<ModeMove>",
+      "required": false
+    },
+    "sources[].mode_advice.moves[]": {
+      "type": "ModeMove",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].applicable": {
+      "type": "boolean",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].current": {
+      "type": "RungView",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].current.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].current.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "sources[].mode_advice.moves[].current.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].data_set": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].reasons": {
+      "type": "array<string>",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].reasons[]": {
+      "type": "string",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].signals": {
+      "type": "map<number> | null",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].signals{}": {
+      "type": "number",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].to": {
+      "type": "RungView",
+      "required": true
+    },
+    "sources[].mode_advice.moves[].to.days": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].mode_advice.moves[].to.name": {
+      "type": "string",
+      "required": true,
+      "enum": [
+        "cache",
+        "delegated",
+        "index",
+        "live",
+        "none",
+        "rolling"
+      ]
+    },
+    "sources[].mode_advice.moves[].to.ttl_s": {
+      "type": "integer | null",
+      "required": false
+    },
+    "sources[].mode_advice.window_days": {
+      "type": "integer",
+      "required": true
+    },
     "sources[].name": {
       "type": "string",
       "required": true
@@ -2696,6 +3292,10 @@
       "type": "ExampleResult",
       "required": true
     },
+    "sources[].probe.examples[].card_rank": {
+      "type": "integer | null",
+      "required": false
+    },
     "sources[].probe.examples[].example": {
       "type": "integer",
       "required": true
@@ -2716,6 +3316,10 @@
     "sources[].probe.failing": {
       "type": "boolean",
       "required": true
+    },
+    "sources[].probe.hit_at_1": {
+      "type": "null | number",
+      "required": false
     },
     "sources[].probe.ran_at": {
       "type": "string",
@@ -2773,6 +3377,7 @@
       "enum": [
         "behind",
         "current",
+        "failed",
         "not_syncing",
         "paused",
         "unknown"
@@ -2794,6 +3399,7 @@
       "type": "string",
       "required": false,
       "enum": [
+        "composite",
         "registration",
         "repository_set",
         "source"

@@ -16,6 +16,10 @@
     "should_trigger": true
   },
   {
+    "query": "I changed the WHERE clause in a memory store SQL builder, what else goes in the PR",
+    "should_trigger": true
+  },
+  {
     "query": "run the checks before I push",
     "should_trigger": false
   },

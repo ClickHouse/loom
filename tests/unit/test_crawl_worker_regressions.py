@@ -884,7 +884,7 @@ async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
     now = {"at": start}
     purges: list[tuple[list[str], dict[str, int], str]] = []
 
-    async def fleet_at(_ch: Any, migration: int) -> bool:
+    async def fleet_at_cached(migration: int) -> bool:
         return migration <= sync.GDRIVE_ROLLING_MIGRATION  # every replica keeps the window
 
     async def stored(org: str, mirror: str, tag: str) -> list[dict[str, str]]:
@@ -939,7 +939,7 @@ async def test_a_crawl_turn_derives_a_due_copy_again_and_skips_one_that_is_not(
         reuse.append(kw["reuse_vectors"])
         return await upsert(inp, *a, **kw)
 
-    monkeypatch.setattr(sync.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(sync.machines, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", recorded)
     monkeypatch.setattr(documents, "get_one", prior)
     monkeypatch.setattr(documents, "insert_one", insert_again)
@@ -994,14 +994,14 @@ async def test_a_strict_crawl_turn_skips_a_removed_revision_before_its_checkout(
     checkouts: list[str] = []
     drive = crawl_authority.Authority.drive
 
-    async def fleet_at(_ch: Any, migration: int) -> bool:
+    async def fleet_at_cached(migration: int) -> bool:
         return migration <= sync.GDRIVE_ROLLING_MIGRATION  # every replica keeps the window
 
     async def counted(self: crawl_authority.Authority, person: Any) -> Any:
         checkouts.append(person.id)
         return await drive(self, person)
 
-    monkeypatch.setattr(sync.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(sync.machines, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(sync, "utc_now", lambda: start + timedelta(days=30))
     monkeypatch.setattr(crawl_authority.Authority, "drive", counted)
     await _register(world)

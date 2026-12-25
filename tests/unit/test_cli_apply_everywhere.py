@@ -397,12 +397,16 @@ def test_identity_option_replaces_wildcard(
             {},
             "test_policy_this_session changed since it was read; run the command again.",
         ),
-        (
-            409,
-            "PINNED_CONFLICT",
-            {"pinned_blocker_id": OTHER_ID},
-            f"test_policy_this_session was not changed: it contradicts pinned memory {OTHER_ID}."
-            " Edit or unpin that memory first.",
+        # The server's text, which names no way round the pin, whether or not the caller may
+        # read the pinned row.
+        *(
+            (
+                409,
+                "PINNED_CONFLICT",
+                {"pinned_blocker_id": blocker, "message": "the key is pinned. Keep following it."},
+                "test_policy_this_session was not changed: the key is pinned. Keep following it.",
+            )
+            for blocker in (OTHER_ID, "")
         ),
         (409, "EXPIRED", {}, "test_policy_this_session has expired; nothing was changed."),
         # A locked memory answers 423, which the SDK raises as `Locked`, not as a 409's class.

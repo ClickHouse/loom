@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))
 from server.auth import jit, login, oauth, oidc, revocation, self_signup, sso_links  # noqa: E402
 from server.auth.jwt import verify_token  # noqa: E402
 from server.core import org_admins  # noqa: E402
-from server.core.secrets_at_rest import unseal  # noqa: E402
+from server.core.secrets_at_rest import open_sealed  # noqa: E402
 from server.settings import settings  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("subjects_not_revoked", "auth_attempts")
@@ -919,7 +919,7 @@ async def test_authorize_redirects_to_idp(monkeypatch) -> None:
     assert r.headers["location"].startswith(f"{_ISS}/authorize")
     # The browser's sealed cookie carries the MCP client's params and the nonce.
     sealed = r.cookies[oauth._state_cookie(captured["state"])]
-    pend = json.loads(unseal(oauth._PENDING_PURPOSE, sealed))
+    pend = json.loads(open_sealed(oauth._PENDING_PURPOSE, sealed) or "")
     assert pend["client_id"] == cid and pend["mcp_state"] == "mcp-state"
     assert pend["nonce"] == captured["nonce"]
     # PKCE on the IdP leg: the challenge sent is the S256 of the kept verifier.

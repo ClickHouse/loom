@@ -10,7 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, NamedTuple
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
@@ -18,7 +18,13 @@ from server.memory.app.retrieval.side_legs import exclude_pooled
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.context_block import hit_date_key
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_sql import _build_where, hard_tag_filter
+from server.memory.domain.search_sql import (
+    _build_where,
+    hard_tag_filter,
+    label_of,
+    names_key_sql,
+    names_sql,
+)
 from server.memory.domain.search_types import (
     SHARED_AGENT,
     ChunkRef,
@@ -30,6 +36,7 @@ from server.memory.domain.search_types import (
     hit_sort_key,
     row_identity,
     row_key_of,
+    row_namespace,
 )
 from server.memory.store import pg_memory
 from server.memory.store.rows import parse_memory_value
@@ -77,6 +84,7 @@ async def _recency_backfill(
             e.agent AS agent,
             e.user_id AS user_id,
             e.session_id AS session_id,
+            e.namespace AS namespace,
             e.version AS version,
             e.content_sha256 AS content_sha256,
             e.tags AS tags
@@ -113,6 +121,7 @@ async def _recency_backfill(
                 verified=bool(int(r.get("verified") or 0)),
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
+                row_namespace=row_namespace(r),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 tags=[str(t) for t in (r.get("tags") or []) if t],
@@ -152,15 +161,20 @@ def _folded_fields(row: SearchHit, chunk: SearchHit) -> dict[str, Any]:
 
 
 class SetChunkRow(NamedTuple):
-    """The row a memory.set chunk was cut from, its vector's version and tags."""
+    """The row a memory.set chunk was cut from, its vector's version, tags, class and
+    whether an attestation binds its text."""
 
     identity: RowIdentity
     version: int
     tags: tuple[str, ...]
+    source_class: str
+    verified: bool
 
 
-# the key's promoted row: tags unknown, so alone it fails a hard tag filter
-_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, ())
+# the key's promoted row: tags unknown, so alone it fails a hard tag filter, and class
+# and attestation unknown, so a chunk made its hit is fenced as copied text
+# (`provenance.fenced_class`) and named unattested
+_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, (), "", False)
 
 
 class ChunkId(NamedTuple):
@@ -191,7 +205,7 @@ def _row_place(who: RowIdentity | None, key: str) -> tuple[str, ...]:
 
 
 def fold_shared_set_chunks(hits: list[SearchHit]) -> list[SearchHit]:
-    """Under shared scope, where the writer's private row is never served, a chunk folds onto
+    """Under shared scope, where the writer's own row is never served, a chunk folds onto
     a pooled fact of its key, or becomes the hit of the key's promoted row."""
     return _fold(hits, lambda h: _SHARED_SET_CHUNK_ROW, lambda who, key: (key,))
 
@@ -230,6 +244,8 @@ def _fold(
             session_id=session,
             version=row.version,
             tags=list(row.tags),
+            source_class=row.source_class,
+            verified=row.verified,
             chunk=_chunk_of(h),
             score_components={
                 **dict(h.score_components or {}),
@@ -282,15 +298,19 @@ async def _set_chunk_rows(
     # one form field: a chunk of a writer and key past it names no row and drops
     params["set_rows"] = fitting(sorted({(c.agent, c.user_id, c.memory_key) for c in pooled}))
     params["per_key"] = int(settings.memory_search_set_chunk_rows)
+    # the names prune; the namespace condition in `where` decides each key's newest row
+    names = names_key_sql(q, params)
     try:
         served = await ch.query_all(
             f"""
             SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
                    e.memory_key AS memory_key, max(e.version) AS version,
-                   argMax(e.tags, e.version) AS tags
+                   argMax(e.tags, e.version) AS tags,
+                   argMax(e.source_class, e.version) AS source_class,
+                   argMax(e.verified, e.version) AS verified
             FROM loom.memory_embeddings AS e FINAL
             WHERE e.org = {{org:String}}
-              AND e.namespace = {{ns:String}}
+              AND {names}
               AND (e.agent, e.user_id, e.memory_key)
                   IN {{set_rows:Array(Tuple(String, String, String))}}
             GROUP BY e.agent, e.user_id, e.session_id, e.memory_key
@@ -326,33 +346,45 @@ async def _set_chunk_rows(
         for c in by_writer.get((row.agent, row.user_id, row.memory_key), []):
             if (c.chunk_index, c.sha) in cuts:
                 identity = (row.agent, row.user_id, row.session_id)
-                out.setdefault(c, SetChunkRow(identity, int(r["version"]), tuple(r["tags"])))
+                out.setdefault(
+                    c,
+                    SetChunkRow(
+                        identity,
+                        int(r["version"]),
+                        tuple(r["tags"]),
+                        str(r.get("source_class") or ""),
+                        bool(int(r.get("verified") or 0)),
+                    ),
+                )
     return out
 
 
 async def _row_values(
     ch: _CHClient, q: SearchQuery, rows: list[dict[str, Any]]
 ) -> dict[RowKey, tuple[str, str]]:
-    """The current stored value text and memory_type of each live row, read by
-    `loom.memory`'s sort-key prefix a form field at a time; under Postgres from the
-    rows' heads."""
+    """The current stored value text and memory_type of each live row the read's
+    namespace condition admits, read by `loom.memory`'s sort-key prefix a form field at a
+    time; under Postgres from the rows' heads, each tested by `label_scope.admits`."""
     keys = sorted({(r["agent"], r["user_id"], r["session_id"], r["memory_key"]) for r in rows})
     if pg.enabled():
         heads = await pg_memory.heads_by_keys([(q.org, q.namespace, *k) for k in keys])
+        label = label_of(q)
         return {
             row_key_of(q.namespace, h): (str(h["value"]), str(h["memory_type"]))
             for h in heads.values()
+            if label_scope.admits(h, label)
         }
-    sql = """
+    params: dict[str, Any] = {"org": q.org, "rows": keys}
+    sql = f"""
         SELECT agent, user_id, session_id, memory_key, memory_type, value
         FROM loom.memory FINAL
-        WHERE org = {org:String}
-          AND namespace = {ns:String}
+        WHERE org = {{org:String}}
+          AND {names_sql(q, params, alias="")}
           AND (agent, user_id, session_id, memory_key)
-              IN {rows:Array(Tuple(String, String, String, String))}
+              IN {{rows:Array(Tuple(String, String, String, String))}}
           AND tombstoned_at IS NULL
     """
-    found = await query_all_sliced(ch, sql, {"org": q.org, "ns": q.namespace, "rows": keys}, "rows")
+    found = await query_all_sliced(ch, sql, params, "rows")
     return {row_key_of(q.namespace, r): (str(r["value"]), str(r["memory_type"])) for r in found}
 
 

@@ -86,6 +86,7 @@ async def _commit(
         audits,
         writer="human:test",
         rules={},
+        protection=frozenset(),
         admission=admission,
         request_id=request or keys[0],
     )

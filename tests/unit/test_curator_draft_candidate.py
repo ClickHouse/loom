@@ -809,13 +809,13 @@ async def test_a_committed_write_awaiting_publication_closes_the_draft_with_the_
 
 
 def test_the_audit_subject_holds_no_rewrite_text() -> None:
-    """Fails when the audit row of a rewrite keeps the reviewer's text and not its hash
-    and length."""
+    """Fails when the audit row of a rewrite keeps the reviewer's text, or a hash of it,
+    and not its length alone: the text is marked `LedgerWithheld`."""
     with acting_as(ALICE):
         subject = learnings.learnings_review_audit_subject(
             request("rewrite", approved_sha256=SHA, value=REWRITE), None
         )
-    assert subject["value"] == {"sha256": served_content_sha256(REWRITE), "chars": len(REWRITE)}
+    assert subject["value"] == {"chars": len(REWRITE)}
     assert (subject["decision"], subject["approver"]) == ("rewrite", "human:Alice")
     assert REWRITE not in json.dumps(subject)
 

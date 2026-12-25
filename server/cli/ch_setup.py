@@ -47,7 +47,7 @@ CAP_SETTINGS = {
 }
 RECREATE = "docker compose --project-directory <install dir> up -d --force-recreate loom"
 # Names go into the SQL between backticks; anything else is refused.
-_NAME = re.compile(r"^[A-Za-z0-9_.@-]+$")
+_NAME = re.compile(r"[A-Za-z0-9_.@-]+")
 
 
 def _quote(value: str) -> str:
@@ -139,6 +139,9 @@ def admin_sql(user: str, reader: str | None) -> list[str]:
         # on Cloud plain REMOTE also grants writes to any host through remote();
         # a self-managed server shows it as REMOTE but still refuses those writes.
         f"GRANT READ ON REMOTE TO `{user}`",
+        # The settings a server applies: read by `loom doctor`, the vector index budget and
+        # `loom backup`, and under the Postgres authority also by the SQL surface.
+        f"GRANT SELECT ON system.server_settings TO `{user}`",
         *_sql_surface_grants(user),
         *reader_part,
     ]
@@ -146,8 +149,8 @@ def admin_sql(user: str, reader: str | None) -> list[str]:
 
 def _sql_surface_grants(user: str) -> list[str]:
     """Under the Postgres authority the SQL surface reads its grants from Postgres through
-    a named collection and PostgreSQL-engine tables the server makes, after reading each
-    replica's collection storage (server/insights/app/sql_surface_pg.py)."""
+    a named collection and PostgreSQL-engine tables the server makes
+    (server/insights/app/sql_surface_pg.py)."""
     from server.core import pg
 
     if not pg.enabled():
@@ -157,7 +160,6 @@ def _sql_surface_grants(user: str) -> list[str]:
     return [
         f"GRANT NAMED COLLECTION ADMIN ON `{collection(database())}` TO `{user}`",
         f"GRANT TABLE ENGINE ON PostgreSQL TO `{user}`",
-        f"GRANT SELECT ON system.server_settings TO `{user}`",
     ]
 
 
@@ -451,7 +453,7 @@ def _write_analyst() -> None:
     """Write insights.query's analyst user under this deployment's key, for a
     deployment whose server user cannot (one with access management writes it
     at boot)."""
-    from server.insights.app.analysis import SetupRefused, rewrite, shown_cause
+    from server.insights.app.analysis import SetupRefused, quoted_line, rewrite, shown_cause
 
     try:
         run_connected(
@@ -467,11 +469,12 @@ def _write_analyst() -> None:
         if unfinished(e):
             raise  # `_dispatch` prints it
         if isinstance(e, SetupRefused):
-            # Loom's own refusal, whole (error_line's cut is for a driver's text); it
+            # Loom's own refusal, whole (quoted_line's cut is for a driver's text); it
             # names its own next step.
             line, advice = str(e), ""
         else:
-            line = error_line(e)
+            # A refused entity statement can quote a policy, key literals and all.
+            line = quoted_line(e)
             # Prefer a specific native fix before the guarded administrative command.
             _, fix = shown_cause(e)
             advice = (
@@ -515,10 +518,10 @@ def _cmd_ch_setup(args: argparse.Namespace) -> int:
         print("✓ loom_analyst (insights.query): written")
         return 0
     # The reader and admin SQL name these users.
-    if not _NAME.match(user):
+    if not _NAME.fullmatch(user):
         print(f"✗ cannot use user name {user!r} in SQL", file=sys.stderr)
         return 2
-    if reader is not None and not _NAME.match(reader):
+    if reader is not None and not _NAME.fullmatch(reader):
         print(f"✗ cannot use user name {reader!r} in SQL", file=sys.stderr)
         return 2
     if reader == user:
@@ -570,7 +573,7 @@ def register_ch_setup_cli(sub: Any) -> None:
         help=(
             "Apply only the analyst user, after live policy, writer and private-event checks. "
             "Run it in a server's environment, whose insights.query caps it writes and whose "
-            "LOOM_JWT_SECRET opens and seals the secrets, with LOOM_CH_USER and "
+            "LOOM_SEALING_SECRET opens and seals the secrets, with LOOM_CH_USER and "
             "LOOM_CH_PASSWORD set to a user with access management. Does not prepare the "
             "reader."
         ),

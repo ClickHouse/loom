@@ -128,6 +128,7 @@ def _served(row: dict[str, Any], sim: float, outcome: str, ns: str) -> AskResult
         cache_saved_ms=int(row.get("latency_ms") or 0),
         cache_saved_usd=round(float(row.get("cost_usd") or 0.0), 6),
         cache_entry={"namespace": ns, "question_id": str(row.get("question_id") or "")},
+        reused_from=str(row.get("reused_from") or ""),
     )
 
 
@@ -259,6 +260,25 @@ async def reuse_allowed(org: str, branch: str, trunk: str) -> bool:
         return False
 
 
+async def cited_namespace(org: str, ns: str, reused_from: str) -> str:
+    """The namespace whose units a served answer's citations name, for their read
+    receipts: the trunk a cached copy was synthesized on (`reused_from`) when the caller
+    reads it, else `ns`, the namespace it read. A later hit on a branch's copy checks the
+    branch alone, and a grant on a branch need not reach its trunk, so a receipt is filed
+    in the trunk only after its own check."""
+    if not reused_from or reused_from == ns:
+        return ns
+    try:
+        from server.auth.authz import row_in_scope
+        from server.operations.base import Role
+
+        reads = await row_in_scope(org, reused_from, Role.VIEWER, hides_answer=False)
+    except Exception as e:  # noqa: BLE001 — a receipt's namespace never fails the answer
+        logger.debug("code.ask trunk reach unread: %s", e)
+        reads = False
+    return reused_from if reads else ns
+
+
 async def _reuse_from_trunk(ctx: _AskCtx) -> _Lookup | None:
     """A release-branch namespace that misses reads its `embed_reuse_from` trunk's
     cache; the entry is served only when every cited and shown file hashes the same in
@@ -298,6 +318,7 @@ async def _reuse_from_trunk(ctx: _AskCtx) -> _Lookup | None:
     except Exception as e:  # noqa: BLE001 — a cache write never sinks the ask
         logger.warning("code.ask branch copy write failed: %s", e)
     served = _served(row, sim, label, ctx.ns)
+    served.reused_from = served.reused_from or trunk
     served.cache_entry = {
         "namespace": ctx.ns,
         "question_id": entry_id(ctx.question, ctx.key.digest()),
@@ -451,12 +472,16 @@ async def _check_stored(ctx: _AskCtx, row: dict[str, Any]) -> None:
 
     tombstoned = await _tombstone_entry(ctx.repo, row)
     try:
-        if memory_keys:
-            await delete_code_answers_quoting(ctx.org, memory_keys)
-        else:
-            await ctx.repo.delete_answer_entry(
-                str(row["org"]), str(row["namespace"]), str(row["question_id"])
-            )
+        # No record of its own: the erasure or the redact that may have passed the answer
+        # recorded its removal. The check fires too on a ledger it could not read, where
+        # none is known: what goes then is a cached answer, which the next ask stores again.
+        with governance_journal.not_journalled("code.answer_cache"):
+            if memory_keys:
+                await delete_code_answers_quoting(ctx.org, memory_keys)
+            else:
+                await ctx.repo.delete_answer_entry(
+                    str(row["org"]), str(row["namespace"]), str(row["question_id"])
+                )
     except Exception as e:  # noqa: BLE001 — the answer is served either way
         # a tombstone hides the row; its text stays in the part until a merge
         logger.error(

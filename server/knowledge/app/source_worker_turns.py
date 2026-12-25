@@ -50,7 +50,8 @@ exchange that sends no budget field reads nothing of the budget, but for the tur
 commit, which releases the turn's share with one read of the budget whether or not the
 worker paces: the claim may hold one the worker never renewed. Every claim answers the
 protocol words this server serves (`server_features`), so a worker sends a field only to
-a server that reads it.
+a server that reads it; `upstream_disabled`, the commit's error code for an API the
+upstream's admin turned off, only once every live process takes it.
 
 The copies of a source assigned with `access: mirrored` live in its namespace's mirror,
 the turn's `home` (`mirrors.assigned_home`), each with the access list its upload
@@ -61,10 +62,13 @@ its list admits the reader and is younger than the source's bound
 `access_lists` among its `server_features`, only once every live process stores lists,
 and `discoverability`, a list's class, once every live process reads that too.
 
-A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
-of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
-last commit, by its age (the lease's TTL, never renewed), and by any rewrite of the
-registry row, which changes the version the claim names.
+A claim is `w1.<row version>.<32 random bytes>`, or `i1.` for an identity turn, which
+reads a source's users and groups (`identity_stream`) and ends with the last page of
+`knowledge.source.worker.put_identities` in place of a commit. Both kinds hold the same
+turn lease, so a source runs one turn at a time. Only a claim's SHA-256 is kept, as the
+holder of the lease row and, beside the row version, as the state's `turn`. A turn ends
+by its last commit or page, by its age (the lease's TTL, never renewed), and by any
+rewrite of the registry row, which changes the version the claim names.
 
 A claim from a worker that holds a revision of the source's spec a namespace admin asked
 to qualify, and lists `qualify_revision`, may be a turn bound to that revision
@@ -99,18 +103,20 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import islice
 from typing import Any, Final, Literal, NamedTuple
 
 from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
-from server.core import leases, request_work, source_context
+from server.core import leases, naming, request_work, source_context
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
     ChecksRequiredError,
     ClaimLostError,
+    DerivedFromMirrorError,
+    LabelTooWideError,
     ModelCallDeferred,
     ModelCallRefused,
     SecretRefusedError,
@@ -143,6 +149,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerStoredItem,
     KnowledgeSourceWorkerStoredOutput,
     KnowledgeSourceWorkerTurn,
+    TurnKind,
 )
 from server.knowledge.app import (
     assigned_sources,
@@ -156,6 +163,8 @@ from server.knowledge.app import (
     leak_probe,
     mirrors,
     private_sync,
+    removal_audit,
+    revocation_purge,
     screening,
     source_claims,
     source_controls,
@@ -200,7 +209,10 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
-from server.observability import metrics
+from server.memory.app import labels as write_labels
+from server.memory.app.provenance import writer_actor
+from server.memory.domain.labels import LabelSet
+from server.observability import audit, metrics
 from server.observability.budget_shape import note_budget_shape
 from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
@@ -209,6 +221,12 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 _CLAIM_FORM = "w1"
+_IDENTITY_FORM = "i1"
+DOCUMENTS: Final = "documents"
+IDENTITIES: Final = "identities"
+_FORMS: Final[dict[str, TurnKind]] = {_CLAIM_FORM: DOCUMENTS, _IDENTITY_FORM: IDENTITIES}
+# The upstream budget's method class a turn of each kind draws on.
+_METHOD_CLASS: Final[dict[str, str]] = {DOCUMENTS: "default", IDENTITIES: "identity"}
 ATTENTION_MAX = 8  # not a setting: the claim op's wire contract
 MIN_RETRY_SECONDS = 15  # not a setting: the claim op's wire contract
 # What a commit that reports revoked access spends retiring copies before it answers;
@@ -219,6 +237,18 @@ REVOKED_RETIRE_SECONDS = 10.0  # not a setting: bounds the commit's answer
 RECORD_LEASE_WAIT_SECONDS = 1.0  # not a setting: bounds what a record adds to a put's answer
 # The end of a copy's address, which a page of `stored` names as its cursor.
 _ADDRESS_END = re.compile(r"[0-9a-f]{64}")
+# The op whose uploads are labelled (`_upload_label`).
+WORKER_PUT = "knowledge.source.worker.put"
+MIRROR_COPY_LABEL_TEXT = (
+    "This source's copies are read through each document's own access list and carry no "
+    "label: send labels: [] or none, and write content derived from Loom reads with "
+    "knowledge.upsert."
+)
+SOURCE_COPY_LABEL_TEXT = (
+    "A source's copy is stored in its namespace and carries no label that names another "
+    "namespace: send labels: [] or none, and write content derived from Loom reads with "
+    "knowledge.upsert."
+)
 # Why the audit row of a retirement a commit's observations asked for says it happened.
 _REPORTED = retirement_queue.REPORTED
 # The word a claim adds to `server_features` once every live process stores the access
@@ -230,6 +260,9 @@ DISCOVERABILITY_FEATURE = "discoverability"
 # The attention status of a mirrored source whose per-document permissions wait for a
 # person: a worker that puts the access probe, or a fix after a probe that failed.
 QUALIFICATION_REQUIRED = "qualification_required"
+# The word a claim adds once every live process takes a commit's error code
+# `upstream_disabled` and its `disabled_action`: an older build refuses the code.
+UPSTREAM_DISABLED_FEATURE = domain.UPSTREAM_DISABLED
 
 # A turn's secret policy, by source and holder: its puts read the source's controls and
 # compile its allow patterns once, and screen under a policy at most 30 s old.
@@ -260,18 +293,20 @@ def _holder(claim: str) -> str:
     return "ws:" + hashlib.sha256(claim.encode("utf-8")).hexdigest()
 
 
-def _new_claim(version: int) -> str:
+def _new_claim(version: int, kind: TurnKind) -> str:
     nonce = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode("ascii")
-    return f"{_CLAIM_FORM}.{version}.{nonce}"
+    form = _CLAIM_FORM if kind == DOCUMENTS else _IDENTITY_FORM
+    return f"{form}.{version}.{nonce}"
 
 
-def _claimed_version(claim: str) -> int | None:
-    """The row version a claim names; None for text that is no claim."""
+def _claim_parts(claim: str) -> tuple[TurnKind, int] | None:
+    """The turn kind and row version a claim names; None for text that is no claim."""
     form, _, rest = claim.partition(".")
     version, _, nonce = rest.partition(".")
-    if form != _CLAIM_FORM or not version.isdecimal() or not nonce:
+    kind = _FORMS.get(form)
+    if kind is None or not version.isdecimal() or not nonce:
         return None
-    return int(version)
+    return kind, int(version)
 
 
 def _turn_id(version: int, holder: str) -> str:
@@ -285,9 +320,9 @@ def _lost() -> ClaimLostError:
 
 class _Offer(NamedTuple):
     """One of the caller's sources as a poll weighs it: its key, the row version read,
-    its registration, its turn state, who reads its copies (`access`) and the sync
-    detail the state was read from, which only a `none` answer reads further. It holds
-    no item."""
+    its registration, its turn state, who reads its copies (`access`), the sync detail
+    the state was read from, which only a `none` answer reads further, and whether it
+    runs identity turns and their state. It holds no item."""
 
     namespace: str
     name: str
@@ -296,6 +331,8 @@ class _Offer(NamedTuple):
     state: schedule.TurnState
     access: str
     detail: Mapping[str, Any]
+    identity: bool
+    identities: schedule.IdentityState
 
 
 class _Due(NamedTuple):
@@ -304,11 +341,20 @@ class _Due(NamedTuple):
     items: tuple[AssignedItem, ...]
     state: schedule.TurnState
     detail: Mapping[str, Any]
+    identities: schedule.IdentityState
 
     def offer(self) -> _Offer:
         src = self.src
         return _Offer(
-            src.namespace, src.name, src.version, self.config, self.state, src.access, self.detail
+            src.namespace,
+            src.name,
+            src.version,
+            self.config,
+            self.state,
+            src.access,
+            self.detail,
+            src.identity_stream,
+            self.identities,
         )
 
 
@@ -334,7 +380,12 @@ async def _rows_at_home(org: str, home: str, subject: str) -> dict[tuple[str, st
             continue
         detail = domain.json_object((states.get(src.name) or {}).get("detail", ""))
         found[(src.namespace, src.name)] = _Due(
-            src, config, items, schedule.turn_state(detail), detail
+            src,
+            config,
+            items,
+            schedule.turn_state(detail),
+            detail,
+            schedule.identity_state(detail),
         )
     return found
 
@@ -356,9 +407,19 @@ async def _offers_across(org: str, subject: str) -> list[_Offer]:
             continue
         stored = states.get((row.namespace, row.name)) or {}
         detail = domain.json_object(stored.get("detail", ""))
-        state = schedule.turn_state(detail)
+        identity, _kind = domain.identity_options(domain.json_object(row.options_json))
         offers.append(
-            _Offer(row.namespace, row.name, row.version, config, state, row.access, detail)
+            _Offer(
+                row.namespace,
+                row.name,
+                row.version,
+                config,
+                schedule.turn_state(detail),
+                row.access,
+                detail,
+                identity,
+                schedule.identity_state(detail),
+            )
         )
     return offers
 
@@ -398,7 +459,7 @@ async def _row_of(
         config, items = decode_assigned_source(src)
     except AssignedSourceRefused:
         return None
-    return _Due(src, config, items, offer.state, offer.detail)
+    return _Due(src, config, items, offer.state, offer.detail, offer.identities)
 
 
 async def handle_knowledge_source_worker_claim(
@@ -412,6 +473,8 @@ async def handle_knowledge_source_worker_claim(
     features = [ACCESS_LISTS_FEATURE] if lists_stored else []
     if features and await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
         features.append(DISCOVERABILITY_FEATURE)
+    if await machines.fleet_at_cached(domain.UPSTREAM_DISABLED_MIGRATION):
+        features.append(UPSTREAM_DISABLED_FEATURE)
     answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
@@ -477,6 +540,20 @@ async def _claim(
             return False
         return True
 
+    def identity_claimable(offer: _Offer) -> bool:
+        """Whether `offer` may start an identity turn now; one whose identities are not
+        due yet counts towards the earliest due time."""
+        nonlocal next_due
+        if not offer.identity or schedule.needs_person(offer.state, offer.version):
+            return False
+        at = schedule.identities_due_at(
+            offer.identities, bound_s=assigned_bound_s(offer.config), now=now
+        )
+        if at > now:
+            next_due = at if next_due is None else min(next_due, at)
+            return False
+        return True
+
     runs = [
         offer
         for offer in offers
@@ -484,35 +561,55 @@ async def _claim(
         and offer.config.reader in input.readers
         and offer.config.profile_digest in input.profile_digests
     ]
-    due = [offer for offer in runs if claimable(offer)]
+    # Only a claim that paces its reads is offered an identity turn: every read of users
+    # and groups draws on the source's budget.
+    identity_due = (
+        [offer for offer in runs if identity_claimable(offer)]
+        if IDENTITIES in input.kinds and input.budget_want_rps is not None
+        else []
+    )
+    due = [offer for offer in runs if DOCUMENTS in input.kinds and claimable(offer)]
     may_write = _writer_gate(input.org)
     features = frozenset(input.features)
     held = frozenset(input.profile_digests)
-    # The turn that ended longest ago first, so a busy source hides no other.
-    for offer in sorted(due, key=lambda o: o.state.turn_ended_at):
-        key = (offer.namespace, offer.name)
-        found = rows.get(key) or await _row_of(input.org, subject, offer, may_write)
-        if found is None:
-            continue
-        src = found.src
-        claim = await _take(src)
-        if not claim:
-            continue
-        # Another replica of the caller may have ended the source's turn between the
-        # read above and the lease: the state read under the lease decides whether a
-        # turn starts, and is the one the answer is built from.
-        started = await _under_lease(
-            found, claim, claimable, waiting, input.budget_want_rps, features, held
+    # Identity turns first, the one read longest ago first: they are short, and a source
+    # whose memberships pass its bound admits nobody by a group.
+    answer = await _first_started(
+        input.org,
+        subject,
+        sorted(identity_due, key=lambda o: o.identities.read_at),
+        rows,
+        may_write,
+        functools.partial(
+            _identity_under_lease,
+            claimable=identity_claimable,
+            want_rps=float(input.budget_want_rps or 0),
+            now=now,
+        ),
+        kind=IDENTITIES,
+        now=now,
+    )
+    if answer is None:
+        # The turn that ended longest ago first, so a busy source hides no other.
+        answer = await _first_started(
+            input.org,
+            subject,
+            sorted(due, key=lambda o: o.state.turn_ended_at),
+            rows,
+            may_write,
+            functools.partial(
+                _under_lease,
+                claimable=claimable,
+                waiting=waiting,
+                want_rps=input.budget_want_rps,
+                features=features,
+                held=held,
+            ),
+            kind=DOCUMENTS,
+            now=now,
         )
-        if started is not None:
-            source_context.note(src.source_id)
-            return _claimed(claim, now, started)
-        # No longer due, and nobody was told this claim: a request cancelled here still
-        # gives the lease back.
-        await shielded(
-            _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
-            name="knowledge.source.worker.claim.release",
-        )
+    if answer is not None:
+        return answer
     retry = idle
     if next_due is not None:
         retry = max(MIN_RETRY_SECONDS, min(idle, math.ceil((next_due - now).total_seconds())))
@@ -520,6 +617,44 @@ async def _claim(
     # Only the room left is judged: each judgement parses a stored report.
     attention += islice(_unqualified(runs, features), ATTENTION_MAX - len(attention))
     return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=retry, attention=attention)
+
+
+async def _first_started(
+    org: str,
+    subject: str,
+    offers: list[_Offer],
+    rows: dict[tuple[str, str], _Due],
+    may_write: Callable[[str], Awaitable[bool]],
+    start: Callable[[_Due, str], Awaitable[_Started | None]],
+    *,
+    kind: TurnKind,
+    now: datetime,
+) -> KnowledgeSourceWorkerClaimOutput | None:
+    """The answer of the first of `offers`, in their order, that starts a turn of `kind`:
+    its whole row (`_row_of`), its turn lease (`_take`), then `start` with the state read
+    under that lease. Another replica of the caller may have ended the source's turn
+    between the poll's read and the lease, so that state decides whether a turn starts,
+    and is the one the answer is built from. None when no offer starts one."""
+    for offer in offers:
+        key = (offer.namespace, offer.name)
+        found = rows.get(key) or await _row_of(org, subject, offer, may_write)
+        if found is None:
+            continue
+        src = found.src
+        claim = await _take(src, kind)
+        if not claim:
+            continue
+        started = await start(found, claim)
+        if started is not None:
+            source_context.note(src.source_id)
+            return _claimed(claim, now, started, kind=kind)
+        # No longer due, and nobody was told this claim: a request cancelled here still
+        # gives the lease back.
+        await shielded(
+            _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
+            name="knowledge.source.worker.claim.release",
+        )
+    return None
 
 
 def _unqualified(
@@ -583,7 +718,11 @@ async def _under_lease(
     try:
         stored = await source_ops._read_state(src)
         detail = domain.json_object(stored.get("detail", ""))
-        fresh = found._replace(state=schedule.turn_state(detail), detail=detail)
+        fresh = found._replace(
+            state=schedule.turn_state(detail),
+            detail=detail,
+            identities=schedule.identity_state(detail),
+        )
         if not claimable(fresh.offer()):
             return None
         try:
@@ -741,15 +880,99 @@ async def _qualify_noted(
         )
 
 
-async def _take(src: KnowledgeSource) -> str:
-    """A claim of `src`'s turn, taken now, or '' while the source is being retired or
-    another holder keeps its turn lease. The lease lives for the turn's whole bound and
-    is never renewed."""
+async def _identity_under_lease(
+    found: _Due,
+    claim: str,
+    claimable: Callable[[_Offer], bool],
+    want_rps: float,
+    now: datetime,
+) -> _Started | None:
+    """What the identity turn `claim` just took the lease of starts from: `found` with the
+    sync state read under that lease and the share of `want_rps` reserved for it under
+    the `identity` method class; None when that state is not `claimable`, and when the
+    budget grants no share (paused, held by others, or not answering), which holds the
+    source's identity turns until the share could start and leaves the claim to offer a
+    document turn. A granted share records the claim in the state
+    (`schedule.identities_claimed`), so a turn whose last page never lands waits as a
+    failed one, and is counted failed here, at the next claim. A read or write that fails
+    or is cancelled gives the lease and the share back before it raises."""
+    src = found.src
+    holder = _holder(claim)
+    try:
+        stored = await source_ops._read_state(src)
+        detail = domain.json_object(stored.get("detail", ""))
+        fresh = found._replace(
+            state=schedule.turn_state(detail),
+            detail=detail,
+            identities=schedule.identity_state(detail),
+        )
+        if not claimable(fresh.offer()):
+            return None
+        budget = TurnBudget.of(src, holder, detail, method_class=_METHOD_CLASS[IDENTITIES])
+        share = await budget.lease(want_rps)
+        if share.rps <= 0:
+            await budget.end()
+            wait = max(MIN_RETRY_SECONDS, math.ceil(share.paused_for_s or share.ends_in_s))
+            await _write_identities(
+                src,
+                functools.partial(schedule.identities_held, until=now + timedelta(seconds=wait)),
+            )
+            metrics.record_identity_turn(schedule.IDENTITY_RATE_LIMITED)
+            return None
+        try:
+            await _write_identities(
+                src,
+                functools.partial(
+                    schedule.identities_claimed,
+                    turn=_turn_id(src.version, holder),
+                    now=now,
+                    lapse_s=int(settings.knowledge_source_sync_max_pass_seconds),
+                    interval=source_ops.assigned_interval(found.config, access=src.access),
+                    bound_s=assigned_bound_s(found.config),
+                ),
+            )
+        except BaseException:
+            await finish_cleanup(budget.end(), name="knowledge.source.worker.claim.budget")
+            raise
+        if fresh.identities.turn and not fresh.identities.done:
+            # The last turn's lease lapsed before its last page landed.
+            metrics.record_identity_turn(schedule.FAILED)
+        return _Started(fresh, 0, [], share, None, found.config.profile_digest)
+    except BaseException:
+        await finish_cleanup(
+            _release(domain.turn_lease_name(src.org, src.namespace, src.name), holder),
+            name="knowledge.source.worker.claim.release",
+        )
+        raise
+
+
+async def _write_identities(
+    src: KnowledgeSource, change: Callable[[dict[str, Any]], dict[str, Any]]
+) -> None:
+    """Write `change` of `src`'s sync state's detail; the caller holds its turn lease, so
+    no turn writes the state meanwhile."""
+    async with source_ops.sources_lease(src.org, src.namespace):
+        stored = await source_ops._read_state(src)
+        detail = domain.json_object(stored.get("detail", ""))
+        await store.write_state(
+            src.org,
+            src.namespace,
+            src.name,
+            source_id=src.source_id,
+            state_value=stored.get("state_value", ""),
+            detail=change(detail),
+        )
+
+
+async def _take(src: KnowledgeSource, kind: TurnKind) -> str:
+    """A claim of a turn of `kind` on `src`, taken now, or '' while the source is being
+    retired or another holder keeps its turn lease. The lease lives for the turn's whole
+    bound and is never renewed."""
     with sequential_reads():
         # Queued before the row goes inactive: a removal in progress starts no turn.
         if await source_ops._retirement_pending(src):
             return ""
-    claim = _new_claim(src.version)
+    claim = _new_claim(src.version, kind)
     # An attempt that failed or was cancelled may have landed: `take` deletes a key
     # nobody was told of.
     lease = await leases.take(
@@ -760,11 +983,37 @@ async def _take(src: KnowledgeSource) -> str:
     return claim if lease is not None else ""
 
 
-def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWorkerClaimOutput:
+def _claimed(
+    claim: str, now: datetime, started: _Started, *, kind: TurnKind
+) -> KnowledgeSourceWorkerClaimOutput:
     found = started.found
     src, config, items, state = found.src, found.config, found.items, found.state
     copies = started.copies
     mirrored = src.access == MIRRORED_ACCESS
+    if kind == IDENTITIES:
+        # No document of the source is read: no item, cursor or exclusion list.
+        return KnowledgeSourceWorkerClaimOutput(
+            status="claimed",
+            claim=claim,
+            turn_ends_in_s=int(settings.knowledge_source_sync_max_pass_seconds),
+            source=KnowledgeSourceWorkerTurn(
+                namespace=src.namespace,
+                name=src.name,
+                source_id=src.source_id,
+                reader=config.reader,
+                ref=config.ref,
+                generation=config.generation,
+                profile_digest=config.profile_digest,
+                selection=config.selection,
+                changed_since=False,
+                full=True,
+                access="mirrored" if mirrored else "namespace",
+                permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
+                qualify=None,
+            ),
+            budget=started.budget,
+            turn_kind=IDENTITIES,
+        )
     # A cursor is the registration's it was stored for: another row version starts over.
     same = state.turn.startswith(f"{src.version}.")
     return KnowledgeSourceWorkerClaimOutput(
@@ -801,7 +1050,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
 
 class Turn(NamedTuple):
     """A proved turn: the registry row read fresh, its assignment, the turn's holder and
-    when its lease was taken (None for a turn already recorded as ended)."""
+    when its lease was taken (None for a turn already recorded as ended), and its kind."""
 
     src: KnowledgeSource
     config: AssignedSourceConfig
@@ -816,10 +1065,38 @@ class Turn(NamedTuple):
     home: str
     # A mirrored source's bound on a copy's list, in seconds (`assigned_bound_s`).
     bound_s: int
+    kind: TurnKind = DOCUMENTS
 
     def budget(self) -> TurnBudget:
-        """The turn's hold on its source's upstream budget."""
-        return TurnBudget.of(self.src, self.holder, self.detail)
+        """The turn's hold on its source's upstream budget, under its kind's method class."""
+        return TurnBudget.of(
+            self.src, self.holder, self.detail, method_class=_METHOD_CLASS[self.kind]
+        )
+
+    @property
+    def state_id(self) -> str:
+        """The turn as the sync state names it."""
+        return _turn_id(self.src.version, self.holder)
+
+    @property
+    def interval(self) -> int:
+        """Seconds between the source's document turns (`assigned_interval`)."""
+        return source_ops.assigned_interval(self.config, access=self.src.access)
+
+    def documents_due_s(self, detail: dict[str, Any], now: datetime) -> int:
+        """Seconds from `now` until the source's next document turn may start, by the
+        sync state's `detail`."""
+        return _next_due_s(detail, self.src.version, self.interval, now)
+
+    async def still_current(self) -> None:
+        """CLAIM_LOST unless the turn still holds its lease on the registry row's version
+        (`_still_current`)."""
+        await _still_current(self)
+
+    async def release(self) -> None:
+        """Give the turn's lease up; a failure leaves it to expire by its TTL."""
+        src = self.src
+        await _release(domain.turn_lease_name(src.org, src.namespace, src.name), self.holder)
 
 
 async def _shared(
@@ -839,22 +1116,29 @@ async def _shared(
 
 
 async def current(
-    org: str, namespace: str, name: str, claim: str, *, ended_ok: bool = False
+    org: str,
+    namespace: str,
+    name: str,
+    claim: str,
+    *,
+    kind: TurnKind | None = DOCUMENTS,
+    ended_ok: bool = False,
 ) -> Turn:
     """Prove `claim` is the current turn of the caller's source, in order: the caller
-    rule; the row read fresh still names the caller and has the version inside the
-    claim; one read of the lease row shows the claim's digest holds it and the hold has
-    not lapsed. Any failure: CLAIM_LOST, and a row that is gone or has another version
-    also releases the lease.
+    rule; the claim is of `kind` (None: either); the row read fresh still names the
+    caller and has the version inside the claim; one read of the lease row shows the
+    claim's digest holds it and the hold has not lapsed. Any failure: CLAIM_LOST, and a
+    row that is gone or has another version also releases the lease.
     `ended_ok`: a turn the state records as ended by this claim passes without its
     lease, which its last commit released; without it that turn is CLAIM_LOST, whether
     or not its lease row is still there. A commit holds `sources_lease`, so no rewrite
     of the row lands between this proof and its write of the state; an upload proves the
     turn again around its storage writes (`_still_current`)."""
     subject = _worker_subject(org)
-    version = _claimed_version(claim)
-    if not subject or version is None:
+    parts = _claim_parts(claim)
+    if not subject or parts is None or (kind is not None and parts[0] != kind):
         raise _lost()
+    claimed, version = parts
     holder = _holder(claim)
     lease_name = domain.turn_lease_name(org, namespace, name)
     with sequential_reads():
@@ -876,13 +1160,18 @@ async def current(
         src = dataclasses.replace(src, mirror=home)  # `domain.home` reads it
     bound = assigned_bound_s(config) if src.access == MIRRORED_ACCESS else 0
     detail = domain.json_object(stored.get("detail", ""))
-    state = schedule.turn_state(detail)
-    if state.turn == _turn_id(version, holder) and state.turn_done:
+    if claimed == IDENTITIES:
+        identities = schedule.identity_state(detail)
+        ended = identities.turn == _turn_id(version, holder) and identities.done
+    else:
+        state = schedule.turn_state(detail)
+        ended = state.turn == _turn_id(version, holder) and state.turn_done
+    if ended:
         # The state decides, not the lease row: a release that failed leaves the row
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
             source_context.note(src.source_id)
-            return Turn(src, config, holder, None, stored, detail, home, bound)
+            return Turn(src, config, holder, None, stored, detail, home, bound, claimed)
         raise _lost()
     try:
         row = await store.turn_holder(lease_name)
@@ -893,7 +1182,7 @@ async def current(
         raise _lost()
     # The call's ledger row books to the source whose turn it proved.
     source_context.note(src.source_id)
-    return Turn(src, config, holder, row.acquired_at, stored, detail, home, bound)
+    return Turn(src, config, holder, row.acquired_at, stored, detail, home, bound, claimed)
 
 
 async def _release(lease_name: str, holder: str) -> None:
@@ -1065,6 +1354,8 @@ async def _commit(
                 # A `selected` source's listing names each document it holds.
                 absence_checked=checked or turn.config.selection != "listed",
                 absent_held=absent.held > 0,
+                disabled_action=observations.clean_text(input.disabled_action)
+                or domain.DISABLED_ACTION,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -1550,14 +1841,18 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
 
 
 async def _queue_revoked(turn: Turn) -> int:
-    """Queue the retirement of the copies of a source whose access was revoked, and
-    answer how many it holds. Queued before the state says `revoked` and before the
-    copies go, so whatever the commit leaves, and an upload still in flight, is the
-    retirement worker's. The turn is proved again first: a lost claim queues nothing.
+    """Queue the retirement of the copies of a source whose access was revoked, and for a
+    rolling source their purge, and answer how many it holds. Queued before the state
+    says `revoked` and before the copies go, so whatever the commit leaves, and an upload
+    still in flight, is the retirement worker's. The turn is proved again first: a lost
+    claim queues nothing.
     The caller holds the sources lease."""
     src = turn.src
     await _still_current(turn)
     await source_ops._queue_retirement(src, reason=retirement_queue.REVOKED)
+    # A rolling source's copies are purged for good within the bound, the retirement
+    # below hiding them first.
+    await revocation_purge.queue(src, cause="access_revoked", learned_at=utc_now())
     if not turn.home:
         return 0
     return await source_retirements.copies_left(_retirement(turn, retirement_queue.REVOKED))
@@ -1855,6 +2150,7 @@ def _refuse_revision_put(turn: Turn, document_id: str) -> None:
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     _refuse_revision_put(turn, input.document_id)
     now = utc_now()
+    declared = write_labels.source_entry_declaration(turn.src, input)
     try:
         turn, permissions, home = await _write_home(turn, input, now)
     except AccessRefused as e:
@@ -1886,7 +2182,28 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         # every public metric.
         metrics.record_access_withheld("acl_stale", 1)
     async with _mirror_scope(turn.src, home):
-        return await _store_upload(turn, input, text, permissions, home, now)
+        return await _store_upload(turn, input, text, permissions, home, now, declared)
+
+
+async def _upload_label(org: str, home: str, declared: write_labels.Declared) -> LabelSet:
+    """The label of an upload stored at `home` (`labels.label_for_write`), from the
+    source's declaration for it (`labels.source_entry_declaration`). A source's copy holds
+    the upstream's text, so its label is the upload's own, never unioned with the copy it
+    replaces. A copy is stored, listed, counted and retired in its home alone, never in a
+    derived shadow, so a label that names a namespace is refused: on a mirror, whose copies
+    are read through their own access lists and drop no namespace either, 422
+    `derived_from_mirror`; on a namespace source 422 `label_too_wide` with cause
+    `source_copy` and limit 0."""
+    ctx = write_labels.WriteContext.current(org, home, WORKER_PUT)
+    label = await write_labels.label_for_write(ctx, declared)
+    if naming.is_mirror_name(home):
+        if write_labels.carries_label(label):
+            raise DerivedFromMirrorError(MIRROR_COPY_LABEL_TEXT, namespaces=())
+    elif label.entries:
+        raise LabelTooWideError(
+            SOURCE_COPY_LABEL_TEXT, namespaces=label.names, limit=0, cause="source_copy"
+        )
+    return label
 
 
 async def _write_home(
@@ -1954,12 +2271,19 @@ async def _store_upload(
     permissions: access_list.AccessList | None,
     home: str,
     now: datetime,
+    declared: write_labels.Declared,
 ) -> KnowledgeSourceWorkerPutOutput:
     """Store the checked upload `text` as the source's copy at `home`, with
     `permissions` for a mirrored source's copy. A copy with the upload's hash and
-    revision is left as it is, unless the list it holds admits other readers, or is
-    past half the source's bound, so a list the worker reads again keeps the copy
-    readable."""
+    revision is left as it is, unless the list it holds admits other readers, or is past
+    half the source's bound, so a list the worker reads again keeps the copy readable. A
+    copy about to be written is labelled from the source's declaration `declared`
+    (`_upload_label`), its label's removal entries stored first, so an upload answered
+    `unchanged` or `over_cap` reads no run record; one whose write is then refused
+    (`over_budget`, a required suite) has read them. A stored copy alone counts its
+    declaration (`labels.count_stored`; a mirror's count is private work, which the
+    mirror's scope drops) and leaves one audit row with its label's fields, the implicit
+    declaration's included, and its address only by its hash."""
     src = turn.src
     upload = _checked_upload(input)
     uri = copy_uri(src, input.document_id)
@@ -2045,6 +2369,8 @@ async def _store_upload(
             >= turn.config.max_documents
         ):
             return KnowledgeSourceWorkerPutOutput(status="over_cap")
+    label = await _upload_label(src.org, home, declared)
+    await write_labels.record_write(src.org, home, label, actor=writer_actor() or "")
     request = KnowledgeUpsertInput(
         org=src.org,
         namespace=home,
@@ -2056,6 +2382,7 @@ async def _store_upload(
         metadata=metadata,
         source_class="imported",
     )
+    request._label_columns = write_labels.label_columns(label)
     try:
         with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
             await writes.handle_knowledge_upsert(
@@ -2081,6 +2408,19 @@ async def _store_upload(
         await _record(turn, lambda detail, full: holds.hold(detail, entry, full=full))
         raise
     await _admitted(turn, uri)
+    write_labels.count_stored(WORKER_PUT, label)
+    # The address only by its hash: the audit log outlives the document.
+    await audit.emit(
+        event_type=WORKER_PUT,
+        org=src.org,
+        namespace=home,
+        actor=writer_actor() or "-",
+        subject={
+            "source_id": src.source_id,
+            "address_sha256": removal_audit.address_sha256(uri),
+            **write_labels.audit_fields(label),
+        },
+    )
     return KnowledgeSourceWorkerPutOutput(status="stored", source_uri=uri)
 
 
@@ -2088,8 +2428,11 @@ async def handle_knowledge_source_worker_renew(
     input: KnowledgeSourceWorkerRenewInput,
 ) -> KnowledgeSourceWorkerRenewOutput:
     """Renew the turn's upstream share, after teaching the budget the rate-limit answers
-    the worker reports. Nothing of the turn's state is read under a lease or written."""
-    turn = await current(input.org, input.namespace, domain.normalize_name(input.name), input.claim)
+    the worker reports. Nothing of the turn's state is read under a lease or written. A
+    turn of either kind renews here, each under its own method class."""
+    turn = await current(
+        input.org, input.namespace, domain.normalize_name(input.name), input.claim, kind=None
+    )
     budget = turn.budget()
     await budget.observe(input.rate_limit_answers)
     return KnowledgeSourceWorkerRenewOutput(

@@ -84,6 +84,9 @@ class _Postgres:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for name in ("fetch", "fetchrow", "fetchval", "execute", "connection"):
             monkeypatch.setattr(pg, name, getattr(self, name))
+        # A write that commits in a transaction of its own is recorded as its one statement.
+        monkeypatch.setattr(pg, "execute_in_transaction", self.execute)
+        monkeypatch.setattr(pg, "fetchrow_in_transaction", self.fetchrow)
 
     @contextlib.asynccontextmanager
     async def connection(self) -> AsyncIterator[Any]:
@@ -914,36 +917,50 @@ def test_the_sweep_cursor_moves_past_expiry(monkeypatch: pytest.MonkeyPatch) -> 
 # -- `loom secrets reseal` -------------------------------------------------------------------
 
 
-async def test_reseal_waits_for_the_sessions_issued_before_the_root_was_recorded(
-    postgres: _Postgres,
+async def test_reseal_counts_the_sessions_whose_grant_opens_only_with_the_previous_root(
+    postgres: _Postgres, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.auth import keyring
     from server.cli import secrets as secrets_cli
+    from server.core.secrets_at_rest import seal
 
-    at = datetime(2026, 6, 1, tzinfo=UTC)
-    root = "FROM loom.signing_keys WHERE kid"
-    postgres.answers[root] = {"sealed_key": keyring._root_record(), "created_at": at}
-    postgres.answers["FROM loom.oauth_state"] = 1_783_000_000
-    assert await secrets_cli._lapsing_grants() == 1_783_000_000
-    sql, args = postgres.sent[-1]
-    late = 2 * float(settings.instance_heartbeat_seconds)
-    assert args == (int(at.timestamp() + 30 * 86400 + late),)
-    # The top of a range of the grants holding a provider's token, which have their own
-    # index (the plan: tests/integration/test_revocations_oauth_state_pg.py).
-    assert sql.startswith("SELECT max(expires_at) FROM loom.oauth_state")
-    assert "record_type = 'session_refresh' AND upstream_refresh <> ''" in sql
-    # The previous root still recorded: every live grant is sealed under it.
-    postgres.answers[root] = {"sealed_key": keyring._root_record("old"), "created_at": at}
-    await secrets_cli._lapsing_grants()
-    assert postgres.sent[-1][1] == (None,)
-    postgres.answers["FROM loom.oauth_state"] = None
-    assert await secrets_cli._lapsing_grants() == 0
+    purpose = secrets_cli._GRANTS.purpose
+    monkeypatch.setattr(settings, "sealing_secret", "old-sealing-root-" + "0" * 32)
+    old = seal(purpose, "idp-refresh-old")
+    monkeypatch.setattr(settings, "sealing_secret_previous", settings.sealing_secret)
+    monkeypatch.setattr(settings, "sealing_secret", "new-sealing-root-" + "1" * 32)
+    new = seal(purpose, "idp-refresh-new")
+    pages = iter(
+        [
+            [
+                {"expires_at": 1_783_000_000, "id": "a", "upstream_refresh": old},
+                {"expires_at": 1_783_000_100, "id": "b", "upstream_refresh": new},
+            ],
+            [{"expires_at": 1_783_000_200, "id": "c", "upstream_refresh": old}],
+        ]
+    )
+    monkeypatch.setattr(secrets_cli, "_PG_BATCH", 2)
+    real_fetch = postgres.fetch
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        await real_fetch(sql, *args)  # recorded
+        return next(pages, [])
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    assert await secrets_cli._previous_grants() == (2, 1_783_000_200)
+    (first, first_args), (second, second_args) = postgres.sent
+    # A range of the grants holding a provider's token, which have their own index (the
+    # plan: tests/integration/test_revocations_oauth_state_pg.py), paged by expiry and hash.
+    assert first.startswith("SELECT id, expires_at, upstream_refresh FROM loom.oauth_state")
+    assert "record_type = 'session_refresh' AND upstream_refresh <> ''" in first
+    assert first.endswith("ORDER BY expires_at, id LIMIT $3")
+    assert first_args == (0, "", 2)
+    assert second_args == (1_783_000_100, "b", 2)
 
 
 async def test_clickhouse_only_reseal_waits_for_no_sessions(no_postgres: _Recorder) -> None:
     from server.cli import secrets as secrets_cli
 
-    assert await secrets_cli._lapsing_grants() == 0
+    assert await secrets_cli._previous_grants() == (0, 0)
     assert no_postgres.statements == []
 
 
@@ -954,25 +971,36 @@ def test_reseal_check_waits_for_the_sessions_under_the_previous_root(
 
     from server.cli import secrets as secrets_cli
 
-    monkeypatch.setattr(settings, "jwt_secret_previous", "old-root-secret")
-    left = iter([1_900_000_000, 0])
+    monkeypatch.setattr(settings, "sealing_secret_previous", "old-sealing-root-" + "0" * 32)
+    left = iter([(1, 1_900_000_000), (0, 0)])
 
-    async def nothing_sealed(ch: Any, *, dry_run: bool) -> Any:
-        return {}, {}, True
+    async def nothing_sealed(*_a: Any, dry_run: bool) -> Any:
+        return {}, {}, {}
+
+    async def nothing_sealed_in_postgres(*, dry_run: bool) -> Any:
+        return {}, {}
 
     async def none_in_flight(ch: Any) -> tuple[int, int]:
         return 0, 0
 
-    async def lapsing() -> int:
+    async def nothing_pending() -> Any:
+        return False
+
+    async def previous() -> tuple[int, int]:
         return next(left)
 
     monkeypatch.setattr(secrets_cli, "reseal_all", nothing_sealed)
+    monkeypatch.setattr(secrets_cli, "reseal_postgres", nothing_sealed_in_postgres)
     monkeypatch.setattr(secrets_cli, "in_flight", none_in_flight)
-    monkeypatch.setattr(secrets_cli, "_lapsing_grants", lapsing)
+    monkeypatch.setattr(secrets_cli, "_copies_pending", nothing_pending)
+    monkeypatch.setattr(secrets_cli, "_root_refusal", lambda: "")
+    monkeypatch.setattr(secrets_cli, "_previous_grants", previous)
     monkeypatch.setattr(secrets_cli, "run_connected", lambda go, **_: asyncio.run(go(object())))
-    check = argparse.Namespace(dry_run=False, check=True)
+    check = argparse.Namespace(dry_run=False, check=True, check_open=False, to_sealing_root=False)
     assert secrets_cli._cmd_reseal(check) == 1
     out = capsys.readouterr().out
-    assert "loom.oauth_state: sessions signed in under the previous root" in out
-    assert "2030-03-17T17:46:40Z" in out
+    assert (
+        "loom.oauth_state: 1 session signed in under the previous root, not resealed; "
+        "the last lapses at 2030-03-17T17:46:40Z"
+    ) in out
     assert secrets_cli._cmd_reseal(check) == 0

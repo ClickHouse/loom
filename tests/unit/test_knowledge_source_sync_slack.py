@@ -36,6 +36,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as app
 from server.knowledge.app.discussion_writes import write_item as real_write_item
 from server.knowledge.app.document_removals import RemoveResult
+from server.knowledge.domain import failures
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.discussion import DiscussionItem, TurnMap
 from server.knowledge.domain.legal_holds import HeldSet, held_set_of
@@ -52,6 +53,8 @@ from tests.unit.test_knowledge_source_slack import (
     T0,
     _added,
     _detail,
+    _ran,
+    _record,
     _stored,
     _turn,
     _World,
@@ -196,7 +199,17 @@ class _Docs:
         self.deferred_reads += 1
         return set(self.deferred)
 
-    async def retire(self, src: KnowledgeSource, uri: str, *, decided: Any) -> bool:
+    async def retire(
+        self,
+        src: KnowledgeSource,
+        uri: str,
+        *,
+        decided: Any,
+        expected_revision: int | None = None,
+    ) -> bool:
+        head = self.heads.get(uri)
+        if expected_revision is not None and (head is None or head.revision != expected_revision):
+            return False  # a delete's revision conflict: the copy is kept
         self.retired.append(uri)
         self._gone(uri)
         return True
@@ -218,8 +231,8 @@ class _Docs:
         removed_at: Mapping[str, datetime] | None = None,
         vectors: Literal["now", "window"],
         due_by: datetime | None = None,
-        rewrite_keys: bool = True,
         ch: Any = None,
+        sagas: Sequence[str] = (),
     ) -> PurgeResult:
         """`document_purge.purge_documents`, keyword for keyword: each version below an
         address's floor goes, or every version of an address purged whole."""
@@ -461,6 +474,29 @@ def test_an_unchanged_listing_writes_nothing_and_reads_no_replies_or_names(
         "conversations.history",
         "conversations.replies",
     ]
+
+
+def test_copies_marked_for_a_fetch_are_read_and_written_again(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A thread and a channel-day a changed strip rule left without text are marked as
+    the turn reads every copy (`source_sync.mark_refetch`): each is read and written
+    again though Slack shows no change, where an unmarked copy writes nothing."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    world.slack.messages[DESIGN].append(_msg(DAY + timedelta(hours=1), "hello"))
+    _turn(world, src, monkeypatch)
+    written = docs.written()
+    assert written == [_thread_uri(DESIGN, ts), _day_uri(DESIGN, DAY)]
+    world.advance(source_sync_slack.REWRITE_MIN_S)  # past the wait of a copy written lately
+
+    async def marked(src: KnowledgeSource, copies: list[dict[str, str]]) -> None:
+        for c in copies:
+            c["boilerplate_refetch"] = "1"
+
+    monkeypatch.setattr(source_sync, "mark_refetch", marked)
+    assert _turn(world, src, monkeypatch).status == "ok"
+    assert sorted(docs.written()[len(written) :]) == sorted(written)
 
 
 def test_a_thread_that_only_grew_waits_an_hour_in_leg_1(
@@ -727,8 +763,9 @@ def test_an_archived_thread_below_the_floor_moves_no_walk_and_no_reply_round_rea
 def test_a_live_write_takes_an_archived_address_over(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The live listing wins: once live sync rewrites an archived thread, its copy is
-    followed as any other and goes when Slack answers twice that it is gone."""
+    """The live listing wins: once live sync rewrites an archived thread, its write drops
+    the import's mark, and its copy is followed as any other and goes when Slack answers
+    twice that it is gone."""
     src = _added(world)
     ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
     _turn(world, src, monkeypatch)
@@ -740,6 +777,7 @@ def test_a_live_write_takes_an_archived_address_over(
     world.advance(3601)
     _turn(world, src, monkeypatch)
     assert docs.written()[-1] == uri and docs.rows[uri]["import_job"] == ""
+    assert "source_import_job" not in docs.items[-1][1].metadata
     _older_only(world, DESIGN)
     del world.slack.threads[(DESIGN, ts)]
     world.advance(900)
@@ -1257,6 +1295,50 @@ def test_the_reply_round_rereads_an_older_thread_and_rewrites_an_edited_reply(
     assert result.kind_state["slack_reply_edits_reflected_at"]  # an empty round is served
 
 
+def test_store_failures_in_a_row_in_a_reply_round_ask_the_store_and_the_round_goes_on(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the re-read's writes skip the check `sync_item` runs on its own: three
+    store failures in a row stop the round, and every later one stops it at once, though
+    the store answers its check."""
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import dependency_checks
+
+    src = _added(world)
+    old = world.now[0] - timedelta(days=10)
+    threads = [
+        _thread(world, DESIGN, old + timedelta(hours=h), [old + timedelta(hours=h, minutes=5)])
+        for h in range(4)
+    ]
+    _turn(world, src, monkeypatch)
+    uris = sorted(docs.written())
+    assert len(uris) == 4
+    for ts in threads:
+        world.slack.threads[(DESIGN, ts)][1]["text"] = "reply edited"
+    world.advance(900)
+    asked: list[str] = []
+
+    async def down(dep: str, **_: Any) -> bool:
+        asked.append(dep)
+        return False
+
+    async def write_item(src: KnowledgeSource, f: Any, item: DiscussionItem, **kw: Any) -> bool:
+        if item.meta.address in uris[:3]:
+            raise BackendUnavailableError("the store did not take the write")
+        return await docs.write_item(src, f, item, **kw)
+
+    monkeypatch.setattr(dependency_checks, "down", down)
+    monkeypatch.setattr(source_sync_slack.discussion_writes, "write_item", write_item)
+    written = len(docs.items)
+    result = _turn(world, src, monkeypatch)
+    assert asked == ["store"]
+    assert [item.meta.address for _, item, _ in docs.items[written:]] == [uris[3]]
+    assert result.streak == 0 and result.dependency_hold is None
+    # charged once the store answered, as `sync_item`'s check charges them
+    reasons = {result.waits[f"{DESIGN}/{ts}"][2] for ts in threads[:3]}
+    assert reasons == {"write_failed:BackendUnavailableError"}
+
+
 def test_the_quota_spreads_a_round_over_its_target_at_the_measured_spacing() -> None:
     def turn_with(gap: float, started: str = "") -> Any:
         rounds = {k: source_sync_slack._round_state({"started": started}) for k in ("r",)}
@@ -1286,7 +1368,7 @@ def test_the_served_reply_time_is_the_mark_at_or_before_the_cursor() -> None:
 
 def test_a_walk_s_start_retries_its_channel_s_given_up_items_once() -> None:
     result = source_sync.TurnResult()
-    spent = source_sync._WAIT_PASSES
+    spent = failures.GIVE_UP_PASSES
     result.waits = {
         f"{DESIGN}/1.000001": ["r", spent, "http_503"],
         f"{DESIGN}/2.000002": ["r", spent, "too_large"],
@@ -1309,7 +1391,7 @@ def test_a_given_up_thread_is_fetched_once_more_after_its_channel_s_next_walk_st
     alone, and the walk's grant lets the next listing fetch and write it."""
     src = _added(world)
     ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
-    fid, passes = f"{DESIGN}/{ts}", source_sync._WAIT_PASSES
+    fid, passes = f"{DESIGN}/{ts}", failures.GIVE_UP_PASSES
     for _ in range(passes):
         world.slack.queue("conversations.replies", httpx.Response(503))
     statuses = []
@@ -1443,15 +1525,6 @@ def test_a_day_whose_name_lookup_failed_stores_no_listing_key_and_is_written_aga
     again = docs.items[-1][1]
     assert again.metadata["source_listing_sha256"]
     assert [p.name for p in again.turn_map.participants] == ["Ana Lima"]
-
-
-def test_sources_of_one_token_share_a_lane(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    src = _added(world)
-    other = dataclasses.replace(src, name="other-slack")
-    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s, **kw: TOKEN)
-    assert source_sync_slack.lane_of(src) == source_sync_slack.lane_of(other)
-    monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s, **kw: "")
-    assert source_sync_slack.lane_of(src).startswith("src:")
 
 
 def test_a_turn_with_its_share_spent_lists_nothing(
@@ -1627,6 +1700,9 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
         }
         return [json.dumps(times), json.dumps({"follow_pending_oldest": "C01"}), "not an object"]
 
+    async def _no_dues(consumer: str, *, limit: int) -> list[str]:
+        return []
+
     async def _copied(record: str) -> None:
         return None
 
@@ -1637,6 +1713,7 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_cursors, "require_done", _copied)
     monkeypatch.setattr(pg_sources, "slack_follow_details", _details)
+    monkeypatch.setattr(pg_sources, "unshare_due_bys", _no_dues)
     monkeypatch.setattr(sync_worker, "run_sync", _sync)
     monkeypatch.setattr(otel_probes, "_probe_client", _frozen)
     monkeypatch.setattr(otel_probes, "_slack_follow", None)
@@ -1768,6 +1845,37 @@ def test_a_walk_resumes_at_day_boundaries_and_writes_each_day_once(
     assert befores == [_ts(slack_domain.day_start(days[i].date())) for i in (2, 5, 8)] + [""]
     assert _entry(result)["walked_at"] == started
     assert result.kind_state["slack_changes_reflected_at"] == started
+
+
+def test_a_slack_source_s_first_walks_date_its_first_full_listing_once(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Slack turn lists in full over many turns and never sets `full`: the turn that
+    begins the walks dates `changes_from`, and the turn whose walks first record
+    `full_listed_at` dates `first_full_at`. Later walks change neither."""
+    src = _added(world)
+    days = [(world.now[0] - timedelta(days=k)).replace(hour=12) for k in range(4, 14)]
+    world.slack.messages[DESIGN] = [_msg(d, f"day {i}") for i, d in enumerate(days)]
+
+    def turn() -> dict[str, Any]:
+        read = dict(world.store.states.get(src.name) or {})
+        result = _ran(world, src, monkeypatch, left=3)
+        result.started_at = world.now[0].isoformat()  # what `_sync_turn` stamps
+        _record(world, src, read, result, monkeypatch)
+        world.advance(900)
+        return _detail(world)
+
+    begun = world.now[0].isoformat()
+    walking = [turn() for _ in range(3)]  # three days a turn: the walk is not done yet
+    assert [d["changes_from"] for d in walking] == [begun] * 3
+    assert not any(d["full_listed_at"] or "first_full_at" in d for d in walking)
+    done = turn()
+    assert done["full_listed_at"] and done["first_full_at"] == done["last_synced_at"]
+    assert done["changes_from"] == begun
+    world.advance(settings.knowledge_source_sync_full_interval_seconds)
+    again = turn()
+    assert again["full_listed_at"] > done["full_listed_at"]
+    assert (again["changes_from"], again["first_full_at"]) == (begun, done["first_full_at"])
 
 
 def test_a_finished_walk_starts_again_once_the_full_interval_has_passed(

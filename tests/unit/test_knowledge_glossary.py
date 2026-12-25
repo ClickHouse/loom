@@ -550,6 +550,59 @@ async def test_the_pass_adds_no_copy_of_a_hit_the_search_left_out_as_seen(
     assert [h.ref for h in found] == ["new"]
 
 
+_TERM = "annual recurring revenue"  # ARR's term
+
+
+def _cut(found: Any, *, query: str, contains: str | None = None) -> Any:
+    """`found` cut to 40 characters as a search of `query` under `snippet_chars` cuts it."""
+    from server.knowledge.app import hit_evidence, knowledge_search
+
+    terms = knowledge_search.query_words(_input(query=query))
+    hit_evidence.place_snippets([found], chars=40, contains=contains, whole=False, terms=terms)
+    hit_evidence.snip([found])
+    assert found.snippet_truncated
+    return found
+
+
+async def test_a_passage_whose_snippet_leaves_out_the_name_is_added(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pass looks for the name in the text a snippet cut: the window, held
+    by the literal, leaves the name out, and the passage the same call without
+    `snippet_chars` adds is dropped."""
+    found = _hit("far")
+    found.content = "The ledger closes monthly. " + "Filler words. " * 12 + f"Our {_TERM} rose."
+    _cut(found, query=_TERM, contains="ledger")
+    assert "annual" not in found.content
+    _pass_finds(monkeypatch, found)
+    asked = _input(snippet_chars=40, contains="ledger")
+    added, _ = await glossary_search._added(asked, _page(), [_TERM], 1)
+    assert [(h.source_uri, h.glossary_name) for h in added] == [("far", _TERM)]
+
+
+async def test_a_copy_is_told_by_its_whole_passage_under_a_snippet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, with `dedupe` and `snippet_chars`, a copy is told by the text a snippet
+    cut: the served hit's window, placed by the query's words, and the pass's, placed by
+    the names', differ, and the answer serves the passage twice."""
+    text = "The quarterly ledger closes monthly. " + "Filler words. " * 12 + f"Our {_TERM} rose."
+
+    def hit(ref: str, query: str) -> Any:
+        found = _hit(ref)
+        found.ref, found.content = ref, text
+        return _cut(found, query=query)
+
+    served, copy = hit("served", "quarterly ledger"), hit("copy", _TERM)
+    assert served.content != copy.content
+    new = _hit("new")
+    new.ref, new.content = "new", f"Another {_TERM} note."
+    _pass_finds(monkeypatch, copy, new)
+    asked = _input(dedupe=True, snippet_chars=40)
+    added, _ = await glossary_search._added(asked, _page(served), [_TERM], 2)
+    assert [h.ref for h in added] == ["new"]
+
+
 async def test_a_search_given_a_vector_does_not_embed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when `_run_search` embeds the query although its request carries one."""
     from server.knowledge.app import knowledge_search

@@ -9,6 +9,7 @@ import type { View } from "../lib/state";
 
 export const VIEW_LOADERS = {
   memories: () => import("./Recent").then((m) => m.Recent),
+  "clean-up": () => import("./CleanUp").then((m) => m.CleanUp),
   recall: () => import("./RecallLab").then((m) => m.RecallLab),
   "copy-rules": () => import("./CopyRules").then((m) => m.CopyRules),
   profile: () => import("./Profile").then((m) => m.Profile),

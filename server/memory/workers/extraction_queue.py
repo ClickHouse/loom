@@ -106,11 +106,11 @@ class ExtractionQueueResult:
         return len(self.done)
 
 
-def _observation_key(row: dict[str, Any]) -> str:
-    """The session date the request carried (ISO YYYY-MM-DD), '' when none.
-    Read from the stored payload so the queue table needs no new column."""
+def _payload_text(row: dict[str, Any], key: str) -> str:
+    """The text the request carried under `key`, '' when none. Read from the stored
+    payload so the queue table needs no column for it."""
     try:
-        return str(json.loads(row.get("payload") or "{}").get("observation_date") or "")
+        return str(json.loads(row.get("payload") or "{}").get(key) or "")
     except (ValueError, TypeError, AttributeError):
         return ""
 
@@ -119,14 +119,14 @@ def order_within_namespace(
     rows: list[dict[str, Any]],
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Group claimed rows by (org, namespace); order each group by the
-    session date the caller supplied, then by enqueue time. Rows without a
-    date sort first (their enqueue order is the only signal), so an undated
-    batch never waits behind a dated one it may precede."""
+    session date the caller supplied (ISO YYYY-MM-DD), then by enqueue time.
+    Rows without a date sort first (their enqueue order is the only signal), so an
+    undated batch never waits behind a dated one it may precede."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in rows:
         groups.setdefault((str(r.get("org") or ""), str(r.get("namespace") or "")), []).append(r)
     for key, group in groups.items():
-        group.sort(key=lambda r: (_observation_key(r), r.get("enqueued_at") or 0))
+        group.sort(key=lambda r: (_payload_text(r, "observation_date"), r.get("enqueued_at") or 0))
         groups[key] = group
     return groups
 
@@ -183,7 +183,7 @@ def unreachable(e: BaseException) -> bool:
 
 @contextmanager
 def _billed_to(row: dict[str, Any]) -> Iterator[None]:
-    """Write what one replay spent as a ledger row under its request's identity,
+    """Write what one replay spent as a ledger row under its request's identity and run,
     however the replay ends. The accumulator is the row's own: namespaces replay at
     once, and one they shared would bill a tenant for another's calls."""
     started = time.monotonic()
@@ -197,6 +197,7 @@ def _billed_to(row: dict[str, Any]) -> Iterator[None]:
             agent=str(row.get("agent") or "-"),
             user_id=str(row.get("user_id") or "-"),
             session_id=str(row.get("session_id") or "-"),
+            run_id=_payload_text(row, "run_id"),
             operation="worker.extraction_queue",
             started=started,
         )

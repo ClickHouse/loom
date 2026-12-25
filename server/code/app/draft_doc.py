@@ -176,7 +176,6 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         raise ValidationError("cursor continues a tree; send it with tree")
     repo = CodeRepo()
     rid = rr.repository.repo_id
-    targets = await repo_scope.anchor_targets(org, [rid])
     call = _Call(
         org=org,
         repo=repo,
@@ -187,7 +186,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         repo_label=rr.repository.name,
         repo_ref=dd.repo_ref(str(rr.cfg.git_remote or ""), str(rr.cfg.repo or ""), rid),
         requester=document_rules.review_actor(),
-        link_template=targets[rid].options.link_template if rid in targets else "",
+        link_template=await _link_template(org, rr.repository),
         model=_model(),
         input=input,
         started=time.monotonic(),
@@ -281,6 +280,13 @@ async def _require_gate() -> None:
         )
 
 
+async def _link_template(org: str, repository: repo_scope.Repository) -> str:
+    """The link template of the repository's own documents option, '' for none. The option
+    is read by id, which is the first configured name's where two share a remote."""
+    held = (await repo_scope.anchor_targets(org, [repository.repo_id])).get(repository.repo_id)
+    return held.options.link_template if held and held.repository == repository else ""
+
+
 async def _require_target(org: str, target: str, *, rr: repo_scope.ReadableRepository) -> None:
     """Refuse a target that is another code index, or that the caller may not write, in
     the target's own role words: a repository's trunk needs a maintainer (its admin: a
@@ -321,8 +327,10 @@ async def _require_target(org: str, target: str, *, rr: repo_scope.ReadableRepos
 
 def _model() -> LLMClient | None:
     """The model that writes a Purpose no docstring or README states; None for the fake
-    client or a keyed provider without its key, so no purpose is ever a model's then and
-    nothing is reported skipped."""
+    client, a keyed provider without its key or LOOM_LLM_PROVIDER=none, so no purpose is
+    ever a model's then and nothing is reported skipped."""
+    if settings.llm_disabled():
+        return None
     llm = get_llm_client_for_model(settings.code_draft_doc_model or None)
     if llm.provider == "fake" or provider_key_missing(llm.provider):
         return None

@@ -94,6 +94,7 @@ async def test_each_row_names_its_namespace_whatever_fields_are_asked(
                 "namespace": "b",
                 "source_uri": "doc://a",
                 "title": "A",
+                "source_class": "",
                 "tags": [],
                 "ingested_at": AT,
                 "chunk_count": 1,

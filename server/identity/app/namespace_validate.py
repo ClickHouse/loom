@@ -6,11 +6,12 @@ just finished writing whether it left its own namespace consistent. This
 handler is that call: the same class of invariants, scoped to one
 (org, namespace), returned with samples the caller can act on.
 
-Twenty checks, each a read over existing tables (the four `code_unlinked_*` share
-one). No mutation, no new storage. A check that fails to run is reported in `skipped` and the
-rest still return — the report closes a task, it must never fail one. A `keys` list too
-long for one bound parameter, or one UTF-8 cannot encode, is refused before any check:
-every check but `event_stale` binds the list whole. Under
+Twenty-one checks, each a read over existing tables (the four `code_unlinked_*` share
+one; `ontology_warnings` reads the namespace's cached vocabulary). No mutation, no new
+storage. A check that fails to run is reported in `skipped` and the rest still return —
+the report closes a task, it must never fail one. A `keys` list too long for one bound
+parameter, or one UTF-8 cannot encode, is refused before any check: every check but
+`event_stale` binds the list whole. Under
 Postgres the checks start once ClickHouse holds what the namespace committed
 (`pg_validation.published_reads`; as for a search, the wait may publish another
 writer's lapsed deliveries); a wait that runs out, or a Postgres that does not
@@ -39,7 +40,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
@@ -48,7 +49,9 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceValidateOutput,
     _NamespaceValidateFinding,
 )
+from server.identity.app import namespace_ontology
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
+from server.identity.domain.ontology_layers import term_warnings
 from server.memory.app import code_unlinked, event_ref_reads
 from server.memory.app.search import pg_validation
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
@@ -74,8 +77,13 @@ _IDENT_JOIN = (
 # `memory_key IN` is a secondary-key filter inside the namespace. Every check that reads
 # loom.memory or loom.memory_embeddings carries it.
 _KEYS = "(empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})"
+# Where a check names its namespaces: the whole label condition of the request
+# (`/*label*/`) where versions are resolved, the names alone (`/*key*/`) before an argMax
+# that tests the condition in its HAVING, which selects the label columns it tests at
+# `/*newest_label*/`. `_validate` fills each place into each statement
+# (`label_scope.fill`).
 _LIVE = (
-    "FROM loom.memory FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+    f"FROM loom.memory FINAL WHERE org = {{org:String}} AND /*label*/ "
     f"AND tombstoned_at IS NULL AND {_KEYS}"
 )
 
@@ -104,7 +112,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         FROM (SELECT {_IDENT}, memory_id, arraySort(entities) AS ents {_LIVE}) AS a
         INNER JOIN (SELECT {_IDENT}, arraySort(entities) AS ents
                     FROM loom.memory_embeddings FINAL
-                    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    WHERE org = {{org:String}} AND /*label*/
                       AND tombstoned_at IS NULL AND {_KEYS}) AS b
           ON {_IDENT_JOIN}
         WHERE a.ents != b.ents
@@ -123,17 +131,19 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         f"""
         WITH m AS (
             SELECT {_IDENT}, argMax(status, version) AS ms,
-                   argMax(memory_id, version) AS mid
+                   argMax(memory_id, version) AS mid/*newest_label*/
             FROM loom.memory
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND /*key*/ AND tombstoned_at IS NULL
               AND {_KEYS}
-            GROUP BY {_IDENT}),
+            GROUP BY {_IDENT}
+            HAVING /*label*/),
         e AS (
-            SELECT {_IDENT}, argMax(status, version) AS es
+            SELECT {_IDENT}, argMax(status, version) AS es/*newest_label*/
             FROM loom.memory_embeddings
-            WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND /*key*/ AND tombstoned_at IS NULL
               AND {_KEYS}
-            GROUP BY {_IDENT})
+            GROUP BY {_IDENT}
+            HAVING /*label*/)
         SELECT count() OVER () AS total, m.memory_key AS memory_key,
                toString(m.mid) AS memory_id, m.session_id AS session_id, m.ms AS memory_status,
                e.es AS embedding_status
@@ -152,7 +162,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         SELECT count() OVER () AS total, a.memory_key AS memory_key,
                a.created_at AS created_at
         FROM (SELECT {_IDENT}, created_at FROM loom.memory_embeddings FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              WHERE org = {{org:String}} AND /*label*/
                 AND tombstoned_at IS NULL AND embedding_dim > 0 AND {_KEYS}) AS a
         LEFT ANTI JOIN (SELECT {_IDENT} {_LIVE}) AS b
           ON {_IDENT_JOIN}
@@ -174,7 +184,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
               AND sensitivity != 'high'
               AND created_at < now() - INTERVAL {{grace:UInt32}} SECOND) AS a
         LEFT ANTI JOIN (SELECT {_IDENT} FROM loom.memory_embeddings FINAL
-                        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                        WHERE org = {{org:String}} AND /*label*/
                           AND tombstoned_at IS NULL AND embedding_dim > 0 AND {_KEYS}) AS b
           ON {_IDENT_JOIN}
         ORDER BY age_seconds DESC
@@ -264,7 +274,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         "or revoke it, so readers stop seeing an attestation that is not live.",
         f"""
         SELECT count() OVER () AS total, memory_key,
-               toString(memory_id) AS memory_id, verified_by, verified_at,
+               toString(memory_id) AS memory_id, verified_by, verified_at, confirmed_at,
                dateDiff('day', verified_at, now()) AS attested_days_ago
         {_LIVE} AND {STALE_SQL}
         ORDER BY verified_at ASC
@@ -326,6 +336,10 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         """,
     ),
 }
+# Each check's detail sentence apart from its statement: `meaning` serves the sentence
+# alone, and a function that names `_CHECKS` holds the reads of its statements, which
+# the label scope check then holds to the condition (tests/unit/test_label_scope_reads.py).
+_DETAILS = {name: detail for name, (_, detail, _) in _CHECKS.items()}
 
 
 # What every `code_unlinked_*` check reads (`code_unlinked.unlinked`).
@@ -398,7 +412,7 @@ _CONTRACT: dict[str, RuleContract] = {
     # version too.
     "code_links_stale": RuleContract(
         "usage_heuristic",
-        1,
+        2,
         exceptions=(
             "Only repositories the caller may read, and links made from the current revision."
         ),
@@ -429,7 +443,7 @@ _CONTRACT: dict[str, RuleContract] = {
     # change to either raises this version.
     "event_stale": RuleContract(
         "usage_heuristic",
-        2,
+        3,
         exceptions=(
             "Only repositories the caller may read; only references made from the memory as "
             "it is now; an issue closed as a duplicate is not counted."
@@ -437,6 +451,15 @@ _CONTRACT: dict[str, RuleContract] = {
         uncertainty=(
             "The cue list is fixed English and a citation in in-flight wording is counted; a "
             "memory written in another language is not."
+        ),
+    ),
+    "ontology_warnings": RuleContract(
+        "contract_violation",
+        1,
+        exceptions=(
+            "Not run under `keys`: the vocabulary is the namespace's. Read from the "
+            "vocabulary this server holds, which trails a register on another server by at "
+            "most namespace_ontology_cardinality_ttl_s."
         ),
     ),
     "code_unlinked_no_repository": RuleContract(
@@ -496,8 +519,9 @@ _CODE_LINKS_STALE = (
     "without a clear successor, or is gone (search "
     "leaves out one whose code is all gone, unless the namespace's code_change_policy "
     "is `flag` or a person holds it). Check it against the code and memory.update it, "
-    "or memory.delete it when it no longer holds. Only repositories you may read "
-    "are counted, and only links made from the memory as it is now.",
+    "memory.verify it when it still holds, or memory.delete it when it no longer holds. "
+    "Only repositories you may read are counted, and only links made from the memory as "
+    "it is now.",
 )
 
 
@@ -570,6 +594,29 @@ _EVENT_STALE = (
     "made from the memory as it is now.",
 )
 
+# Read from the namespace's ontology snapshot rather than with SQL of its own: the warnings
+# namespace.list_ontology serves on its terms.
+_ONTOLOGY_WARNINGS = (
+    "info",
+    "A vocabulary term namespace.list_ontology serves with a warning: relation verbs whose "
+    "spellings memory facts would store as one verb (relation_lemma_collision), entity "
+    "types that share an alias (alias_ambiguous), or an entity type whose chain of parent "
+    "types is cut (parent_type_chain_broken). Each sample's `text` says what to change "
+    "with namespace.register_ontology; an admin of the namespace changes it.",
+)
+
+
+async def _ontology_warnings(params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`ontology_warnings`' rows, by kind and name, in the shape the SQL checks give."""
+    snapshot = await namespace_ontology.load_snapshot(params["org"], params["ns"])
+    found = [
+        {"kind": kind, "name": name, "code": code, "text": text}
+        for (kind, name), warned in sorted(term_warnings(snapshot).items())
+        for code, text in warned
+    ]
+    return [{"total": len(found), **w} for w in found[: params["lim"]]]
+
+
 # The out-of-date memories `event_stale` counts.
 _EVENT_STALE_COUNTED = 1000
 
@@ -639,14 +686,15 @@ def _code_unlinked(params: dict[str, Any]) -> Callable[[str], Awaitable[list[dic
 
 def meaning(check: str) -> str:
     """The detail sentence of a check; '' for a check this build does not know."""
-    if check in _CHECKS:
-        return _CHECKS[check][1]
+    if check in _DETAILS:
+        return _DETAILS[check]
     if check in _CODE_UNLINKED:
         return _CODE_UNLINKED[check][1]
     return {
         "code_links_stale": _CODE_LINKS_STALE[1],
         "code_rename_edits": _CODE_RENAME_EDITS[1],
         "event_stale": _EVENT_STALE[1],
+        "ontology_warnings": _ONTOLOGY_WARNINGS[1],
     }.get(check, "")
 
 
@@ -737,8 +785,11 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
             )
         )
 
+    # The checks over the memory tables read what the request's label scope admits.
+    label = await label_scope.scope(input.org, [input.namespace])
     # CH client is per-call; checks run sequentially like namespace.summary.
     for name, (severity, detail, sql) in _CHECKS.items():
+        sql = label_scope.fill(sql, label, params)
         await run(name, severity, detail, functools.partial(ch.query_all, sql, params=params))
     await run("code_links_stale", *_CODE_LINKS_STALE, functools.partial(_code_links_stale, params))
     # Named in `skipped`, not counted as zero, where no ref can mark: a report of nothing
@@ -760,6 +811,15 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
     unlinked = _code_unlinked(params)
     for name, (cause, detail) in _CODE_UNLINKED.items():
         await run(name, "info", detail, functools.partial(unlinked, cause))
+    # A report scoped to a session's keys is about its memories: the vocabulary, which an
+    # admin changes, is the whole-namespace report's. Named in `skipped` as `event_stale`
+    # is where it does not apply, so the keyed report says it left the check out.
+    if input.keys:
+        rules.not_applicable("ontology_warnings", "keys_scoped")
+    else:
+        await run(
+            "ontology_warnings", *_ONTOLOGY_WARNINGS, functools.partial(_ontology_warnings, params)
+        )
     await attach_evidence(input.org, input.namespace, findings, rules, ch=ch)
 
     errors = sum(f.count for f in findings if f.severity == "error")

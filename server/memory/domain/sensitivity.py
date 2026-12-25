@@ -40,7 +40,7 @@ import bisect
 import json
 import re
 import string
-from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from typing import Any, Final, Literal, TypeGuard, cast, get_args
 
 from server.core.digit_checks import luhn, mod97
@@ -743,6 +743,35 @@ def reads_high(text: str) -> bool:
     )
 
 
+def holds_high_text(value: Any) -> bool:
+    """`reads_high` of the text `value` holds: a text itself, else the texts and other
+    scalars it holds at any depth, each on a line of its own, read together in order and,
+    apart, those under one key (the `content` of each message), so a shape two of them make
+    reads too (a label in one message and its value in the next). A value under a key that
+    names a secret is read in its stated form as well (`{"pin": "4471"}`, `_keyed_secret`).
+    The keys are not read as text: one between two messages' texts would part the label
+    from its value. Iterative, so a deeply nested value cannot stop the caller."""
+    if isinstance(value, str):
+        return reads_high(value)
+    lines: list[str] = []
+    under: dict[str, list[str]] = {}
+    stack: list[tuple[str, Any]] = [("", value)]
+    while stack:
+        key, v = stack.pop()
+        if isinstance(v, dict):
+            for k, x in reversed(list(v.items())):
+                stack.append((str(k), x))
+                if stated := _keyed_secret(str(k), x):
+                    lines.append(stated)
+        elif isinstance(v, list | tuple):
+            stack.extend((key, x) for x in reversed(v))
+        elif v is not None:
+            lines.append(str(v))
+            under.setdefault(key, []).append(str(v))
+    texts = ["\n".join(lines), *("\n".join(group) for group in under.values() if len(group) > 1)]
+    return any(reads_high(text) for text in texts)
+
+
 def _written_spans(text: str) -> list[tuple[int, int, SpanKind]]:
     """The [start, end) ranges of `text` as written that `_reads_high_text` reads as high,
     each with its kind: every shape's match, each card number, and each `"key": value`
@@ -1053,6 +1082,15 @@ def is_high(level: object, tags: object) -> bool:
     if not isinstance(tags, list):
         return False
     return SENSITIVITY_TAG_PREFIX + HIGH in {str(t).strip().lower() for t in tags}
+
+
+def receipt_hash(row: Mapping[str, Any]) -> dict[str, str]:
+    """The `content_sha256` the audit receipt of memory row `row` keeps: none of a `high`
+    row. Any viewer of the namespace reads the audit log (`audit.list`), and an unkeyed hash
+    of a short value (a PIN) names the value to whoever hashes the guesses."""
+    if is_high(row.get("sensitivity"), list(row.get("tags") or [])):
+        return {}
+    return {"content_sha256": str(row.get("content_sha256") or "")}
 
 
 def sensitivity_tags(level: str | None, existing: Iterable[str] = ()) -> list[str]:

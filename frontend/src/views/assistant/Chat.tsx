@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
+import { CopyButton } from "../../components/CopyButton";
 import { IconButton } from "../../components/IconButton";
 import { Alert, Chip, Unavailable } from "../../components/ui";
 import { GatedIconButton } from "../../components/ui/GatedIconButton";
@@ -12,6 +13,7 @@ import { fmtDuration } from "../../lib/duration";
 import { useStore } from "../../lib/state";
 import { usd } from "../../lib/usd";
 import { AnswerText, citationKey, citationNumbers, numberedCitations } from "./AnswerText";
+import { CodeBlock } from "./CodeBlock";
 import {
   CITE_SOURCES,
   ask,
@@ -51,7 +53,9 @@ function completionLine(c: Completion): string {
 
 /** "What it read (n)"'s list: the labels of the answer's steps, a disclosure under it once
  *  it ends, opened by the answer's cost and time. A step that failed is muted, not an
- *  error: the answer may still stand. */
+ *  error: the answer may still stand. An `insights.query` or `knowledge.query` step shows
+ *  the statement it ran under its label, as written, in a box of capped height that
+ *  scrolls, with its copy button outside the box; nothing here runs it again. */
 function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }) {
   const steps = readSteps(turn);
   return (
@@ -62,6 +66,26 @@ function StepsList({ turn, open, id }: { turn: Turn; open: boolean; id: string }
           // A step's words repeat when the answer made one call twice: keyed by place.
           <li key={i} className={step.ok ? "text-text" : "text-text-muted"} data-ok={step.ok ? "" : undefined}>
             {step.label}
+            {step.statement && (
+              <div className="mt-1 space-y-1">
+                {/* Each name holds the step's place: an answer can run several statements. */}
+                <CopyButton
+                  text={step.statement}
+                  label="Copy statement"
+                  ariaLabel={`Copy statement of step ${i + 1}`}
+                  className=""
+                />
+                <section
+                  aria-label={`Statement of step ${i + 1}`}
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: the statement scrolls in this box, and the keyboard scrolls it only once it has focus
+                  tabIndex={0}
+                  data-testid="assistant-step-statement-region"
+                  className="max-h-80 overflow-auto rounded-lg"
+                >
+                  <CodeBlock testId="assistant-step-statement">{step.statement}</CodeBlock>
+                </section>
+              </div>
+            )}
           </li>
         ))}
         {turn.stepsCut && <li className="text-text-muted">and more</li>}

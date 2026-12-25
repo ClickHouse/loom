@@ -32,7 +32,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import unconfirmed
+from server.core import label_scope, unconfirmed
 from server.core.ch import shared_context
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
@@ -393,11 +393,12 @@ async def absorb(
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each key
     the gap committed replaces what `peers` held for it, and joins them when it is a peer
-    (same type, another key, not the key a move renames, within `max_distance` on the stored
-    copy). None when the write must read its peers anew: a policy change, a long gap, or a
-    peer dropped from a full list (a farther row may take its place). A key to measure whose
-    vectors are neither staged nor published at the write's admission `deadline` raises
-    ProjectionBehindError (`_measure`)."""
+    (same type, another key, not the key a move renames, one the request's label scope
+    admits, within `max_distance` on the stored copy). None when the write must read its
+    peers anew: a policy change, a long gap, or a peer dropped from a full list (a farther
+    row may take its place). A key to measure whose vectors are neither staged nor
+    published at the write's admission `deadline` raises ProjectionBehindError
+    (`_measure`)."""
     from server.memory.app.conflicts import _own_keys, could_be_peer, peer_row, trim_peers
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
@@ -412,12 +413,14 @@ async def absorb(
     kept = [p for p in peers if key_in_namespace(p) not in newest]
     if len(peers) >= PEER_LIMIT and len(kept) < len(peers):
         return None
+    label = await label_scope.scope(org, [namespace])
     candidates = [
         r
         for r in newest.values()
         if r["memory_type"] == memory_type
         and r["memory_key"] not in own
         and could_be_peer(r, user_id, write_scope)
+        and label_scope.admits(r, label)
     ]
     local = distances([_local_vector(r) for r in candidates], embedding)
     candidates = [

@@ -425,6 +425,50 @@ The worker's configuration is the only place a profile is enforced; the routes f
 state it for an administrator to read
 ([worker provisioning](mcp-source-worker-boundary.md#worker-provisioning)).
 
+## Identity turns
+
+A source's turns have two kinds. A document turn lists and uploads its documents and
+ends with a commit. An identity turn, offered only for a source assigned with
+`identity_stream` and only to a claim that lists `identities` in `kinds` and sends
+`budget_want_rps`, reads the source's users and groups through the reader's identity
+methods, and a document turn never calls them. Both hold the source's one turn lease,
+and the claim answers `turn_kind`. A worker lists `identities` only when its backend
+reads users and groups (`sync_binding.ReadsIdentities`); the backends this package ships
+read none, so they claim document turns alone.
+
+An identity turn draws on the source's upstream budget under the method class
+`identity`: the worker spends one step of the turn's share on each upstream page, and
+when the share is spent it sends what it holds, takes the renewed share from the answer
+and waits while that grants none. It sends the pages with
+`knowledge.source.worker.put_identities`, numbered from 1, each with at most 1,000
+users and 500 groups, 50,000 members in all and 50,000 held groups in all, and at most
+16 MiB of JSON, or the channel's `max_put_bytes` when that is less, and the last with
+`done`, `complete` when every user and group was read. A group's members are the
+verified addresses of users the turn read; a member without one, or longer than 320
+characters, is left out. A group with more than 20,000 members, or holding more than
+1,000 groups, is sent incomplete, with no member and no held group, and admits nobody.
+A directory's reader may also give a user's other addresses and whether the user is
+deactivated, and a group's display name, its own addresses and the groups it holds,
+which the server reads only from the org's identity source
+([org identity evidence](document-sources.md#org-identity-evidence)). The worker sends
+each only when the reader gives it: the first 50 distinct addresses of a user and 16 of
+a group, leaving out an empty or overlong address or held group id, and a display name
+cut at 256 characters. A user too long for a put alone is sent without its other
+addresses, and such a group without its own addresses, its members and its held groups,
+incomplete: each only narrows who the source admits. A channel whose `max_put_bytes` is
+under 20 KiB could not carry the longest such row, so an identity turn on it ends with
+`error: internal` before it reads, and the worker logs the bound. A put carries up to
+16 MiB, so a server whose org identity source runs on the worker keeps
+`LOOM_MAX_REQUEST_BYTES` at 16 MiB or more: a smaller cap refuses a large put with 413,
+which stops the turn; the server records it failed.
+A reader error ends the turn with its code, the turn's time with `rate_limited`, and a
+worker with no identity reader for the source sends one page with
+`error: no_identity_reader`. The worker keeps none of it after the put that carries it.
+An identity turn stops reading 95 seconds before its claim ends, where a document turn
+stops 30 seconds before: its last page may also retire the groups the turn did not send
+and count the source's readers past the per-reader group cap, which the server stops at
+60 seconds.
+
 ## What it does not do
 
 The worker runs no local server commands and keeps no copy of a document after it

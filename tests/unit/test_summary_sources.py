@@ -13,6 +13,8 @@ import pytest
 from server.core.datetimes import naive_utc_now
 from server.memory import store
 from server.memory.app.retrieval.summaries import fetch_session_summaries
+from server.memory.domain.fact_scope import ServeLine
+from server.memory.domain.pack_rule import PackRule
 from server.memory.store.summary_sources import current_summary_sources
 from tests.unit.test_memory_verify import _row
 
@@ -90,6 +92,60 @@ async def test_a_touch_does_not_invalidate_verifiable_unchanged_text(sources: An
     row = digest(sources["source"])
     sources["source"] = sources["source"].model_copy(update={"version": 999, "pinned": True})
     assert await current_summary_sources(None, [row], org="o", namespace="ns") == [row]
+
+
+@pytest.mark.parametrize(
+    "tags", [["decision:proposed"], ["repo:fedcba3210"], ["scope:session"]], ids=str
+)
+async def test_a_pack_is_served_no_digest_of_a_memory_it_leaves_out(
+    sources: Any, tags: list[str]
+) -> None:
+    """Fails when a digest, which repeats its memories word for word, brings a pack one that
+    nobody decided, or that is kept for another repository or session. A search is served
+    the digest."""
+    rule = PackRule(ServeLine(lineage="s-abc"), ("repo:0123abcdef",))
+    source = sources["source"]
+    other = sources["other"] = _row(value="another fact", memory_key="other")
+    row = digest(
+        source,
+        derived_from=["source", "other"],
+        key_facts=[source.value, other.value],
+        summary_text=f"{source.value}\n{other.value}",
+    )
+    where = {"org": "o", "namespace": "ns"}
+    assert await current_summary_sources(None, [row], **where, rule=rule) == [row]
+    sources["other"] = other.model_copy(update={"tags": tags})
+    assert await current_summary_sources(None, [row], **where, rule=rule) == []
+    assert await current_summary_sources(None, [row], **where) == [row]
+
+
+async def test_a_pack_reads_past_the_digests_it_leaves_out(sources: Any) -> None:
+    """Fails when the digests a pack leaves out fill the shortlist, so that it is served none
+    though one it would serve ranks right below them. A search reads the shorter list."""
+    source = sources["source"]
+    idea = _row(value="an idea", memory_key="idea").model_copy(
+        update={"tags": ["decision:proposed"]}
+    )
+    sources["idea"] = idea
+    ideas = [digest(idea, session_id=f"s{i}", distance=0.1 + i / 1000) for i in range(20)]
+    sources.update(
+        {d["session_id"]: idea.model_copy(update={"session_id": d["session_id"]}) for d in ideas}
+    )
+    rows = [*ideas, digest(source, distance=0.5)]
+
+    class Shortlist:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return rows[: params["lim"]]
+
+    async def keys(rule: PackRule | None) -> list[str]:
+        where = {"org": "o", "namespace": "ns", "agent": "*", "user_id": source.user_id}
+        found = await fetch_session_summaries(
+            Shortlist(), **where, query_vec=[0.1], embedding_model="m", rule=rule
+        )
+        return [hit.content_excerpt for hit in found]
+
+    assert await keys(PackRule(ServeLine())) == ["current fact"]
+    assert await keys(None) == ["an idea"] * 5
 
 
 async def test_a_missing_source_and_a_forged_sentence_do_not_hide_a_valid_neighbour(

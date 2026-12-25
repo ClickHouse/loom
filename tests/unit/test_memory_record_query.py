@@ -10,11 +10,27 @@ reference uses the CH-valid `AS <alias> FINAL` ordering.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 import pytest
 from fastapi import HTTPException
 
+from server.core import label_scope
 from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
-from server.memory.store.record_query import _build_record_query, _build_record_query_at
+from server.memory.store import record_query
+
+# The plain scope of the namespace `_inp` names: nothing of it is left out.
+_LABEL = label_scope.LabelScope(("n",))
+
+
+def _build_record_query(input: MemoryRecordQueryInput) -> tuple[str, dict]:
+    return record_query._build_record_query(input, _LABEL)
+
+
+def _build_record_query_at(
+    input: MemoryRecordQueryInput, record_ns: int, world: datetime | None
+) -> tuple[str, dict]:
+    return record_query._build_record_query_at(input, record_ns, world, _LABEL)
 
 
 def _inp(**kw) -> MemoryRecordQueryInput:
@@ -134,6 +150,21 @@ def test_bad_predicate_field_name_rejected() -> None:
         _build_record_query(_inp(predicates=[RecordPredicate(field="1bad", number=1)]))
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        {"filters": {"amount\n": "1"}},
+        {"predicates": [RecordPredicate(field="amount\n", number=1)]},
+    ],
+)
+def test_a_field_name_with_a_final_newline_is_refused(named: dict) -> None:
+    # `$` alone matches before a final newline.
+    with pytest.raises(HTTPException) as exc:
+        _build_record_query(_inp(**named))
+    assert exc.value.status_code == 400
+    assert exc.value.detail["code"] == "BAD_FIELD_NAME"
+
+
 def test_the_builder_with_no_time_field_reads_the_current_records() -> None:
     """A time field is the other builder's: this one reads `loom.memory_records` and
     binds no instant, whatever the input carries."""
@@ -174,7 +205,8 @@ def test_about_a_world_time_one_record_decides_each_logical_key() -> None:
     sql, params = _build_record_query_at(_inp(), _K, world)
     assert "coalesce(a.valid_at, a.created_at) <= {as_of:DateTime}" in sql
     assert "ORDER BY a.first_version DESC, a.record_id DESC" in sql
-    assert "LIMIT 1 BY a.memory_key," in sql and "if(a.memory_key = '', a.record_id," in sql
+    assert "LIMIT 1 BY a.namespace, a.memory_key," in sql
+    assert "if(a.memory_key = '', a.record_id," in sql
     assert "r.status IN ('active', 'superseded') AND r.tombstoned_at IS NULL" in sql
     assert "(r.valid_to IS NULL OR r.valid_to > {as_of:DateTime})" in sql
     assert "r.valid_to >= {as_of:DateTime}" not in sql
@@ -195,7 +227,7 @@ def test_predicates_at_a_time_keep_the_terms_of_the_plain_query() -> None:
     assert having in sql
     assert "FROM loom.memory_record_fields AS f FINAL" in sql and "GROUP BY f.record_id" in sql
     assert "NYC" not in sql and "21" not in sql
-    assert {k: v for k, v in params.items() if k != "k"} == plain_params
+    assert {k: v for k, v in params.items() if k not in ("k", "lk_n")} == plain_params
     with pytest.raises(HTTPException):
         _build_record_query_at(_inp(filters={"bad-name!": "x"}), _K, None)
 

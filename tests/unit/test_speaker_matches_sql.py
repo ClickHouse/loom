@@ -2,15 +2,17 @@
 definitions: S7's map keys per bound (address, revision), S0 and S1 over the heads and
 maps they join, S1's count past its cap, S4's sample, S4t's top labels and the uploads'
 labels, S5's titles by whole words as names are compared, and S6's match on the latest
-map of a head, unmerged versions included, S8's ids stored beside an email, and S9's
-copies below a head within the characters one read carries. Skips without the
-`clickhouse` binary."""
+map of a head, unmerged versions included, S6a's addresses any version of which names a
+person, S8's ids stored beside an email, S9's copies below a head within the characters
+one read carries, and S10's ids on a participant whose person identity holds a key.
+Skips without the `clickhouse` binary."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import json
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -19,6 +21,7 @@ from server.core.naming import not_reserved_sql
 from server.erasure.domain.person_hash import key_prefix, title_token_sequences
 from server.knowledge.store import speaker_matches as sm
 from tests.unit import clickhouse_local
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
@@ -346,6 +349,65 @@ def test_s6_matches_a_head_by_an_upstream_id_alone() -> None:
 _ANA_NAME = "name:ana ruiz"
 
 
+def _s6a(setup: list[str], *, keys: Sequence[str] = (_ANA,), after: str = "") -> list[str]:
+    """S6a's addresses in `eng` any stored map of which names one of Ana's `keys`."""
+    p = key_prefix("acme")
+    params = {
+        "org": "acme",
+        "ns": "eng",
+        "p": p,
+        "hashes": sorted(hashlib.sha256(f"{p}{k}".encode()).hexdigest() for k in keys),
+        "limit": 10,
+        "after": after,
+    }
+    return [r["source_uri"] for r in _rows(setup, sm.NAMED_IN_ANY_VERSION, params)]
+
+
+def test_s6a_finds_a_version_below_any_head_that_names_the_person() -> None:
+    setup = [
+        # the head was edited to leave her out
+        _map("eng", "zoom://a", 1, 1, [_ANA, _BEN]),
+        _map("eng", "zoom://a", 2, 2, [_BEN]),
+        _doc("eng", "zoom://a", 2),
+        # the head was deleted after leaving her out
+        _map("eng", "zoom://b", 1, 1, [_ANA]),
+        _map("eng", "zoom://b", 2, 2, [_BEN]),
+        _doc("eng", "zoom://b", 2, deleted=True),
+        # no head at all, and a chat map: still her words
+        _map("eng", "zoom://c", 1, 1, [_ANA], kind="chat"),
+        # the head names her too
+        _map("eng", "zoom://d", 1, 1, [_ANA]),
+        _doc("eng", "zoom://d", 1),
+        # an older unmerged version of the head's revision named her: the merge's to remove
+        _map("eng", "zoom://e", 1, 1, [_ANA]),
+        _map("eng", "zoom://e", 1, 2, [_BEN]),
+        _doc("eng", "zoom://e", 1),
+        # the later version of a revision below the head names her
+        _map("eng", "zoom://i", 1, 1, [_BEN]),
+        _map("eng", "zoom://i", 1, 2, [_ANA]),
+        _map("eng", "zoom://i", 2, 3, [_BEN]),
+        _doc("eng", "zoom://i", 2),
+        # never named her, by name only, or in another namespace
+        _map("eng", "zoom://f", 1, 1, [_BEN]),
+        _doc("eng", "zoom://f", 1),
+        _map("eng", "zoom://g", 1, 1, [_ANA_NAME]),
+        _map("ops", "zoom://h", 1, 1, [_ANA]),
+    ]
+    found = ["zoom://a", "zoom://b", "zoom://c", "zoom://d", "zoom://i"]
+    assert _s6a(setup) == found
+    assert _s6a(setup, after="zoom://b") == found[2:]
+    assert _s6a(setup, keys=[_ANA_NAME]) == []
+
+
+def test_s6a_matches_by_slack_id_and_upstream_id() -> None:
+    setup = [
+        _map("eng", "slack://a", 1, 1, ["slack_id:U1"], kind="chat"),
+        _map("eng", "gh://b", 1, 1, ["uid:github:Ana-R"], kind="chat"),
+        _map("eng", "gh://c", 1, 1, ["uid:github:ben"], kind="chat"),
+    ]
+    assert _s6a(setup, keys=["slack_id:U1", "uid:github:Ana-R"]) == ["gh://b", "slack://a"]
+
+
 def _s6v(setup: list[str], after: str = "") -> list[tuple[str, int]]:
     """S6v's hits for Ana, by email and by name, over `setup`."""
     p = key_prefix("acme")
@@ -425,12 +487,14 @@ def _people_map(
     *,
     revision: int = 1,
 ) -> str:
-    """A map with no turns whose participants are `people`, keyed by `keys`."""
+    """A map with no turns whose participants are `people`, keyed by `keys`, its person
+    keys the union of theirs."""
+    person_keys = sorted({k for p in people for k in p.get("person_keys", ())})
     return (
         "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id, kind, "
-        "item_type, time_precision, speaker_keys, participants, version) VALUES ('acme', "
-        f"'{ns}', '{uri}', {revision}, '{_DOC_ID}', 'chat', '{item_type}', 'turn', {keys!r}, "
-        f"{json.dumps(people)!r}, 1)"
+        "item_type, time_precision, speaker_keys, person_keys, participants, version) VALUES "
+        f"('acme', '{ns}', '{uri}', {revision}, '{_DOC_ID}', 'chat', '{item_type}', 'turn', "
+        f"{keys!r}, {person_keys!r}, {json.dumps(people)!r}, 1)"
     )
 
 
@@ -626,3 +690,138 @@ def test_s9_cuts_a_multibyte_row_to_the_whole_characters_within_its_cap_bytes() 
     texts, partial = found["chat://a"]
     assert sorted(texts) == sorted(["é" * 50, "a" + "é" * 49]) and partial
     assert sum(len(t.encode()) for t in texts) <= 200
+
+
+def _s10_params(namespaces: list[str], keys: list[str], *, limit_by: int) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "nss": namespaces,
+        "chat_items": ["slack_channel_day", "slack_thread"],
+        "chat_kind": "slack",
+        "upstream_kinds": ["github", "linear", "notion"],
+        "keys": keys,
+        "limit_by": limit_by,
+    }
+
+
+def _held(name: str, store_id: str, *keys: str, kind: str = "") -> dict[str, Any]:
+    """A participant with no email whose person identity is `keys`, its store id one of
+    source kind `kind` when given."""
+    held = {"name": name, "email": "", "store_id": store_id, "person_keys": list(keys)}
+    return {**held, "store_kind": kind} if kind else held
+
+
+def _s10(rows: list[dict[str, Any]]) -> list[tuple[str, str, str, list[str]]]:
+    return [(r["namespace"], r["kind"], r["id"], sorted(r["keys"])) for r in rows]
+
+
+def test_s10_answers_the_ids_whose_own_participant_holds_a_key_per_namespace() -> None:
+    """Fails when S10 answers another participant of a map that holds the person's keys,
+    takes a store id of a kind no erasure matches by for an upstream id, answers a user id
+    as a member id, or drops a key one of an id's maps holds."""
+    ben = _held("Ben", "U99", "kb")
+    author = "a0000001-aaaa-4aaa-8aaa-000000000001"
+    rows = _rows(
+        [
+            _people_map("eng", "slack://1", "slack_thread", [], [_held("Ana", "U07", "k1"), ben]),
+            _people_map(
+                "eng", "slack://2", "slack_thread", [], [_held("Ana", "U07", "k2", kind="slack")]
+            ),
+            _people_map("ops", "slack://1", "slack_channel_day", [], [_held("Ana", "W09", "k2")]),
+            # A tracker issue's author and a code-host issue's commenter, by their user ids.
+            _people_map(
+                "eng", "issue://1", "issue_thread", [], [_held("Ana", author, "k1", kind="linear")]
+            ),
+            _people_map(
+                "eng",
+                "issue://2",
+                "issue_thread",
+                [],
+                [_held("Ana", "id:4242", "k2", kind="github")],
+            ),
+            # A map that holds none of the keys is not read.
+            _people_map("eng", "slack://3", "slack_thread", [], [ben]),
+            # A store id of no author id kind answers nothing: a meeting store's attendee, a
+            # Slack kind outside a Slack map, an issue's participant with no kind.
+            _people_map(
+                "eng",
+                "zoom://1",
+                "meeting_transcript",
+                [],
+                [_held("Ana", "z-1", "k1", kind="zoom")],
+            ),
+            _people_map(
+                "eng", "issue://3", "issue_thread", [], [_held("Ana", "U55", "k1", kind="slack")]
+            ),
+            _people_map("eng", "issue://4", "issue_thread", [], [_held("Ana", "U56", "k1")]),
+            # A participant with no id answers nothing.
+            _people_map("eng", "slack://4", "slack_thread", [], [_held("Ana", "", "k1")]),
+            # A participant written before identities were held answers nothing.
+            _people_map(
+                "eng",
+                "slack://5",
+                "slack_thread",
+                ["email:ana@acme.com"],
+                [{"name": "Ana", "email": "ana@acme.com", "store_id": "U66"}],
+            ),
+        ],
+        sm.IDENTIFIED_IDS,
+        _s10_params(["eng", "ops"], ["k1", "k2"], limit_by=10),
+    )
+    assert _s10(rows) == [
+        ("eng", "github", "id:4242", ["k2"]),
+        ("eng", "linear", author, ["k1"]),
+        ("eng", "slack", "U07", ["k1", "k2"]),
+        ("ops", "slack", "W09", ["k2"]),
+    ]
+
+
+def test_s10_bounds_each_namespace_on_its_own_over_every_kind() -> None:
+    busy = [
+        _people_map("a", f"slack://{i}", "slack_thread", [], [_held("Ana", f"U{i:02d}", "k1")])
+        for i in range(4)
+    ]
+    issue = _people_map(
+        "a", "issue://1", "issue_thread", [], [_held("Ana", "id:7", "k1", kind="github")]
+    )
+    quiet = _people_map("b", "slack://1", "slack_thread", [], [_held("Ana", "U07", "k1")])
+    rows = _rows(
+        [*busy, issue, quiet], sm.IDENTIFIED_IDS, _s10_params(["a", "b"], ["k1"], limit_by=3)
+    )
+    assert [(r["namespace"], r["kind"], r["id"]) for r in rows] == [
+        ("a", "github", "id:7"),
+        ("a", "slack", "U00"),
+        ("a", "slack", "U01"),
+        ("b", "slack", "U07"),
+    ]
+
+
+def test_s10_reads_each_map_at_its_latest_revision_holding_a_key() -> None:
+    """Fails when every revision of a rewritten channel day is parsed, or when a revision
+    after the last one holding the key hides the ids it holds."""
+    day = "slack_channel_day"
+    rows = _rows(
+        [
+            _people_map("eng", "slack://1", day, [], [_held("Ana", "U01", "k1")]),
+            _people_map("eng", "slack://1", day, [], [_held("Ana", "U02", "k1")], revision=2),
+            # Revision 3 no longer holds the key: revision 2 is the one read.
+            _people_map("eng", "slack://1", day, [], [_held("Ben", "U99", "kb")], revision=3),
+        ],
+        sm.IDENTIFIED_IDS,
+        _s10_params(["eng"], ["k1"], limit_by=10),
+    )
+    assert _s10(rows) == [("eng", "slack", "U02", ["k1"])]
+
+
+async def test_s10_binds_the_kinds_its_participants_are_answered_under() -> None:
+    """Fails when the wrapper binds a kind list other than the chat kind and the author id
+    kinds, or answers a row without its kind."""
+    ch = RecordingCH().on(
+        "FROM loom.discussion_turns",
+        [{"namespace": "eng", "kind": "linear", "id": "u-1", "keys": ["k2", "k1"]}],
+    )
+    found = await sm.identified_ids("acme", ["eng"], ["k1"], limit_by=101, ch=ch)  # type: ignore[arg-type]
+    assert found == [sm.IdentifiedId("eng", "linear", "u-1", ("k1", "k2"))]
+    [read] = ch.statements()
+    assert read.params == _s10_params(["eng"], ["k1"], limit_by=101)
+    assert await sm.identified_ids("acme", ["eng"], [], limit_by=101, ch=ch) == []  # type: ignore[arg-type]

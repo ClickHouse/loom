@@ -1,6 +1,7 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { confirmAction } from "../components/ConfirmDialog";
 import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { Profile } from "./Profile";
@@ -167,6 +168,27 @@ describe("Profile sections list", () => {
     ).toBeVisible();
   });
 
+  // Fails when the confirm of one section's Delete promises a restore: memory.delete
+  // refuses the text it removes.
+  it("says before one section's delete that its text is refused for good, then deletes it", async () => {
+    render(<Profile />);
+    await screen.findByText("about-me");
+    const row = screen.getByText("about-me").closest(".list-row") as HTMLElement;
+    await userEvent.click(within(row).getByRole("button", { name: "Actions for about-me" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for about-me" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete" }));
+    await waitFor(() =>
+      expect(api.deleteProfileSection).toHaveBeenCalledWith(expect.objectContaining({ namespace: "ns" }), "about-me"),
+    );
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Delete section "about-me"?',
+        message:
+          "Deleting it refuses its text for good: it cannot be restored, and a later memory for the same user in this namespace that contains this text is not saved. To correct a wrong value, edit it instead.",
+      }),
+    );
+  });
+
   it("selects a Shift-click range and every section, deletes them, and Escape clears", async () => {
     render(<Profile />);
     await screen.findByText("about-me");
@@ -185,5 +207,13 @@ describe("Profile sections list", () => {
     expect(toolbar()).toHaveTextContent("3 selected");
     await user.click(within(toolbar()).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(api.deleteProfileSection).toHaveBeenCalledTimes(3));
+    // Fails when the confirm promises a restore: memory.delete refuses the text it removes.
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Delete 3 profile sections?",
+        message:
+          "Deleting them refuses their text for good: they cannot be restored, and a later memory for the same user in this namespace that contains one of these texts is not saved. To correct a wrong value, edit it instead.",
+      }),
+    );
   });
 });

@@ -69,6 +69,7 @@ async def fetch_extra_branches(cfg: Any, git_dir: str, result: CodeIngestResult)
             cfg.git_remote,
             token=cfg.github_token,
             proxy_identity=cfg.git_proxy_identity,
+            by_path=gitrepo.is_path_entry(cfg),
         )
         local = await gitrepo.local_branch_shas(git_dir)
         wanted = gitrepo.branches_to_fetch(remote, local, globs, skip=cfg.git_branch)
@@ -78,9 +79,10 @@ async def fetch_extra_branches(cfg: Any, git_dir: str, result: CodeIngestResult)
             wanted,
             token=cfg.github_token,
             proxy_identity=cfg.git_proxy_identity,
+            by_path=gitrepo.is_path_entry(cfg),
         )
     except gitrepo.GitError as e:
-        result.errors.append(f"extra branches fetch: {e}")
+        result.errors.append(f"extra branches fetch: {gitrepo.failed_read(cfg, e)[1]}")
         return 0
     logger.info(
         "code_ingest: %s mirror %s fetched %d of %d extra branches (%s) in %d ms",
@@ -133,7 +135,7 @@ async def fetch_missing_merges(cfg: Any, git_dir: str, repo: Any, result: CodeIn
             detail=f"checked={len(rows)} missing={len(missing)} fetched={fetched}",
         )
     except gitrepo.GitError as e:
-        result.errors.append(f"ledger merges fetch: {e}")
+        result.errors.append(f"ledger merges fetch: {gitrepo.failed_read(cfg, e)[1]}")
         return 0
     except Exception as e:  # noqa: BLE001 — a ledger read failing must not stop the index
         result.errors.append(f"ledger merges sweep: {type(e).__name__}: {e}")
@@ -200,6 +202,7 @@ async def pin_merges(cfg: Any, git_dir: str, shas: list[str]) -> int:
                 want,
                 token=cfg.github_token,
                 proxy_identity=cfg.git_proxy_identity,
+                by_path=gitrepo.is_path_entry(cfg),
             )
         except gitrepo.GitError as e:
             named = {s for s in want if any(g.format(s) in str(e) for g in _GONE)}
@@ -252,6 +255,7 @@ async def fetch_pr_heads(cfg: Any, git_dir: str, repo: Any, result: CodeIngestRe
             cfg.git_remote,
             token=cfg.github_token,
             proxy_identity=cfg.git_proxy_identity,
+            by_path=gitrepo.is_path_entry(cfg),
         )
         local = await gitrepo.local_pull_heads(git_dir)
         wanted = gitrepo.pull_heads_to_fetch(
@@ -263,9 +267,10 @@ async def fetch_pr_heads(cfg: Any, git_dir: str, repo: Any, result: CodeIngestRe
             wanted,
             token=cfg.github_token,
             proxy_identity=cfg.git_proxy_identity,
+            by_path=gitrepo.is_path_entry(cfg),
         )
     except gitrepo.GitError as e:
-        result.errors.append(f"pr heads fetch: {e}")
+        result.errors.append(f"pr heads fetch: {gitrepo.failed_read(cfg, e)[1]}")
         return 0
     behind = sum(1 for n in open_prs if remote.get(n) and local.get(n) != remote.get(n))
     logger.info(
@@ -305,10 +310,12 @@ async def fetch_entry(cfg: Any, git_dir: str, repo: Any, result: CodeIngestResul
                     cfg.git_branch,
                     token=cfg.github_token,
                     proxy_identity=cfg.git_proxy_identity,
+                    by_path=gitrepo.is_path_entry(cfg),
                 )
         except gitrepo.GitError as e:
-            result.errors.append(f"fetch: {e}")
-            result.tier_failed(cfg, "fetch", f"fetch {cfg.git_remote}: {e}")
+            remote, why = gitrepo.failed_read(cfg, e)
+            result.errors.append(f"fetch: {why}")
+            result.fetch_failed(cfg, "fetch", remote, why)
             return False
         result.tier_ok(cfg, "fetch")
         await fetch_extra_branches(cfg, git_dir, result)
@@ -348,10 +355,17 @@ async def prefetch_mirrors(repos: list[Any], result: CodeIngestResult) -> int:
         try:
             async with fetch_lock(git_dir):
                 await gitrepo.fetch_many(
-                    git_dir, remote, branches, token=token, proxy_identity=identity
+                    git_dir,
+                    remote,
+                    branches,
+                    token=token,
+                    proxy_identity=identity,
+                    by_path=any(map(gitrepo.is_path_entry, cfgs)),
                 )
         except gitrepo.GitError as e:
-            result.errors.append(f"mirror fetch {git_dir}: {e}")
+            # the group shares its remote: an entry added by path, if any, names it
+            named = next(filter(gitrepo.is_path_entry, cfgs), cfgs[0])
+            result.errors.append(f"mirror fetch {git_dir}: {gitrepo.failed_read(named, e)[1]}")
             continue
         _FETCHED_THIS_PASS.update((git_dir, b) for b in branches)
         fetched += 1

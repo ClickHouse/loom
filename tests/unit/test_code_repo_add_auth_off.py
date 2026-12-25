@@ -41,12 +41,14 @@ async def test_auth_off_adder_becomes_maintainer(monkeypatch: pytest.MonkeyPatch
         git_remote="https://github.com/o/x",
         provider="github",
         branch="main",
-        classification="standard",
-        join_policy="open",
-        github_token="",
-        path_prefixes=[],
-        exclude=[],
         remote_head="abc",
+        entry=repo_admin.EntryKeywords(
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+        ),
     )
     make.assert_awaited_once_with("dev", "code-x", "you")
     assert out.my_role == "admin"

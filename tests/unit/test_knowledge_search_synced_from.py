@@ -420,7 +420,13 @@ async def test_the_mirror_row_survives_every_step_before_the_object_is_filled(
         for i, r in enumerate(("doc:one", "doc:one", "doc:two"))
     ]
     monkeypatch.setattr(
-        rerank, "rerank", AsyncMock(side_effect=lambda **kw: list(reversed(kw["candidates"])))
+        rerank,
+        "rerank_outcome",
+        AsyncMock(
+            side_effect=lambda **kw: rerank.RerankOutcome(
+                list(reversed(kw["candidates"])), "applied"
+            )
+        ),
     )
     out = await search_over(
         monkeypatch, store, chunks, "reranker", narrow_spans=True, collapse_sections=True

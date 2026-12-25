@@ -272,9 +272,13 @@ async def _status(monkeypatch: pytest.MonkeyPatch, row: dict[str, Any]) -> Erasu
     async def no_holds(*_: Any, **__: Any) -> dict:
         return {}
 
+    async def no_ledger_row(*_: Any) -> None:
+        return None
+
     monkeypatch.setattr(handlers.erasure_ledger, "fetch_request_status", fetch)
     monkeypatch.setattr(handlers, "_authorize_status_read", authorize)
     monkeypatch.setattr(handlers, "_hold_fields", no_holds)
+    monkeypatch.setattr(handlers.erasure_pg_ledger, "keys_retired", no_ledger_row)
     return await handlers.handle_erasure_status(ErasureStatusInput(erasure_id=_ID))
 
 

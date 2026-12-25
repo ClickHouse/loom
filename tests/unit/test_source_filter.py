@@ -13,10 +13,11 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import ValidationError, unknown_source
-from server.knowledge.app import source_filter
+from server.core.errors import BackendUnavailableError, ValidationError, unknown_source
+from server.knowledge.app import key_outputs, source_filter
 from server.knowledge.app.search import HybridSearchQuery, _filters
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, home
+from server.knowledge.store import source_rules as rules_store
 from server.transport.mcp_refusals import refusal_result
 
 ORG = "acme"
@@ -29,7 +30,7 @@ def _source(
     name: str,
     namespace: str = "team",
     *,
-    kind: str = "wiki",
+    kind: str = "notion",
     access: str = "namespace",
 ) -> KnowledgeSource:
     return KnowledgeSource(
@@ -46,13 +47,20 @@ def _source(
 # Every active source of the deployment, readable or not.
 REGISTRY = [
     _source("team-wiki"),
-    _source("team-docs", kind="drive"),
-    _source("team-tickets", kind="tracker"),
+    _source("team-docs", kind="gdrive"),
+    _source("team-tickets", kind="linear"),
     _source("paused-docs"),
-    _source("restricted-docs", "team-acl", kind="drive", access=MIRRORED_ACCESS),
-    _source("unhomed-docs", "team-closed", kind="drive", access=MIRRORED_ACCESS),
+    _source("restricted-docs", "team-acl", kind="gdrive", access=MIRRORED_ACCESS),
+    _source("unhomed-docs", "team-closed", kind="gdrive", access=MIRRORED_ACCESS),
     _source("secret", "finance"),
 ]
+
+# The key kinds the profiles of two readable sources and of an unreadable one declare.
+DECLARED = {
+    ("team", "team-wiki"): ["error_code"],
+    ("team-acl", "restricted-docs"): ["error_code", "ticket"],
+    ("finance", "secret"): ["invoice"],
+}
 
 
 def _stored(monkeypatch: pytest.MonkeyPatch, rows: list[KnowledgeSource]) -> list[tuple[Any, ...]]:
@@ -81,7 +89,32 @@ def _stored(monkeypatch: pytest.MonkeyPatch, rows: list[KnowledgeSource]) -> lis
 
     monkeypatch.setattr(source_filter.store, "selectable_sources_in", selectable)
     monkeypatch.setattr(source_filter.store, "active_names_in", readable_names)
+    _declare(monkeypatch, {}, reads)
     return reads
+
+
+def _declare(
+    monkeypatch: pytest.MonkeyPatch,
+    declared: dict[tuple[str, str], list[str]],
+    reads: list[tuple[Any, ...]] | None = None,
+    *,
+    ids: dict[tuple[str, str], str] | None = None,
+) -> None:
+    """`declared` as the key kinds the caller's org's live profile rows declare, by
+    (namespace, name), read as `source_rules.declared_key_kinds` reads them: every row of
+    the org asked for, readable or not, each with the id of the registry's source of the
+    name, or the one `ids` names. Each read is recorded in `reads` with its org."""
+
+    async def rows(org: str) -> list[tuple[Any, ...]]:
+        if reads is not None:
+            reads.append(("key_kinds", org))
+        return [
+            (ns, name, (ids or {}).get((ns, name), f"id-{name}"), kinds)
+            for (ns, name), kinds in declared.items()
+            if org == ORG
+        ]
+
+    monkeypatch.setattr(rules_store, "declared_key_kinds", rows)
 
 
 @pytest.fixture
@@ -154,7 +187,7 @@ def test_another_orgs_source_in_a_namespace_of_the_same_name_is_unknown(
     detail = refused.to_detail()
     assert (detail["reason"], detail["index"]) == ("unknown_source", 0)
     assert "partner-wiki" not in detail["nearest"] and "partner-wiki" not in refused.message
-    assert [s.name for s in _resolve(kinds=["wiki"]).sources] == ["team-wiki"]
+    assert [s.name for s in _resolve(kinds=["notion"]).sources] == ["team-wiki"]
 
 
 def test_a_model_that_reads_only_the_tool_text_sees_the_suggestions() -> None:
@@ -169,9 +202,9 @@ def test_a_model_that_reads_only_the_tool_text_sees_the_suggestions() -> None:
 def test_sources_and_kinds_both_hold(registry: list[KnowledgeSource]) -> None:
     """Fails when a source must satisfy only one of `sources` and `kinds`, an unknown kind
     is refused, or a paused source is not selected."""
-    both = _resolve(["team-wiki", "team-docs"], ["drive"])
+    both = _resolve(["team-wiki", "team-docs"], ["gdrive"])
     assert [s.name for s in both.sources] == ["team-docs"]
-    by_kind = _resolve(kinds=["wiki"])
+    by_kind = _resolve(kinds=["notion"])
     assert {s.name for s in by_kind.sources} == {"team-wiki", "paused-docs"}
     none = _resolve(kinds=["calendar"])
     assert none.sources == () and none.homes == () and none.namespaces == frozenset()
@@ -186,11 +219,11 @@ def test_a_filter_reads_only_the_sources_it_names(
     kind is refused as unknown; or when the readable names are read but to rank a
     refusal's suggestions."""
     reads = _stored(monkeypatch, registry)
-    both = _resolve(["team-wiki", "team-docs"], ["drive"])
+    both = _resolve(["team-wiki", "team-docs"], ["gdrive"])
     assert [s.name for s in both.sources] == ["team-docs"]
-    by_kind = {s.name for s in _resolve(kinds=["drive"]).sources}
+    by_kind = {s.name for s in _resolve(kinds=["gdrive"]).sources}
     assert by_kind == {"team-docs", "restricted-docs", "unhomed-docs"}
-    assert reads == [("sources", ["team-wiki", "team-docs"], []), ("sources", [], ["drive"])]
+    assert reads == [("sources", ["team-wiki", "team-docs"], []), ("sources", [], ["gdrive"])]
     reads.clear()
     _refusal(["team-wikki"])
     assert reads == [("sources", ["team-wikki"], []), ("names",)]
@@ -222,14 +255,22 @@ def test_one_read_of_the_sources_selects_for_several_filters_as_resolve_does(
     monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
 ) -> None:
     """Fails when `selectable` reads by name or kind, leaves a mirrored source unhomed, or
-    when `select` keeps other sources than `resolve` keeps, or refuses a name with other
-    bytes or suggestions."""
+    when `select` keeps other sources or key kinds than `resolve` keeps, a document set's
+    key kind among them, or refuses a name with other bytes or suggestions."""
     reads = _stored(monkeypatch, registry)
+    _declare(monkeypatch, DECLARED)
     found = asyncio.run(source_filter.selectable(ORG, READABLE))
     assert reads == [("sources", [], [])]
-    for names, kinds in ((["team-wiki", "team-docs"], ["drive"]), ([], ["drive"])):
-        picked = source_filter.select(found, sources=names, kinds=kinds)
+    declared = asyncio.run(key_outputs.declared_key_kinds(ORG, found))
+    for names, kinds in (
+        (["team-wiki", "team-docs"], ["error_code"]),
+        ([], ["gdrive", "error_code"]),
+        (["team-wiki", "team-docs"], ["gdrive"]),
+        ([], ["gdrive"]),
+    ):
+        picked = source_filter.select(found, sources=names, kinds=kinds, declared=declared)
         assert picked == _resolve(names, kinds)
+    assert source_filter.select(found, sources=[], kinds=["error_code"]).sources == ()
     assert ("mirror-1", "source-id:id-restricted-docs") in picked.homes
     with pytest.raises(ValidationError) as refused:
         source_filter.select(found, sources=["team-wikki"], kinds=[])
@@ -239,16 +280,16 @@ def test_one_read_of_the_sources_selects_for_several_filters_as_resolve_does(
 def test_a_source_name_keeps_documents_only_in_its_own_namespace(
     registry: list[KnowledgeSource],
 ) -> None:
-    """Two namespaces each register a source named `notes`, a wiki in one and a drive in
-    the other. Fails when a filter on the wiki kind, which also selects a source of the
-    drive's namespace, keeps the drive's documents: the term binds each tag to its
-    namespace, and leaves the tags alone first for the bloom index."""
+    """Two namespaces each register a source named `notes`, a Notion one in one and a
+    drive in the other. Fails when a filter on the Notion kind, which also selects a
+    source of the drive's namespace, keeps the drive's documents: the term binds each tag
+    to its namespace, and leaves the tags alone first for the bloom index."""
     registry[:] = [
         _source("notes", "team"),
-        _source("notes", "team-acl", kind="drive"),
+        _source("notes", "team-acl", kind="gdrive"),
         _source("handbook", "team-acl"),
     ]
-    chosen = _resolve(kinds=["wiki"])
+    chosen = _resolve(kinds=["notion"])
     assert chosen.homes == (("team", "source:notes"), ("team-acl", "source:handbook"))
     where, params = _filters(
         HybridSearchQuery(
@@ -279,3 +320,141 @@ def test_a_later_page_selects_what_is_left_of_its_sources(
     assert [s.name for s in left.sources] == ["team-wiki"]
     assert _resolve(["team-docs"], refuse=False).homes == ()
     _refusal(["team-docs"])
+
+
+def test_a_key_kind_keeps_the_sources_that_declare_it(
+    monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
+) -> None:
+    """Fails when a key kind is read as a source kind, so it selects nothing, keeps a
+    source that does not declare it, or is not named for the legs; when a source kind
+    sent beside it does not narrow the sources too; or when a name it does not hold is
+    kept."""
+    _declare(monkeypatch, DECLARED)
+    chosen = _resolve(kinds=["error_code"])
+    assert [s.name for s in chosen.sources] == ["team-wiki", "restricted-docs"]
+    assert chosen.key_kinds == ("error_code",)
+    both = _resolve(kinds=["gdrive", "error_code"])
+    assert ([s.name for s in both.sources], both.key_kinds) == (
+        ["restricted-docs"],
+        ("error_code",),
+    )
+    named = _resolve(["team-wiki", "team-docs"], ["error_code"])
+    assert ([s.name for s in named.sources], named.key_kinds) == (["team-wiki"], ("error_code",))
+    # No named source declares it, so it is a kind none of them has.
+    none = _resolve(["team-wiki", "team-docs"], ["ticket"])
+    assert (none.sources, none.key_kinds) == ((), ())
+    assert chosen.within(["team"]).key_kinds == ("error_code",)
+
+
+def test_source_kinds_alone_read_no_profile(
+    monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
+) -> None:
+    """Fails when a filter of the kinds a source row carries alone reads the profiles,
+    which a key kind may not be named after, or a kind that may be a key kind is judged
+    without the org's declarations, read once."""
+    reads = _stored(monkeypatch, registry)
+    _declare(monkeypatch, DECLARED, reads)
+    assert _resolve(kinds=["gdrive", "notion", "mcp"]).key_kinds == ()
+    assert reads == [("sources", [], ["gdrive", "notion", "mcp"])]
+    reads.clear()
+    _resolve(kinds=["error_code"])
+    assert reads == [("sources", [], []), ("key_kinds", ORG)]
+
+
+def test_the_worker_kind_is_a_source_kind_beside_any_key_kind(
+    monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
+) -> None:
+    """A worker's source carries the kind `mcp`, and a profile declares other key kinds,
+    one of them stored as `mcp`. Fails when `kinds: ["mcp"]` reads the profiles or keeps
+    anything but the worker's sources, or when `mcp` sent beside a key kind is read as a
+    key kind, which would drop the worker's documents and keep only chunks holding
+    `mcp:<term>`."""
+    registry.append(_source("worker-docs", kind="mcp"))
+    reads = _stored(monkeypatch, registry)
+    declared = {
+        **DECLARED,
+        ("team", "team-wiki"): ["error_code", "mcp"],
+        ("team", "worker-docs"): ["error_code"],
+    }
+    _declare(monkeypatch, declared, reads)
+    alone = _resolve(kinds=["mcp"])
+    assert ([s.name for s in alone.sources], alone.key_kinds) == (["worker-docs"], ())
+    assert reads == [("sources", [], ["mcp"])]
+    both = _resolve(kinds=["mcp", "error_code"])
+    assert ([s.name for s in both.sources], both.key_kinds) == (["worker-docs"], ("error_code",))
+
+
+def test_key_kind_of_an_unreadable_source_selects_nothing(
+    monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
+) -> None:
+    """`invoice` is declared only in a namespace the caller cannot read. Fails when it
+    selects anything, is refused, or answers otherwise than a kind no source has, which
+    would tell the caller it exists; or when the org's declarations, read once, answer
+    that source's for the sources the caller reads."""
+    reads = _stored(monkeypatch, registry)
+    _declare(monkeypatch, DECLARED, reads)
+    hidden, unknown = _resolve(kinds=["invoice"]), _resolve(kinds=["no_such_kind"])
+    assert hidden == unknown
+    assert (hidden.sources, hidden.homes, hidden.key_kinds) == ((), (), ())
+    readable = [s for s in registry if s.namespace in READABLE]
+    answered = asyncio.run(key_outputs.declared_key_kinds(ORG, readable))
+    assert answered.keys() == {("team", "team-wiki"), ("team-acl", "restricted-docs")}
+    assert reads.count(("key_kinds", ORG)) == 1
+
+
+def test_a_profile_row_another_source_id_wrote_declares_nothing(
+    monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
+) -> None:
+    """A retired source of the name left its profile row. Fails when the source
+    registered under the name now is kept for the key kind that row declares."""
+    _declare(monkeypatch, DECLARED, ids={("team", "team-wiki"): "id-retired"})
+    assert [s.name for s in _resolve(kinds=["error_code"]).sources] == ["restricted-docs"]
+
+
+def test_declared_key_kinds_is_cached(
+    monkeypatch: pytest.MonkeyPatch, registry: list[KnowledgeSource]
+) -> None:
+    """Fails when two searches with a key kind read the profiles twice within the cache's
+    life, even for callers that read other namespaces, a profile apply on this replica
+    (`forget_declared`) does not make the next one read them again, one of another org
+    drops the entry, or a failed read is kept."""
+    reads: list[tuple[Any, ...]] = []
+    _declare(monkeypatch, DECLARED, reads)
+    for _ in range(2):
+        assert _resolve(kinds=["error_code"]).key_kinds == ("error_code",)
+    narrower = asyncio.run(source_filter.resolve(ORG, ["team"], sources=[], kinds=["error_code"]))
+    assert [s.name for s in narrower.sources] == ["team-wiki"]
+    key_outputs.forget_declared("globex")
+    _resolve(kinds=["error_code"])
+    assert len(reads) == 1
+    key_outputs.forget_declared(ORG)
+    _resolve(kinds=["error_code"])
+    assert len(reads) == 2
+    key_outputs.forget_declared(ORG)
+
+    async def down(org: str) -> list[tuple[Any, ...]]:
+        raise BackendUnavailableError("clickhouse unavailable")
+
+    monkeypatch.setattr(rules_store, "declared_key_kinds", down)
+    with pytest.raises(BackendUnavailableError):
+        _resolve(kinds=["error_code"])
+    _declare(monkeypatch, DECLARED, reads)
+    assert _resolve(kinds=["error_code"]).key_kinds == ("error_code",)
+    assert len(reads) == 3
+
+
+def test_the_kind_keys_are_a_term_of_every_leg_under_their_own_name() -> None:
+    """Fails when the kind keys are not a term on the chunks' keys, which the keys bloom
+    index prunes by, or are bound as `query_keys`, the exact-key leg's parameter."""
+    where, params = _filters(
+        HybridSearchQuery(
+            org=ORG,
+            namespaces=tuple(READABLE),
+            embedding_model="m",
+            query_vec=[],
+            top_k=5,
+            kind_keys=("error_code:62",),
+        )
+    )
+    assert "hasAny(keys, {kind_keys:Array(String)})" in where
+    assert params["kind_keys"] == ["error_code:62"] and "query_keys" not in params

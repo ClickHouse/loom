@@ -57,8 +57,12 @@ class Store:
         self.caps: list[int] = []
         self.states: list[dict[str, Any]] = []
         self.state_reads = 0
+        # (name, parent type) of each accepted entity type
+        self.types: list[tuple[str, str]] = []
+        self.type_reads = 0
         monkeypatch.setattr(store, "any_vocabulary", self._any)
         monkeypatch.setattr(store, "read_vocabulary", self._read)
+        monkeypatch.setattr(store, "read_type_parents", self._types)
         monkeypatch.setattr(refs_store, "delivery_states", self._states)
         monkeypatch.setattr(
             voc, "repositories_by_id", lambda org: {REPO: Repository(REPO, "acme/billing", "cns")}
@@ -84,6 +88,10 @@ class Store:
     async def _states(self, org: str, namespace: str) -> list[dict[str, Any]]:
         self.state_reads += 1
         return self.states
+
+    async def _types(self, org: str, namespace: str) -> list[tuple[str, str]]:
+        self.type_reads += 1
+        return self.types
 
 
 @pytest.fixture
@@ -145,7 +153,7 @@ def test_a_register_drops_the_namespaces_vocabulary_through_the_ontology_forget(
     reads: Store,
 ) -> None:
     gen = voc.generation(ORG, NS)
-    namespace_ontology._forget(ORG, NS)
+    namespace_ontology.forget(ORG, NS)
     assert voc.generation(ORG, NS) != gen
 
 
@@ -333,6 +341,34 @@ def test_a_build_takes_each_refs_place_and_state_from_its_live_row(reads: Store)
     assert waiting.shown_state == "pending" and v.stale_count == 1
 
 
+def test_a_line_names_a_parent_type_only_while_the_type_tree_links_it(reads: Store) -> None:
+    """Fails when a delivered line names a stored parent type the tree cuts (one no longer
+    accepted, or on a cycle), which relations no longer read as above the type, or when a
+    build reads the types for a namespace whose delivered types name no parent type."""
+    assert _load() is not None and reads.type_reads == 0
+    voc.forget(ORG, NS)
+    reads.rows = [
+        _row("lambda", parent_type="function"),
+        _row("loop_a", parent_type="loop_b"),
+        _row("microservice", parent_type="service"),
+    ]
+    # `function` was retired by a build before parent types; `loop_a` and `loop_b` raced
+    reads.types = [
+        ("lambda", "function"),
+        ("loop_a", "loop_b"),
+        ("loop_b", "loop_a"),
+        ("microservice", "service"),
+        ("service", ""),
+    ]
+    v = _load()
+    assert v is not None and reads.type_reads == 1
+    assert {e.name: e.parent for e in v.entries} == {
+        "lambda": "",
+        "loop_a": "",
+        "microservice": "service",
+    }
+
+
 def test_none_only_when_nothing_compiles(reads: Store) -> None:
     # the presence read admits an older version of an entry; the build compiles nothing
     reads.rows = []
@@ -511,7 +547,9 @@ def test_the_presence_read_is_one_key_prefix_row_without_final() -> None:
     ((sql, params),) = client.sql
     assert "FINAL" not in sql and sql.rstrip().endswith("LIMIT 1")
     assert "WHERE org = {org:String} AND namespace = {ns:String}" in sql
-    assert "status = 'accepted' AND (usage_notes != '' OR notEmpty(code_refs))" in sql
+    # A seed relation's row that applies delivers too (`ontology_layers.refs_live`).
+    live = "status IN ('accepted', 'follows', 'unused')"
+    assert f"{live} AND (usage_notes != '' OR notEmpty(code_refs))" in sql
     assert params == {"org": ORG, "ns": NS}
 
 

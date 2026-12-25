@@ -423,6 +423,71 @@ async def test_the_repositorys_document_list_leaves_file_documents_out(monkeypat
     )
 
 
+async def test_a_reader_the_label_scope_narrows_is_never_served_another_readers_listing(
+    monkeypatch,
+) -> None:
+    """The listing is kept per namespace for every reader, so only a reader under the plain
+    filter reads or fills the cache. Fails when a reader who does not hold a lapsed removal
+    entry is served the hidden document from the listing a holder filled, or a holder is
+    served the short listing a narrowed reader filled."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.knowledge.app import document_reads, source_access
+
+    entry = "r#0:default_label"
+    stored = [
+        {"namespace": "code-kj", "source_uri": "doc://runbook", "reach_removed": []},
+        {"namespace": "code-kj", "source_uri": "doc://plan", "reach_removed": [entry]},
+    ]
+    narrowed, reads = False, 0
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"code-kj": (entry,)} if narrowed else {})
+
+    async def resolve(inp, *, scope=None):
+        return document_reads.ListRequest(inp, (inp.namespace,), None)
+
+    async def prepare(org, namespaces):
+        return source_access.ReadPlan(org)
+
+    async def run(request, plan, *, living):
+        # The converted read: the request's label condition over the stored rows.
+        nonlocal reads
+        reads += 1
+        scope = await label_scope.scope(ORG, request.namespaces)
+        rows = [
+            SimpleNamespace(source_uri=doc["source_uri"], title="", description="")
+            for doc in stored
+            if label_scope.admits(doc, scope)
+        ]
+        return SimpleNamespace(
+            output=SimpleNamespace(rows=rows), marked=False, lost=False, proofs=None
+        )
+
+    label_scope.install(loader)
+    monkeypatch.setattr(document_reads, "resolve_list", resolve)
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(document_reads, "run_checked_list", run)
+    monkeypatch.setattr("server.code.app.repo_scope.row_reach", _gate({"code-kj"}))
+
+    async def listed() -> list[str]:
+        return [doc["source_uri"] for doc in (await rd.list_repo_docs(ORG, "code-kj")).docs]
+
+    every, visible = ["doc://runbook", "doc://plan"], ["doc://runbook"]
+    assert await listed() == every  # a holder fills the cache
+    narrowed = True
+    assert [await listed(), await listed()] == [visible, visible]
+    narrowed = False
+    assert await listed() == every
+    assert reads == 3  # the narrowed reader read the store both times; the holder once
+    rd.reset_cache_for_tests()
+    narrowed = True
+    assert await listed() == visible
+    narrowed = False
+    assert await listed() == every
+    assert reads == 5
+
+
 @pytest.mark.asyncio
 async def test_a_search_under_the_repository_still_finds_a_file_document(monkeypatch) -> None:
     """The search under a repository's scope carries no tag filter, so a document made

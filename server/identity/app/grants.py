@@ -1,22 +1,29 @@
-"""grants.{create,list,revoke,approve} handlers."""
+"""grants.{create,list,resolve,revoke,approve} handlers."""
 
 from __future__ import annotations
 
+import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.auth import bot_flags
+from server.auth import aliases, bot_flags, field_access
 from server.auth.context import current_auth
 from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
-from server.core.errors import GrantBusyError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    GrantBusyError,
+    LoomServerError,
+    ValidationError,
+)
+from server.core.field_classes import check_defined, defined
 from server.core.listed_names import quoted_name
-from server.core.principals import is_public
+from server.core.principals import PUBLIC, is_public
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -26,18 +33,24 @@ from server.identity.api.models_grants import (
     GrantsListOutput,
     GrantsPendingForMeInput,
     GrantsPendingForMeOutput,
+    GrantsResolveInput,
+    GrantsResolveOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
     _GrantEntry,
     _PendingForMeEntry,
+    _ResolvedGrant,
 )
 from server.identity.app.namespace_autoregister import refuse_new_name
-from server.identity.domain.grants import GrantState, PendingGrant
+from server.identity.domain.grants import GrantCover, GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
+from server.identity.store import namespaces as namespaces_repo
+from server.observability import audit
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
 
 if TYPE_CHECKING:
+    from server.auth.authz import CachedGate
     from server.auth.jwt import AuthInfo
 
 log = logging.getLogger(__name__)
@@ -57,6 +70,15 @@ def public_reserved(message: str = PUBLIC_RESERVED) -> ValidationError:
 
 def _version() -> int:
     return time.time_ns()
+
+
+class Granted(NamedTuple):
+    """A grant `store_grant` wrote: when, under which subject, and the field classes it
+    lists."""
+
+    at: datetime
+    subject: str
+    field_classes: list[str]
 
 
 async def adopt_namespace(
@@ -193,6 +215,13 @@ def enforce_principal_target(namespace: str, subject: str, *, public_grant: bool
         raise ValidationError("groups, agents and everyone hold grants on collections only")
 
 
+async def listed_subject(org: str, person: str) -> str | None:
+    """The owner of an active row of `org`, or the subject of a live grant there, that is
+    `person` in any case, as stored and as `admin.users` lists it; None when neither is."""
+    handle = await namespaces_repo.account_handle(org, person)
+    return handle or await grants_repo.granted_spelling(org, person)
+
+
 @asynccontextmanager
 async def _group_held(org: str, subject: str) -> AsyncIterator[None]:
     """For a grant to a group, the group's claim from the check that it exists
@@ -217,7 +246,8 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     so no approval step. A pending elevation the new role does not satisfy
     is carried forward; one it satisfies is answered by the grant. A grants-only bot
     grants a person at most its maximum role, and never writes over a wider grant
-    (`bot_flags.check_grant_change`)."""
+    (`bot_flags.check_grant_change`). Field classes are checked before anything is
+    written (`_classes`); [] clears them at any time."""
     check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
     return await create_grant(input, check)
 
@@ -227,13 +257,14 @@ async def create_grant(
 ) -> GrantsCreateOutput:
     """`grants.create`; `may_replace` raises for a live row this caller must
     not write over, checked on the row read under the grant's claim."""
-    now, _ = await store_grant(input, may_replace)
+    granted = await store_grant(input, may_replace)
     return GrantsCreateOutput(
         org=input.org,
         namespace=input.namespace,
         subject=input.subject,
         role=input.role,
-        granted_at=now,
+        granted_at=granted.at,
+        field_classes=granted.field_classes,
     )
 
 
@@ -243,16 +274,17 @@ async def store_grant(
     *,
     issuer: str | None = None,
     public_grant: bool = False,
-) -> tuple[datetime, str]:
+) -> Granted:
     """`grants.create`'s checks and write: the code-namespace role ceiling, the principal
     target, a new name of another alphabet (`refuse_new_name`) and a group's claim, then
     the row under the subject's canonical spelling.
-    Returns when it was granted and the subject the row is stored under, which
-    `grants.create` does not answer. `issuer` is stamped as `granted_by` in place of the
-    caller: the maker of an invitation the caller accepts. `public_grant`: the caller
-    writes a grant to `public` (`enforce_principal_target`). A row stored under an email,
-    which no account of the org verified, gets its invited row in the router's email-to-org
-    index after it (best effort)."""
+    Returns when it was granted, the subject the row is stored under, which
+    `grants.create` does not answer, and the field classes it lists. `issuer` is stamped
+    as `granted_by` in place of the caller: the maker of an invitation the caller
+    accepts. `public_grant`: the caller writes a grant to `public`
+    (`enforce_principal_target`). A row stored under an email, which no account of the
+    org verified, gets its invited row in the router's email-to-org index after it (best
+    effort)."""
     from server.auth import identity_index
 
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
@@ -261,19 +293,18 @@ async def store_grant(
     # another alphabet than the rule's.
     await refuse_new_name(input.org, input.namespace)
     async with _group_held(input.org, input.subject):
-        granted, subject = await _create_grant(input, may_replace, issuer)
-    if "@" in subject:
-        await identity_index.invited(subject, input.org)
-    return granted, subject
+        granted = await _create_grant(input, may_replace, issuer)
+    if "@" in granted.subject:
+        await identity_index.invited(granted.subject, input.org)
+    return granted
 
 
 async def _create_grant(
     input: GrantsCreateInput,
     may_replace: Callable[[GrantState], None] | None,
     issuer: str | None = None,
-) -> tuple[datetime, str]:
-    """`grants.create`'s write and what follows it; returns when it was granted and the
-    subject it was written under."""
+) -> Granted:
+    """`grants.create`'s write and what follows it."""
     # A grant to a verified email is written under its account's login handle, so the
     # person keeps one row; any other spelling is written as typed. The downgrade
     # guard reads that same row.
@@ -286,14 +317,14 @@ async def _create_grant(
             f"the account of {quoted_name(input.subject)} signs in under the reserved name "
             "public, so no grant is written for it"
         )
-    now = await _write_or_lower(input, subject, may_replace, issuer)
+    now, classes = await _write_or_lower(input, subject, may_replace, issuer)
     if input.role == "admin":
         # Admin flows to the repository's other branches: from an operator entry to
         # all of them, from a page-added branch to standard page-added ones.
         from server.code.app.index import maintainers
 
         await maintainers.sync_quietly(input.org, input.namespace)
-    return now, subject
+    return Granted(now, subject, classes)
 
 
 async def _write_or_lower(
@@ -301,13 +332,14 @@ async def _write_or_lower(
     subject: str,
     may_replace: Callable[[GrantState], None] | None,
     issuer: str | None = None,
-) -> datetime:
+) -> tuple[datetime, list[str]]:
     """Write the grant under its own claim, unless it lowers an active admin:
     only `replace=true` lowers a grant (else 409), and that goes through
-    `_taking_admin`, once `may_replace` passed the admin's row: before the admin is
-    taken off the repository's other branches, and again as the write reads it."""
+    `_taking_admin`, once `may_replace`, the field classes (`_classes`) and the fleet
+    passed the admin's row: before the admin is taken off the repository's other branches,
+    on this process's cached answer of the fleet, and again as the write reads it."""
 
-    async def _write(_row: GrantState | None) -> datetime:
+    async def _write(_row: GrantState | None) -> tuple[datetime, list[str]]:
         return await _write_grant(input, subject, may_replace, issuer)
 
     async with grant_change(input.org, input.namespace, subject):
@@ -318,6 +350,12 @@ async def _write_or_lower(
             return await _write_grant(input, subject, may_replace, issuer)
         if may_replace is not None:
             may_replace(row)
+    # An undefined class, then one not every replica reads yet, is refused before the admin
+    # is taken off the repository's other branches; the write resolves the classes again
+    # against the row it replaces, and asks the fleet again.
+    _classes(input.field_classes, row.field_classes)
+    if input.field_classes:
+        await field_access.require_rollout(cached=True)
     return await _taking_admin(input, subject, _write, lowered_to=input.role)
 
 
@@ -326,9 +364,12 @@ async def _write_grant(
     subject: str,
     may_replace: Callable[[GrantState], None] | None = None,
     issuer: str | None = None,
-) -> datetime:
+) -> tuple[datetime, list[str]]:
     """`grants.create`'s read of the current grant and its write, under the
-    grant's claim."""
+    grant's claim; when it was granted and the field classes the row lists
+    (`_classes`). A row sent with classes waits for every live replica to read them
+    (`field_access.require_rollout`) once they are defined, so an undefined class is
+    refused 422 and never asked to retry."""
     existing = await _refuse_accidental_downgrade(input, subject, may_replace)
     if existing is not None and _active_admin(existing) and input.role != "admin":
         await _refuse_last_admin(input)
@@ -336,6 +377,9 @@ async def _write_grant(
     pending_since = existing.pending_since if existing is not None else None
     if pending_role is not None and grant_rank(input.role) >= grant_rank(str(pending_role)):
         pending_role, pending_since = None, None
+    classes = _classes(input.field_classes, existing.field_classes if existing else ())
+    if input.field_classes:
+        await field_access.require_rollout()
     now = datetime.now(UTC).replace(tzinfo=None)
     # granted_by is who issued the grant: the maker of an invitation being accepted
     # (`issuer`), else the authenticated caller, as grants.approve records the
@@ -345,22 +389,33 @@ async def _write_grant(
     granted_by = issuer or (
         auth.subject if auth is not None and auth.subject else input.granted_by or "admin"
     )
-    await grants_repo.insert_row(
-        {
-            "org": input.org,
-            "namespace": input.namespace,
-            "subject": subject,
-            "role": input.role,
-            "status": "active",
-            "pending_role": pending_role,
-            "pending_since": pending_since,
-            "granted_at": now,
-            "granted_by": granted_by,
-            "revoked_at": None,
-            "version": _version(),
-        }
-    )
-    return now
+    row: dict[str, Any] = {
+        "org": input.org,
+        "namespace": input.namespace,
+        "subject": subject,
+        "role": input.role,
+        "status": "active",
+        "pending_role": pending_role,
+        "pending_since": pending_since,
+        "granted_at": now,
+        "granted_by": granted_by,
+        "revoked_at": None,
+        "version": _version(),
+        "field_classes": classes,
+    }
+    await grants_repo.insert_row(row)
+    return now, classes
+
+
+def _classes(sent: list[str] | None, stored: Collection[str]) -> list[str]:
+    """The field classes a grant row lists: those `sent`, else `stored`, the classes of
+    the grant it replaces, as the row is written whole. A class sent that `stored` does
+    not list must be defined (422 `field_class_undefined`), so one removed from
+    `field_classes_custom` refuses new uses only."""
+    if sent is None:
+        return list(stored)
+    check_defined((c for c in sent if c not in stored), field="field_classes")
+    return sorted(set(sent))
 
 
 async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
@@ -368,7 +423,12 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     scope = ("grants.list", input.org, input.namespace)
     after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
     people = await grants_repo.people_page(
-        input.org, input.namespace, after=after, limit=input.limit + 1
+        input.org,
+        input.namespace,
+        after=after,
+        limit=input.limit + 1,
+        # A listing waits for no other replica's write: it decides no grant.
+        held=await aliases.alias_holders(input.org, (), granted_on=[input.namespace], fresh=False),
     )
     page, truncated = people[: input.limit], len(people) > input.limit
     entries = [
@@ -381,6 +441,7 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
             pending_since=p.pending_since,
             granted_at=p.granted_at,
             granted_by=p.granted_by,
+            field_classes=list(p.field_classes),
         )
         for p in page
     ]
@@ -388,11 +449,98 @@ async def handle_grants_list(input: GrantsListInput) -> GrantsListOutput:
     next_cursor = None
     if truncated:
         next_cursor = encode_bound_cursor(scope, page[-1].granted_at, page[-1].subject)
-    return GrantsListOutput(rows=entries, next_cursor=next_cursor, truncated=truncated)
+    return GrantsListOutput(
+        rows=entries,
+        next_cursor=next_cursor,
+        truncated=truncated,
+        defined_field_classes=sorted(defined()),
+    )
 
 
-# At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request on a
-# namespace with no admin behind a longer run the gate refuses is not listed until it shrinks.
+async def handle_grants_resolve(input: GrantsResolveInput) -> GrantsResolveOutput:
+    """Each spelling sent, in order, with the person's live grant on the namespace, as
+    grants.list lists the person, or none. A spelling folds as grants.list folds a stored
+    subject, by the one map every grant fold reads (`aliases.alias_holders`): onto the
+    person whose login handle, verified email or verified alias it is, the person
+    grants.create writes a grant to it for, else onto itself. Only the rows the gate reads
+    answer for the person: a row stored under an address beyond ASCII that only a verified
+    alias ties admits nobody (`grant_cache.GrantMap`), so it covers no one. The answer
+    names no spelling but those sent and the stored subjects grants.list names, and none
+    for a person with no such row there. Every read sees a grant or an alias another
+    replica just wrote, as the caller's next grant write follows the answer. A read that
+    fails refuses the call (503), never answering a spelling as ungranted."""
+    spellings = list(dict.fromkeys(input.subjects))
+    try:
+        held = await aliases.alias_holders(input.org, spellings, granted_on=[input.namespace])
+        covers = await grants_repo.covering(input.org, input.namespace, spellings, held=held)
+    except LoomServerError:
+        raise
+    except Exception as e:  # an unread directory is never answered as no grant
+        log.warning("grants.resolve: the grants or the directory were not read", exc_info=True)
+        raise BackendUnavailableError(
+            "The namespace's grants or the account directory could not be read, so nothing "
+            "was answered; resend the call.",
+            reason="grant_directory_unread",
+            retryable=True,
+        ) from e
+    return GrantsResolveOutput(rows=[_resolved(s, covers.get(s)) for s in input.subjects])
+
+
+def _resolved(asked: str, cover: GrantCover | None) -> _ResolvedGrant:
+    if cover is None:
+        return _ResolvedGrant(asked=asked)
+    return _ResolvedGrant(
+        asked=asked,
+        subject=cover.subject,
+        role=cover.role,
+        status=cover.status,
+        granted_at=cover.granted_at,
+        granted_by=cover.granted_by,
+    )
+
+
+# The label of the keyed hash a grants.resolve audit row holds a spelling as (`audit.keyed`):
+# a protocol constant, since another label gives every stored spelling another digest.
+RESOLVE_AUDIT_LABEL = b"grants-resolve-audit"
+
+
+def resolve_spelling_hmac(org: str, namespace: str, spelling: str) -> str:
+    """The keyed hash a grants.resolve audit row holds `spelling` as: `audit.keyed` of the
+    compact JSON `[org, namespace, spelling]`, the org and the namespace as the gate read
+    them, case kept, the spelling lower-cased. The scope is in the hashed value because
+    only an admin of that namespace can make the server hash a chosen spelling there.
+    That admin, matching the values of guesses in their own row, tells which of the
+    spellings they guess were asked about there, by whom and when, and each call that
+    tests guesses writes a row of its own; an admin of another namespace, who reads this
+    one's rows as a viewer, gets other values from their own calls."""
+    scoped = json.dumps(
+        [org, namespace, spelling.lower()], separators=(",", ":"), ensure_ascii=False
+    )
+    return audit.keyed(RESOLVE_AUDIT_LABEL, scoped)
+
+
+def resolve_audit_subject(input: GrantsResolveInput, response: Any) -> dict[str, Any]:
+    """What a grants.resolve audit row records: how many spellings the call sent and each
+    distinct one as a hash keyed by the root secret and bound to the org and namespace
+    (`resolve_spelling_hmac`), so a reader of the row who cannot call grants.resolve
+    there cannot confirm a guessed address. Nothing of the answer: a viewer reads the row
+    (`audit.list`), and a count of spellings answered would say, for a call of one
+    spelling, whether that address is a member's. `loom.audit_log` outlives an erasure, so
+    no spelling is kept in clear."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "asked": len(input.subjects),
+        "spelling_hmac": sorted(
+            {resolve_spelling_hmac(input.org, input.namespace, s) for s in input.subjects}
+        ),
+    }
+
+
+# At most _MAX_WINDOWS windows of at least _WINDOW rows a poll: past them, a request behind a
+# longer run the gate refuses is not listed until it shrinks. The one read after the cap takes
+# only the room left from the caller's own namespaces, through the gate too, so a request
+# there can wait behind refused rows as well.
 _WINDOW = 500  # not a setting: one poll's statement size; the request's limit raises it
 _MAX_WINDOWS = 4  # not a setting: one poll's statement count, a cost bound per request
 
@@ -402,22 +550,35 @@ async def handle_grants_pending_for_me(
 ) -> GrantsPendingForMeOutput:
     """The pending requests the caller can decide, newest first.
 
-    Up to `limit` of them: those in the namespaces they administer and, for a token with
-    no per-namespace roles holding admin or above (a flat admin token, an org admin), those
-    on a namespace with no admin where the gate admits them as its admin, as
-    `grants.approve` does. `grants_repo.pending_to_decide` reads both, a window at a time
+    Up to `limit` of them, each on a namespace where the gate admits the caller as its
+    admin, the check `grants.approve` makes there. They are read from the namespaces the
+    caller's subject administers and, for a token with no per-namespace roles holding
+    admin or above (a flat admin token, an org admin), from the namespaces with no admin
+    its claim reaches. `grants_repo.pending_to_decide` reads both, a window at a time
     (`_decidable`). The caller is the request's principal (all spellings); their
-    own requests are not approvals."""
+    own requests are not approvals. For a token with a role map, a delegation token
+    included, the statement reads only the namespaces its map names at admin, the only
+    ones the gate admits it to as their admin."""
     from server.auth.aliases import subject_aliases
-    from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None or not auth.subject:
         return GrantsPendingForMeOutput(rows=[])
+    # A token with a role map decides only where the map names admin, never on the rest
+    # of its subject's namespaces, so the statement reads those alone.
+    within = (
+        [ns for ns, _ in auth.ns_roles if auth.effective_role(input.org, ns) == Role.ADMIN]
+        if auth.act or auth.has_ns_roles()
+        else None
+    )
+    if within == []:
+        return GrantsPendingForMeOutput(rows=[])
     subjects = await subject_aliases(input.org, auth.subject)
     flat_admin = auth.has_role(Role.ADMIN) and not auth.has_ns_roles()
     claim = _claim_names(auth, input.org) if flat_admin else []
-    rows = await _decidable(auth, input.org, subjects, claim=claim, limit=input.limit)
+    rows = await _decidable(
+        auth, input.org, subjects, claim=claim, within=within, limit=input.limit
+    )
     return GrantsPendingForMeOutput(rows=[_pending_entry(r) for r in rows])
 
 
@@ -456,50 +617,70 @@ async def _decidable(
     subjects: list[str],
     *,
     claim: list[str] | None,
+    within: list[str] | None,
     limit: int,
 ) -> list[PendingGrant]:
-    """The requests the caller decides: those in the namespaces they administer, and those
-    on the namespaces with no admin that `claim` reaches (`_claim_names`). One on a
-    namespace with no admin waits on whoever the gate admits as its admin (the org's
-    admins, whom `namespace.adopt` also admits, and a flat admin token whose claim covers
-    it): it is kept only where the gate admits the caller as the namespace's admin, the
-    check `grants.approve` makes, so a restricted namespace, which no org authority or
-    claim of `*` reaches, is never named to them. The gate runs after the read, so windows are read
+    """The requests the caller decides, read in the namespaces of `within` alone (None:
+    every one): those in the namespaces its subject administers, and those on the
+    namespaces with no admin that `claim` reaches (`_claim_names`). Each is kept only
+    where the gate admits the caller as the namespace's admin, the check `grants.approve`
+    makes (`_admitted`). The subject's admin grant does not stand for the token, which
+    may hold less: a delegated token holds no more than its creator holds now, and a
+    role map no more than it names. On a restricted namespace the gate also needs the
+    token's own role at admin, which a `writer` sign-in lacks, and it refuses a namespace
+    whose default label the request does not hold (`namespace_labels.filter_reach`): a
+    request there that `grants.approve` would refuse the caller is not listed to it. A
+    request on a namespace with no admin waits on whoever the gate admits as its admin
+    (the org's admins, whom `namespace.adopt` also admits, and a flat admin token whose
+    claim covers it), so a restricted namespace, which no org authority or claim of `*`
+    reaches, is never named to them. The gate runs after the read, so windows are read
     until `limit` rows pass, the rows run out or `_MAX_WINDOWS` were read; then one more
-    read takes the requests in the caller's own namespaces, which need no gate. One
-    `CachedGate` hands every check the caller's grants from the cached grant map, and one
-    registry read answers a window's platform admin checks of whether a namespace is a
-    repository."""
-    from server.auth import authz, fail_closed
-    from server.auth.directory import repositories_read_once
+    read takes the requests in the subject's own namespaces from where the windows
+    stopped, through the gate too."""
+    from server.auth import authz
 
     gate = authz.CachedGate(auth, org)
-    admitted: dict[str, bool] = {}
+    verdicts: dict[str, bool] = {}
     kept: list[PendingGrant] = []
     after: grants_repo.PendingCursor | None = None
     for _ in range(_MAX_WINDOWS):
         rows, after = await grants_repo.pending_to_decide(
-            org, subjects, claim=claim, after=after, limit=max(limit, _WINDOW)
+            org, subjects, claim=claim, within=within, after=after, limit=max(limit, _WINDOW)
         )
-        unchecked = {r.namespace for r in rows if not r.has_admin} - admitted.keys()
-        with repositories_read_once(sorted(unchecked)):
-            for r in rows:
-                if not r.has_admin and r.namespace not in admitted:
-                    # A refusal for want of a read marks the request the server's.
-                    fail_closed.reset()
-                    admitted[r.namespace] = await gate.admits(r.namespace, Role.ADMIN)
-                    if not admitted[r.namespace]:
-                        fail_closed.refused_unverified()
-                if r.has_admin or admitted[r.namespace]:
-                    kept.append(r)
-                    if len(kept) >= limit:
-                        return kept
-        if after is None:
+        kept += await _admitted(gate, verdicts, rows, limit - len(kept))
+        if len(kept) >= limit or after is None:
             return kept
     own, _ = await grants_repo.pending_to_decide(
-        org, subjects, claim=[], after=after, limit=limit - len(kept)
+        org, subjects, claim=[], within=within, after=after, limit=limit - len(kept)
     )
-    return kept + own
+    return kept + await _admitted(gate, verdicts, own, limit - len(kept))
+
+
+async def _admitted(
+    gate: CachedGate, verdicts: dict[str, bool], rows: list[PendingGrant], room: int
+) -> list[PendingGrant]:
+    """The first `room` of `rows` on a namespace where `gate` admits the caller as its
+    admin, each namespace asked once a poll (`verdicts` keeps the answers). The gate hands
+    every check the caller's grants, and a delegated token's creator's, from the cached
+    grant maps, and one registry read answers the rows' platform admin checks of whether
+    a namespace is a repository."""
+    from server.auth import fail_closed
+    from server.auth.directory import repositories_read_once
+
+    kept: list[PendingGrant] = []
+    with repositories_read_once(sorted({r.namespace for r in rows} - verdicts.keys())):
+        for r in rows:
+            if r.namespace not in verdicts:
+                # A refusal for want of a read marks the request the server's.
+                fail_closed.reset()
+                verdicts[r.namespace] = await gate.admits(r.namespace, Role.ADMIN)
+                if not verdicts[r.namespace]:
+                    fail_closed.refused_unverified()
+            if verdicts[r.namespace]:
+                kept.append(r)
+                if len(kept) >= room:
+                    break
+    return kept
 
 
 async def _live_grant_rows(
@@ -509,10 +690,15 @@ async def _live_grant_rows(
     under each spelling the gate admits the person by, matched in any case. An
     address no verified account holds (`unheld`, returned beside the rows) and
     that never held a row here also takes the live rows of the unverified
-    accounts naming it (`aliases.spellings`)."""
+    accounts naming it (`aliases.spellings`). The public principal's rows are its own:
+    a revoke of `public` takes them alone, and a revoke of a person tied to the spelling
+    `public` leaves them."""
     from server.auth.aliases import spellings, verified_tie
 
+    if is_public(subject):
+        return await _rows_under(org, namespace, [PUBLIC]), False
     verified, held = await verified_tie(org, subject)
+    verified = [s for s in verified if not is_public(s)]
     # A verified account holding the address is the person (by its verified email,
     # or a handle that is the address): an unverified account naming it too is
     # someone else, whose rows and tokens stay.
@@ -523,7 +709,9 @@ async def _live_grant_rows(
     if await grants_repo.stored_spellings(org, namespace, verified, rows="all"):
         return [], unheld  # revoked already: a retry takes nothing more
     seen = {s.lower() for s in verified}
-    others = [s for s in await spellings(org, subject) if s.lower() not in seen]
+    others = [
+        s for s in await spellings(org, subject) if s.lower() not in seen and not is_public(s)
+    ]
     return await _rows_under(org, namespace, others), unheld
 
 
@@ -631,9 +819,7 @@ async def audit_stored_row(
     takes under another spelling, or one of several, gets one of its own as its
     write lands, so the log shows whose grant went. `unconfirmed`: its insert
     raised, and it may not have landed."""
-    from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
-    from server.observability import audit
 
     auth = current_auth()
     taken = {"namespace": namespace, "subject": subject, "named": named}
@@ -859,8 +1045,6 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     await _enforce_code_ceiling(input.org, input.namespace, str(target_role))
     # granted_by on the new row is the approver, not the requester — the
     # audit trail and the "approved by …" notification need the right person.
-    from server.auth.context import current_auth
-
     auth = current_auth()
     approver = auth.subject if auth is not None and auth.subject else row.granted_by or "admin"
     if input.decision == "approve":
@@ -937,7 +1121,6 @@ async def revoke_subject(org: str, subject: str, *, actor: str, erasure: bool = 
     is its own transaction, with its own generation and policy bump (the lock
     every memory commit of the org waits on) and notice. Returns how many."""
     from server.core.errors import BackendUnavailableError
-    from server.observability import audit
 
     revoked = 0
     attempted = False  # a write that landed but whose reply was lost still announces

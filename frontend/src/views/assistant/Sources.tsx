@@ -11,7 +11,7 @@ import { PopoverTrigger } from "../../components/ui/Menu";
 import { TipTarget } from "../../components/ui/TipTarget";
 import { Tip } from "../../components/ui/Tooltip";
 import { Unavailable } from "../../components/ui/Unavailable";
-import { abstentionLines } from "../../lib/abstention";
+import { abstentionLines, wrapUpLine } from "../../lib/abstention";
 import { displayLink } from "../../lib/displayLink";
 import { docsUrl } from "../../lib/docsLinks";
 import { monthYear } from "../../lib/format";
@@ -183,7 +183,8 @@ export function Sources({
   const lines = support === "none" && scope ? abstentionLines(scope) : null;
   const abstention = lines && (lines.searched !== null || lines.notSearched.length > 0) ? lines : null;
   const gap = coverage?.complete === false && !!coverage.summary;
-  if (!label && citations.length === 0 && !abstention && !gap) return null;
+  const wrapUp = scope ? wrapUpLine(scope) : null;
+  if (!label && citations.length === 0 && !abstention && !gap && !wrapUp) return null;
   return (
     <div className="mt-2 space-y-1" data-testid="assistant-sources">
       {label && (
@@ -211,6 +212,11 @@ export function Sources({
             </Unavailable>
           )}
         </div>
+      )}
+      {wrapUp && (
+        <p className="text-xs text-text-muted" data-testid="assistant-wrapped-up">
+          {wrapUp}
+        </p>
       )}
       {abstention && (
         <div className="text-xs text-text-muted" data-testid="assistant-abstention">

@@ -75,7 +75,7 @@ def rerankers(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, str]
     Cohere or to an operator's endpoint with its headers."""
     done: list[tuple[str, dict[str, str]]] = []
 
-    async def post(url: str, body: Any, headers: dict[str, str]) -> Any:
+    async def post(url: str, body: Any, headers: dict[str, str], read_s: Any = None) -> Any:
         done.append((url, headers))
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"results": []})
 
@@ -412,7 +412,8 @@ async def test_a_rerank_carrying_a_mirrors_text_is_held_from_an_insecure_endpoin
     _admitted(ORG)
     mirrored = [knowledge_hit("team"), knowledge_hit("team", stored_in=MIRROR)]
     with _scope(private):
-        assert await _rerank("lab", "q", mirrored, 2, org=ORG) == (mirrored, 0)
+        hits, reranked, leg, _ = await _rerank("lab", "q", mirrored, 2, org=ORG)
+    assert (hits, reranked, leg.state, leg.reason) == (mirrored, [], "skipped", "unavailable")
     assert plain_http_wire == []
 
 
@@ -825,7 +826,14 @@ def mirrored_answer(
             org=org, namespace="open", operation=runtime.ASSISTANT_OP, capture_level="off"
         )
         ticket = runtime.Ticket(
-            org, "open", "t", 0, "viewer", mirrored=True, reads_mirrors=reads_mirrors
+            org,
+            "open",
+            "t",
+            0,
+            "viewer",
+            mirrored=True,
+            reads_mirrors=reads_mirrors,
+            reader_digest="reader",
         )
         asked = [{"role": "user", "content": question}]
         async for _ in runtime.stream(ticket, asked, runtime.Answer()):
@@ -894,12 +902,14 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
         with not_public(kind):
             assert genai.admitted_org() == ORG
             assert genai.cache_org() == ("" if kind == "private_work" else ORG)
-            await _rerank("lab", "q", [knowledge_hit("team", stored_in=MIRROR)], 1, org=ORG)  # held
+            await _rerank(
+                "lab", "q", 2 * [knowledge_hit("team", stored_in=MIRROR)], 2, org=ORG
+            )  # held
         traced_before = [s.name for s in spans.get_finished_spans()]
         assert lines == []
         # The same hold under an ordinary request is logged naming the org: the first used
         # up no minute of its log line.
-        await _rerank("lab", "q", [knowledge_hit("team", stored_in=MIRROR)], 1, org=ORG)
+        await _rerank("lab", "q", 2 * [knowledge_hit("team", stored_in=MIRROR)], 2, org=ORG)
     assert f"a call for {ORG}/team carrying text of {ORG}/{MIRROR} " in caplog.text
     assert plain_http_wire == []
     if kind == "private_work":  # private work opens no span
@@ -984,6 +994,40 @@ def test_a_keyless_fallback_model_built_where_diagnostics_are_not_public_is_not_
     assert [r.getMessage() for r in caplog.records] == [
         "LOOM_LLM_PROVIDER=anthropic but its API key is not set; falling back to the fake "
         "LLM client for stage override model='claude-fallback-x'."
+    ]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_fake_fallback_left_out_where_diagnostics_are_not_public_is_logged_by_a_later_build(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+) -> None:
+    """A keyed model whose LOOM_LLM_FALLBACK_MODEL names the fake: the default client and a
+    `mid_model`'s, built where the line is dropped, are built again, so the next ordinary
+    build of each logs once that the fallback is left out."""
+    from server.llm import client as llm_client
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_model", "claude-sonnet-x")
+    monkeypatch.setattr(settings, "llm_fallback_model", "fake-echo-1")
+    monkeypatch.setattr(llm_client, "_cached", None)
+    monkeypatch.setattr(llm_client, "_override_cache", {})
+    monkeypatch.setattr(llm_client, "_wrapped_cache", {})
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    log = logging.getLogger(llm_client.__name__)
+    lines = unfiltered_lines(monkeypatch, log)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=log.name):
+        with not_public(kind):
+            llm_client.get_llm_client()
+            llm_client.get_llm_client_for_model("claude-opus-x")
+        assert lines == []
+        for _ in range(2):
+            llm_client.get_llm_client()
+            llm_client.get_llm_client_for_model("claude-opus-x")
+    assert [r.getMessage() for r in caplog.records] == [
+        f"LOOM_LLM_FALLBACK_MODEL=fake-echo-1 is left out for the model {model}: "
+        "it is the fake model"
+        for model in ("claude-sonnet-x", "claude-opus-x")
     ]
 
 

@@ -8,13 +8,15 @@ from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[2] / "server"
 
-# The modules that name the table: its repository and the handlers that call it, and
-# the erasure steps and census row that cover it.
+# The modules that name the table: its repository and the handlers that call it, the
+# erasure steps and census row that cover it, and the label census's reason it carries no
+# label.
 _NAMES_THE_TABLE = {
     "memory/store/stewardship.py",
     "memory/app/stewardship.py",
     "erasure/store/census.py",
     "erasure/store/steps_ledgers.py",
+    "core/label_scope.py",
 }
 # The modules that import a stewardship module: the group's own, the registry that
 # lists its ops, the reminder, which counts the items that wait and writes a task,

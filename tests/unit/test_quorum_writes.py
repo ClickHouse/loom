@@ -5,6 +5,7 @@ Pure: a fake driver client records what the wrapper hands it."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from typing import Any
 
@@ -129,6 +130,30 @@ async def test_a_second_quorum_failure_raises(monkeypatch):
     with ch_mod.quorum_writes(), pytest.raises(RuntimeError, match="Code: 285"):
         await c.insert("loom.t", [{"a": 1}])
     assert len(driver.inserts) == 2
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize(
+    "error",
+    [
+        "Code: 285. DB::Exception: too few. (TOO_FEW_LIVE_REPLICAS)",
+        "Code: 319. DB::Exception: Timeout while waiting for quorum. (UNKNOWN_STATUS_OF_INSERT)",
+    ],
+)
+async def test_a_callers_own_quorum_error_raises_after_one_attempt(monkeypatch, error, scoped):
+    """Fails when an insert that names its quorum is sent again after a quorum error, once
+    its column types are cached: the second attempt waits out the quorum again."""
+    driver = _Driver()
+    c = _client(driver, monkeypatch)
+    await c.insert("loom.t", [{"a": 1}], settings={"insert_quorum": "auto"})  # caches the types
+    driver.insert_errors = [error, error]
+    with (
+        ch_mod.quorum_writes() if scoped else contextlib.nullcontext(),
+        pytest.raises(RuntimeError, match=error[:9]),
+    ):
+        await c.insert("loom.t", [{"a": 2}], settings={"insert_quorum": "auto"})
+    assert len(driver.inserts) == 2  # the first insert, and one attempt of the second
+    assert not [q for q in driver.queries if "system.replicas" in q[0]]
 
 
 async def test_another_error_raises_without_the_replica_read(monkeypatch):

@@ -4,9 +4,12 @@ renewal and a release name the take's token, a lapsed lease goes to the next tak
 next token, the queue reads one org a statement, the orgs in turn, offering no leased job,
 each lane (ingest, transcribe) its own jobs and namespaces in the order of its own service,
 the transcribe lane's open jobs counted and its oldest found on its own index, mirrors,
-quota and spend waits and refused orgs left out of the oldest, and the open jobs with a
-cancel are read a page at a time (`server/knowledge/store/pg_jobs.py`, `JobLease`, `due`,
-`running_in_lane`, `open_in_lane`, `oldest_open` and `cancelled_open`)."""
+quota and spend waits and refused orgs left out of the oldest, the open jobs with a
+cancel are read a page at a time, and a source's latest media jobs a page at a time on
+their own index, its open media items counted on the open jobs' index
+(`server/knowledge/store/pg_jobs.py`, `JobLease`, `due`, `running_in_lane`,
+`open_in_lane`, `oldest_open`, `cancelled_open`, `latest_media_jobs` and
+`open_media_items`)."""
 
 from __future__ import annotations
 
@@ -250,6 +253,88 @@ async def test_the_open_jobs_with_a_cancel_are_read_on_their_own_index(
     plan = json.dumps(await pg.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args))
     assert '"Index Name": "knowledge_jobs_cancelled_open"' in plan, plan
     assert '"Index Name": "knowledge_jobs_open"' not in plan
+
+
+# ---- held routes ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lane", ["ingest", "transcribe"])
+async def test_the_queue_leaves_out_the_jobs_routed_to_a_held_service(dsn: str, lane: str) -> None:
+    """Over each deployment of `held_routes_fake.CASES` and every format and media type of
+    the lane, the statement (`pg_jobs._up`, its route lists bound non-empty) leaves out
+    exactly the jobs the router sends to a held service, as the Python reading of the
+    condition does (`held_routes_fake.held_out`, which `tests/unit/test_job_routes.py`
+    checks against the router): the media type read with its parameters dropped, spaces
+    and tabs trimmed and ASCII letters lowercased."""
+    from server.core.document_formats import route_key
+    from server.knowledge.domain import job_routes
+    from server.knowledge.store import pg_jobs
+    from server.knowledge.store.ingestions import Lane
+    from tests.unit.held_routes_fake import CASES, CONTENT_TYPES, LANES, held_out
+
+    the_lane = Lane(lane)
+    combos = [(fmt, ct) for fmt in LANES[the_lane] for ct in CONTENT_TYPES]
+    jobs: dict[str, tuple[str, str]] = {}
+    for n, (fmt, ct) in enumerate(combos):
+        stored = {"format": fmt} if the_lane is Lane.TRANSCRIBE else {"route_format": fmt}
+        row = await _job(
+            "acme", namespace=f"ns{n}", source_uri=f"up://{n}", content_type=ct, **stored
+        )
+        jobs[row["ingestion_id"]] = (fmt, ct)
+    for case, (routes, default, services) in CASES.items():
+        held = job_routes.held_routes(
+            frozenset(services),
+            {route_key(k): url for k, url in routes.items()},
+            default,
+            LANES[the_lane],
+        )
+        rows = await pg_jobs.due(1000, stale_after_s=120, refused=[], lane=the_lane, held=held)
+        offered = {j["ingestion_id"] for j in rows}
+        up = {i for i, (fmt, ct) in jobs.items() if not held_out(held, fmt, ct)}
+        assert offered == up, case
+        assert bool(held) == (len(up) < len(jobs)), case
+
+
+async def test_a_job_an_earlier_build_queued_is_written_its_route_format_once_no_run_holds_it(
+    dsn: str,
+) -> None:
+    """A job an earlier build queued with no route format key is written the one its
+    route is read by, its version and save time kept, so the queue leaves it out while
+    that route is held; a job a run holds and an ended one are not written."""
+    from server.core.document_formats import KNOWN_FORMATS
+    from server.knowledge.app import ingest_jobs
+    from server.knowledge.domain import job_routes
+    from server.knowledge.store import pg_jobs
+
+    older = await _job("acme", namespace="older", source_uri="up://a", filename="a.docx")
+    leased = await _job("acme", namespace="leased", source_uri="up://b", filename="b.docx")
+    ended = await _job("acme", namespace="ended", source_uri="up://c", filename="c.docx")
+    await pg.execute("UPDATE loom.knowledge_jobs SET row = row - 'route_format'")
+    await pg.execute("UPDATE loom.knowledge_jobs SET state = 'ready' WHERE namespace = 'ended'")
+    assert await pg_jobs.take(*_key(leased), ttl_s=60) is not None
+    before = await pg.fetchrow(
+        "SELECT version, updated_at FROM loom.knowledge_jobs WHERE ingestion_id = $1",
+        older["ingestion_id"],
+    )
+    for job in (older, leased, ended):
+        await ingest_jobs.fill_route_format(job)
+
+    async def route_format(job: dict[str, Any]) -> str | None:
+        return await pg.fetchval(
+            "SELECT row->>'route_format' FROM loom.knowledge_jobs WHERE ingestion_id = $1",
+            job["ingestion_id"],
+        )
+
+    assert [await route_format(j) for j in (older, leased, ended)] == ["docx", None, None]
+    after = await pg.fetchrow(
+        "SELECT version, updated_at FROM loom.knowledge_jobs WHERE ingestion_id = $1",
+        older["ingestion_id"],
+    )
+    assert dict(after) == dict(before)
+    held = job_routes.held_routes({"http://word"}, {}, "http://word", KNOWN_FORMATS)
+    assert await pg_jobs.due(10, stale_after_s=120, refused=[], held=held) == []
+    rows = await pg_jobs.due(10, stale_after_s=120, refused=[])
+    assert [j["ingestion_id"] for j in rows] == [older["ingestion_id"]]
 
 
 # ---- the transcribe lane --------------------------------------------------------------
@@ -506,3 +591,83 @@ async def test_an_open_jobs_transcript_is_owed_until_it_ends(dsn: str) -> None:
     assert await pg_jobs.save(ingestions.ingestion_row(job, state="ready"), taken.token) == "saved"
     await taken.release()
     assert not {"a" * 64, "b" * 64} & await pg_documents.owed_originals("acme", "docs")
+
+
+# ---- a source's media jobs ------------------------------------------------------------
+
+
+def _media_uri(item: str, source_id: str = "src-1") -> str:
+    from server.knowledge.domain import media
+
+    return media.job_uri(source_id, f"https://files.example.com/{item}")
+
+
+async def test_a_sources_latest_media_jobs_are_read_a_page_at_a_time(dsn: str) -> None:
+    """`latest_media_jobs`: the last queued live job of each of the source's media items,
+    those of the lowest job URIs past `after` up to the page, never a job of a source whose
+    id sorts just below or above this one's, or of another namespace; `open_media_items`
+    counts the items with a live job still to run or running."""
+    from server.knowledge.domain import media
+    from server.knowledge.store import pg_jobs
+
+    now = _now()
+    prefix = media.job_uri_prefix("src-1")
+    a, b, c = sorted(_media_uri(item) for item in "abc")
+    # The item's last queued job is its latest, though an earlier one was saved since.
+    await _job("acme", now, source_uri=a, state="failed", created_at=now - timedelta(hours=2))
+    await _job(
+        "acme", now - timedelta(minutes=30), source_uri=a, created_at=now - timedelta(hours=1)
+    )
+    await _job("acme", source_uri=b, state="processing")
+    await _job("acme", source_uri=c, state="ready")
+    await _job("acme", now - timedelta(days=31), source_uri=prefix + "f" * 32)  # expired
+    for neighbour in ("src-10", "src-1a"):
+        await _job("acme", source_uri=_media_uri("a", neighbour))
+    await _job("acme", namespace="wiki", source_uri=a)
+
+    page = await pg_jobs.latest_media_jobs("acme", "docs", prefix, limit=2)
+    assert list(page) == [a, b]
+    assert (page[a]["state"], page[b]["state"]) == ("pending", "processing")
+    assert set(page[a]) == {"state", "error_code", "media", "created_at", "updated_at", "sha256"}
+    rest = await pg_jobs.latest_media_jobs("acme", "docs", prefix, after=b, limit=9)
+    assert list(rest) == [c] and rest[c]["state"] == "ready"
+    assert list(await pg_jobs.latest_media_jobs("acme", "docs", prefix, limit=9)) == [a, b, c]
+    assert await pg_jobs.open_media_items("acme", "docs", prefix) == 2
+    assert await pg_jobs.latest_media_jobs("acme", "do\x00cs", prefix, limit=9) == {}
+    assert await pg_jobs.open_media_items("acme", "do\x00cs", prefix) == 0
+
+
+async def test_a_sources_media_jobs_are_read_on_the_indexes_by_source(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Among many ended jobs of the namespace's other addresses, the latest jobs are read
+    on the index by source and the open items counted on the open jobs' index, so the
+    source's own jobs bound each read."""
+    from server.knowledge.domain import media
+    from server.knowledge.store import pg_jobs
+
+    prefix = media.job_uri_prefix("src-1")
+    uri = _media_uri("a")
+    await _job("acme", source_uri=uri)
+    await pg.execute(
+        "INSERT INTO loom.knowledge_jobs (org, namespace, ingestion_id, source_uri, state,"
+        " next_attempt_at, created_at, updated_at, user_id, version, row)"
+        " SELECT 'acme', 'docs', 'ended-' || n, 'repo://' || n, 'ready', now(), now(),"
+        " now(), '-', 1, '{}' FROM generate_series(1, 5000) AS n"
+    )
+    await pg.execute("ANALYZE loom.knowledge_jobs")
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+    fetch = pg.fetch
+
+    async def recorded(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return await fetch(sql, *args)
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(pg, "fetch", recorded)  # `fetchval` reads through it
+        assert list(await pg_jobs.latest_media_jobs("acme", "docs", prefix, limit=10)) == [uri]
+        assert await pg_jobs.open_media_items("acme", "docs", prefix) == 1
+    indexes = ["knowledge_jobs_by_source", "knowledge_jobs_open"]
+    for (sql, args), index in zip(sent, indexes, strict=True):
+        plan = json.dumps(await pg.fetchval(f"EXPLAIN (FORMAT JSON) {sql}", *args))
+        assert f'"Index Name": "{index}"' in plan, plan

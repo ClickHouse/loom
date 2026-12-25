@@ -42,7 +42,7 @@ CARRYING: tuple[tuple[str, dict[str, Any], str, frozenset[str]], ...] = (
         "memory.verify",
         {},
         "changed",
-        frozenset({"verified_by", "verified_at", "verified_sha256"}),
+        frozenset({"verified_by", "verified_at", "verified_sha256", "confirmed_at"}),
     ),
     (
         "memory.lock",

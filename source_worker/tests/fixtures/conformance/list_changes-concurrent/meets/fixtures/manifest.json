@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "transport": "mcp",
+  "scope": "scope-0001",
+  "epochs": ["e0", "e1", "ew"],
+  "expect": {
+    "ids": ["doc-0001", "doc-0002", "doc-0003", "doc-0004"],
+    "edited": "doc-0002",
+    "unchanged": ["doc-0001"],
+    "concurrent": {
+      "inserted": ["doc-0005"],
+      "edited": ["doc-0003"],
+      "deleted": ["doc-0004"]
+    }
+  }
+}

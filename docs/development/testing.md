@@ -7,7 +7,7 @@ Which suite a test belongs in, what each suite needs to run, how tests skip when
 | Suite                                           | Path                                                                 | Needs                                                                         | Run locally                                                    | In CI                                                          |
 | ----------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------- |
 | Unit                                            | `tests/unit/`                                                        | no external services; optional ClickHouse binary                              | `make test-unit` (also runs `pytest bench -q`)                 | `unit` in parts, random order; `unit-coverage`, coverage ≥ 40% |
-| Bench harnesses                                 | `bench/` (its `test_*` files)                                        | nothing external                                                              | `pytest bench -q`                                              | `unit-coverage`                                                |
+| Bench harnesses                                 | `bench/` (its `test_*` files)                                        | no external services; optional ClickHouse binary                              | `pytest bench -q`                                              | `unit-coverage`                                                |
 | Integration                                     | `tests/integration/`                                                 | a migrated ClickHouse and a running server                                    | `make test-integration` with `LOOM_BASE_URL`                   | `integration`                                                  |
 | Analyzer corpus                                 | `tests/analyzer/`                                                    | a migrated ClickHouse (no server)                                             | `pytest tests/analyzer -q`                                     | `integration`                                                  |
 | Code lanes corpus                               | `tests/code_lanes/`, gated by `tests/unit/test_code_lanes_corpus.py` | nothing external                                                              | `python -m tests.code_lanes.corpus`                            | `unit`                                                         |
@@ -138,12 +138,18 @@ The integration suite runs against a live server, the way CI's `integration` job
 
 ```bash
 uv pip install --python .venv/bin/python --no-deps -e ./source_worker   # a test imports it
-bash dev/ci_start_clickhouse.sh                      # or the dev stack's ClickHouse
+bash dev/ci_start_clickhouse.sh                      # a ClickHouse of its own
+export LOOM_EMBEDDING_MODEL=fake-ngram-1024 LOOM_EMBEDDING_DIM=3072 LOOM_LLM_PROVIDER=fake
 make migrate
 LOOM_INSTANCE_LABEL=dev:$USER:tests LOOM_BACKGROUND_WORKERS=off make server &
 LOOM_BASE_URL=http://localhost:7777 make test-integration
 ```
 
+- The exported providers are CI's, which win over the stock `.env`'s local embedder: some
+  tests are calibrated to the fake embedder's vectors (`test_conflicts_stage.py` sets its
+  conflict threshold from them). The vector width is fixed when the tables are created, so
+  the suite runs on a ClickHouse of its own, not on the dev stack's, whose tables have the
+  `.env`'s width.
 - `tests/conftest.py` loads the repository's `.env` into the test process (filling only
   missing variables), so the tests and the server pick the same providers: rows written
   under one embedder are invisible to reads under another.
@@ -167,15 +173,30 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   repository (`code.repos`), each case and `make write-shapes` fail with one message and
   write no file: `memory.search` reads a hit's code links only where a repository is
   configured. CI's servers have one through `LOOM_CODE_ORG`, `LOOM_CODE_NAMESPACE` and
-  `LOOM_CODE_REPO` (`.github/workflows/ci.yml`); start the server with the same three.
+  `LOOM_CODE_REPO` (`.github/workflows/ci.yml`); start the server with the same three,
+  and with `LOOM_CH_READER_USER=loom_reader`, as CI does: a caller-shaped read such as
+  `memory.record.query`'s runs as that user, whose profile sets the `readonly=2` its line
+  holds, and without it that case fails with one message and writes no file.
   Under the Postgres authority, start it with `LOOM_CH_LOG_COMMENT_SEQ_SITE=true` too:
   the test then checks each KeeperMap statement, FINAL read and sequential read against
   the entries of `tests/mode_shapes.py`, and a change that takes one off a request path
   deletes its entry
   ([no impact between modes](../architecture/storage-authority.md#no-impact-between-modes)).
-- `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
+- `tests/integration/test_document_object_store_live.py` and
+  `tests/integration/test_governance_journal_bucket.py` also need an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
-  skips without it.
+  skip without it; the journal's cases need it to support object lock and create-if-absent
+  writes. `tests/integration/test_governance_journal_outage.py` needs that store and
+  `LOOM_PG_DSN`, and runs in the `integration-postgres` job.
+- `tests/integration/test_governance_journal_load.py` (`slow`) loads each journal store for
+  `LOOM_GOVERNANCE_JOURNAL_LOAD_S` seconds and skips without it. It needs the two-replica
+  stack (`dev/docker-compose.ch-replicas-2.yml`), `LOOM_PG_DSN`, that S3-compatible store
+  and `faketime` on the path; the nightly workflow (`.github/workflows/cell-nightly.yml`)
+  runs it for 600 seconds a store.
+- `tests/integration/test_read_op_parity.py` registers a live source on the test's
+  ClickHouse for its `live.*` vectors, at the host `LOOM_CH_HOST` names (`127.0.0.1` when
+  it is `localhost`): start the server with that host in `LOOM_LIVE_PRIVATE_HOSTS`, as CI's
+  job lists `127.0.0.1`, or the registration is refused and those cases fail.
 - The publishing tests in `tests/integration/test_knowledge_ingest_live.py` run their own
   job, which sends originals to a document extractor: they need one routed for SQL and TOML
   (`LOOM_DOCUMENT_EXTRACTOR_URL` or `LOOM_DOCUMENT_EXTRACTORS_JSON`, with its token; see
@@ -231,14 +252,17 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_PGCH_DSN=postgres://app:appdev@127.0.0.1:5433/app` beside the `LOOM_CH_*` of that
   ClickHouse. It skips without them. Remove the container afterwards
   (`docker rm -f -v loom-pgch`, or your `LOOM_PGCH_CONTAINER`).
-- `tests/integration/test_assistant_history.py` and
-  `tests/integration/test_assistant_options.py` ask the assistant a question, so those
+- `tests/integration/test_assistant_history.py`,
+  `tests/integration/test_assistant_options.py` and
+  `tests/integration/test_assistant_turn_keys.py` ask the assistant a question, so those
   cases run only with `LOOM_TEST_ASSISTANT_OFFLINE=1` in pytest's environment: the
   caller's statement that the server answers with its offline provider, which calls no
   model. Start that server with `LOOM_AUTH_REQUIRED=true`, `LOOM_ASSISTANT_ENABLED=true`
   and `LOOM_ASSISTANT_PROVIDER=fake`. Without the switch those cases skip; with it, a
   server that answers with another model fails them. CI's isolation gates part runs them
-  against its auth-on server, which runs the assistant on its offline provider.
+  against its auth-on server, which runs the assistant on its offline provider, and the
+  `integration-postgres` isolation profile runs the turn key file against its own, where
+  a completed answer's marker is a Postgres row.
 - `tests/integration/test_cross_principal_leakage.py` keeps a core list of reads it must
   exercise with a well-formed body. Among them are `namespace.inventory`,
   `namespace.audit`, `mentor.brief`, `curator.status` and `facts.path`, each with a
@@ -254,6 +278,38 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `destructive` stops merges, runs `OPTIMIZE` or deletes whole scopes, `provider` needs a
   real embedder or LLM and skips on the fakes, `recovery` drives a failure and the path
   back from it.
+- **Replicated ClickHouse.** A case marked `replicated_ch` runs against two or three
+  ClickHouse replicas with three Keeper nodes, which CI does not start, so it skips there.
+  Start a stack with `docker compose -f dev/docker-compose.ch-replicas-2.yml up -d --wait`
+  (or `dev/docker-compose.ch-replicas-3.yml`); the `two_replica_shape` and
+  `three_replica_shape` fixtures in `tests/integration/_replica_shapes.py` create the
+  replicated databases and start a server on the first replica, whose boot migrates them,
+  and a case may stop, kill and start a replica. `two_replica_shape_pg` starts its server
+  under the Postgres authority, in databases of its own and a Postgres database it creates
+  on `LOOM_PG_DSN`'s server, and skips without `LOOM_PG_DSN`.
+  `docker compose -f <file> down -v` removes the stack.
+- **Recovery from a lost replica and the restore drill.**
+  `tests/integration/test_two_replica_recovery.py` loses a replica of the two-replica
+  stack and follows the `LoomReplicaDown` runbook back; it runs only with
+  `LOOM_TEST_REPLICA_LOSS=1`, and its ClickHouse authority case needs
+  `LOOM_TEST_S3_ENDPOINT`, a local S3-compatible store that holds the governance journal.
+  `tests/integration/test_restore_drill.py` runs `loom restore-drill` into a second, empty
+  ClickHouse at `LOOM_TEST_DRILL_CH_PORT` that shares the first's `backups` directory
+  (`LOOM_CH_BACKUPS_DIR` for `dev/ci_start_clickhouse.sh`); its ClickHouse authority case
+  needs `LOOM_TEST_S3_ENDPOINT` and its Postgres authority case `LOOM_PG_DSN`. The
+  `ClickHouse nightly` workflow runs both under each authority, with `-p tests._no_skips`,
+  which fails a run where a case skipped. It runs each night, and on a pull request that
+  changes these tests, the backup, restore, reconcile, upgrade and vector index build code
+  they run, or the scripts that start their stacks (its `paths` list).
+- **The mixed-version pair.** `dev/clickhouse_mixed_pair.sh up` starts the two-replica
+  stack with its first replica on the oldest release Loom runs on and its second on the
+  release `latest` names, both pinned with `compatibility` to the older line, and prints
+  the `LOOM_CH_*` exports; `eval "$(dev/clickhouse_mixed_pair.sh up)"` takes them.
+  `tests/integration/test_clickhouse_mixed_versions.py` writes through each replica, reads
+  through the other, then runs `dev/clickhouse_mixed_pair.sh roll`, which restarts the
+  first replica on the second's release, as an upgrade's last restart does. The
+  `ClickHouse nightly` workflow runs it too; `dev/clickhouse_mixed_pair.sh down` removes
+  the stack.
 - **The oldest release.** The parts run on the release `latest` names. The
   `integration-oldest` job starts the newest patch release of the oldest minor Loom runs
   on, which is at or above that minor's floor patch
@@ -322,8 +378,8 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
 ### Against Loom Lite
 
 `make test-integration-lite` runs the suite against [Loom Lite](../architecture/loom-lite.md)
-from source, with the chdb-core release Lite pins installed (`server.core.chdb.MIN_CHDB_CORE`;
-a build of it before it is on PyPI). `ARGS` replaces the pytest arguments:
+from source, with a chdb-core at or above Lite's floor installed
+(`server.core.chdb.MIN_CHDB_CORE`). `ARGS` replaces the pytest arguments:
 
 ```bash
 make test-integration-lite
@@ -345,7 +401,10 @@ changed; requests to the server go through Lite's own chDB transport. The endpoi
 - loads external data as temporary tables, as `server.core.chdb.AsyncChdbClient` does;
 - starts each connection with a server's `session_timezone = 'UTC'` and
   `mutations_sync = 0`, and keeps the statements that stand in for the request's
-  settings and external data out of `system.query_log`.
+  settings and external data out of `system.query_log`;
+- reports the rows and bytes a statement wrote, as a server does. Lite's own client
+  reports none for a command, so `ch.execute` of an `INSERT ... SELECT` returns the count
+  in the tests' process and 0 in Lite's.
 
 The run starts the reference extractor, gives both processes the integration job's
 environment (fake providers, `LOOM_BACKGROUND_WORKERS=off`, the assistant off, sign-up
@@ -354,14 +413,9 @@ skips with that reason: it needs what Lite does not have by design (an analyst o
 ClickHouse user, `EXECUTE AS`, a second writer process killed mid-insert, replicas, an
 asynchronous insert queue). Postgres-authority tests skip: the harness gives pytest no
 `LOOM_PG_*` or `LOOM_ROUTER_PG_*` variable, no storage authority and no dotenv or settings
-file. While the installed chdb-core reports a zero `serverUUID()`, the harness passes that
-one preflight check in its own process and the session-protection proof reads no latch
-there. A second Loom process on the store gets no such pass, and its proof refuses: the
-run then also sets `LOOM_IT_LITE_ZERO_SERVER_UUID=1`, and a test marked
-`lite_zero_server_uuid`, one that starts such a process, skips. `--keep` (`python -m
-tests.integration._lite_server --keep ...`) keeps the directory with `server.log`,
-`extractor.log` and the data. The `lite` workflow runs it as `pytest integration on Lite`
-on a manual dispatch only; it is not a required check.
+file. `--keep` (`python -m tests.integration._lite_server --keep ...`) keeps the
+directory with `server.log`, `extractor.log` and the data. The `lite` workflow runs it as
+`pytest integration on Lite` on a manual dispatch only; it is not a required check.
 
 ## Concurrent write regressions
 
@@ -376,7 +430,17 @@ version alone does not prove that the head is unchanged.
 Admission tests cover the derived effects too. A definite refusal before a memory send
 leaves its search documents and existing search data unchanged. Test known commits and
 uncertain sends separately: privacy cleanup and lease retention depend on whether a send
-may have committed. Preserve the original backend exception, including cancellation.
+may have committed. Preserve the original backend exception, including cancellation. A
+memory write that fails having started no ClickHouse attempt (`ch.write_attempts`)
+releases its fences, so a fake client that models an uncertain send raises inside
+`write_attempt()` of `tests/unit/ch_fake.py`, which counts one attempt as started, as
+the real client does. A refusal raised there keeps the fences whatever its code: only
+the real client counts an attempt as one that wrote nothing, when it ends at its
+driver's read of the column types, before the guarded batch is sent, or when the answer
+the driver relays to a batch sent once (`server_error()` of the same module builds one)
+reads as a refusal before the statement (`ch_errors.refused_before_it_ran`). The unit
+cases script a server's text by hand; `tests/integration/test_refused_insert_live_ch.py`
+reads the refusals from a server.
 
 Pause fence release after the database acknowledges a write, then cancel the caller or
 fail the release. Verify that every owed audit receipt, announcement and privacy cleanup
@@ -460,9 +524,12 @@ a pull request that changes a statement's shape shows the new head in its diff.
 
 ```bash
 pytest tests/analyzer -q                              # what CI runs
-python -m tests.analyzer.corpus --write               # regenerate shapes.txt (review the diff)
+LOOM_ENV_FILE= python -m tests.analyzer.corpus --write   # regenerate shapes.txt (review the diff)
 python -m tests.analyzer.corpus --case erasure --errors
 ```
+
+`--write` needs no ClickHouse. `LOOM_ENV_FILE=` loads no `.env`, so a local one does not
+change what it renders.
 
 The [analyzer README](../../tests/analyzer/README.md) covers the case format, the
 migrated-target requirement and importing production shapes captured with
@@ -485,31 +552,31 @@ readback.
 Most gates are unit tests, so `make test-unit` runs them; the rest are `make lint` steps.
 Each names what to run when it fails.
 
-| Gate                            | Where                                                                                                                  | Fails when                                                                                                                                                                                                                                                                   |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Public copy                     | `tests/unit/test_public_copy.py`                                                                                       | the tree names an adjacent product, a person, an internal host or namespace, cites a paper or a design record; public pages name a competitor                                                                                                                                |
-| Doc links                       | `tests/unit/test_doc_links.py`                                                                                         | a relative link or `#anchor` in the root Markdown, `docs/` or the integration READMEs does not resolve                                                                                                                                                                       |
-| Settings reference              | `tests/unit/test_settings_reference.py`, `settings_reference.py --check`                                               | the generated configuration reference differs from the settings sources, or a field has no row                                                                                                                                                                               |
-| Docs reference                  | `tests/unit/test_docs_reference.py`, `docs_reference.py --check` (`make lint`)                                         | a generated region under `docs/reference/` is stale, or an op or renderer has no row                                                                                                                                                                                         |
-| Stock env matches docs          | `tests/unit/test_stock_env_matches_docs.py`                                                                            | the quickstart's stated stock `.env` values drift from `.env.example`, or a documented compose command lacks `--env-file .env`                                                                                                                                               |
-| Function length                 | `scripts/gates/function_length_gate.py` (lint)                                                                         | a file gains an oversized function, or a listed function grows past its baseline                                                                                                                                                                                             |
-| mypy ratchet                    | `scripts/gates/mypy_gate.py` (`make typecheck`)                                                                        | any file has more strict-mypy errors than `scripts/gates/mypy_baseline.json`                                                                                                                                                                                                 |
-| Secrets                         | `scripts/gates/check_no_secrets.py` (lint), `tests/unit/test_no_secrets_guard.py`, `tests/unit/test_secret_vectors.py` | a tracked file carries a credential-shaped value, or the gate, the server detector or a CLI, SDK or plugin redactor reads a case of `sdk/testdata/secret_vectors.json` other than the case says                                                                              |
-| Dashboard accessibility         | `biome lint frontend/src` (`make lint`, CI job `format`)                                                               | a dashboard `.tsx` adds an accessibility violation                                                                                                                                                                                                                           |
-| Cross-principal leakage         | `tests/integration/test_cross_principal_leakage.py`                                                                    | a read op, driven as another tenant, returns a canary nonce or a 500, or a core read is not exercised, or a read op the gate refuses a token scoped to namespaces is not listed by name; bodies come from each op's input model, so a new read op is probed the day it lands |
-| Worker registry snapshot        | `tests/unit/test_worker_registry_snapshot.py`, `snapshots/worker_registry.json`                                        | the enabled worker set, order, cadence or deadline changes under the `defaults`, `all_on`, `production` or `postgres_cell` profile                                                                                                                                           |
-| Worker registry parity          | `tests/unit/test_worker_registry_parity.py`                                                                            | the workers `/v1/admin/workers.status` lists and the ones the supervisor runs in the ClickHouse and Postgres cell modes together differ                                                                                                                                      |
-| Migrations additive             | `tests/unit/test_migrations_additive.py`                                                                               | a migration drops or renames a table or column, or exchanges tables outside a declared rebuild                                                                                                                                                                               |
-| Migration numbers               | `tests/unit/test_migration_numeric_order.py`                                                                           | two migration files share a number, other than a merged pair the test pins ([numbering](./migrations.md#numbering))                                                                                                                                                          |
-| Schema check                    | `schema-check` job: strict dry run, then `make schema-check`                                                           | the ledger holds a file the repository lacks, or `schemas/schema.sql` differs from a replay of every migration                                                                                                                                                               |
-| CLI surface snapshot            | `tests/unit/test_cli_surface_snapshot.py`, `snapshots/cli_tree.json`, `cli_help.json`                                  | any `loom` parser, argument, default or `--help` text changes, the Python SDK's commands (`sdk/python/loom/cli.py` and the modules beside it) included                                                                                                                       |
-| SDK surface snapshot            | `tests/unit/test_sdk_surface_contract.py`, `snapshots/sdk_public_api.json`                                             | an op is added, renamed or removed, or `loom.__all__`, a constructor keyword of `Agent` / `SyncAgent` / `Datapack`, or a public method of `Agent` or of a client, or its parameters, change                                                                                  |
-| Op reach census                 | `tests/unit/test_op_reach_census.py`, `op_reach_census.py --check`                                                     | an op has no reach path other than raw HTTP and is not experimental, an op has neither a dashboard call site nor an entry in `server/operations/dashboard.py`, or `reach_manifest.py` is stale                                                                               |
-| Op surfaces                     | `tests/unit/test_op_surfaces.py`                                                                                       | an op's MCP routing, its hidden-op refusal or its entry in `server/operations/dashboard.py` disagrees with its reach                                                                                                                                                         |
-| MCP listing budget              | `tests/unit/test_mcp_listing_budget.py`                                                                                | the default `tools/list` grows past its token ceiling or points a model at a tool it cannot call                                                                                                                                                                             |
-| Settings access                 | `tests/unit/test_settings_attribute_access.py`                                                                         | code reads a setting with `getattr(settings, "<field>", default)`                                                                                                                                                                                                            |
-| Generated SDK and plugin copies | `sdk_py_gen.py`, `sdk_ts_gen.py`, `agent_plugin_sync.py`, `served_skills.py` `--check` (lint)                          | a generated file differs from its source ([code generation](./code-generation.md))                                                                                                                                                                                           |
-| Formatting                      | `format` job, plus `ruff format --check` in `lint` (`make format-check` locally)                                       | ruff, Biome, Prettier, Taplo or shfmt would change a file                                                                                                                                                                                                                    |
+| Gate                            | Where                                                                                                                  | Fails when                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Public copy                     | `tests/unit/test_public_copy.py`                                                                                       | the tree names an adjacent product, a person, an internal host or namespace, cites a paper or a design record; public pages name a competitor                                                                                                                                                                                                                                                                |
+| Doc links                       | `tests/unit/test_doc_links.py`                                                                                         | a relative link or `#anchor` in the root Markdown, `docs/` or the integration READMEs does not resolve                                                                                                                                                                                                                                                                                                       |
+| Settings reference              | `tests/unit/test_settings_reference.py`, `settings_reference.py --check`                                               | the generated configuration reference differs from the settings sources, or a field has no row                                                                                                                                                                                                                                                                                                               |
+| Docs reference                  | `tests/unit/test_docs_reference.py`, `docs_reference.py --check` (`make lint`)                                         | a generated region under `docs/reference/` is stale, or an op or renderer has no row                                                                                                                                                                                                                                                                                                                         |
+| Stock env matches docs          | `tests/unit/test_stock_env_matches_docs.py`                                                                            | the quickstart's stated stock `.env` values drift from `.env.example`, or a documented compose command lacks `--env-file .env`                                                                                                                                                                                                                                                                               |
+| Function length                 | `scripts/gates/function_length_gate.py` (lint)                                                                         | a file gains an oversized function, or a listed function grows past its baseline                                                                                                                                                                                                                                                                                                                             |
+| mypy ratchet                    | `scripts/gates/mypy_gate.py` (`make typecheck`)                                                                        | any file has more strict-mypy errors than `scripts/gates/mypy_baseline.json`                                                                                                                                                                                                                                                                                                                                 |
+| Secrets                         | `scripts/gates/check_no_secrets.py` (lint), `tests/unit/test_no_secrets_guard.py`, `tests/unit/test_secret_vectors.py` | a tracked file carries a credential-shaped value, or the gate, the server detector or a CLI, SDK or plugin redactor reads a case of `sdk/testdata/secret_vectors.json` other than the case says                                                                                                                                                                                                              |
+| Dashboard accessibility         | `biome lint frontend/src` (`make lint`, CI job `format`)                                                               | a dashboard `.tsx` adds an accessibility violation                                                                                                                                                                                                                                                                                                                                                           |
+| Cross-principal leakage         | `tests/integration/test_cross_principal_leakage.py`                                                                    | a read op, driven as another tenant, returns a canary nonce or a 500, or a core read is not exercised, or a read op the gate refuses a token scoped to namespaces is not listed by name; bodies come from each op's input model, so a new read op is probed the day it lands; or a read of a team tells of a person's private note about it, or an agent's call changes a memory a person pinned or verified |
+| Worker registry snapshot        | `tests/unit/test_worker_registry_snapshot.py`, `snapshots/worker_registry.json`                                        | the enabled worker set, order, cadence or deadline changes under the `defaults`, `all_on`, `production` or `postgres_cell` profile                                                                                                                                                                                                                                                                           |
+| Worker registry parity          | `tests/unit/test_worker_registry_parity.py`                                                                            | the workers `/v1/admin/workers.status` lists and the ones the supervisor runs in the ClickHouse and Postgres cell modes together differ                                                                                                                                                                                                                                                                      |
+| Migrations additive             | `tests/unit/test_migrations_additive.py`                                                                               | a migration drops or renames a table or column, or exchanges tables outside a declared rebuild                                                                                                                                                                                                                                                                                                               |
+| Migration numbers               | `tests/unit/test_migration_numeric_order.py`                                                                           | two migration files share a number, other than a merged pair the test pins ([numbering](./migrations.md#numbering))                                                                                                                                                                                                                                                                                          |
+| Schema check                    | `schema-check` job: strict dry run, then `make schema-check`                                                           | the ledger holds a file the repository lacks, or `schemas/schema.sql` differs from a replay of every migration                                                                                                                                                                                                                                                                                               |
+| CLI surface snapshot            | `tests/unit/test_cli_surface_snapshot.py`, `snapshots/cli_tree.json`, `cli_help.json`                                  | any `loom` parser, argument, default or `--help` text changes, the Python SDK's commands (`sdk/python/loom/cli.py` and the modules beside it) included                                                                                                                                                                                                                                                       |
+| SDK surface snapshot            | `tests/unit/test_sdk_surface_contract.py`, `snapshots/sdk_public_api.json`                                             | an op is added, renamed or removed, or `loom.__all__`, a constructor keyword of `Agent` / `SyncAgent` / `Datapack`, or a public method of `Agent` or of a client, or its parameters, change                                                                                                                                                                                                                  |
+| Op reach census                 | `tests/unit/test_op_reach_census.py`, `op_reach_census.py --check`                                                     | an op has no reach path other than raw HTTP and is not experimental, an op has neither a dashboard call site nor an entry in `server/operations/dashboard.py`, or `reach_manifest.py` is stale                                                                                                                                                                                                               |
+| Op surfaces                     | `tests/unit/test_op_surfaces.py`                                                                                       | an op's MCP routing, its hidden-op refusal or its entry in `server/operations/dashboard.py` disagrees with its reach                                                                                                                                                                                                                                                                                         |
+| MCP listing budget              | `tests/unit/test_mcp_listing_budget.py`                                                                                | the default `tools/list` grows past its token ceiling or points a model at a tool it cannot call                                                                                                                                                                                                                                                                                                             |
+| Settings access                 | `tests/unit/test_settings_attribute_access.py`                                                                         | code reads a setting with `getattr(settings, "<field>", default)`                                                                                                                                                                                                                                                                                                                                            |
+| Generated SDK and plugin copies | `sdk_py_gen.py`, `sdk_ts_gen.py`, `agent_plugin_sync.py`, `served_skills.py` `--check` (lint)                          | a generated file differs from its source ([code generation](./code-generation.md))                                                                                                                                                                                                                                                                                                                           |
+| Formatting                      | `format` job, plus `ruff format --check` in `lint` (`make format-check` locally)                                       | ruff, Biome, Prettier, Taplo or shfmt would change a file                                                                                                                                                                                                                                                                                                                                                    |
 
 To regenerate a snapshot for an intended change:
 
@@ -528,10 +595,12 @@ between files.
 
 `.github/workflows/ci.yml` runs on every pull request into `main` or a `release/X.Y` line
 and on pushes to either, with Python 3.12 (`sdk-python-package` adds other versions) and
-Node 22. A newer push to a pull request cancels that pull request's running workflow. On
-`main` or a release line one run at a time runs to completion, and the newest waiting push
-replaces an older waiting one, so CI keeps pace with the merge rate and a failure names the
-merges since the last finished run. Every action is pinned to a full
+Node 22. A push to a pull request cancels its previous run. On close or merge,
+`ci-pr-closed.yml` uses the pull request number to cancel the same group, even if
+the branches conflict. It has no token permissions and skips its only job. On
+`main` or a release line, one run at a time runs to completion. The
+newest waiting push replaces an older waiting one, so a failure covers the merges
+since the last finished run. Every action is pinned to a full
 commit SHA (its version in a comment), and the workflow grants its jobs read-only
 repository access (`permissions: contents: read`).
 
@@ -543,23 +612,29 @@ repository access (`permissions: contents: read`).
 | `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `sandbox`              | the hostile repository-job sandbox suite under real bubblewrap, where a skip fails (`LOOM_TEST_REQUIRE_SANDBOX=1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `local-model`          | the `local_model` cases with every local model's pinned tokenizer files fetched: each fixture's windows fit the model's own count, a model built from its directory makes no cache directory, and the reranker library runs one batch at a time, where a skip fails (`LOOM_TEST_REQUIRE_LOCAL_MODEL=1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `no-network`           | a server from source with the local embedder, and `scripts/gates/no_network_smoke.py`, in a group the runner's firewall holds to loopback (`scripts/gates/no_network_fence.sh`): a lookup and two connects made in the group fail; memories and documents are found by questions that share no content word with them; a checkout added by its path is indexed and searched; the server says its outbound host check is enforced; Health and the rows that check records count nothing before one refused webhook, and one host and one row after it; and the fence rejected no packet of the group ([what CI checks](../operations/run-with-no-network.md#what-ci-checks))                                                                                                          |
 | `schema-check`         | a fresh ClickHouse (`dev/ci_start_clickhouse.sh`), every migration, the strict dry run, `make schema-check`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `ts-typecheck`         | the dashboard build (`tsc -b` + Vite) and its bundle budget (`npm run budget`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `format`               | Biome, Prettier, Taplo and shfmt checks at pinned versions, and Biome's accessibility lint on `frontend/src`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `helm`                 | `helm lint --strict` and kubeconform on every overlay, kubeconform on `deploy/okf-sync/cronjob.yaml`, the values the chart must refuse, and `scripts/gates/helm_extractor_isolation.py`, `helm_transcriber_isolation.py`, `helm_metadata_egress.py`, `helm_assistant_isolation.py` and `helm_secret_name.py`                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `agent-plugins`        | `node --test` for the plugin hooks and the grep shim, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `agent-plugins`        | `node --test` for the plugin hooks, the grep shim and the labelled failures replayed through the recall hooks, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `frontend-vitest`      | vitest (unit, component, axe), in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `frontend-e2e`         | Playwright, in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), part 2 also runs `tests/integration/test_governance_outbox.py` against a second server whose originals go to a local S3-compatible store, which makes it write the ClickHouse governance outbox, the isolation gates part the provider staging tests, the auth-on gates (a second server, with the assistant on its offline provider), the usage meter's cases and the history policy's cases of an update by id, of a cap by agent and of a breadth leaf by agent after a marked call (a third, enforcing the history policy) and `pytest tests/analyzer`                            |
 | `integration-oldest`   | a ClickHouse of the oldest release Loom runs on, migrated from empty, a booted server in the posture of a numbered `integration` part, and `pytest tests/integration -m oldest_clickhouse`: the cases whose behaviour depends on the ClickHouse release                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `shard-weights`        | after the `unit`, `integration` and `integration-postgres` jobs, also when one failed, and not in a cancelled run: merges the unit and integration parts' JUnit reports into `tests/shard_weights.json` and the Postgres 18 storage parts' into `tests/shard_weights_postgres.json`, and uploads both as the `shard-weights` artifact, the seconds per test file, to commit when the parts drift apart                                                                                                                                                                                                                                                                                                                                                                               |
 | `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability in four parts (`LOOM_TEST_SHARD`, dealt by `tests/shard_weights_postgres.json`), each followed by the whole-database restore drills over its own database; the first part also runs the durability drills on private physical standbys. Isolation covers the auth-on gates. Every integration test that needs a Postgres runs in one of the job's pytest steps, and `tests/unit/test_storage_profile_census.py` fails when one is left out. Each job uses its own stores and keeps the 90-minute job limit ([Postgres](../operations/postgres.md)) |
-| `tenant-isolation`     | `tests/integration/test_cross_principal_leakage.py` and `test_read_scope_isolation.py`, whole, against a server that requires auth, one check per mode: `tenant isolation (clickhouse)`, `(postgres-16)` and `(postgres-18)`, with integration-postgres's standby and pool caps, and `tenant isolation (chdb)` on Loom Lite (`tests/integration/_lite_server.py --auth`), which runs nothing until the chdb-core release Lite pins is on PyPI and the pull request that turns it on removes the `CHDB_CHECK` switch. No other job runs the two files, and `tests/unit/test_isolation_gate_census.py` fails when one does, when a check narrows them or runs with auth off, or when either file writes a store with its own SQL or inserts a memory row itself                        |
+| `tenant-isolation`     | `tests/integration/test_cross_principal_leakage.py` and `test_read_scope_isolation.py`, whole, against a server that requires auth, one check per mode: `tenant isolation (clickhouse)`, `(postgres-16)` and `(postgres-18)`, with integration-postgres's standby and pool caps, and `tenant isolation (chdb)` on Loom Lite (`tests/integration/_lite_server.py --auth`), on the newest chdb-core at or above Lite's floor. No other job runs the two files, and `tests/unit/test_isolation_gate_census.py` fails when one does, when a check narrows them or runs with auth off, or when either file holds a shape the census's docstring lists, a store write of its own among them                                                                                                |
 | `mixed-version`        | `scripts/gates/mixed_version.py`, twice: builds N-1 and N side by side on one ClickHouse. First N-1 is `HEAD~1` (on a pull request the first parent of its merge commit, the branch it targets as the merge was made; on a push the previous commit) and boots first. Then N-1 is a published release that starts on the schema N created (`--schema-from-head`): it serves beside N; creating its own schema, and N migrating it, are not checked                                                                                                                                                                                                                                                                                                                                   |
 | `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`, then `npm run test:dist` and the Anthropic 1.11 band on Node 22.13.0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `sdk-rust`             | dependency resolution with Rust-version fallback, `cargo fmt --check`, `cargo test --locked` (response, HTTP contract and documentation tests), `cargo clippy --locked --all-targets -- -D warnings`, `cargo doc --locked --no-deps` with warnings refused, `cargo package --locked` and packaged license verification; Rust 1.85.1 and stable                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `sdk-python-adapters`  | `make test-sdk-adapters`: for each adapter whose framework is an SDK extra, in a venv of its own with that framework, outside `uv.lock`, its tests and `mypy --strict` on its module and on the adapters that need no extra (`__init__.py`, `langgraph.py`, `strands.py`); on Python 3.12 at the newest release each extra allows, and on Python 3.11 with every direct requirement (the SDK's own, the extra's, pytest) at its lower bound                                                                                                                                                                                                                                                                                                                                          |
 | `sdk-python-package`   | builds the SDK wheel with uv, installs it into a clean venv and runs `scripts/gates/sdk_wheel_smoke.py`, on Python 3.11, 3.12 and 3.14, plus 3.11 and 3.14 with every declared dependency at its lower bound                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+
+After its fence is read, `no-network` starts a second server outside it on the same model
+and database and runs the small set of `bench/memory_degradation.py`: recall under noise, and the
+marks on notes that a replaced decision made outdated
+([noise tiers](../benchmarks/methodology.md#noise-tiers)).
 
 `.github/workflows/plugin-platforms.yml` runs when a change touches `integrations/`, a
 plugin marketplace, `.gitattributes` or the workflow itself: the plugin and grep-shim
@@ -571,6 +646,17 @@ session's token only in `LOOM_API_KEY`, with `node` off the
 agent's `PATH` on the Ubuntu and macOS runners, with no `node` at all (every hook fails
 without blocking the turn) on the Ubuntu, macOS and Windows runners, and without Git Bash
 on Windows.
+
+`.github/workflows/memory-evaluation.yml` runs when a change touches the sample evaluation,
+`bench/session_steps/` or a helper it imports, the agent client's pin, or the plugin's hooks,
+`lib/` or `bin/`: `evaluate` is the
+[team memory evaluation](../guides/evaluate-team-memory.md) on a sample repository, and
+`session-steps` runs a real Claude Code session of five turns in each arm of the
+[five-turn benchmark](../benchmarks/running.md#sessions-of-five-turns) against a scripted model
+and a server from source, then a right and a wrong answer to each of its questions about a replaced
+decision. It fails when a session was not set up as its arm says, when the scripted fixes are not
+graded as resolved, when an arm with its recalls on recalls nothing, or when an answer is graded as
+the other one or its session was not told of the replacement.
 
 `.github/workflows/codeql.yml` runs CodeQL on pull requests into `main` or a `release/X.Y`
 line, on pushes to them, weekly and on demand: one `codeql (<language>)` check each for

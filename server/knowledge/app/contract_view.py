@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
@@ -33,9 +34,16 @@ from server.knowledge.api.models_catalog import (
     WordView,
 )
 from server.knowledge.app import conformance
-from server.knowledge.domain import contract_choice, modes, rolling
+from server.knowledge.domain import contract_choice, mode_advice, modes, rolling
 from server.knowledge.domain.contract_choice import CardContract
-from server.knowledge.domain.source_contract import Capabilities, Contract, QualificationReport
+from server.knowledge.domain.source_contract import (
+    Capabilities,
+    Contract,
+    DataSet,
+    LagBounds,
+    QualificationReport,
+    Terms,
+)
 from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource, always_withholds
 from server.observability import degradations
 from server.settings import settings
@@ -189,13 +197,44 @@ def revision_view(
     )
 
 
-def view(
-    src: KnowledgeSource, detail: Mapping[str, Any], stored: CardContract, *, admin: bool
-) -> ContractView:
-    """The contract view of `src`, its sync state `detail` and its card's contract
-    columns `stored`, for an admin of its namespace or, without `admin`, any reader. A
-    cache's time to live is read cut to the permission bound in force. A rolling Drive
-    source's choice is its window (`rolling.rung_of`), not the card's."""
+@dataclass(frozen=True, slots=True)
+class Standing:
+    """What a source's contract view is built from: the source, its sync state and its
+    card's contract columns as read, its contract, the stored report, the terms and lag
+    bounds in force, and each data set's mode with the admin's choice as stored. A cache's
+    time to live is read cut to the permission bound in force. A rolling Drive source's
+    choice is its window (`window`, `rolling.rung_of`), not the card's."""
+
+    src: KnowledgeSource
+    detail: Mapping[str, Any]
+    stored: CardContract
+    contract: Contract
+    report: QualificationReport | None
+    terms: Terms
+    bounds: LagBounds
+    flags: Mapping[str, bool]
+    window: modes.Rung | None
+    data_sets: tuple[tuple[DataSet, modes.Rung | None, modes.Mode], ...]
+
+    def data_set_modes(self) -> dict[str, mode_advice.DataSetMode]:
+        """{data set: its mode as mode advice judges a move of it}."""
+        return {
+            ds.name: mode_advice.DataSetMode(
+                data_set=ds,
+                mode=mode,
+                caps=self.contract.capabilities,
+                team_namespace=self.flags["team_namespace"],
+                permissioned=self.flags["permissioned"],
+                permissions_s=self.bounds.permissions_s,
+                window=self.window is not None,
+            )
+            for ds, _, mode in self.data_sets
+        }
+
+
+def standing(src: KnowledgeSource, detail: Mapping[str, Any], stored: CardContract) -> Standing:
+    """The `Standing` of `src`, its sync state `detail` and its card's contract columns
+    `stored`."""
     contract, report = _read(src, detail)
     terms = contract_choice.effective_terms(contract.terms, stored)
     window = rolling.rung_of(src)
@@ -206,9 +245,30 @@ def view(
     for ds in contract.data_sets:
         choice = window or stored.choice(ds.name)
         bounded = contract_choice.within_bound(choice, bounds.permissions_s)
-        found = modes.mode(contract.capabilities, ds, terms, bounded, **flags)
-        mode = mode_view(dataclasses.replace(found, admin_choice=choice))
-        data_sets.append(DataSetView(name=ds.name, mode=mode))
+        mode = modes.mode(contract.capabilities, ds, terms, bounded, **flags)
+        data_sets.append((ds, choice, mode))
+    return Standing(
+        src, detail, stored, contract, report, terms, bounds, flags, window, tuple(data_sets)
+    )
+
+
+def view(
+    src: KnowledgeSource, detail: Mapping[str, Any], stored: CardContract, *, admin: bool
+) -> ContractView:
+    """The contract view of `src`, its sync state `detail` and its card's contract
+    columns `stored`, for an admin of its namespace or, without `admin`, any reader."""
+    return view_of(standing(src, detail, stored), admin=admin)
+
+
+def view_of(st: Standing, *, admin: bool) -> ContractView:
+    """The contract view of a source's `standing`, for an admin of its namespace or,
+    without `admin`, any reader."""
+    src, detail, stored = st.src, st.detail, st.stored
+    contract, report, terms, bounds = st.contract, st.report, st.terms, st.bounds
+    data_sets = [
+        DataSetView(name=ds.name, mode=mode_view(dataclasses.replace(mode, admin_choice=choice)))
+        for ds, choice, mode in st.data_sets
+    ]
     caps = contract.capabilities
     digest = caps.spec_digest if admin and contract.engine == "worker" else ""
     return ContractView(

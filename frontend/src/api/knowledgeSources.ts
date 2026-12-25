@@ -1,12 +1,15 @@
 // The `knowledge.source.*` client, imported from here rather than through the `api.ts`
 // barrel (as `api/tasks.ts`): a re-export there adds bytes to the boot chunk, and only the
 // repository card's Sources facet and its dialogs call these.
-import { LONG_CALL_MS, post } from "../api";
+import { longSignal, post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import type {
   AccessRule,
   CapabilityKey,
+  DependencyHold,
   EffectiveRetention,
+  FailedCounts,
+  FailureClass,
   HeldAnswer,
   KnowledgeSourceAddResult,
   KnowledgeSourceChannel,
@@ -29,11 +32,17 @@ import type {
   RulePreview,
   SourceForm,
   StoreCheck,
+  SyncProbe,
+  UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
+import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImport";
 import type { RuleInput } from "../lib/sourceRules";
-import type { SourceCardSummary } from "./catalog";
+import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
+import { requireApplied } from "../lib/notApplied";
+import type { ProfileAnswer, ProfilePreview, SourceProfile } from "../lib/sourceProfile";
+import type { SourceDerivation } from "../lib/sourceDerivation";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
 
@@ -70,6 +79,11 @@ export interface KnowledgeSourceUpdateChanges {
   /** With `confirm_channels`: the SHA-256 of the notice the person posted; a notice that
    *  changed since is refused `notice_changed`, with the new one. */
   expected_notice_sha256?: string;
+  /** A recording source: its whole config, which replaces the stored one. A change that
+   *  reads more people or days, or shows them to more readers, than the source's notice
+   *  said needs `participants_notified: true` in it; without it the server answers
+   *  BAD_CONFIG `notice_required` with the notice in `detail.notice`, writing nothing. */
+  config?: Record<string, unknown>;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
@@ -82,6 +96,10 @@ export interface KnowledgeSourceUpdateChanges {
   confirm?: string;
   /** A shared source of a native kind: the options to set; one not sent stays as stored. */
   kind_options?: KnowledgeSourceKindOptions;
+  /** A namespace admin's rung for each named data set, a rung as the catalogue card serves
+   *  it; null removes a data set's choice. Refused on a rolling source, whose mode is its
+   *  `kind_options.rolling_days`. */
+  modes?: Record<string, RungView | null>;
   /** The card's description; "" clears it. A card field is sent apart from any other
    *  change, beside the other card fields. */
   description?: string;
@@ -113,6 +131,9 @@ export interface KnowledgeSourceUpdateChanges {
    *  for posts whose metadata event type is `loom_answer`; [] keeps everyone. Replaces the
    *  stored list. */
   exclude_authors?: string[];
+  /** A namespace admin's recheck age in seconds, sent with no other change, on a shared or
+   *  connected source whose copies are read per item; 0 turns it off. */
+  recheck_after_s?: number;
 }
 
 /** What a source's document writes do with a credential-shaped value; "" follows the
@@ -133,6 +154,9 @@ export interface KnowledgeSourceUpdateResult {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** A slack source whose mining this call turned on while read channels wait for the
+   *  notice that names it: the step left; "" or absent otherwise. */
+  hint?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;
   /** A shared source of a native kind: its options and author-tagged types as stored. */
@@ -164,8 +188,69 @@ export function updateKnowledgeSource(
   return post("/v1/knowledge.source.update", { ...changes, org: id.org, namespace: id.namespace, name }, opts.signal);
 }
 
+interface ProfileUpdateResult {
+  preview?: ProfilePreview | null;
+  profile?: ProfileAnswer | null;
+  ignored_args?: string[] | null;
+}
+
+const UPDATE_OP = "knowledge.source.update";
+
+function sendProfile(id: Ns, name: string, profile: Partial<SourceProfile>, dryRun: boolean, opts: RequestOpts) {
+  const body = { org: id.org, namespace: id.namespace, name, profile, ...(dryRun ? { dry_run: true } : {}) };
+  return post<ProfileUpdateResult>(`/v1/${UPDATE_OP}`, body, opts.signal);
+}
+
+/** What a change of the source's link profile would do, with nothing written: `profile`
+ *  holds only the keys changed. A server that ignores `profile` or `dry_run` throws
+ *  NotAppliedError. A writer may preview; an apply needs a namespace admin. */
+export async function previewSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfilePreview> {
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, true, opts), ["profile", "dry_run"]);
+  if (!answer.preview) throw new Error("The server answered no preview of the profile change.");
+  return answer.preview;
+}
+
+/** Apply a change of the source's link profile: a key left out keeps what is stored, and
+ *  [] clears a list. */
+export async function setSourceProfile(
+  id: Ns,
+  name: string,
+  profile: Partial<SourceProfile>,
+  opts: RequestOpts = {},
+): Promise<ProfileAnswer> {
+  const answer = requireApplied(UPDATE_OP, await sendProfile(id, name, profile, false, opts), ["profile"]);
+  if (!answer.profile) throw new Error("The server answered no stored profile.");
+  return answer.profile;
+}
+
+/** Cancel the running backfill of a source's items, or resume a cancelled one: a namespace
+ *  admin's, sent with no other change. The backfill as the server answers it, the change
+ *  applied; a server that ignores `derivation` throws NotAppliedError, and one with no
+ *  backfill to cancel or resume answers 409. */
+export async function setSourceDerivation(
+  id: Ns,
+  name: string,
+  action: "cancel" | "resume",
+  opts: RequestOpts = {},
+): Promise<SourceDerivation> {
+  const body = { org: id.org, namespace: id.namespace, name, derivation: action };
+  const sent = await post<{ derivation?: SourceDerivation | null; ignored_args?: string[] | null }>(
+    `/v1/${UPDATE_OP}`,
+    body,
+    opts.signal,
+  );
+  const answer = requireApplied(UPDATE_OP, sent, ["derivation"]);
+  if (!answer.derivation) throw new Error("The server answered no backfill state.");
+  return answer.derivation;
+}
+
 /** Pause or resume a worker source: `paused` is the one change the request names, since
- *  the server refuses it beside any other. */
+ *  the server refuses it beside any other change but an assigned source's `rate_budget`. */
 export function pauseSource(id: Ns, name: string, paused: boolean): Promise<KnowledgeSourcePauseResult> {
   return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }
@@ -194,6 +279,29 @@ export interface OrgSourceRow {
   rate: KnowledgeSourceRate | null;
   /** Whether the caller administers the row's namespace. */
   can_retry: boolean;
+  /** Its failed items by class; null for a source a worker syncs, a mirrored source, and
+   *  before a turn that read its waits; absent from an older server. */
+  failed_counts?: FailedCounts | null;
+  /** The last turn's status as the source's sync block shows it: ok, failed, rate_limited,
+   *  upstream_disabled and the others; "" before any turn; absent from an older server. */
+  status?: string;
+  /** With `upstream_disabled`: the upstream's reason and what an admin does; null otherwise. */
+  disabled?: UpstreamDisabled | null;
+  /** The dependency holding the source's sync; null when none holds it. */
+  dependency_hold?: DependencyHold | null;
+  /** Its last probe, as the source's sync block shows it; null before one and for a source
+   *  not shown to every reader of its namespace; absent from an older server. */
+  probe?: SyncProbe | null;
+  /** Seconds since its last successful pass, or since it was registered when none has
+   *  succeeded; null when no time is known; absent from an older server. */
+  last_success_age_s?: number | null;
+}
+
+/** The sources of every page of the caller's scope together, whatever the filters. */
+export interface OrgSourceTotals {
+  sources: number;
+  /** Of those shown to every reader of their namespace, the ones whose last pass failed. */
+  failing: number;
 }
 
 /** One live registration with a leg in the last 24 hours or a breaker change in the last 7
@@ -214,33 +322,36 @@ export interface OrgLiveRow {
 export interface OrgSourcePage {
   sources: OrgSourceRow[];
   live: OrgLiveRow[];
-  /** The call that reads the next page; null on the last. */
-  next: { op: string; arguments: Record<string, unknown> } | null;
+  /** The call that reads the next page, with the filters and the next cursor; null on the
+   *  last. */
+  next: { op: string; arguments: OrgSourcesRequest } | null;
   /** `<op>: <effect> (<reason>)` notes of what the answer left unread. */
   degraded?: string[];
+  /** On the first page of synced rows; null on any other, absent from an older server. */
+  totals?: OrgSourceTotals | null;
+  /** The request's fields the server did not read: an older server names `states`. */
+  ignored_args?: string[];
+  /** Sync turns run at once on each pod that runs sync turns; null or absent when the
+   *  server does not report it. */
+  sync_concurrency?: number | null;
+}
+
+/** A `knowledge.source.list_org` request. `states` and `kinds` filter the synced rows, so
+ *  a page may hold fewer rows than `page_size`, or none, and still carry `next`. */
+export interface OrgSourcesRequest {
+  org: string;
+  rows: "synced" | "live";
+  page_size: number;
+  cursor?: string;
+  states?: string[];
+  kinds?: string[];
 }
 
 /** A page of the org's document sources (`rows: "synced"`) or live registrations
- *  (`rows: "live"`), for an org admin; `cursor` is the last page's `next` cursor. */
-export function listOrgSources(
-  body: { org: string; rows: "synced" | "live"; page_size: number; cursor?: string },
-  opts: RequestOpts = {},
-): Promise<OrgSourcePage> {
+ *  (`rows: "live"`), for an org admin; the next page's request is the last page's
+ *  `next.arguments`. */
+export function listOrgSources(body: OrgSourcesRequest, opts: RequestOpts = {}): Promise<OrgSourcePage> {
   return post<OrgSourcePage>("/v1/knowledge.source.list_org", body, opts.signal);
-}
-
-/** A namespace's live registration, the fields Health → Sources reads. */
-export interface LiveSourceEntry {
-  name: string;
-  engine: string;
-}
-
-/** The most live registrations one `live.source.list` call answers. */
-export const LIVE_SOURCES_MAX = 1000;
-
-/** A namespace's live registrations, the first `LIVE_SOURCES_MAX`. */
-export function listLiveSources(id: Ns, opts: RequestOpts = {}): Promise<{ sources: LiveSourceEntry[] }> {
-  return post("/v1/live.source.list", { org: id.org, namespace: id.namespace, limit: LIVE_SOURCES_MAX }, opts.signal);
 }
 
 export async function inspectKnowledgeSource(
@@ -325,18 +436,21 @@ export async function removeKnowledgeSource(
 /** Records a sync request. `acceptAbsent`: the request also accepts the loss of the copies
  *  an assigned source's held retirement keeps, which takes a turn that lists every
  *  document, so `full` is sent true whatever it says. A server a release behind names
- *  `accept_absent` in the answer's `ignored_args` and records a plain full request. */
+ *  `accept_absent` in the answer's `ignored_args` and records a plain full request.
+ *  `retry`: the failure classes whose given-up items get one more try, sent without
+ *  `full`, which the server refuses beside it. */
 export async function syncKnowledgeSourceNow(
   id: Ns,
   name: string,
   full: boolean,
   acceptAbsent = false,
+  retry?: FailureClass[],
 ): Promise<KnowledgeSourceSyncNowResult> {
   return post<KnowledgeSourceSyncNowResult>("/v1/knowledge.source.sync_now", {
     org: id.org,
     namespace: id.namespace,
     name,
-    ...(acceptAbsent ? { full: true, accept_absent: true } : { full }),
+    ...(retry?.length ? { retry } : acceptAbsent ? { full: true, accept_absent: true } : { full }),
   });
 }
 
@@ -378,6 +492,14 @@ export interface SetRetentionResult {
  *  failed confirm may have opened its pending change. */
 export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody): Promise<SetRetentionResult> {
   return post("/v1/knowledge.source.set_retention", { ...body, org: id.org, namespace: id.namespace, name });
+}
+
+/** Stops a chat source's archive import job, or counts what an undo of an ended one
+ *  removes and then starts that undo (namespace admins). Not idempotent: a failed undo
+ *  confirm may have queued the undo. The import's own preview and confirm are the command
+ *  line's, which uploaded the export. */
+export function importArchive(id: Ns, name: string, body: ImportArchiveBody): Promise<ImportArchiveResult> {
+  return post("/v1/knowledge.source.import_archive", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** A change of a source's exclusion rules. A rule that deletes stored items, and any
@@ -512,11 +634,10 @@ export function previewWorkerSource(
   setup: WorkerSourceSetupBody,
   opts: RequestOpts = {},
 ): Promise<WorkerSourcePreview> {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
   return post(
     "/v1/knowledge.source.worker_preview",
     { org: id.org, namespace: id.namespace, ...setup },
-    opts.signal ? AbortSignal.any([opts.signal, bound]) : bound,
+    longSignal(opts.signal),
   );
 }
 
@@ -639,6 +760,8 @@ export interface WorkerAccountChoice {
   approved_team_access: boolean;
   /** Who creates an account on the profile; a server that does not say reads as `operator`. */
   authorization?: "person" | "operator";
+  /** Whether the profile's worker enrolls accounts; absent from a server that does not say. */
+  enrollment_configured?: boolean;
   account_linked: boolean;
   connection_id?: string | null;
   /** Exact decimal text; "0" when the caller has no account. */
@@ -680,6 +803,133 @@ export function disconnectWorkerAccount(
     { org, namespace, worker_id: workerId, profile_digest: profileDigest },
     opts.signal,
   );
+}
+
+export interface WorkerEnrollResult {
+  status: "ok" | "denied" | "overloaded" | "timeout" | "unavailable";
+}
+
+/** Enroll the connection an operator provisions for the caller on one approved profile.
+ *  The generation is the typed decimal text: a number would round one above 2^53. Like
+ *  the link and the unlink below, the call takes no abort signal, since the server may
+ *  have applied a write whose answer the caller stopped waiting for, and no idempotency
+ *  key. */
+export function enrollWorkerAccount(
+  org: string,
+  namespace: string,
+  account: { workerId: string; profileDigest: string; connectionId: string; connectionGeneration: string },
+): Promise<WorkerEnrollResult> {
+  return post("/v1/knowledge.source.worker_enroll", {
+    org,
+    namespace,
+    worker_id: account.workerId,
+    profile_digest: account.profileDigest,
+    connection_id: account.connectionId,
+    connection_generation: account.connectionGeneration,
+  });
+}
+
+export interface WorkerLinkResult {
+  status: "ok" | "denied" | "overloaded" | "unavailable";
+}
+
+/** Read the team source `name` through the caller's own account `connectionId`. */
+export function linkWorkerSource(
+  org: string,
+  namespace: string,
+  name: string,
+  connectionId: string,
+): Promise<WorkerLinkResult> {
+  return post("/v1/knowledge.source.worker_link", { org, namespace, name, connection_id: connectionId });
+}
+
+/** End the caller's own link to the worker source `name`, or, with `reader`, the links of
+ *  that reader, which the server takes from a collection administrator. `ok` says none of
+ *  them is active, whether or not this call ended one. A reader that is given is sent as
+ *  it is, an empty one included, which the server refuses: only a call that passes no
+ *  reader is the caller's own unlink. */
+export function unlinkWorkerSource(
+  org: string,
+  namespace: string,
+  name: string,
+  reader?: string,
+): Promise<WorkerLinkResult> {
+  return post("/v1/knowledge.source.worker_unlink", {
+    org,
+    namespace,
+    name,
+    ...(reader === undefined ? {} : { reader }),
+  });
+}
+
+/** One worker profile the operator provisions for the organization, or a stored approval
+ *  of one the operator removed, with what the collection approves on it: ids only. */
+export interface WorkerProfileChoice {
+  worker_id: string;
+  profile_digest: string;
+  /** The modes the operator allows; none for an approval of a removed profile. */
+  provisioned_modes: string[];
+  approved_modes: string[];
+  provisioned_team_access: boolean;
+  approved_team_access: boolean;
+  enrollment_configured: boolean;
+  /** A stored approval is active, even where the operator allows none of its modes now. */
+  approval_active: boolean;
+  /** Exact decimal text, sent back as it was read; "0" when the collection has none. */
+  approval_generation: string;
+  /** What the operator states the profile lets leave the worker: null when it states
+   *  nothing, absent from a server that sends no statement. */
+  fields?: { keep: string[]; redact: string[] } | null;
+}
+
+export interface WorkerProfilesPage {
+  status: "ok" | "denied" | "unavailable";
+  profiles?: WorkerProfileChoice[];
+  next_page?: WorkerProfileCursor | null;
+}
+
+export interface WorkerApprovalResult {
+  status: "ok" | "denied" | "stale" | "unavailable";
+  /** The approval's generation after the change, when `status` is `ok`. */
+  approval_generation?: string | null;
+}
+
+/** The worker profiles the operator provisions for the organization, with what the
+ *  collection approves on each; the server answers a collection administrator. */
+export function listWorkerProfiles(
+  org: string,
+  namespace: string,
+  page: { limit: number; after?: WorkerProfileCursor | null },
+  opts: RequestOpts = {},
+): Promise<WorkerProfilesPage> {
+  const body = { org, namespace, limit: page.limit, ...(page.after ? { after: page.after } : {}) };
+  return post("/v1/knowledge.source.worker_profiles", body, opts.signal);
+}
+
+/** Set what a collection approves on one profile; no mode revokes the approval. The call
+ *  takes no abort signal, since the server may have applied a change whose answer the
+ *  caller stopped waiting for, and no idempotency key: it applies only to
+ *  `expectedGeneration`, the text the list answered, so a repeat answers `stale`. */
+export function approveWorkerProfile(
+  org: string,
+  namespace: string,
+  approval: {
+    workerId: string;
+    profileDigest: string;
+    modes: string[];
+    teamAccess: boolean;
+    expectedGeneration: string;
+  },
+): Promise<WorkerApprovalResult> {
+  return post("/v1/knowledge.source.worker_approve", {
+    org,
+    namespace,
+    worker_id: approval.workerId,
+    profile_digest: approval.profileDigest,
+    modes: approval.modes,
+    team_access: approval.teamAccess,
+    expected_generation: approval.expectedGeneration,
+  });
 }
 
 /** What the server behind a worker account supports. With `ok`, a word for each key:

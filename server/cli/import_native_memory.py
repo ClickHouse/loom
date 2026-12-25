@@ -799,7 +799,7 @@ class _Report:
     def _readers_line(self, include_personal: bool) -> str:
         r, ns = self.who, self.t.namespace
         if r.alone:
-            return f"only you can read {ns}"
+            return f"you and the organisation's admins can read {ns}"
         if r.public:
             line = f"{ns} is public in {self.t.org}"
         elif r.count is None:
@@ -959,7 +959,7 @@ def _versions(call: OpCaller, ident: dict[str, Any], tag: str) -> list[dict[str,
 def _undo_row(
     call: OpCaller, t: _Target, row: dict[str, Any], batch: str, keys: set[str], apply: bool
 ) -> tuple[str, str]:
-    """One row of the batch: (removed | withdrawn | restored | kept | failed, detail).
+    """One row of the batch: (removed | retracted | restored | kept | failed, detail).
     `keys`: the keys of every row of the batch. Without `apply` the restore is a
     `dry_run`, so the answer is what `apply` does to Loom as it is now."""
     ident = {
@@ -1027,18 +1027,19 @@ def _undo_row(
         if key in keys:
             return "kept", f"its earlier text is what this import wrote under {key}"
         held = f"its earlier text is held under {key}"
-    done = "withdrawn" if head.get("status") == "proposed" else "removed"
+    # Not "withdrawn": memory.delete_version's withdrawal refuses no text, and this delete does.
+    done = "retracted" if head.get("status") == "proposed" else "removed"
     if apply:
         status, out = call.send("memory.delete_version", {**ident, "version": head.get("version")})
         if status == 409 or (status == 200 and out.get("reason") == "version_changed"):
             return "kept", "changed since the import"
         if status != 200:
             return "failed", failure_line(status, out)
-    return done, held or ("proposal withdrawn" if done == "withdrawn" else "")
+    return done, held or ("proposal retracted" if done == "retracted" else "")
 
 
 def run_undo(t: _Target, call: OpCaller, batch: str, *, apply: bool) -> int:
-    """Remove what one import wrote: a key it created is deleted (a proposal withdrawn),
+    """Remove what one import wrote: a key it created is deleted (a proposal retracted),
     a key it revised gets its earlier value back, a key changed since is kept."""
     body = _list_body(
         t, f"native/{t.client}/", [*_ROW_FIELDS, "memory_type"], tags=[f"import-batch:{batch}"]
@@ -1053,17 +1054,17 @@ def run_undo(t: _Target, call: OpCaller, batch: str, *, apply: bool) -> int:
             file=sys.stderr,
         )
         return 3
-    counts = dict.fromkeys(("removed", "withdrawn", "restored", "kept", "failed"), 0)
+    counts = dict.fromkeys(("removed", "retracted", "restored", "kept", "failed"), 0)
     keys = {str(r.get("memory_key")) for r in rows}
     for row in sorted(rows, key=lambda r: str(r.get("memory_key"))):
         done, detail = _undo_row(call, t, row, batch, keys, apply)
         counts[done] += 1
         sep = " " if done == "restored" else " — "
         print(f"  {done:<10} {row['memory_key']}" + (f"{sep}{detail}" if detail else ""))
-    summary = ", ".join(f"{counts[k]} {k}" for k in ("removed", "withdrawn", "restored", "kept"))
+    summary = ", ".join(f"{counts[k]} {k}" for k in ("removed", "retracted", "restored", "kept"))
     failed = f", {counts['failed']} failed" if counts["failed"] else ""
     print(f"Undo of {batch}: {summary}{failed}.")
-    if counts["removed"] + counts["withdrawn"]:
+    if counts["removed"] + counts["retracted"]:
         # memory.delete_version records the text it removes as refused.
         when = "Loom now refuses" if apply else "With --apply, Loom then refuses"
         print(

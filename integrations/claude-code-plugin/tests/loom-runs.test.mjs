@@ -17,7 +17,6 @@ const { READ_OPS, USAGE, classify, read } = await import("../bin/loom-runs.mjs")
 
 const SCRIPT = fileURLToPath(new URL("../bin/loom-runs.mjs", import.meta.url));
 const WIRE = JSON.parse(fs.readFileSync(new URL("./fixtures/run-ledger-wire.json", import.meta.url), "utf8"));
-const MIN = 60_000;
 // The fixture's answers are written at its run.active answer's time; served, every time
 // in them moves to this test's, so the ages printed hold on any day.
 const SHIFT = Date.now() - Date.parse(WIRE.responses["run.active"].generated_at);
@@ -26,7 +25,6 @@ const shifted = (value) =>
   JSON.parse(JSON.stringify(value), (key, v) =>
     TIMES.has(key) && typeof v === "string" ? new Date(Date.parse(v) + SHIFT).toISOString() : v,
   );
-const at = (fixtureTime) => new Date(Date.parse(fixtureTime) + SHIFT).toISOString();
 
 const ACTIVE = WIRE.responses["run.active"];
 const LISTED = WIRE.responses["task.list"];

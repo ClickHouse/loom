@@ -470,17 +470,23 @@ def _conflict_count(conflicts: object, key: str) -> int:
 
 
 def conflicts_lines(hold: Mapping[str, Any]) -> list[str]:
-    """What the hold keeps that its source's retention or an exclusion rule would delete,
-    as a warning; none at 0, unread, or from a server that does not count it. The
-    dashboard's `conflictsLine` says the same."""
+    """What the hold keeps that its source's retention, an exclusion rule or a credential
+    revocation's purge would delete, as a warning; none at 0, unread, or from a server
+    that does not count it. The dashboard's `conflictsLine` says the same."""
     conflicts = hold.get("conflicts")
     past = _conflict_count(conflicts, "past_retention")
     ruled = _conflict_count(conflicts, "rule_matched")
+    revoked = _conflict_count(conflicts, "revocation_purge")
     clauses = [
         (n, one if n == 1 else many)
         for n, one, many in (
             (past, "is past its source's retention", "are past their source's retention"),
             (ruled, "matches an exclusion rule", "match an exclusion rule"),
+            (
+                revoked,
+                "waits for a credential revocation's purge",
+                "wait for a credential revocation's purge",
+            ),
         )
         if n
     ]
@@ -493,9 +499,18 @@ def conflicts_lines(hold: Mapping[str, Any]) -> list[str]:
         ]
     (n, words), *rest = clauses
     lead = f"{n} of these documents {words}" + "".join(f" and {m} {w}" for m, w in rest)
-    if past + ruled == 1:
+    if past + ruled + revoked == 1:
         return [f"{lead}. The hold keeps it until it is released; then it is deleted."]
     return [f"{lead}. The hold keeps them until it is released; then they are deleted."]
+
+
+def warning_lines(answer: Mapping[str, Any]) -> list[str]:
+    """The warnings a place or update answer carries, such as a target that covers a
+    rolling source, a line each; none from a server that sends none."""
+    warnings = answer.get("warnings")
+    if not isinstance(warnings, list):
+        return []
+    return [_line(w) for w in warnings if isinstance(w, str) and w]
 
 
 def _waiting(counts: object) -> dict[str, int]:
@@ -569,15 +584,17 @@ def _removes(args: argparse.Namespace) -> bool:
 
 
 def preview_lines(
-    args: argparse.Namespace, hold: Mapping[str, Any], would_run: Mapping[str, Any]
+    args: argparse.Namespace, hold: Mapping[str, Any] | None, would_run: Mapping[str, Any]
 ) -> list[str]:
     """A release's or a removal's preview: what it stops preserving, then what it lets
-    run."""
+    run. A release names the hold's matter, '-' for a hold without one, and no matter
+    for a hold that was not read (`hold` None)."""
     label, namespace = hold_label(args), _line(args.namespace)
     let_go = int(would_run.get("documents_let_go") or 0)
     if args.holds_cmd == "release":
+        matter = "" if hold is None else f", {_line(hold.get('reason') or '-')}"
         first = (
-            f"Releasing {label} ({namespace}, {_line(hold.get('reason') or '-')}) stops "
+            f"Releasing {label} ({namespace}{matter}) stops "
             f"preserving its {_plural(let_go, 'document')}"
         )
     else:
@@ -817,23 +834,28 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     if cmd == "place":
         if args.dry_run:
             cover = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
-            return [*cover, *_dry_run_tail(args, None)]
+            return [*cover, *warning_lines(answer), *_dry_run_tail(args, None)]
         return [
             f"Placed legal hold {_line(hold.get('hold_id'))} in {namespace}. Covers "
-            f"{_plural(hold.get('documents', 0), 'document')}."
+            f"{_plural(hold.get('documents', 0), 'document')}.",
+            *warning_lines(answer),
         ]
     would_run: Mapping[str, Any] = answer.get("would_run") or {}
     if cmd == "release" and not args.dry_run and not answer.get("released"):
         return [f"{hold_label(args)} in {namespace} was released already; nothing was changed."]
     if args.dry_run:
         if cmd == "update" and not _removes(args):
-            lines = [f"Would cover {_cover_line(hold)}", *conflicts_lines(hold)]
+            lines = [
+                f"Would cover {_cover_line(hold)}",
+                *conflicts_lines(hold),
+                *warning_lines(answer),
+            ]
         else:
             lines = [*preview_lines(args, hold, would_run), *_list_them(args, would_run)]
         return [*lines, *_dry_run_tail(args, would_run)]
     if cmd == "update" and not answer.get("changed"):
         return [f"{hold_label(args)} in {namespace} already reads so; nothing was changed."]
-    return applied_lines(args, hold, would_run)
+    return [*applied_lines(args, hold, would_run), *warning_lines(answer)]
 
 
 class _NoNamespace(Exception):
@@ -848,6 +870,31 @@ async def _call(args: argparse.Namespace, base_url: str | None, body: dict[str, 
         if not agent.namespace:
             raise _NoNamespace
         return await agent.call(OPS[args.holds_cmd], body)
+
+
+# The longest a refused release's preview waits for the requests that read the hold it
+# names, the first of their session included: the refusal already carries everything
+# else the preview prints.
+_HOLD_READ_S = 10.0
+
+
+async def _shown(args: argparse.Namespace, base_url: str | None) -> Mapping[str, Any] | None:
+    # The refused release already said which org the command acts in.
+    async with _session(args, base_url, quiet=True) as agent:
+        shown = await agent.call(OPS["show"], {"hold_id": args.hold_id})
+    hold: Mapping[str, Any] | None = shown.get("hold")
+    return hold
+
+
+def _read_hold(args: argparse.Namespace, base_url: str | None) -> Mapping[str, Any] | None:
+    """The hold as `show` reads it, without its documents. None when the read fails in
+    any way a request can, answers no hold or has its requests take longer than
+    `_HOLD_READ_S`: the preview that reads it is printed without the hold's matter, and
+    the read's own failure is not."""
+    try:
+        return asyncio.run(asyncio.wait_for(_shown(args, base_url), _HOLD_READ_S))
+    except cli_output.FAILURES:  # the bound's TimeoutError is an OSError
+        return None
 
 
 def _confirm_at_terminal(
@@ -878,7 +925,10 @@ def _needs_confirm(args: argparse.Namespace, base_url: str | None, e: LoomError)
     if sys.stdin.isatty():
         return _confirm_at_terminal(args, base_url, _body(args))
     would_run = e.detail.get("would_run") or {}
-    _print(args, [*preview_lines(args, {}, would_run), _OFF_TERMINAL])
+    # The refusal carries what the change lets run and no hold. A release's preview names
+    # the hold's matter, as its dry run does, so it reads the hold; a removal's names none.
+    hold = _read_hold(args, base_url) if args.holds_cmd == "release" else None
+    _print(args, [*preview_lines(args, hold, would_run), _OFF_TERMINAL])
     return 1
 
 

@@ -19,7 +19,13 @@ from server.code.api.models_repos import (
 from server.code.api.models_status import CodeIndexStatusOutput
 from server.code.app import groups, pr_decisions_state
 from server.code.app.common import require_code_intel
-from server.code.app.index_status import _repo_status_cached, _s, _status_cache
+from server.code.app.index_status import (
+    _kept_status,
+    _repo_status_cached,
+    _s,
+    _status_clock,
+    slot_refused,
+)
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index import repo_documents
 from server.code.domain.index.remote import (
@@ -46,10 +52,25 @@ from server.settings import settings
 logger = logging.getLogger(__name__)
 
 # The keys of a `code.repos` row a `fields` list never drops. `tier_health`, `groups`,
-# `default_branch`, `documents` and `pr_decisions` always: a caller asking for one by name
+# `default_branch`, `documents`, `pr_decisions`, the branch inheritance keys,
+# `trunk_namespace` and the audience grant keys always: a caller asking for one by name
 # would get a 422 from a replica of the build before it during a rolling upgrade.
 CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
-    {"namespace", "tier_health", "groups", "default_branch", "documents", "pr_decisions"}
+    {
+        "namespace",
+        "tier_health",
+        "groups",
+        "default_branch",
+        "documents",
+        "pr_decisions",
+        "inherits_trunk_access",
+        "inheritance",
+        "inheritance_blocked_by",
+        "may_turn_on_inheritance",
+        "trunk_namespace",
+        "audience_grants",
+        "audience_grants_source",
+    }
 )
 
 
@@ -179,7 +200,10 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     # Repositories added from the page appear here as soon as
     # the snapshot refreshes (TTL-bounded; forced by the add itself).
     from server.code.app.index.repo_registry import refresh_db_repos
+    from server.code.app.repo_admin import may_turn_on_inheritance
+    from server.code.app.repo_audience import served_grants
     from server.code.domain.index.repos import configured_repos, repo_members
+    from server.identity.app.directory import access_trunk, branch_inheritance
 
     await refresh_db_repos()
     auth = current_auth()
@@ -236,6 +260,14 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             )
             my_role = _my_role(auth, state, key, readable=True)
             maintains = trunk_state is not None and await can_enable((cfg.org, trunk_ns))
+            inherits = await branch_inheritance(cfg.org, cfg.namespace)
+            # Only where a grant lifts the block: the grant reads stay bounded by those rows.
+            may_turn_on = (
+                restricted
+                and (inherits.state, inherits.blocked_by) == ("off", "field")
+                and await may_turn_on_inheritance(auth, cfg.org, cfg.namespace)
+            )
+            audience_grants, audience_source = await served_grants(cfg.org, cfg.namespace)
             row = CodeRepoSummary(
                 org=st.org,
                 namespace=st.namespace,
@@ -273,6 +305,13 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     not externally_indexed(cfg) or (bool(st.git_head) and not _shipment_named(st))
                 ),
                 has_maintainer=has_maintainer,
+                inherits_trunk_access=inherits.field,
+                inheritance=inherits.state,
+                inheritance_blocked_by=inherits.blocked_by,
+                may_turn_on_inheritance=may_turn_on,
+                audience_grants=list(audience_grants),
+                audience_grants_source=audience_source,
+                trunk_namespace=access_trunk(cfg.org, cfg.namespace),
                 docs_namespace=trunk_ns,
                 primary_namespace=trunk_ns,
                 documents=await _documents(
@@ -328,16 +367,27 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
     """Every entry's status warmed concurrently (cache misses only), and beside them its
     mirror's default branch, so the listing's rows read both without a round trip each:
     (the reader of an entry's status, the default branches by (org, namespace)). Every
-    namespace's state, the shared counts row included, is read in one statement, handed to
-    each status computation, so a cold listing issues one read for the table instead of two
-    per namespace (74 statements → a handful). An entry another Loom instance indexes is
-    never kept (`_repo_status_cached`): its status is built from this read, sequentially
-    consistent, since another process applies its shipments."""
+    cold namespace's state, the shared counts row included, is read in one statement,
+    handed to each status computation, so a cold listing issues one read for the table
+    instead of two per namespace (74 statements → a handful); the statuses are dated
+    before that read. An entry another Loom instance indexes is never kept
+    (`_repo_status_cached`), so it is in that read on every call, which is then
+    sequentially consistent: another process applies its shipments.
+
+    A warm-up refused for its key's turn or a status slot (`slot_refused`) is the
+    listing's answer, raised here before any row is built: `code.repos` answers 503
+    OVERLOADED for the whole listing. Every warm-up built on the listing's read shares
+    the listing's date, so their waits end together, one TTL after it; asking again for
+    each refused row could wait a TTL per row. A warm-up handed no state (the read
+    failed, or the entry was kept when the listing chose what to read) reads its own and
+    is dated when it starts. A warm-up that failed any other way leaves its row to ask
+    once more."""
     from server.code.app import watches
 
     cold = [
-        c for c in entries if externally_indexed(c) or (c.org, c.namespace) not in _status_cache
+        c for c in entries if externally_indexed(c) or _kept_status((c.org, c.namespace)) is None
     ]
+    began = _status_clock()
     states: dict[tuple[str, str], dict[str, Any]] = {}
     if cold:
         try:
@@ -346,23 +396,31 @@ async def _warm_statuses(entries: list[Any]) -> tuple[_StatusOf, dict[tuple[str,
             )
         except Exception as e:  # noqa: BLE001 — each status then reads its own state
             logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
-    # The rows read the warmed statuses from here, not the cache: a listing of more entries
-    # than the cache holds would otherwise miss every one of them again, in order. A warm-up
-    # that raised leaves none, and its row asks again.
-    statuses: dict[tuple[str, str], CodeIndexStatusOutput] = {}
-
-    async def warm(c: Any) -> None:
-        key = (c.org, c.namespace)
-        statuses[key] = await _repo_status_cached(c, state=states.get(key), listing=True)
-
-    async def status_of(c: Any) -> CodeIndexStatusOutput:
-        st = statuses.get((c.org, c.namespace))
-        return st if st is not None else await _repo_status_cached(c)
-
-    _, branches = await asyncio.gather(
-        asyncio.gather(*(warm(c) for c in entries), return_exceptions=True),
+    warm_ups, branches = await asyncio.gather(
+        asyncio.gather(
+            *(
+                _repo_status_cached(
+                    c, state=states.get((c.org, c.namespace)), began=began, listing=True
+                )
+                for c in entries
+            ),
+            return_exceptions=True,
+        ),
         _default_branches(entries),
     )
+    for got in warm_ups:
+        if isinstance(got, BaseException) and slot_refused(got):
+            raise got
+    # The rows read the warmed statuses from here, not the cache: a listing of more entries
+    # than the cache holds would otherwise miss every one of them again, in order.
+    warmed = {(c.org, c.namespace): got for c, got in zip(entries, warm_ups, strict=True)}
+
+    async def status_of(c: Any) -> CodeIndexStatusOutput:
+        got = warmed.get((c.org, c.namespace))
+        if isinstance(got, BaseException):
+            got = None
+        return got if got is not None else await _repo_status_cached(c)
+
     return status_of, branches
 
 
@@ -393,20 +451,26 @@ async def _pr_decisions(trunk: tuple[Any, str, Mapping[str, Any]]) -> CodeRepoPr
 
 async def _count_undecided(rows: list[CodeRepoSummary]) -> None:
     """The undecided decisions read back from merged PRs, counted once for every trunk
-    whose switches the rows carry. A count that cannot be read stays None, noted: the
-    switches still show."""
+    whose switches the rows carry: one read per org, under the request's label scope of
+    that org's trunks (a statement per piece of them a form field carries), a few orgs at
+    a time. A count that cannot be read stays None, noted: the switches still show."""
     shown = [(r.org, r.pr_decisions) for r in rows if r.pr_decisions is not None]
     if not shown:
         return
+    trunks: dict[str, set[str]] = {}
+    for org, switches in shown:
+        trunks.setdefault(org, set()).add(switches.namespace)
+    orgs = sorted(trunks)
     try:
-        counts = await code_plane_reads.undecided_pr_decisions(
-            sorted({(org, switches.namespace) for org, switches in shown})
+        counted = await _a_few_at_a_time(
+            lambda org: code_plane_reads.undecided_pr_decisions(org, sorted(trunks[org])), orgs
         )
     except Exception as e:  # noqa: BLE001 — the Review count is unread; the switches still show
         degradations.partial("code", "pr_decisions_undecided_unread", e)
         return
+    counts = dict(zip(orgs, counted, strict=True))
     for org, switches in shown:
-        switches.undecided = counts.get((org, switches.namespace), 0)
+        switches.undecided = counts[org].get(switches.namespace, 0)
 
 
 async def _default_branches(entries: list[Any]) -> dict[tuple[str, str], str]:
@@ -644,7 +708,7 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
     hidden. The grants were read once for the whole listing (`_repo_directory_state`);
     the gate takes that answer instead of one grants read per repository. A failed
     directory read (`maintained` None) leaves the gate to its own."""
-    from server.auth.authz import check_authorized
+    from server.auth.authz import check_authorized, lists_as_flat_admin
 
     if auth is None:
         return True
@@ -682,8 +746,9 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         # there, both deciding from the row's kind.
         if _is_restricted(state.restricted_rows, cfg.org, cfg.namespace):
             return False if listed_when_restricted(state.kinds[key], policy) else None
-        # A closed one only to a flat admin, flagged unreadable (the adopt path).
-        if policy == "closed" and not auth.has_role(Role.ADMIN):
+        # A closed one only to a flat admin, flagged unreadable (the adopt path); a
+        # delegated token only where its creator would pass (`lists_as_flat_admin`).
+        if policy == "closed" and not await lists_as_flat_admin(auth, cfg.org):
             return None
         return False
 
@@ -714,11 +779,51 @@ async def listing_gates(
         return {c.namespace: await _listing_gate(auth, c, state) for c in entries}
 
 
+async def listed(auth: Any, org: str, namespaces: Collection[str]) -> frozenset[str]:
+    """Those of `namespaces` that `code.repos` lists to this caller, readable or
+    request-only (`listing_gates`): one it hides, or one with no configured entry, is not.
+    No namespace, no read."""
+    if not namespaces:
+        return frozenset()
+    gates = await listing_gates(auth, org, namespaces)
+    return frozenset(ns for ns, gate in gates.items() if gate is not None)
+
+
 async def readable_namespaces(auth: Any, org: str) -> list[str]:
     """The code namespaces of `org` this caller reads, sorted: the entries `code.repos`
     lists to it as readable (`listing_gates`). An entry it lists request-only, or hides,
     is not one. For a refusal that tells a caller which namespace to name."""
     return sorted(ns for ns, gate in (await listing_gates(auth, org)).items() if gate)
+
+
+async def known_readable_namespaces(auth: Any, org: str) -> list[str] | None:
+    """`readable_namespaces`, for an answer that says how many there are: None when it rests
+    on a read that failed, which the listing's gate noted or marked (`fail_closed`), so an
+    entry may be missing. The note and the mark stay off the caller's request."""
+    from server.auth import fail_closed
+    from server.auth.aliases import aliases_of
+    from server.auth.service_accounts import read_sa_creator
+
+    marked = fail_closed.unreadable()
+    fail_closed.reset()
+    try:
+        with degradations.scoped() as noted:
+            if auth is not None:
+                # The listing reads the token's spellings (its creator's and its own) and,
+                # with no creator claim, its account's row in tasks of their own, whose
+                # mark does not reach this one. Read here first: a failure raises, and an
+                # answer found is kept for the listing.
+                for subject in dict.fromkeys((auth.creator or auth.subject, auth.subject)):
+                    await aliases_of(org, subject)
+                if not auth.creator:
+                    await read_sa_creator(org, auth.subject)
+            readable = await readable_namespaces(auth, org)
+        unread = bool(noted) or fail_closed.unreadable()
+    finally:
+        fail_closed.reset()
+        if marked:
+            fail_closed.note_unreadable()
+    return None if unread else readable
 
 
 def _known_grant_kw(
@@ -745,9 +850,10 @@ async def _repo_directory_state(
     reaches (a few orgs at a time), since the directory ties a person's spellings per org
     and the gate reads them in the entry's org; then the caller's grants under those
     spellings: a delegated token's creator's and its own, in one statement, told apart by
-    spelling. For an `sa:` subject of a token with no creator claim, up to two more in
-    each org the token reaches, read the same way: its account row (cached once found),
-    and where that account inherits, its creator's cached grant map. A failed policies or
+    spelling, and a delegation token's only on the entries its role map names. For an
+    `sa:` subject of a token with no creator claim, up to two more in each org the token
+    reaches, read the same way: its account row (cached once found), and where that
+    account inherits, its creator's cached grant map. A failed policies or
     maintainers read lists only what the caller reads; a failed grants or grant-map read
     leaves the gate its own read, and a failed grants read leaves the caller's standing
     unread too, so an entry listed to its members and requesters only (a closed one, a
@@ -821,6 +927,15 @@ async def _repo_directory_state(
                 restricted_rows.add(key)
         if subs or own_subs:
             grants = await _keyed_grants(ch, list(dict.fromkeys(subs + own_subs)), keys)
+            if getattr(auth, "act", ""):
+                # A delegation token learns of the person's grants and requests only on the
+                # entries its role map names, as `namespace.list_mine` lists them; its gate
+                # refuses every other entry whatever the person holds there.
+                grants = [
+                    g
+                    for g in grants
+                    if auth.effective_role(str(g["org"]), str(g["namespace"])) is not None
+                ]
             # A delegated token's gate reads its creator's rows; a row under both spellings
             # counts for both (a token minted for its creator's own subject).
             theirs, mine = set(subs), set(own_subs)
@@ -931,7 +1046,8 @@ async def _inherited_roles(
 
 # Reads one listing runs side by side: per org, beside its policies and maintainers
 # statements, each holding a ClickHouse connection (a `*` token or a platform admin reads
-# once per org); per mirror, its default branch, each starting git on a cold cache.
+# once per org), and its review count's statement; per mirror, its default branch, each
+# starting git on a cold cache.
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 

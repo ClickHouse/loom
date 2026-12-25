@@ -14,6 +14,7 @@ import logging
 import random
 import subprocess
 import sys
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -22,11 +23,20 @@ from typing import Any
 
 import pytest
 
+from server.core import pg
 from server.core.errors import LegalHoldError, OverloadedError
-from server.knowledge.app import document_removals, hold_release, legal_holds, slack_release
+from server.erasure.store import org_deletions
+from server.knowledge.app import (
+    document_removals,
+    hold_release,
+    legal_holds,
+    legal_holds_boot,
+    slack_release,
+)
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_params
 from server.knowledge.domain.removals import TRANSITIONS, Decided, Removal, listing_digest
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
+from server.knowledge.store import revocation_queue
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
 from server.workers.registry import worker_spec
@@ -103,6 +113,8 @@ class Leg:
     scrubbed: list[tuple[str, str, int, int]] = field(default_factory=list)
     scrub_deletes: list[tuple[str, str, dict[int, int]]] = field(default_factory=list)
     scrub_fails: set[str] = field(default_factory=set)  # namespaces whose scrub fails
+    owners: dict[str, str] = field(default_factory=dict)  # mirror -> the namespace it serves
+    source_namespaces: list[str] = field(default_factory=list)  # where each row was read
 
     def add(self, *recs: Removal, org: str = ORG, ns: str = NS) -> None:
         self.records.setdefault((org, ns), []).extend(recs)
@@ -168,7 +180,11 @@ class Leg:
 
     async def latest_source(self, org: str, ns: str, name: str) -> Any:
         self.source_reads.append(name)
-        return self.sources.get(name)
+        self.source_namespaces.append(ns)
+        return None if ns in self.owners else self.sources.get(name)  # a mirror holds no row
+
+    async def owners_of(self, keys: Sequence[tuple[str, str]]) -> dict[tuple[str, str], str]:
+        return {(o, m): self.owners[m] for o, m in keys if m in self.owners}
 
     async def get_many_by_uris(
         self, org: str, ns: str, uris: list[str], *, include_superseded: bool = False
@@ -239,6 +255,7 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> Leg:
     monkeypatch.setattr(document_removals, "privacy_remove", w.privacy_remove)
     monkeypatch.setattr(document_removals, "deferred_namespaces", w.deferred_namespaces)
     monkeypatch.setattr(hold_release.sources_store, "latest_source", w.latest_source)
+    monkeypatch.setattr(hold_release.mirrors_store, "owners_of", w.owners_of)
     monkeypatch.setattr(hold_release.documents, "get_many_by_uris", w.get_many_by_uris)
     monkeypatch.setattr(hold_release.writes, "handle_knowledge_bulk_delete", w.bulk_delete)
     monkeypatch.setattr(hold_release.audit, "emit", w.emit)
@@ -525,6 +542,46 @@ def test_a_privacy_removal_of_a_deleted_head_is_written_removed(
     assert leg.state("u1") == leg.state("u2") == "removed" and leg.privacy == []
 
 
+MIRROR = "acl-" + "a" * 24
+
+
+@pytest.mark.parametrize("kind", ["gdrive", "slack"])
+def test_a_mirrors_revocation_deferral_is_judged_by_its_registry_row(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Fails when a mirror's deferral of cause `credential_revoked` is judged with no row,
+    which removes the copy of a worker source that read its upstream again since, and of
+    a Slack source whose token clock stopped, which its own evaluator keeps; or when a
+    record of another cause there is judged by the namespace's row."""
+    again = DEFERRED_AT + timedelta(hours=1)
+    worker = {"credential_mode": "worker", "worker_subject": "agent:w"}
+    leg.sources["drive"] = KnowledgeSource(
+        ORG,
+        NS,
+        "drive",
+        kind,
+        "s-1",
+        created_at=DEFERRED_AT - timedelta(days=30),
+        **({} if kind == "slack" else worker),
+    )
+    detail = {"status": "ok", "verified_at": again.isoformat()} if kind == "gdrive" else {}
+
+    async def states(org: str, ns: str, sources: dict[str, str]) -> dict[str, Any]:
+        assert ns == NS
+        return {n: {"state_value": "", "detail": json.dumps(detail)} for n in sources}
+
+    monkeypatch.setattr(hold_release.sources_store, "read_states", states)
+    leg.owners[MIRROR] = NS
+    revoked, opted = record("u1#s-1", "credential_revoked"), record("u2#s-1", "optout")
+    leg.add(revoked, opted, ns=MIRROR)
+    leg.head("u1#s-1")
+    _, result = run_ns(leg, ns=MIRROR)
+    assert leg.state("u1#s-1", ns=MIRROR) == "cancelled" and result.cancelled == 1
+    # No evaluator answers an opt-out with no row: kept, never judged by the row.
+    assert leg.state("u2#s-1", ns=MIRROR) == "deferred" and result.kept == 1
+    assert sorted(leg.source_namespaces) == sorted([NS, MIRROR])
+
+
 SLACK_URI = "slack://T0123ABCD/C0123ABCD/1764590000.000100"
 
 
@@ -749,6 +806,104 @@ def _noting(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     noted: list[str] = []
     monkeypatch.setattr(pass_context, "note_failure", lambda e, what="": noted.append(what))
     return noted
+
+
+# ---- the record of the holds ----
+
+
+async def _past_batches() -> frozenset[str]:
+    return frozenset()
+
+
+def _levelling(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, *, postgres: bool, fails: bool = False
+) -> list[Any]:
+    """The pass's steps in the order they ran: each levelling of the record with what it
+    was called with, the read of the scrubbed holds, and each namespace's first read."""
+    ran: list[Any] = []
+    client = object()
+
+    async def record_behind(ch: Any, past_batches: Any, *, apply: bool, named: Any) -> Any:
+        ran.append(("level", ch is client, past_batches, apply, named))
+        if fails:
+            raise ConnectionError("postgres unreachable")
+        return legal_holds_boot.Brought(0, [])
+
+    async def scrubbed_with_older(limit: int) -> list[tuple[str, str, int, int]]:
+        ran.append("scrubs")
+        return []
+
+    async def held_set(org: str, ns: str) -> HeldSet:
+        ran.append("namespace")
+        return HeldSet({}, {})
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(hold_release, "get_client", lambda: client)
+    monkeypatch.setattr(hold_release, "_past_batches", _past_batches)
+    monkeypatch.setattr(legal_holds_boot, "record_behind", record_behind)
+    monkeypatch.setattr(hold_release.holds_store, "scrubbed_with_older", scrubbed_with_older)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    leg.add(record("u1"))
+    leg.head("u1")
+    return ran
+
+
+def test_a_pass_under_the_postgres_authority_levels_the_hold_record_once_and_first(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass leaves a hold write whose record write failed unrecorded, levels
+    without writing, levels over another reader than the one wired, levels after its work
+    on the namespaces, or hands the levelling another set of the holds it has named than
+    the process's one, so a hold it cannot record is named again on every pass."""
+    ran = _levelling(leg, monkeypatch, postgres=True)
+    r = _run_pass(leg)
+    assert ran == [("level", True, _past_batches, True, ran[0][4]), "scrubs", "namespace"]
+    assert ran[0][4] is hold_release._unrecordable_named
+    assert r.released == 1
+
+
+def test_a_levelling_that_fails_is_noted_and_the_pass_goes_on(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    noted = _noting(monkeypatch)
+    ran = _levelling(leg, monkeypatch, postgres=True, fails=True)
+    with caplog.at_level(logging.WARNING, logger=hold_release.__name__):
+        r = _run_pass(leg)
+    assert [step if isinstance(step, str) else step[0] for step in ran] == [
+        "level",
+        "scrubs",
+        "namespace",
+    ]
+    assert noted == ["legal hold record"] and r.released == 1
+    assert [rec.getMessage() for rec in caplog.records] == [
+        "knowledge_source_governance: levelling the legal hold record failed: ConnectionError"
+    ]
+
+
+def test_a_pass_with_no_reader_wired_notes_it_and_goes_on(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted = _noting(monkeypatch)
+    ran = _levelling(leg, monkeypatch, postgres=True)
+    monkeypatch.setattr(hold_release, "_past_batches", None)
+    r = _run_pass(leg)
+    assert ran == ["scrubs", "namespace"]  # nothing is recorded over an unread deletion ledger
+    assert noted == ["legal hold record"] and r.released == 1
+
+
+def test_a_pass_under_the_clickhouse_authority_levels_nothing(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = _levelling(leg, monkeypatch, postgres=False)
+    assert _run_pass(leg).released == 1
+    assert ran == ["scrubs", "namespace"]
+
+
+def test_the_wiring_hands_the_leg_the_deletion_ledgers_reader() -> None:
+    """Fails when the leg levels over another reader than the deletion ledger's: a row
+    recorded for an org past its batches outlives the org's deletion. The session's
+    fixture has run `wire()` (tests/conftest.py)."""
+    assert hold_release._past_batches is org_deletions.past_batches
 
 
 def test_a_busy_namespace_waits_and_the_others_are_released(
@@ -1149,6 +1304,10 @@ def _record(_worker: str) -> Iterator[SimpleNamespace]:
     yield SimpleNamespace(outcome={})
 
 
+# The deadline each floor leg was given, in the order the passes ran.
+floor_stops: list[float] = []
+
+
 def _sources_leg(
     monkeypatch: pytest.MonkeyPatch,
     tally: Any,
@@ -1157,10 +1316,27 @@ def _sources_leg(
     shared: list[Any] | None = None,
     optout: Any = None,
     rolling: Any = None,
+    revoked: Any = None,
+    floor: int | Exception = 0,
 ) -> None:
-    """The sources leg answers `tally`, the rolling leg `rolling`, the catalogue leg
-    `catalog` and the opt-out leg `optout` (empty tallies by default); each records its
-    stop time in `seen`, and the first three their pass reads in `shared`."""
+    """The revocation leg answers `revoked`, the sources leg `tally`, the rolling leg
+    `rolling`, the catalogue leg `catalog`, the opt-out leg `optout` (empty tallies by
+    default), the floor leg `floor` and the advice leg an empty tally; each leg but the
+    floor leg records its stop time in `seen` (the floor leg in `floor_stops`), and the
+    sources, rolling and catalogue legs their pass reads in `shared`."""
+    purge = source_governance.revocation_purge
+    revoked = revoked if revoked is not None else purge.Tally()
+
+    async def revocation_leg(*, stop_at: float) -> Any:
+        if seen is not None:
+            seen.append(stop_at)
+        return revoked
+
+    async def overdue() -> int:
+        return 0
+
+    monkeypatch.setattr(purge, "run_leg", revocation_leg)
+    monkeypatch.setattr(revocation_queue, "overdue", overdue)
 
     def leg(answer: Any) -> Any:
         async def run_once(*, stop_at: float, reads: Any, **refresh: float) -> Any:
@@ -1188,6 +1364,21 @@ def _sources_leg(
 
     monkeypatch.setattr(source_governance.attribution_optout, "optout_leg", optout_leg)
 
+    async def below_floor_count(*, stop_at: float) -> int:
+        floor_stops.append(stop_at)
+        if isinstance(floor, Exception):
+            raise floor
+        return floor
+
+    monkeypatch.setattr(source_governance.link_audits, "below_floor_count", below_floor_count)
+
+    async def advice_leg(_reads: Any, *, stop_at: float) -> Any:
+        if seen is not None:
+            seen.append(stop_at)
+        return source_governance.mode_advice.Tally()
+
+    monkeypatch.setattr(source_governance.mode_advice, "run_pass", advice_leg)
+
 
 def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[float] = []
@@ -1208,16 +1399,19 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         counts = asyncio.run(source_governance.run_pass())
     finally:
         pass_context.clear()
-    # The sources leg first, then the rolling leg, the release leg, and the catalogue leg
-    # over the same pass's reads, its refresh phase stopping at its own share before its
-    # retags'; the opt-out leg last, to the pass's deadline.
+    # The revocation leg first, then the sources leg, the rolling leg, the release leg,
+    # and the catalogue leg over the same pass's reads, its refresh phase stopping at its
+    # own share before its retags'; the opt-out leg to the pass's deadline, and the advice
+    # leg last, a namespace's reads and write before it.
     assert seen == [
+        100.0 + 600.0 * 0.25,
         100.0 + 600.0 * 0.5,
         100.0 + 600.0 * 0.7,
         100.0 + 600.0 * 0.8,
         100.0 + 600.0 * 0.85,
         100.0 + 600.0 * 0.95,
         100.0 + 600.0,
+        100.0 + 600.0 - 300.0,
     ]
     sources_reads, rolling_reads, catalog_reads = reads
     assert isinstance(sources_reads, source_governance.source_governance.PassReads)
@@ -1226,6 +1420,8 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
     assert counts["tags_rewritten"] == 7
     assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
     assert ctx.public_counts == {
+        "revocations_done": 0,
+        "revocations_pending": 0,
         "removed": 3,
         "deferred": 0,
         "shortened": 0,
@@ -1253,6 +1449,8 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "index_refreshed": 0,
         "optout_namespaces": 0,
         "optout_rewritten": 0,
+        "advice_namespaces": 0,
+        "advice_moves": 0,
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30
@@ -1409,6 +1607,40 @@ def test_a_failed_catalogue_leg_is_noted_and_the_other_legs_count(
         pass_context.clear()
     assert counts["released"] == 2 and counts["removed"] == 1 and counts["tags_pending"] == 0
     assert ctx.count == 1 and ctx.failures[0][:2] == ("catalog retag", "OverloadedError")
+
+
+def test_the_floor_leg_publishes_its_count_and_a_failed_count_is_noted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the floor leg leaves the gauge unset, runs past the pass's deadline,
+    or when a failed count fails the pass, takes the other legs' counts with it or
+    overwrites the last published count."""
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    published: list[int] = []
+    monkeypatch.setattr(
+        source_governance.metrics_gauges, "set_extractors_below_floor", published.append
+    )
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    floor_stops.clear()
+    failures = []
+    for floor in (3, OverloadedError("the label counts read failed"), 0):
+        _sources_leg(monkeypatch, source_governance.source_governance.Tally(), floor=floor)
+        ctx = pass_context.begin(source_governance.WORKER)
+        started = time.monotonic()
+        try:
+            counts = asyncio.run(source_governance.run_pass())
+        finally:
+            pass_context.clear()
+        assert counts["released"] == 2
+        bound = source_governance.MAX_PASS_SECONDS
+        assert started + bound <= floor_stops[-1] <= time.monotonic() + bound
+        failures.append([f[:2] for f in ctx.failures])
+    assert published == [3, 0]
+    assert failures == [[], [("extractor floor", "OverloadedError")], []]
 
 
 def test_the_catalogue_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -20,6 +20,8 @@ from server.knowledge.domain.decision_marks import addresses_in, namespace_needl
 from server.knowledge.store import document_links, document_marks
 from server.memory.api.models_decision import RestingDocumentOut
 from server.memory.app import decision_targets
+from server.memory.app.read_receipts import note_document
+from server.memory.domain.provenance import copied_of
 
 RESTING_LISTED: Final = 20  # not a setting: the documents an answer lists
 # Not a setting: the resting documents an answer reads, readable or not.
@@ -71,14 +73,28 @@ async def resting_documents(
     # and read no title or text; titles only for the documents listed.
     heads = await link_targets.document_heads(org, [p for p in pages if p in known])
     live = [p for p in pages if p in heads]
-    titles = await links_read.titles(org, live[:cap])
-    listed = [
-        # One the titles read misses (deleted since, or a commit ClickHouse lacks yet) is
-        # named by its source_uri, so the list and the count agree.
-        RestingDocumentOut(namespace=ns, source_uri=uri, title=titles.get((ns, uri)) or uri)
-        for ns, uri in live[:cap]
-    ]
+    titled = await links_read.titled(org, live[:cap])
+    listed: list[RestingDocumentOut] = []
+    for ns, uri in live[:cap]:
+        read = titled.get((ns, uri))
+        # The revision of the row its title was read from, for the read receipts of an op
+        # that lists it (`decision.record`); 0, not recorded, for one the read missed.
+        note_document(ns, uri, revision=read.revision if read else 0)
+        listed.append(_listed(ns, uri, read))
     return RestingDocuments(listed, len(live))
+
+
+def _listed(ns: str, uri: str, read: links_read.Titled | None) -> RestingDocumentOut:
+    """The document at `ns`/`uri` as listed: by its title, with the class of the row it
+    was read from when that row was copied (`provenance.copied_of`), so the fence reaches
+    a synced or mirrored document's title. One with no title, or that the titles read
+    misses (deleted since, or a commit ClickHouse lacks yet), is named by its source_uri,
+    so the list and the count agree."""
+    if read is None or not read.title:
+        return RestingDocumentOut(namespace=ns, source_uri=uri, title=uri)
+    return RestingDocumentOut(
+        namespace=ns, source_uri=uri, title=read.title, source_class=copied_of(read.source_class)
+    )
 
 
 # not a setting: pages one purge group focuses; past it, the sweep

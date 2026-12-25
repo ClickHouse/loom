@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
-from server.auth.context import current_auth
+from server.auth.context import current_auth, process_caller
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.memory.api.models_lock import (
@@ -39,7 +39,7 @@ if TYPE_CHECKING:
 def _actor(requested: str) -> str:
     auth = current_auth()
     if auth is not None and auth.subject:
-        return _trust.actor_for(auth.subject, is_service_account=bool(auth.is_service_account))
+        return _trust.actor_for(auth.subject, is_service_account=process_caller(auth))
     return (requested or "").strip()[:128]
 
 

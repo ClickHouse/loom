@@ -1,5 +1,6 @@
 """procedure.fork: read-authorised on the source the way
-memory.cross_promote is, evidence reset on the copy, lineage kept."""
+memory.cross_promote is, evidence reset on the copy, lineage kept, and refused out of a
+namespace with a default label."""
 
 from __future__ import annotations
 
@@ -9,9 +10,11 @@ from typing import Any
 
 import pytest
 
+from server.auth import namespace_labels
 from server.auth.jwt import AuthInfo
 from server.core.errors import ValidationError
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.single_user import NOT_LOCAL, serve
 
 
@@ -284,3 +287,63 @@ def test_the_local_single_user_forks(monkeypatch: pytest.MonkeyPatch) -> None:
         serve(monkeypatch, **posture)
         with pytest.raises(ValidationError, match="authenticated caller"):
             asyncio.run(handle_procedure_fork(inp))
+
+
+@pytest.fixture
+def labels(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """Sign-in on, and org `o`'s label state: each namespace's default label, as the test
+    fills it."""
+    default: dict[str, list[str]] = {}
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        rows = [{"namespace": n, "default_label": k} for n, k in default.items()]
+        return namespace_labels._state_of(rows if org == "o" else [])
+
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    return default
+
+
+@pytest.mark.parametrize(
+    ("org", "namespace"), [("o", "team"), ("acme", "library")], ids=["namespace", "org"]
+)
+def test_fork_out_of_a_labelled_namespace_is_refused_and_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, labels: dict[str, list[str]], org: str, namespace: str
+) -> None:
+    """Fails when a caller who holds `library`'s label `k`, and whom the gate therefore
+    admits to it, forks its procedure into another namespace, or into the namespace of
+    the same name in another org: the fork is a plain row of the target that carries no
+    label, served to its readers who do not hold `k`."""
+    from server.memory.api.models_procedure import ProcedureForkInput
+    from server.memory.app.procedure_evolve import handle_procedure_fork
+
+    labels["library"] = ["k"]
+    rec = _wire(monkeypatch, auth=_auth(namespaces=("team", "library", "k")))
+    inp = ProcedureForkInput(
+        org=org,
+        namespace=namespace,
+        from_org="o",
+        from_namespace="library",
+        memory_key="procedure_ship_it",
+    )
+    with pytest.raises(ValidationError) as refused:
+        asyncio.run(handle_procedure_fork(inp))
+    assert refused.value.extra["reason"] == "source_labelled"
+    assert rec["sets"] == []
+
+
+def test_fork_into_a_labelled_namespace_is_written(
+    monkeypatch: pytest.MonkeyPatch, labels: dict[str, list[str]]
+) -> None:
+    """The target's label applies to the fork at read, as to any of its rows."""
+    from server.memory.api.models_procedure import ProcedureForkInput
+    from server.memory.app.procedure_evolve import handle_procedure_fork
+
+    labels["team"] = ["k"]
+    rec = _wire(monkeypatch, auth=_auth(namespaces=("team", "library", "k")))
+    inp = ProcedureForkInput(
+        org="o", namespace="team", from_namespace="library", memory_key="procedure_ship_it"
+    )
+    assert asyncio.run(handle_procedure_fork(inp)).memory_key == "procedure_ship_it"
+    (written,) = rec["sets"]
+    assert written.namespace == "team"

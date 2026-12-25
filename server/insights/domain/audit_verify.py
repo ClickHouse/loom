@@ -38,6 +38,11 @@ class Progress:
     # within the grace before it.
     requeued_through: float | None = None
     requeue_seen: list[str] = field(default_factory=list)
+    # The start (epoch seconds) of the newest sealed window whose checkpoint the governance
+    # outbox took, and that record's id, which the table must still hold for the walk to
+    # go on after it; None while no journal store is configured, or before the first record.
+    journalled_through: int | None = None
+    journalled_record: str | None = None
 
 
 def encode(p: Progress) -> dict[str, Any]:
@@ -51,6 +56,8 @@ def encode(p: Progress) -> dict[str, Any]:
         "checkpoints_at": p.checkpoints_at,
         "requeued_through": p.requeued_through,
         "requeue_seen": p.requeue_seen,
+        "journalled_through": p.journalled_through,
+        "journalled_record": p.journalled_record,
     }
 
 
@@ -70,6 +77,8 @@ def decode(subject: str) -> Progress:
             checkpoints_at=_float_or_none(d.get("checkpoints_at")),
             requeued_through=_float_or_none(d.get("requeued_through")),
             requeue_seen=[str(h) for h in d.get("requeue_seen") or []],
+            journalled_through=_int_or_none(d.get("journalled_through")),
+            journalled_record=_str_or_none(d.get("journalled_record")),
         )
     except (TypeError, KeyError, IndexError, AttributeError) as e:
         raise ValueError("not an audit verify progress row") from e
@@ -77,6 +86,14 @@ def decode(subject: str) -> Progress:
 
 def _float_or_none(v: Any) -> float | None:
     return None if v is None else float(v)
+
+
+def _int_or_none(v: Any) -> int | None:
+    return None if v is None else int(v)
+
+
+def _str_or_none(v: Any) -> str | None:
+    return None if v is None else str(v)
 
 
 def first_progress(closed_end: int, window_seconds: int) -> Progress:

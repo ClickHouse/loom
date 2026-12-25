@@ -26,7 +26,8 @@ def test_the_command_runs_the_cleanups_in_order_under_its_gate(
     gates: list[Any] = []
 
     def recorder(name: str) -> Any:
-        async def restore_all(*, apply: bool, ch: Any) -> None:
+        async def restore_all(*, apply: bool, ch: Any, revoke: bool = True) -> None:
+            assert revoke  # a cleanup revokes each restored grant at its provider
             runs.append((name, apply))
 
         return restore_all

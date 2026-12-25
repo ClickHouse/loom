@@ -1,7 +1,7 @@
 """A live source's registration changes and a spec's approval are refused over MCP and
-sent to the API, an SDK or the `loom live source` command that makes them, which reads a
-credential from a file, standard input or a variable; the list and setting a spec are
-served through `loom_op`."""
+sent to the dashboard's Live tab or the `loom live source` command that makes them, which
+reads a credential from a file, standard input or a variable; the list and setting a spec
+are served through `loom_op`."""
 
 from __future__ import annotations
 
@@ -57,8 +57,8 @@ def test_a_credential_change_opens_with_the_credential_rule(op: str) -> None:
 def test_a_remove_is_a_persons_decision() -> None:
     assert "live.source.remove" not in CREDENTIAL_INPUT_OPS
     assert mcp_op._INSTEAD["live.source.remove"] == person_decision(
-        "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
-        "credential",
+        "the dashboard's Live tab under Library → Sources, where a namespace admin removes a "
+        "live source and its stored credential",
         "`loom live source remove --namespace <namespace> --name <name> --confirm <name>`",
     )
     assert mcp_op._INSTEAD["live.source.remove"].startswith(f"{PERSON_DECISION}: ")

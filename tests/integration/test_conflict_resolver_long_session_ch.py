@@ -446,13 +446,14 @@ def _snapshot(rows: dict[str, dict[str, Any]]) -> dict[str, tuple[Any, ...]]:
 
 
 def test_the_scenario_is_consistent() -> None:
-    from server.memory.domain.graph_quality import is_single_valued_relation
+    from server.memory.domain.graph_quality import is_single_valued_relation, lemma_relation
 
     keys = [f.key for f in FACTS]
     assert len(keys) == len(set(keys)) and len(keys) >= 55
     assert {f.session for f in FACTS} == set(range(1, SESSIONS + 1))
     for a in ATTRIBUTES.values():
-        assert not is_single_valued_relation(a.relation), a  # the write would close it itself
+        # the write would close it itself
+        assert not is_single_valued_relation(lemma_relation(a.relation)), a
         sessions = [BY_KEY[k].session for k in a.keys]
         assert sessions == sorted(set(sessions)), a
     assert MALFORMED | LOW_CONFIDENCE <= KEPT

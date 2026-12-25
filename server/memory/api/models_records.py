@@ -15,10 +15,11 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import Coverage
+from server.core.input_bounds import ClosedModel
+from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.memory.api.models_common import IdentityName, RecordTime
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 SchemaFieldType = Literal["string", "number", "integer", "boolean"]
 
@@ -42,17 +43,30 @@ class SchemaFieldInput(BaseModel):
     # repaired.
     identity: bool = False
     enum_values: list[str] = Field(default_factory=list, fail_fast=True)
-    # Constraints enforced at memory.record.write. Strings:
-    # `pattern` (re.search, Python syntax), `min_length` / `max_length`.
-    # Numbers and integers: `min_value` / `max_value` (inclusive). A
-    # declaration on the wrong type, an uncompilable pattern, or inverted
-    # bounds is rejected at register.
+    # Constraints enforced at memory.record.write. Strings: `pattern` (RE2
+    # syntax, which has no backreference or lookaround; searched anywhere in
+    # the value, so `^...$` holds it to the whole value), `min_length` /
+    # `max_length`. Numbers and integers: `min_value` / `max_value`
+    # (inclusive). A declaration on the wrong type, a pattern RE2 refuses,
+    # or inverted bounds is rejected at register.
     pattern: str = ""
     min_length: int | None = Field(default=None, ge=0)
     max_length: int | None = Field(default=None, ge=0)
     min_value: float | None = None
     max_value: float | None = None
     description: str = ""
+
+
+class SchemaLinkInput(ClosedModel):
+    # The relation from the item a record names to the record: a relation this namespace
+    # has registered (an inverse spelling or an alias is accepted), never a derived one.
+    relation: str = Field(min_length=1, max_length=64)
+    # The string identity field that holds the item's address (scheme:rest), such as
+    # issue://example/app/2.
+    address_field: str = Field(min_length=1, max_length=64)
+    # The string field whose value titles the finding where its link is read; default: the
+    # first required string field that is not an identity field.
+    title_field: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class MemorySchemaRegisterInput(BaseModel):
@@ -69,6 +83,10 @@ class MemorySchemaRegisterInput(BaseModel):
     # For `memory_schema.register`, `active` is writable at once and `proposed` waits
     # for approval; `memory_schema.propose` always stores `proposed`, regardless of this field.
     status: Literal["active", "proposed"] = "active"
+    # Each record of the schema reads as a lead link from the item its address_field names
+    # to the record, attributed to the writing agent; a namespace admin confirms it with
+    # knowledge.links.confirm. Not on a built-in record kind's schema. Default: none.
+    link: SchemaLinkInput | None = None
 
 
 class MemorySchemaRegisterOutput(BaseModel):
@@ -83,7 +101,7 @@ class MemorySchemaRegisterOutput(BaseModel):
     status: str
 
 
-class MemorySchemaListInput(ReplyChars, PerItemInput):
+class MemorySchemaListInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # False lists `active` schemas only; True lists every non-tombstoned status.
@@ -109,9 +127,12 @@ class MemorySchemaSummary(BaseModel):
     description: Annotated[str, CONTENT] = ""
     status: str = "active"
     fields: list[SchemaFieldOutput] = Field(default_factory=list)
+    # The declared link, with the title field register chose; null for none, or for one
+    # this build cannot read.
+    link: SchemaLinkInput | None = None
 
 
-class MemorySchemaListOutput(BaseModel):
+class MemorySchemaListOutput(AudienceEcho):
     # The namespace's schemas with their fields, ordered by name.
     schemas: list[MemorySchemaSummary]
 
@@ -163,7 +184,7 @@ class RecordFieldInput(BaseModel):
         )
 
 
-class MemoryRecordWriteInput(PerItemInput):
+class MemoryRecordWriteInput(PerItemInput, AudienceInput):
     org: str
     namespace: str
     # An `active` schema of the namespace, else 404 SCHEMA_NOT_FOUND.
@@ -185,6 +206,12 @@ class MemoryRecordWriteInput(PerItemInput):
     valid_at: RecordTime | None = None
     # When the fact stops being true, between 1970 and 2106; None = open-ended.
     valid_to: RecordTime | None = None
+    # The `version` memory.record.query served for the key's active record, or "absent"
+    # for a key it served none: the write is refused 409 PRECONDITION_FAILED when the
+    # active record the caller is served differs. None writes unconditionally.
+    if_record_version: str | None = Field(
+        default=None, max_length=24, pattern=r"^(absent|[0-9]{1,20})$"
+    )
 
     # Refused at the wire, as in both modes the record's Nullable(UUID) column cannot hold
     # it: no statement is sent for a write that would fail.
@@ -194,7 +221,18 @@ class MemoryRecordWriteInput(PerItemInput):
         return _uuid_or_none(v, "memory_id must be a memory id (a UUID), or omitted")
 
 
-class MemoryRecordWriteOutput(BaseModel):
+class FindingLink(BaseModel):
+    # The relation as the namespace stores it.
+    relation: str
+    # The link's start, canonical: the item the record names, or the record itself when
+    # the schema's relation is an inverse spelling, whose ends are stored swapped.
+    from_address: str
+    # The link's end, canonical: the record itself, record:<namespace>/<schema>/<memory_key>
+    # with each part percent-encoded, or the item for an inverse spelling.
+    to_address: str
+
+
+class MemoryRecordWriteOutput(AudienceEcho):
     # The new record's id; every write mints a fresh one.
     record_id: str
     # Typed field rows written, including fields kept from the superseded record.
@@ -216,6 +254,9 @@ class MemoryRecordWriteOutput(BaseModel):
     superseded_record_id: str = ""
     # Field disagreements with the superseded record written to the conflicts table.
     conflicts: int = 0
+    # The lead link the record asserts when its schema declares `link`; left out otherwise,
+    # and when a later write of the key stored its record first, which links the key.
+    finding: FindingLink | None = Field(default=None, exclude_if=lambda value: value is None)
     # The fields of the record written, and of the record this write superseded (None for
     # none): not on the wire.
     _fields: dict[str, Any] = PrivateAttr(default_factory=dict)
@@ -240,7 +281,7 @@ class RecordPredicate(BaseModel):
     value_state: Literal["value", "unknown", "rejected", "absent"] | None = None
 
 
-class MemoryRecordQueryInput(ReplyChars, PerItemInput):
+class MemoryRecordQueryInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The schema whose active records are read.
@@ -273,8 +314,9 @@ class MemoryRecordRow(BaseModel):
     status: Literal["active", "superseded", "rejected", "tombstoned"] = "active"
     valid_at: datetime | None = None
     valid_to: datetime | None = None
-    # The five fields below are set only by memory.record.query with a time field.
-    # The stamp of the version row served, as a decimal string.
+    # The stamp of the version row served, as a decimal string: the `if_record_version`
+    # a write over the key's active record sends. The four fields below it are set only
+    # by memory.record.query with a time field.
     version: str | None = None
     # When that version was recorded.
     recorded_at: datetime | None = None
@@ -288,7 +330,7 @@ class MemoryRecordRow(BaseModel):
     superseded_at: datetime | None = None
 
 
-class MemoryRecordQueryOutput(BaseModel):
+class MemoryRecordQueryOutput(AudienceEcho):
     # The matching records, most recently recorded first: active ones, or under `as_of`
     # the record that applied then, which may be `superseded`.
     rows: list[MemoryRecordRow]
@@ -298,7 +340,7 @@ class MemoryRecordQueryOutput(BaseModel):
     coverage: Coverage | None = None
 
 
-class MemoryRecordHistoryInput(ReplyChars, PerItemInput):
+class MemoryRecordHistoryInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The record whose stored versions are listed.
@@ -307,12 +349,12 @@ class MemoryRecordHistoryInput(ReplyChars, PerItemInput):
     limit: int = Field(default=50, ge=1, le=500)
 
 
-class MemoryRecordHistoryOutput(BaseModel):
+class MemoryRecordHistoryOutput(AudienceEcho):
     # One row per stored version of the record, newest first.
     rows: list[MemoryRecordRow]
 
 
-class MemoryRecordConflictsInput(ReplyChars, PerItemInput):
+class MemoryRecordConflictsInput(ReplyResume, PerItemInput, AudienceInput):
     """Field-level disagreements recorded when a typed record superseded the
     active record for its logical key: which field, both
     values, both record ids and both citing memories. Filter by schema
@@ -344,7 +386,7 @@ class MemoryRecordConflictRow(BaseModel):
     resolved_at: datetime | None = None
 
 
-class MemoryRecordConflictsOutput(BaseModel):
+class MemoryRecordConflictsOutput(AudienceEcho):
     # Field-level disagreements, newest detection first.
     rows: list[MemoryRecordConflictRow]
     # True when more rows matched than `limit`.

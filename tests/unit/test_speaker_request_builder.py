@@ -16,7 +16,11 @@ from server.auth import machines
 from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import speaker_entries, speaker_saga
 from server.erasure.domain import speaker_match as sm
-from server.erasure.domain.scopes import PERSON_SOURCES_MIGRATION, parse_speaker_scope
+from server.erasure.domain.scopes import (
+    SCOPE_VERSIONS_MIGRATION,
+    IdentifiedHashes,
+    parse_speaker_scope,
+)
 from server.erasure.store import speaker_items
 from server.knowledge.app import mirrors
 
@@ -146,15 +150,16 @@ async def test_the_server_accepts_the_fixture_request(
         return 0
 
     async def unchanged(
-        org: str, preview_id: str, ns: str, person: Any, choices: Any
-    ) -> tuple[dict, list, list]:
-        return {}, [], []
+        org: str, preview_id: str, ns: str, person: Any, record: Any, choices: Any
+    ) -> tuple[dict, list]:
+        return {}, []
 
     async def live_mirrors(org: str, namespaces: Any) -> dict[str, str]:
         return {"support": "acl-0123456789abcdef0123abcd"}
 
     async def fleet(ch: Any, migration: int) -> None:
-        assert migration == PERSON_SOURCES_MIGRATION
+        # Every request waits for the gate that implies the mirror's and the person sources'.
+        assert migration == SCOPE_VERSIONS_MIGRATION
 
     record = _record(fixture)
 
@@ -162,12 +167,21 @@ async def test_the_server_accepts_the_fixture_request(
         assert preview_id == fixture["saved"]["answer"]["preview_id"]
         return record.get(ns)
 
+    async def none_identified(org: str, preview_id: str, *a: Any, **kw: Any) -> IdentifiedHashes:
+        return IdentifiedHashes()
+
     monkeypatch.setattr(speaker_entries, "active_count", no_entries)
     monkeypatch.setattr(speaker_saga, "_narrowed", unchanged)
+
+    async def no_person(org: str, preview_id: str, **kw: Any) -> None:
+        return None  # a record with no row added from the identifier search
+
     monkeypatch.setattr(speaker_items, "read_preview", read_preview)
     monkeypatch.setattr(mirrors, "live_mirrors", live_mirrors)
     monkeypatch.setattr(machines, "require_fleet", fleet)
     monkeypatch.setattr(speaker_saga, "get_client", lambda: None)
+    monkeypatch.setattr(speaker_items, "read_identified", none_identified)
+    monkeypatch.setattr(speaker_items, "preview_person", no_person)
     body = ErasureRequestInput(org="acme", **fixture["request"])
     stored = await speaker_saga.prepare(body, decisions_reach="scope")
     assert stored.preview_sha256 == ""
@@ -175,6 +189,7 @@ async def test_the_server_accepts_the_fixture_request(
     assert scope.hashed
     assert scope.namespaces == ("eng", "support")
     assert scope.included_mirrors == ("acl-0123456789abcdef0123abcd",)
+    assert json.loads(stored.scope_value)["mirror_versions"] is True
     assert len(scope.upstream_ids) == 1 and "octo-ana" not in stored.scope_value
 
 

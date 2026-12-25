@@ -21,6 +21,18 @@ NATIVE_PROVEN: Final[Mapping[str, frozenset[Word]]] = MappingProxyType(
         "gdrive": frozenset(
             {"listing", "list_changes", "revisions", "removal_evidence", "document_permissions"}
         ),
+        # Its partial word, `subscriptions`, has no criterion: it stays unproven.
+        "github": frozenset(
+            {
+                "listing",
+                "list_changes",
+                "removal_evidence",
+                "complete_enumeration",
+                "revisions",
+                "service_auth",
+                "live_ops",
+            }
+        ),
         "linear": frozenset({"listing", "revisions", "removal_evidence"}),
         "notion": frozenset({"listing", "list_changes", "revisions", "removal_evidence"}),
         "repository": frozenset({"listing", "revisions", "complete_enumeration"}),

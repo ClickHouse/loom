@@ -1,0 +1,282 @@
+"""The fault gate's schedule (scripts/gates/testsupport/fault_gate/schedule.py): one seed
+gives one op sequence and one timeline per profile, every fault heals before the next
+starts, the phases keep the order the faults depend on, the budgets fit the job, each
+profile runs only the faults its mode has, and setup's worker rule holds every enabled
+worker's pass deadline at 900 s under each profile's settings."""
+
+from __future__ import annotations
+
+import itertools
+
+import pytest
+import yaml
+
+from scripts.gates.testsupport.fault_gate import schedule
+from scripts.gates.testsupport.fault_gate.deployment import (
+    ClickHouseDeployment,
+    PostgresDeployment,
+)
+from server.core import paths
+from server.settings import Settings, settings
+from server.workers import registry
+
+
+def _steps(profile: str = "postgres", seed: int = 7) -> list[tuple[str, schedule.Step]]:
+    return [(p.name, s) for p in schedule.timeline(seed, profile) for s in p.steps]
+
+
+def _phase(profile: str, name: str) -> schedule.Phase:
+    (phase,) = [p for p in schedule.timeline(7, profile) if p.name == name]
+    return phase
+
+
+def test_one_seed_gives_one_op_sequence_and_one_timeline() -> None:
+    for org in schedule.ORGS:
+        for kind in ("write", "read"):
+            first = list(itertools.islice(schedule.ops(11, org, kind), 200))
+            assert first == list(itertools.islice(schedule.ops(11, org, kind), 200))
+    for profile in schedule.PROFILES:
+        assert schedule.timeline(11, profile) == schedule.timeline(11, profile)
+    assert list(itertools.islice(schedule.ops(11, "fg-a", "write"), 50)) != list(
+        itertools.islice(schedule.ops(12, "fg-a", "write"), 50)
+    )
+
+
+@pytest.mark.parametrize("profile", schedule.PROFILES)
+def test_every_fault_heals_and_no_two_overlap(profile: str) -> None:
+    open_fault = ""
+    for phase, step in _steps(profile):
+        if step.opens:
+            assert not open_fault, f"{step.opens} opens while {open_fault} holds ({phase})"
+            open_fault = step.opens
+        if step.closes:
+            assert step.closes == open_fault, f"{phase}: {step.closes} heals what is not open"
+            open_fault = ""
+        if step.name in ("quiesce", "oracle", "leakage"):
+            assert not open_fault, f"{step.name} runs while {open_fault} holds"
+    assert not open_fault
+    opened = {s.opens for _, s in _steps(profile) if s.opens}
+    assert opened == {s.closes for _, s in _steps(profile) if s.closes}
+
+
+@pytest.mark.parametrize("profile", schedule.PROFILES)
+def test_steps_keep_their_order_in_time(profile: str) -> None:
+    """A step with no time runs as soon as the one before it ends; the timed ones are in
+    order, so none waits on a time already behind it."""
+    for phase in schedule.timeline(7, profile):
+        times = [s.at_s for s in phase.steps if s.at_s]
+        assert times == sorted(times), phase.name
+
+
+def test_the_leakage_run_precedes_f4_with_b_and_c_off_for_it() -> None:
+    names = [p.name for p in schedule.timeline(7, "postgres")]
+    assert names.index("leakage") < names.index("F4")
+    steps = [(s.name, dict(s.args)) for s in _phase("postgres", "leakage").steps]
+    assert steps == [
+        ("restart_bc", {"workers": "off"}),
+        ("leakage", {}),
+        ("restart_bc", {"workers": "auto"}),
+    ]
+
+
+def test_f1b_rebuilds_the_standby_before_its_reconcile() -> None:
+    names = [s.name for s in _phase("postgres", "F1b").steps]
+    order = ["stop_loom", "wait_two_terms", "read_replay_point", "rebuild_standby", "reconcile"]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+    assert names.index("start_loom") == len(names) - 1
+
+
+def test_f3_keeps_its_sender_stopped_two_lane_ttls_from_its_stop() -> None:
+    """The stop waits for a held insert first, so the time counts from the stop."""
+    (step,) = [s for s in _phase("postgres", "F3").steps if s.name == "cont_sender"]
+    assert step.at_s == 0 and step.args == {"stopped_s": 2 * schedule.LANE_TTL_S}
+
+
+@pytest.mark.parametrize("profile", ["postgres", "clickhouse"])
+def test_f4_turns_compaction_on_once_org_d_left_its_wait_never_on_a_time(profile: str) -> None:
+    (step,) = [s for s in _phase(profile, "F4").steps if s.name == "restart_bc_reclaim"]
+    assert step.after == "org_d_left_wait" and step.at_s == 0
+
+
+@pytest.mark.parametrize(
+    ("profile", "minutes"), [("postgres", 173), ("clickhouse", 157), ("lite", 58)]
+)
+def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
+    total = schedule.total_budget_min(schedule.timeline(7, profile))
+    assert total == minutes and total < schedule.JOB_TIMEOUT_MIN[profile]
+
+
+def test_each_profile_has_a_job_with_its_timeout_and_profile() -> None:
+    """The replicated profiles are entries of one matrix job, each with its timeout; Lite
+    has a job of its own."""
+    workflow = yaml.safe_load((paths.REPO_ROOT / ".github/workflows/fault-gate.yml").read_text())
+    replicated, lite = workflow["jobs"]["replicated"], workflow["jobs"]["lite"]
+    timeouts = {e["profile"]: e["timeout"] for e in replicated["strategy"]["matrix"]["include"]}
+    assert replicated["timeout-minutes"] == "${{ matrix.timeout }}"
+    assert any('--profile "$PROFILE"' in s.get("run", "") for s in replicated["steps"])
+    assert any("--profile lite" in s.get("run", "") for s in lite["steps"])
+    assert {**timeouts, "lite": lite["timeout-minutes"]} == schedule.JOB_TIMEOUT_MIN
+
+
+def test_each_profile_covers_the_faults_its_timeline_opens_and_its_oracles_checks() -> None:
+    assert schedule.cases("postgres") == set(schedule.CASES)
+    assert schedule.cases("clickhouse") == {
+        *("F2", "F4", "F5", "F6", "F8a", "F8b"),
+        *("I1", "I2", "I3", "R"),
+    }
+    assert schedule.cases("lite") == {"F5", "I1", "I2", "I3"}
+    assert schedule.erased_during("postgres") == ("F1a", "F2", "F3", "F8a")
+    assert schedule.erased_during("clickhouse") == ("F2", "F8a")
+    assert schedule.erased_during("lite") == ("F5",)
+
+
+def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
+    """Every ClickHouse-only server reaches replica 1, as a self-hosted replicated cluster
+    must, and F8a kills replica 2: no write is acknowledged by the replica it loses, no
+    server moves, and each heal waits until both replicas caught up. Under the Postgres
+    authority B reaches replica 2 and moves to replica 1 while it is down."""
+    assert set(ClickHouseDeployment.REPLICA_OF.values()) == {1}
+    f8 = _phase("clickhouse", "F8").steps
+    (kill,) = [s for s in f8 if s.opens == "F8a"]
+    assert kill.args == {"replica": 2}
+    assert not {"switch_b_to_ch1", "switch_b_back"} & {s.name for s in f8}
+    heals = [(s.name, s.closes, dict(s.args)) for s in f8 if s.closes]
+    assert heals == [
+        ("wait_caught_up", "F8a", {"fault": "F8a"}),
+        ("wait_caught_up", "F8b", {"fault": "F8b"}),
+    ]
+    assert PostgresDeployment.REPLICA_OF == {"A": 1, "B": 2, "C": 1}
+    assert "switch_b_to_ch1" in {s.name for s in _phase("postgres", "F8").steps}
+
+
+def test_clickhouse_only_runs_the_faults_its_mode_has_and_the_leakage_file_after_f4() -> None:
+    """No Postgres to fail over, no lanes to duplicate a delivery and no embedding stage to
+    stall: F2 meets the write fence, F6 the KeeperMap lease, and with no router F4 needs no
+    required registry, so the leakage file runs after it, once B and C stop."""
+    names = [p.name for p in schedule.timeline(7, "clickhouse")]
+    assert names[0] == "setup" and names[-1] == "teardown"
+    assert {"F2", "F4", "F5", "F6", "F8"} <= set(names)
+    assert not {"F1a", "F1b", "F3", "F7"} & set(names)
+    assert names.index("F4") < names.index("quiesce 2") < names.index("leakage")
+    assert names.index("leakage") < names.index("oracle 2")
+    steps = [(s.name, dict(s.args)) for s in _phase("clickhouse", "leakage").steps]
+    assert steps == [("restart_bc", {"workers": "off"}), ("leakage", {})]
+    every = {s.name for _, s in _steps("clickhouse")}
+    assert not every & {"registry_required", "kill_primary", "reconcile", "embedder_down"}
+    assert "wait_caught_up" in {s.name for s in _phase("clickhouse", "F8").steps}
+    f6 = [(s.name, dict(s.args)) for s in _phase("clickhouse", "F6").steps]
+    assert f6[0] == ("delay_holder", {"store": "ch", "delay_s": 2.0 * schedule.LEASE_TTL_S})
+    assert ("check_stale_term_writes", {}) not in f6
+    assert not [s for s in _phase("clickhouse", "F5").steps if s.after]
+
+
+def test_lite_kills_its_one_process_mid_write_and_restarts_it() -> None:
+    names = [p.name for p in schedule.timeline(7, "lite")]
+    assert names == ["setup", "preload", "F5", "quiesce", "oracle", "teardown"]
+    steps = [s.name for s in _phase("lite", "F5").steps]
+    assert steps.index("bulk_burst") < steps.index("kill_server")
+    assert steps.index("erase_during") < steps.index("kill_server")
+    (kill,) = [s for s in _phase("lite", "F5").steps if s.name == "kill_server"]
+    (restart,) = [s for s in _phase("lite", "F5").steps if s.name == "restart_killed"]
+    assert kill.opens == restart.closes == "F5.lite"
+    # The kill waits for the erasures' saga rows, so it cuts a saga, not a request.
+    assert kill.after == "sagas_registered"
+
+
+def test_each_profile_names_its_storage_and_no_other_modes_settings() -> None:
+    pg, ch, lite = (schedule.gate_env(p) for p in schedule.PROFILES)
+    assert pg["LOOM_STORAGE_AUTHORITY"] == "postgres" and pg["LOOM_PG_DURABILITY"]
+    assert ch["LOOM_STORAGE_AUTHORITY"] == "clickhouse"
+    assert ch["LOOM_CH_REPLICATED_MERGETREE"] == "true"
+    for env in (ch, lite):
+        assert not [k for k in env if k.startswith(("LOOM_PG_", "LOOM_ROUTER_", "LOOM_SQL_"))]
+    assert lite.get("LOOM_STORAGE_AUTHORITY", "clickhouse") == "clickhouse"
+    assert "LOOM_CH_REPLICATED_MERGETREE" not in lite and "LOOM_DEPLOYMENT" not in lite
+    for env in (pg, ch, lite):
+        assert env["LOOM_AUTH_REQUIRED"] == "true"
+        assert env["LOOM_EMBEDDING_PROVIDER"] == "compatible"
+
+
+def test_each_during_fault_erasure_scope_is_its_own_and_written_before() -> None:
+    values = [v for f in schedule.DURING for _, v in schedule.during_scopes(f).values()]
+    assert len(values) == len(set(values))
+    written: dict[str, set[str]] = {org: set() for org in schedule.ORGS}
+    for org in schedule.ORGS:
+        for op in itertools.islice(schedule.ops(3, org, "write"), 5000):
+            written[org] |= {op.namespace, op.user_id, op.session_id}
+    for fault in schedule.DURING:
+        for org, value in schedule.during_scopes(fault).values():
+            assert org != "fg-d" and value in written[org]
+
+
+def test_a_memory_key_belongs_to_one_session_and_orgs_share_keys() -> None:
+    """memory.delete tombstones a key under any session of its user when the caller's holds
+    none, so a key written in two sessions would lose one session's row to the other's
+    delete."""
+    keys: dict[str, set[str]] = {}
+    for org in schedule.ORGS:
+        session_of: dict[str, str] = {}
+        for op in itertools.islice(schedule.ops(3, org, "write"), 5000):
+            if op.op.startswith("memory."):
+                assert session_of.setdefault(op.key, op.session_id) == op.session_id
+        keys[org] = set(session_of)
+    assert keys["fg-a"] & keys["fg-b"] & keys["fg-c"] & keys["fg-d"]
+
+
+def test_sessions_share_document_keys() -> None:
+    """A document is stored under no session, so its key names none and every session
+    revises the same documents."""
+    keys = {
+        op.key
+        for op in itertools.islice(schedule.ops(3, "fg-a", "write"), 5000)
+        if op.op == "knowledge.upsert"
+    }
+    assert keys == {f"k-{n}" for n in range(schedule.KEYS_PER_SCOPE)}
+
+
+@pytest.fixture(params=["postgres", "clickhouse"])
+def gate_settings(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process's settings as the gate configures its servers, in each profile that
+    deletes an org."""
+    env = schedule.gate_env(request.param)
+    if request.param == "postgres":
+        env["LOOM_PG_DSN"] = "postgres://loom@127.0.0.1:1/loom"
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    fresh = Settings(_env_file=None)
+    for name in type(settings).model_fields:
+        if getattr(fresh, name) != getattr(settings, name):
+            monkeypatch.setattr(settings, name, getattr(fresh, name))
+
+
+@pytest.mark.usefixtures("gate_settings")
+def test_the_worker_rule_holds_every_pass_deadline_at_900_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = {n: registry.pass_deadline_seconds(n) for n in registry.enabled_worker_names()}
+    plan = schedule.worker_plan(registry, settings)
+    for name, value in plan.settings.items():
+        monkeypatch.setattr(settings, name, value)
+    after = {n: registry.pass_deadline_seconds(n) for n in registry.enabled_worker_names()}
+    assert max(after.values()) <= schedule.MAX_DEADLINE_S, after
+    long = {n for n, s in before.items() if s > schedule.MAX_DEADLINE_S}
+    assert set(plan.lowered) | set(plan.off) == long
+    assert {"instance_transfers", "erasure_reclaim"} <= long
+    assert "instance_transfers" in plan.lowered and "erasure_reclaim" in plan.off
+    # A lowered pass is a positive time: none is lowered below its budgets.
+    assert all(value > 0 for value in plan.settings.values() if value is not False)
+
+
+def test_setting_values_become_the_environment_a_server_reads() -> None:
+    env = schedule.setting_env({"erasure_reclaim_enabled": False, "x_max_pass_s": 700})
+    assert env == {"LOOM_ERASURE_RECLAIM_ENABLED": "false", "LOOM_X_MAX_PASS_S": "700"}
+
+
+def test_a_worker_with_no_switch_past_the_deadline_refuses_setup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (row,) = [r for r in registry._WORKERS if r.name == "instance_transfers"]
+    assert row.enabled is None
+    monkeypatch.setattr(schedule, "_within", lambda info, value: False)
+    with pytest.raises(schedule.SetupRefused, match="instance_transfers"):
+        schedule.worker_plan(registry, settings)

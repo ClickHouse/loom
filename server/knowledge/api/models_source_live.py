@@ -5,15 +5,16 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.domain.mcp_worker_source import NO_DECLARATION, WorkerFailure
 from server.operations.arguments import PerItemInput
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 _ScopeName = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _ResourceId = Annotated[str, StringConstraints(min_length=1, max_length=2048)]
 
 
-class KnowledgeSourceLiveInput(ReplyChars, PerItemInput):
+class KnowledgeSourceLiveInput(ReplyResume, PerItemInput, AudienceInput):
     """Read one selected resource through the caller's current worker connection."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
@@ -43,7 +44,7 @@ class KnowledgeSourceLiveDocument(BaseModel):
     mime_type: str = Field(description="Media type of the text.")
 
 
-class KnowledgeSourceLiveOutput(BaseModel):
+class KnowledgeSourceLiveOutput(AudienceEcho):
     status: Literal["ok", WorkerFailure] = Field(
         description=(
             "`ok` carries the document; any other value is why none was returned:"

@@ -9,6 +9,7 @@ from typing import Annotated, Final, Literal
 from pydantic import BaseModel, Field
 
 from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
 
 HELD_LIST_MAX: Final = 200  # not a setting: the items one list answer holds
@@ -18,7 +19,7 @@ HELD_LIST_MAX: Final = 200  # not a setting: the items one list answer holds
 HELD_CURSOR_CHARS: Final = 16384
 
 
-class KnowledgeSourceHeldInput(PerItemInput):
+class KnowledgeSourceHeldInput(PerItemInput, AudienceInput):
     """List the values a source's documents hold aside (`hold` secret policy), or release
     or purge one. A release puts the value back into its document's text, which is then
     embedded and searchable; a purge replaces its placeholder with a mask and deletes the
@@ -67,7 +68,7 @@ class HeldItemOut(BaseModel):
     held_at: datetime = Field(..., description="When the value was first held.")
 
 
-class KnowledgeSourceHeldOutput(BaseModel):
+class KnowledgeSourceHeldOutput(AudienceEcho):
     items: list[HeldItemOut] = Field(
         default_factory=list,
         description="A list's held items of the documents' live revisions, at most 200. A "

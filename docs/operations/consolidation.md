@@ -10,17 +10,18 @@ move a whole deployment onto new hosts, see
 
 ## What moves
 
-| Moves                                                                                                                                                             | Stays behind                                                                                                                                                                                                                                 |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Memory namespaces, with their settings, per-type settings, policies, guide and identity decisions                                                                 | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                                                                                                 |
-| Password accounts, with their argon2id hash, so the person signs in with their old password, and single sign-on accounts with their links under `sso_same_issuer` | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                                                                                              |
-| Live grants, under the mapped subjects, with the import as `granted_by`                                                                                           | Pending join requests, open invitations (`grants.invite` links: an admin invites again on the target), revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                        |
-| Blacklist entries, before any content, each on the created namespaces it reaches                                                                                  | Conversations, session briefs, tasks, promoted shared memories, records, memory evidence, working memory blocks, memory links, category assignments and entity types: the manifest counts them per namespace                                 |
-| Deletion refusals, after the content, so the target refuses what the source deleted                                                                               | Extraction policies (the org's own too), the conflict allowlist, ontology entries, profile schemas, memory webhooks, categories, record schemas and dataset approvals: the manifest counts them per namespace for the owners to set up again |
-| Live memories with their validity, plus `created_at` and attestation in a created namespace                                                                       | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                                            |
-| Documents with their originals, embedded again by the target's embedder                                                                                           | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents                        |
-|                                                                                                                                                                   | A memory's earlier versions and its deleted memories: on the target, its history and a rollback start at the imported version                                                                                                                |
-|                                                                                                                                                                   | Embeddings, the alias map, the entity graph, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                  |
+| Moves                                                                                                                                                             | Stays behind                                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Memory namespaces, with their settings, per-type settings, policies, guide and identity decisions on names                                                        | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                                                                                                                                                           |
+| Password accounts, with their argon2id hash, so the person signs in with their old password, and single sign-on accounts with their links under `sso_same_issuer` | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                                                                                                                                                        |
+| Live grants, under the mapped subjects, with the import as `granted_by`                                                                                           | Pending join requests, open invitations (`grants.invite` links: an admin invites again on the target), revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                                                                  |
+| Blacklist entries, before any content, each on the created namespaces it reaches                                                                                  | Conversations, session briefs, tasks, promoted shared memories, records, memory evidence, working memory blocks, memory links, category assignments and entity types: the manifest counts them per namespace                                                                                           |
+| Deletion refusals, after the content, so the target refuses what the source deleted                                                                               | Extraction policies (the org's own too), the conflict allowlist, ontology entries, profile schemas, memory webhooks, categories, record schemas and dataset approvals: the manifest counts them per namespace for the owners to set up again                                                           |
+| Live memories with their validity, plus `created_at` and attestation in a created namespace                                                                       | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                                                                                                      |
+| Documents with their originals, embedded again by the target's embedder                                                                                           | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents                                                                                  |
+|                                                                                                                                                                   | A memory's earlier versions and its deleted memories: on the target, its history and a rollback start at the imported version                                                                                                                                                                          |
+|                                                                                                                                                                   | Embeddings, the alias map, the entity graph, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                                            |
+|                                                                                                                                                                   | Entity records, open entity suggestions and decisions on entity addresses: the catalogues and identity streams write the records again, the target's suggestion pass proposes suggestions from them under its own entity hash key, and its admins decide again; the manifest counts each per namespace |
 
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
@@ -72,11 +73,30 @@ vector search once the worker's walk over every memory reaches them, one slice o
    With `--namespace`, the bundle carries that namespace's content, and the account rows
    its grants and owner name, so the plan can place them, each with its blacklist
    entries and single sign-on links. Those accounts' own content, their per-type
-   settings, policies, guide and identity decisions included, moves with a later export that selects them,
-   which the target reads as the same landing. An org or namespace with nothing to
-   export refuses the export. The manifest names the bundle's format version, and an
-   import refuses a bundle of another: export with a build whose bundles the target's
-   build reads, such as the same release.
+   settings, policies, guide and identity decisions included, moves with a later export
+   that selects them, which the target reads as the same landing. An org or namespace
+   with nothing to export refuses the export. The manifest names the bundle's format
+   version, and an import refuses a bundle of another: export with a build whose bundles
+   the target's build reads, such as the same release.
+
+   A bundle carries no label, removal or cited run
+   ([labels](../architecture/labels.md#every-rewrite-carries-them)), so a memory or a
+   document of the namespace that carries one refuses the export. A write whose label
+   holds an entry, a namespace or a person, is stored in the derived shadow of the
+   namespace it is written to (`<namespace>~derived`). A deletion of such a memory that
+   refuses its value again, as `memory.delete` does, and an erasure of it record their
+   refusals under the shadow. A namespace whose shadow holds a live memory or document,
+   or such a refusal, refuses the export before anything is written, and the refusal
+   names each such namespace. Deleting the shadow's memories with `memory.delete` does
+   not lift the refusal, since each such deletion records one under the shadow.
+
+   A bundle carries no label settings either: a namespace to export whose settings
+   differ from the defaults refuses the export before anything is written. So does such
+   an account that a namespace to export brings as its owner or for a grant on it, in an
+   export of the whole org too: the refusal names the account's own namespace when its
+   content moves, and those that bring it. After any refusal for what a bundle does not
+   carry, export the other namespaces, each named with `--namespace`, and leave on the
+   source the refused ones and those that bring a refused account.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
@@ -218,7 +238,11 @@ once the delete completes.
 
 During a rolling upgrade, `instance.export`, `instance.import` and an upload's first
 part answer 503 until every replica serves the transfer tables
-([rolling upgrades](../architecture/rolling-upgrades.md)). `instance.export`,
+([rolling upgrades](../architecture/rolling-upgrades.md)). A replica of a build without
+the derived shadow check of [step 3](#procedure) exports a namespace without its shadow
+and leaves behind a labelled write stored there: during an upgrade to a build with the
+check, export once every replica runs it
+([labelled writes](./upgrades.md#labelled-writes)). `instance.export`,
 `instance.import`, `instance.transfer.delete` and each `instance.bundle.put_part` and
 `instance.bundle.get_part` write an audit row; the map file stays out of it.
 
@@ -326,13 +350,14 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   user; a user erasure's apply to the mapped user across the target org. A dropped
   user's do not land. A merge stores only a named user's refusals, not a namespace
   erasure's nor those of rows with no user: the target namespace is not the source's to
-  refuse for. A source row that a later deletion's fingerprint matches lands as the
-  source served it. The receipt counts each source refusal of a namespace the run lands,
-  and each of a user erasure in an org it lands in, as landed (`deletion_refusals`),
-  held by the target already (`deletion_refusals_the_target_holds`) or left out
-  (`deletion_refusals_left_out`). A source memory whose value the target's writers
-  deleted is left out, since the deletion is theirs, and the receipt counts it as
-  `memories_forgotten`.
+  refuse for. A refusal recorded under a namespace's derived shadow refuses the export
+  instead ([procedure](#procedure), step 3). A source row that a later deletion's
+  fingerprint matches lands as the source served it. The receipt counts each source
+  refusal of a namespace the run lands, and each of a user erasure in an org it lands
+  in, as landed (`deletion_refusals`), held by the target already
+  (`deletion_refusals_the_target_holds`) or left out (`deletion_refusals_left_out`). A
+  source memory whose value the target's writers deleted is left out, since the deletion
+  is theirs, and the receipt counts it as `memories_forgotten`.
 - **Documents.** A document whose `source_uri` the target namespace holds or has held is
   left as it is, read just before its write, and of two namespaces merged into one, the
   first in the bundle brings an address both hold. Under the Postgres authority a
@@ -342,10 +367,13 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   of the target covers is not written until the suite holds passing results for its
   text: the receipt counts it as `documents_checks_required`, and the run goes on. A
   held copy does not take its address: a later copy of it, from another namespace
-  merged into the same target, is tried. A document keeps the passages its original
-  hid ([hidden text](../architecture/living-documents.md#hidden-text)), so agents on
-  the target read it without them, as on the source; a bundle exported before Loom
-  marked hidden text holds none.
+  merged into the same target, is tried. A live source's
+  [schema card](../features/live-queries.md#schema-cards) does not land, since the
+  bundle carries no live source: the receipt counts it as `documents_of_live_sources`,
+  and a live source registered on the target writes its own. A document keeps the
+  passages its original hid ([hidden text](../architecture/living-documents.md#hidden-text)),
+  so agents on the target read it without them, as on the source; a bundle exported
+  before Loom marked hidden text holds none.
 - **Accounts.** A password account lands as a claimable one under its handle; a new
   handle for one may not start with `u-`, the prefix of single sign-on's names. A single
   sign-on account lands as the bullet below says.
@@ -380,29 +408,28 @@ and a map naming more than 10,000 orgs, counting those prefixes.
     gives back an owner grant the source revoked. With no password, its row stays an
     account only under a name of the form single sign-on gives a person, so a new handle
     for one keeps that form, and the plan proposes one that does.
-  - **Revoked accounts.** An account the source revoked, by an operator or by SCIM,
-    lands with no password, email or links, and its grants stay behind; nobody signs in
-    to it, so the plan checks none of its emails. The grants to an address the source's
-    single sign-on refuses for a revocation or a SCIM deactivation stay behind too, in
-    any org of the bundle, and the plan refuses a map entry that keeps or maps one: an
-    address SCIM deactivated, whatever account it reaches; one whose active account (the
-    row naming it as its contact) is revoked by its name or owner; and, where no active
-    row names it, one a revoked row names, deleted rows too, in any org of the source,
-    as the export cannot tell which org single sign-on makes accounts in there. An org's own
-    SCIM token revokes and deactivates in that org alone, and so does the bundle: an account
-    it revoked, an address it deactivated and an address whose account in the org it revoked
-    are refused in that org of the bundle and nowhere else. An enforced cell with SCIM on
-    also refuses an address SCIM never provisioned; the bundle does not carry that rule, so
-    the target's own provisioning decides.
+  - **Revoked accounts.** An account the source revoked, by an operator or by SCIM, lands
+    with no password, email or links, and its grants stay behind; nobody signs in to it, so
+    the plan checks none of its emails. The grants to an address the source's single sign-on
+    refuses for a revocation or a SCIM deactivation stay behind too, in any org of the
+    bundle, and the plan refuses a map entry that keeps or maps one: an address SCIM
+    deactivated, whatever account it reaches; one whose active account (the row naming it as
+    its contact) is revoked by its name or owner; and, where no active row names it, one a
+    revoked row names, deleted rows too, in any org of the source, as the export cannot tell
+    which org single sign-on makes accounts in there. A revocation in one org, an operator's
+    (`loom revoke-token --subject <handle> --org <org>`) or one by the org's own SCIM token,
+    holds in that org alone, and so does the bundle: an account revoked there, an address
+    that org's SCIM token deactivated and an address whose account in that org is revoked
+    there are refused in that org of the bundle and nowhere else. An enforced cell with SCIM
+    on also refuses an address SCIM never provisioned; the bundle does not carry that rule,
+    so the target's own provisioning decides.
   - **Revoked after a landing.** When the source revoked an account after an earlier
     bundle landed it as one that signs in, the plan refuses, whatever the map now does
-    with it, until the target revokes that account
-    (`loom revoke-token --subject <handle>`), which also ends the tokens and sessions it
-    has had there since. The plan reads earlier landings only in the target org each
-    source org lands in now. The revocation reaches the handle in every org of the
-    target deployment; where another org has an account under it, deleting the landed
-    account (`namespace.delete`) ends this refusal instead, but ends only its sign-in: a
-    token it already holds keeps its grants until it expires. For a landing an earlier
+    with it, until the target revokes that account in the org it landed in
+    (`loom revoke-token --subject <handle> --org <org>`), which also ends the tokens and
+    sessions it has had there since. The plan reads earlier landings only in the target
+    org each source org lands in now. The revocation holds in that org alone, so another
+    org's account under the handle keeps working. For a landing an earlier
     run did not finish, the plan then proposes another handle.
 - **Subjects.** The plan decides the subjects a landing needs: a created namespace's
   grants, owner and end users, and whoever verified or locked a memory, wrote a policy

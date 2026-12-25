@@ -156,17 +156,15 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
     """The line of `sent` merged over the stored entry, rendered from the request and the
     stored rows, never the cache, so it shows the edit; checked as a register checks it,
     and nothing written. The entry cap is checked only against a build this process holds."""
-    register = NamespaceRegisterOntologyInput(
-        org=input.org,
-        namespace=input.namespace,
-        kind=sent.kind,
-        name=sent.name,
-        usage_notes=sent.usage_notes,
-        code_refs=sent.code_refs,
-        transitive=sent.transitive,
-        aliases=sent.aliases,
-    )
-    row, view, live = await preview_entry(
+    # Each field of the entry is the register's field of the same name. The status and the
+    # description go apart: the register replaces both, and a preview keeps the stored ones
+    # where the entry leaves them out.
+    fields = sent.model_dump(exclude={"status", "description", "cardinality"})
+    # a cardinality left out is the register's default, which keeps a seed relation's own
+    if sent.cardinality is not None:
+        fields["cardinality"] = sent.cardinality
+    register = NamespaceRegisterOntologyInput(org=input.org, namespace=input.namespace, **fields)
+    row, view, live, layer_effect = await preview_entry(
         register, status=sent.status, description=sent.description
     )
     # each kept ref where its live row found the code, marked as agents read it; only an
@@ -197,6 +195,7 @@ async def _preview(input: NamespaceTryOntologyInput, sent: TryEntry) -> Namespac
             code_refs=shown,
             code_refs_declared=declared,
         ),
+        layer_effect=layer_effect,
     )
 
 

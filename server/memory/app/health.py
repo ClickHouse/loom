@@ -4,10 +4,11 @@ Reports coverage by type, top recalled entries, silent entries (no recall credit
 served to an agent in the last `silent_after_days`) and the staleness of live rows, so a
 namespace where most rows are never read shows it. One query over loom.memory FINAL joined
 to the summed loom.memory_usage_totals and to loom.memory_served_daily's last
-`silent_after_days` days, scoped to (org, namespace); the served side maps the rows served
-in that window to their keys. A row counts as read on its own recall credit or a served row
-in that window on any live copy of its key: a read lands on one copy of the key only (the
-newest inside the reader's scope), which may not be an active one.
+`silent_after_days` days, scoped to the org and the request's namespace condition
+(`label_scope`); the served side maps the rows served in that window to their keys. A row
+counts as read on its own recall credit or a served row in that window on any live copy of
+its key: a read lands on one copy of the key only (the newest inside the reader's scope),
+which may not be an active one.
 
 Beside the scan it counts the out-of-date memories, those naming a PR or issue as
 unfinished that merged or closed since, and the coverage of the repositories they name
@@ -32,8 +33,10 @@ from dataclasses import asdict
 from datetime import date, datetime, time, timedelta
 from typing import Any, Final
 
+from server.core import label_scope
 from server.core.ch import get_client, statement_timeout
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LabelScope
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_admin import (
     MemoryHealthIdentity,
@@ -60,7 +63,15 @@ log = logging.getLogger(__name__)
 # not a setting: seconds of the op's budget the pass state may take, before the latency multiplier
 HEALTH_IDENTITY_S: Final = 0.05
 
-_LIVE = """
+
+def _live_sql(label: LabelScope, params: dict[str, Any]) -> str:
+    """The namespace's live rows the request may read (`label`'s namespace condition, its
+    values bound in `params`) joined to their usage and their served reads, whose ledgers
+    hold no label column and so take the namespace names alone."""
+    names = label_scope.namespaces_sql(label, params)
+    keys = label_scope.key_sql(label, params)
+    served_keys = label_scope.key_sql(label, params, alias="d")
+    return f"""
     SELECT m.memory_id AS memory_id, m.memory_key AS memory_key,
            m.memory_type AS memory_type, m.created_at AS created_at,
            m.expires_at AS expires_at, m.valid_to AS valid_to,
@@ -77,7 +88,7 @@ _LIVE = """
                expires_at, valid_to, invalid_at, pinned, last_reinforced_at,
                length(value) AS value_chars
         FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {{org:String}} AND {names}
           AND tombstoned_at IS NULL AND status = 'active'
     ) AS m
     LEFT JOIN (
@@ -85,7 +96,7 @@ _LIVE = """
                sum(harm_count) AS harm_count,
                max(last_recalled_at) AS last_recalled_at
         FROM loom.memory_usage_totals
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {{org:String}} AND {keys}
         GROUP BY memory_id
     ) AS u ON u.memory_id = m.memory_id
     LEFT JOIN (
@@ -96,14 +107,14 @@ _LIVE = """
         INNER JOIN (
             SELECT memory_id, memory_key
             FROM loom.memory FINAL
-            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+            WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL
               AND memory_id IN (
                   SELECT memory_id FROM loom.memory_served_daily
-                  WHERE org = {org:String} AND namespace = {ns:String} AND day > {since:Date}
+                  WHERE org = {{org:String}} AND {keys} AND day > {{since:Date}}
               )
         ) AS k ON k.memory_id = d.memory_id
-        WHERE d.org = {org:String} AND d.namespace = {ns:String}
-          AND d.day > {since:Date}
+        WHERE d.org = {{org:String}} AND {served_keys}
+          AND d.day > {{since:Date}}
         GROUP BY k.memory_key
     ) AS s ON s.memory_key = m.memory_key
 """
@@ -251,9 +262,9 @@ async def _live_rows(input: MemoryHealthInput, since: date) -> list[dict[str, An
     `events_only`."""
     if input.events_only:
         return []
-    rows = await get_client().query_all(
-        _LIVE, {"org": input.org, "ns": input.namespace, "since": since}
-    )
+    params: dict[str, Any] = {"org": input.org, "since": since}
+    label = await label_scope.scope(input.org, [input.namespace])
+    rows = await get_client().query_all(_live_sql(label, params), params)
     return [dict(r) for r in rows]
 
 

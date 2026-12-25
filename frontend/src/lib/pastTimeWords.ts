@@ -159,11 +159,15 @@ export const RECORDED = "Recorded";
 /** The mark of a record that states no date: its period is counted from its first write. */
 export const NO_STATED_DATE = "no stated date";
 
-// The change list's filters, its count and its empty sentence.
+// The change list's filters, its mark, its count and its empty sentence.
 
 export const UNTIL = "Until";
 export const AGENT = "Agent";
 export const EVERY_AGENT = "Every agent";
+
+/** The mark of a revised key whose two versions hold the same text, in the words
+ *  `loom history changes` ends such a line with. */
+export const TEXT_UNCHANGED = "text unchanged";
 
 /** Beside Load more: the rows listed, of the changed keys the read may list. */
 export const showingLine = (n: number, total: number) => `Showing ${fmtInt(n)} of ${fmtInt(total)}`;

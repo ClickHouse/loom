@@ -126,13 +126,13 @@ A consent outlives the request that gave it, and a run with nobody present has n
 
 It answers the first of these that holds:
 
-| Order | What is read                                                                                                                                                                                                            | Answer              |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| 1     | Whether the deployment requires sign-in. Where it does not, nothing vouches for a person.                                                                                                                               | `unverified`        |
-| 2     | The directory's classification of the source, then of the destination. A restricted namespace opens only to a token that names it, and a run with nobody present has none, so this is decided before any grant is read. | `restricted`        |
-| 3     | The revocation list, for every verified spelling of the owner: an outright revocation, or a cutoff after the consent. Then the owner's provisioning state: a deactivated owner.                                         | `owner_revoked`     |
-| 4     | The owner's grants, read past every cache: viewer on the source and writer on the destination.                                                                                                                          | `owner_lost_access` |
-| 5     | Nothing more.                                                                                                                                                                                                           | `ok`                |
+| Order | What is read                                                                                                                                                                                                                                                                                                                                                          | Answer              |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| 1     | Whether the deployment requires sign-in. Where it does not, nothing vouches for a person.                                                                                                                                                                                                                                                                             | `unverified`        |
+| 2     | The directory's classification of the source, then of the destination. A restricted namespace opens only to a token that names it, and a run with nobody present has none, so this is decided before any grant is read. Then whether the source has a [default label](labels.md#default-label): a copy carries no label, so such a source stands as a restricted one. | `restricted`        |
+| 3     | The revocation list, for every verified spelling of the owner: an outright revocation, or a cutoff after the consent. Then the owner's provisioning state: a deactivated owner.                                                                                                                                                                                       | `owner_revoked`     |
+| 4     | The owner's grants, read past every cache: viewer on the source and writer on the destination.                                                                                                                                                                                                                                                                        | `owner_lost_access` |
+| 5     | Nothing more.                                                                                                                                                                                                                                                                                                                                                         | `ok`                |
 
 Step 4 is the check every request goes through, made by `authz.claims_reach` on claims built for the owner: the owner's subject and org, no namespace and no role, issued at the consent. Nothing a token carries admits such claims: a grant does, under any spelling of the owner that the directory verifies, and so does the rule that opens an org-readable repository to the members of its org, as for any request. A read that fails in steps 2 to 4 answers `unverified`, never a refusal that names a cause: an outage is a retry.
 
@@ -140,7 +140,7 @@ A save asks for the owner's standing when it stores a new consent time, whatever
 
 | `reason`            | Refusal                                                                                                                                                                                                          |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `restricted`        | 422 `VALIDATION_FAILED`: a scheduled run never reads a restricted namespace.                                                                                                                                     |
+| `restricted`        | 422 `VALIDATION_FAILED`: a scheduled run never reads a restricted namespace or one with a default label.                                                                                                         |
 | `owner_lost_access` | 403 `AUTH_INSUFFICIENT`, naming the viewer grant on the source and the writer grant on the destination that the owner needs.                                                                                     |
 | `owner_revoked`     | 403 `AUTH_INSUFFICIENT`: the owner's sign-in is revoked or deactivated.                                                                                                                                          |
 | `unverified`        | 503 `BACKEND_UNAVAILABLE` with a retry time: the owner's access could not be checked. On a deployment with sign-in off, 409 `PRECONDITION_FAILED` with the same `reason` and no retry time: no retry changes it. |
@@ -156,13 +156,14 @@ The call checks, in this order:
 1. The rule exists and is not deleted. Otherwise 404 `RESOURCE_NOT_FOUND`.
 2. This build can parse the stored conditions. Otherwise 422 `VALIDATION_FAILED`, and no memory is read.
 3. The caller can read the source namespace. This is checked on every call: the grant that let the owner save the rule may be gone, and the caller need not be the owner. Otherwise 403 `AUTH_INSUFFICIENT`, saying that the caller cannot read the rule's source without naming it, and no count. A call admitted to a restricted source leaves the restricted-access audit row.
-4. Read receipts are on (`read_receipts_enabled`), for a rule that holds `served_to`. Otherwise 422 `VALIDATION_FAILED` with `reason: usage_unavailable`, and no memory is read: with no receipt recorded the rule would read as one nothing matches.
+4. The source has no [default label](labels.md#default-label), on a deployment that requires sign-in. A copy carries no label, so a copy out of such a source would be served to readers of the destination who do not hold it. Otherwise 422 `VALIDATION_FAILED` with `reason: source_labelled`, a preview's included, and no memory is read.
+5. Read receipts are on (`read_receipts_enabled`), for a rule that holds `served_to`. Otherwise 422 `VALIDATION_FAILED` with `reason: usage_unavailable`, and no memory is read: with no receipt recorded the rule would read as one nothing matches.
 
 Then it reads memory three times: the candidates, the destination's rows at their keys, and the copies the rule's runs wrote. Under the Postgres memory authority the reads start once ClickHouse holds every write committed in the two namespaces, or the call answers 503. A read that fails fails the call: no answer is built from a part of them.
 
 ### Candidates
 
-One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope, ordered by key, agent and session. At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
+One statement reads the source: the live memories of `from_namespace` that meet every condition, are filed under no user and lie inside the caller's read scope and label scope, ordered by key, agent and session. A memory of the source whose removal lapsed for the caller is no candidate, as for a missing memory, so no answer names it. A memory of the source's derived shadow is never one: a rule never copies it, and the worker's scheduled run, which has no caller, reads none, so every run counts the same memories ([labels](labels.md#columns)). At most 1,000 are evaluated. When more match, the answer says `truncated: true` and covers the first 1,000. Under the Postgres memory authority each row read is replaced by the authority's head, and a head that no longer meets the conditions is dropped.
 
 A memory filed under a user (`user_id` other than `-`) is never a candidate: its copy would be filed under no user, outside that user's erasure.
 
@@ -192,10 +193,11 @@ A match selects a memory for a proposal. It approves nothing and grants nothing.
 
 ### Exclusions
 
-A candidate that a rule never copies is reported `refused`, with the first code that applies:
+A candidate that a rule never copies is reported `refused`, with the first code that applies. An excluded candidate is refused before the bound of undecided proposals counts the new matches, so it takes none of the rule's 25 slots:
 
 | Code              | The source memory                                                                                                                                            |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `labelled`        | Holds a label set or carries a removal, the destination's own included: its copy would read wider or label the destination.                                  |
 | `pending_review`  | Is a proposal, or a rejected one.                                                                                                                            |
 | `not_served`      | Is superseded, conflicted, a duplicate, expired, past its `valid_to`, or in a status other than `active`.                                                    |
 | `sensitive`       | Is graded `high`. Its `content_sha256` is blank in the answer.                                                                                               |
@@ -271,7 +273,7 @@ The evaluation is the preview's. A rule that selects more than 1,000 memories is
 
 Each `would_apply` candidate is written by itself, in candidate order, through the function `memory.copy_to` builds its row with. Before the write:
 
-1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, holds another text, is now excluded or no longer meets the conditions is `refused` with `changed`.
+1. The source memory is read again in the read scope of the run: the caller's for the owner's run, the whole namespace for a run with nobody present. A source that is gone, or another row than the one evaluated (another id, or the same id in the source's shadow), is `refused` with `changed`. A source found labelled is refused with 422 `LABELLED_COPY_REFUSED`, reported `refused` with `labelled_copy_refused`, before the destination is read. A source that holds another text, is now excluded or no longer meets the conditions is `refused` with `changed`.
 2. The head at the copy's identity is read with sequential consistency and judged again by the outcome table. An outcome that writes nothing is the row's outcome.
 3. The destination's blacklist is applied to the value.
 4. A lock on a live row the copy would replace refuses the write.
@@ -470,19 +472,19 @@ It holds no memory value, key or id, no person or service account, and no count 
 
 ### Outcomes and reasons
 
-| Outcome   | Reason                  | Meaning                                                                    |
-| --------- | ----------------------- | -------------------------------------------------------------------------- |
-| `ran`     | blank                   | The run evaluated the rule and proposed what the bound allowed.            |
-| `waiting` | `deferred`              | The rule already holds 25 undecided proposals; nothing was proposed.       |
-| `refused` | `owner_lost_access`     | The owner no longer reads the source or writes the destination by a grant. |
-| `refused` | `owner_revoked`         | The owner was revoked or deactivated after the consent.                    |
-| `refused` | `restricted`            | The source or the destination is restricted.                               |
-| `refused` | `rule_too_wide`         | The rule selects more than 1,000 memories.                                 |
-| `refused` | `usage_unavailable`     | A condition on recorded reads cannot be checked: read receipts are off.    |
-| `refused` | `conditions_unreadable` | The stored conditions hold one this build does not know.                   |
-| `failed`  | `standing_unverified`   | The owner's access could not be read.                                      |
-| `failed`  | `usage_unavailable`     | The read of recorded reads failed.                                         |
-| `failed`  | `error`                 | Any other failure; the server log holds it.                                |
+| Outcome   | Reason                  | Meaning                                                                         |
+| --------- | ----------------------- | ------------------------------------------------------------------------------- |
+| `ran`     | blank                   | The run evaluated the rule and proposed what the bound allowed.                 |
+| `waiting` | `deferred`              | The rule already holds 25 undecided proposals; nothing was proposed.            |
+| `refused` | `owner_lost_access`     | The owner no longer reads the source or writes the destination by a grant.      |
+| `refused` | `owner_revoked`         | The owner was revoked or deactivated after the consent.                         |
+| `refused` | `restricted`            | The source or the destination is restricted, or the source has a default label. |
+| `refused` | `rule_too_wide`         | The rule selects more than 1,000 memories.                                      |
+| `refused` | `usage_unavailable`     | A condition on recorded reads cannot be checked: read receipts are off.         |
+| `refused` | `conditions_unreadable` | The stored conditions hold one this build does not know.                        |
+| `failed`  | `standing_unverified`   | The owner's access could not be read.                                           |
+| `failed`  | `usage_unavailable`     | The read of recorded reads failed.                                              |
+| `failed`  | `error`                 | Any other failure; the server log holds it.                                     |
 
 The set is closed in the store: a row with another trigger, or with a reason its outcome does not take, is not built. On the wire `trigger`, `outcome` and `reason` are plain strings, so a build serves a code that another build wrote.
 

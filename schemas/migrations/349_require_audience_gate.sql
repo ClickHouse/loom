@@ -1,0 +1,5 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- refuses a call that answers content, by a bot registered with `require_audience`, that
+-- names no audience (REQUIRE_AUDIENCE_MIGRATION in server/auth/bot_flags.py). bots.create and
+-- `loom bot create` set the flag only once every live process runs this version
+-- (machines.fleet_at): an older build refuses the bot's tokens with 503 bot_flags_pending.

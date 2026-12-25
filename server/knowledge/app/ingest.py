@@ -1,12 +1,13 @@
-"""knowledge.ingest / ingest_status / ingest_cancel: a job that has the extractor
-service extract an upload, or the server convert a transcript upload, and publishes it
-as a document revision (`ingest_run`); knowledge.formats: the formats those services
-read, and the ones the server converts.
+"""knowledge.ingest / ingest_status / ingest_cancel / ingest_retry: a job that has the
+extractor service extract an upload, or the server convert a transcript upload, and
+publishes it as a document revision (`ingest_run`); knowledge.formats: the formats those
+services read, and the ones the server converts.
 
 An ingest names an upload of the same namespace that the caller made and that
 has not expired; the job carries the caller's authorship, so the worker writes
 the document as theirs. A status read is the namespace's viewers'; a cancel
-the namespace's writers'.
+the namespace's writers'; a retry of a failed job, from its stored upload, the
+namespace's administrators'.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from typing import Any
 from server.auth import machines
 from server.core import org_quota, pg
 from server.core.ch import get_client
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.document_formats import (
     DEFAULT_FORMAT,
     KNOWN_FORMATS,
@@ -39,6 +41,8 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestInput,
     KnowledgeIngestMediaStatus,
     KnowledgeIngestOutput,
+    KnowledgeIngestRetryInput,
+    KnowledgeIngestRetryOutput,
     KnowledgeIngestStatusInput,
     KnowledgeIngestStatusOutput,
     KnowledgeIngestTranscription,
@@ -47,6 +51,7 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     extractors,
+    field_masking,
     hidden_visible,
     ingest_jobs,
     legal_holds,
@@ -59,7 +64,7 @@ from server.knowledge.domain.ingest_states import (
     TURN_MAP_RETRYING,
     published_waiting,
 )
-from server.knowledge.domain.sources import json_object
+from server.knowledge.domain.sources import json_object, require_live_card_writer
 from server.knowledge.store import ingestions, pg_uploads
 from server.settings import settings
 
@@ -241,6 +246,8 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     # A link or a date the document cannot store is refused here, before the job is queued.
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     author = authorship(input)
+    # A live source's schema card takes no upload: its cards writer writes it alone.
+    require_live_card_writer(input.source_uri, author["actor"])
     # Under the Postgres authority a key a commit cannot store is refused here (422),
     # before the job spends an extraction and an embedding to fail at its publish.
     documents_repo.check_storable(
@@ -420,7 +427,11 @@ async def handle_knowledge_ingest_status(
         cancelled = await ingest_jobs.cancel_requested(
             input.org, input.namespace, job["ingestion_id"]
         )
-    return _status(job, cancelled)
+    out = _status(job, cancelled)
+    if out.source_uri:  # the file's name may spell a value its item holds
+        stored = (input.namespace, out.source_uri)
+        await field_masking.mask_answers(input.org, [(stored, out)], "ingest_status")
+    return out
 
 
 async def handle_knowledge_ingest_cancel(
@@ -461,6 +472,72 @@ async def handle_knowledge_ingest_cancel(
     return KnowledgeIngestCancelOutput(
         found=True, state=job["state"], cancelled=job["state"] == "cancelled"
     )
+
+
+async def handle_knowledge_ingest_retry(
+    input: KnowledgeIngestRetryInput,
+) -> KnowledgeIngestRetryOutput:
+    """Queue a failed job again from its stored upload (`ingest_jobs.reopen`). A job
+    of another namespace answers as a missing one does. A job in any other state is
+    answered as it is, and a second call finds the job pending and queues nothing."""
+    from server.core.ch import own_write_reads
+
+    job_id = _uuid(input.ingestion_id)
+    with own_write_reads():
+        job = await ingest_jobs.get(input.org, input.namespace, job_id) if job_id else None
+        if job is None:
+            return KnowledgeIngestRetryOutput(found=False)
+        if job["state"] != "failed":
+            return KnowledgeIngestRetryOutput(
+                found=True, state=job["state"], next_attempt_at=_due(job)
+            )
+        await _require_rerunnable(job)
+        if not await ingest_jobs.reopen(job):  # queued again or taken meanwhile
+            job = await ingest_jobs.get(input.org, input.namespace, job["ingestion_id"])
+            if job is None:
+                return KnowledgeIngestRetryOutput(found=False)
+            return KnowledgeIngestRetryOutput(
+                found=True, state=job["state"], next_attempt_at=_due(job)
+            )
+    return KnowledgeIngestRetryOutput(
+        found=True, state="pending", retried=True, next_attempt_at=utc_now()
+    )
+
+
+def _due(job: dict[str, Any]) -> datetime | None:
+    """When a pending job runs next, as aware UTC; None for a job in any other state."""
+    return as_aware_utc(job.get("next_attempt_at")) if job.get("state") == "pending" else None
+
+
+async def _require_rerunnable(job: dict[str, Any]) -> None:
+    """409 with a `reason` for a failed job that cannot run again as it is: cancelled,
+    its upload no longer stored, or its document's text written, or the document deleted,
+    since it was submitted, which its older file would overwrite or bring back."""
+    from server.knowledge.store import blobs
+    from server.knowledge.store import documents as documents_repo
+
+    # not served: the latest row's times alone are compared; no text reaches the caller
+    org, ns = job["org"], job["namespace"]
+    if await ingest_jobs.cancel_requested(org, ns, job["ingestion_id"]):
+        raise PreconditionFailedError(
+            "the job was cancelled; ingest the file again to run it", reason="cancel_requested"
+        )
+    if await blobs.locate(org, ns, job["sha256"]) is None:
+        raise PreconditionFailedError(
+            "the uploaded original is no longer stored; upload the file again with "
+            "knowledge.ingest",
+            reason="original_gone",
+        )
+    # The latest row, a deletion's included: its deletion time is its `superseded_at`.
+    latest = await documents_repo.get_one(org, ns, job["source_uri"], include_superseded=True)
+    if latest is not None and as_aware_utc(latest.superseded_at or latest.ingested_at) > (
+        as_aware_utc(job["created_at"])
+    ):
+        raise PreconditionFailedError(
+            "the document was written or deleted after the job was submitted; ingest the "
+            "file again to replace it",
+            reason="superseded",
+        )
 
 
 async def handle_knowledge_formats(input: KnowledgeFormatsInput) -> KnowledgeFormatsOutput:

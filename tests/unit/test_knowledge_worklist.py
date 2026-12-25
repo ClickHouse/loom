@@ -754,9 +754,10 @@ class _Channels:
             if (s.access == "mirrored") == mirrored
         }
         assert names == {k: v for k, v in rows.items() if k in names}
-        members = ("slack_channels", "follow_confirmed", "slack_config")
+        members = ("slack_channels", "follow_confirmed", "slack_config", "mining_confirmed")
         return {
             n: {m: self.details[sid].get(m) or {} for m in members}
+            | {"mining_on_at": self.details[sid].get("mining_on_at") or ""}
             for n, sid in names.items()
             if sid in self.details
         }
@@ -860,6 +861,38 @@ def test_only_a_followed_channel_waiting_for_its_notice_is_listed(
     store.add(_slack("later", access="team"), channels)
     total, _, entries = _channels()
     assert (total, [(e.target_key, e.ref) for e in entries]) == (1, [("eng", "C0WEB")])
+
+
+def test_a_read_channel_waiting_for_the_mining_notice_is_listed_with_its_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read channel of a source that mines, whose members were not told that a
+    model reads it, is left out, listed under another state or since another time, or still
+    listed once an admin confirmed the notice that names mining in it, before any turn; or
+    when one of a source that does not mine is listed."""
+    store = _Channels(monkeypatch)
+    item = {"type": "channel", "id": "C0ITEM", "read_from": _at(0)}
+    reading = {"read_from": _at(0), "status": "ok", "mining_notice": "pending"}
+    channels = {
+        "C0ITEM": {"name": "design", **reading},
+        "C0READ": {"name": "eng-api", "follow": "reading", **reading},
+        "C0NAMED": {"name": "eng-ok", "follow": "reading", **reading, "mining_notice": "named"},
+        "C0WEB": _pending("eng-web", 3),
+    }
+    confirmed = {"C0READ": {"at": _at(2), "notice_sha256": "a" * 64}}
+    store.add(
+        _slack("eng", [item, FOLLOW], mine_decisions=True),
+        channels,
+        mining_on_at=_at(1),
+        mining_confirmed=confirmed,
+    )
+    store.add(_slack("quiet", [item], mine_decisions=False), channels)
+    total, _, entries = _channels()
+    assert (total, [(e.ref, e.state, e.waiting_since.hour) for e in entries]) == (
+        2,
+        [("C0ITEM", "mining_pending_notice", 10), ("C0WEB", "pending_notice", 12)],
+    )
+    assert entries[0].kind == "channel_pending_notice"
 
 
 def test_a_private_source_s_waiting_channels_are_read_from_its_mirror_row_and_listed(

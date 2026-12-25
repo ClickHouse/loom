@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from decimal import Decimal
 from typing import Any, Final, Literal
 
 from server.core.read_envelope import LEG_REASONS
@@ -171,6 +172,11 @@ REGISTRATION_REFUSED: Final = (
     "spec is not approved. A namespace admin sees why in the Live tab under Library → "
     "Sources."
 )
+CREDENTIAL_UNREADABLE: Final = (
+    "Live source {name} is not serving: its stored key could not be read. A namespace "
+    "admin removes the source and adds it again, which makes a new key, then pins its new "
+    "public key and its new audience upstream."
+)
 TIME_FORMATS: Final = (
     "Times are now, now-1h (s, m, h, d or w) or an ISO 8601 time with Z or an offset."
 )
@@ -288,12 +294,14 @@ def human_span(seconds: float) -> str:
     return f"{n // size} {unit}"
 
 
-def rough_span(seconds: float) -> str:
+def rough_span(seconds: float, *, down: bool = False) -> str:
     """A span rounded to the largest of days, hours and minutes it holds at least two of,
-    else to seconds, with "about" when rounding changed it ("25 h", "about 21 d")."""
+    else to seconds, with "about" when rounding changed it ("25 h", "about 21 d"); with
+    `down`, rounded down and never "about", for a bound a sentence offers: "at most 45 h"
+    of 45 h 49 min 45 s holds whatever it admits."""
     unit, size = next(((u, s) for u, s in _SPAN_UNITS if seconds >= 2 * s), ("s", 1))
-    n = round(seconds / size)
-    return f"{n} {unit}" if n * size == seconds else f"about {n} {unit}"
+    n = math.floor(seconds / size) if down else round(seconds / size)
+    return f"{n} {unit}" if down or n * size == seconds else f"about {n} {unit}"
 
 
 def range_text(param: str, pair: str, max_range_s: float, requested_s: float | None) -> str:
@@ -391,12 +399,13 @@ def reduce_whole_text(field: str) -> str:
 
 # ---- ad hoc SQL: why a statement was refused, and the sentence that says so
 
-# The rule an ad hoc statement broke: one the statement's text shows (the first six and
-# `syntax`, and a table function, by-name lookup, connection detail or subquery the text
-# holds), or one the target's plan of it shows.
+# The rule an ad hoc statement broke: one the statement's text shows (the first seven and
+# `syntax`, and a table function, by-name lookup, connection detail, subquery or Postgres
+# name the text holds), or one the target's plan of it shows.
 GuardRule = Literal[
     "multiple_statements",
     "leading_keyword",
+    "pg_leading_keyword",
     "show_target",
     "settings_clause",
     "format_clause",
@@ -406,6 +415,7 @@ GuardRule = Literal[
     "by_name_lookup",
     "connection_detail",
     "subquery",
+    "pg_refused_name",
     "table_not_allowed",
     "table_not_attested",
     "required_filter",
@@ -422,6 +432,10 @@ GUARD_SENTENCES: Final[Mapping[GuardRule, str]] = {
     "leading_keyword": (
         "Ad hoc SQL runs SELECT, WITH … SELECT, DESCRIBE, SHOW TABLES, SHOW DATABASES, SHOW "
         "COLUMNS, SHOW CREATE and EXPLAIN ESTIMATE only. This statement starts with {subject}."
+    ),
+    "pg_leading_keyword": (
+        "Ad hoc SQL on a Postgres source runs SELECT, WITH, VALUES and TABLE only. This "
+        "statement starts with {subject}."
     ),
     "show_target": (
         "DESCRIBE, SHOW COLUMNS and SHOW CREATE TABLE take one allowed table name here."
@@ -457,6 +471,11 @@ GUARD_SENTENCES: Final[Mapping[GuardRule, str]] = {
         "the statement, before its plan is checked, so it is not sent. Put a subquery right "
         "after FROM, JOIN or IN, or name it in WITH name AS (…)."
     ),
+    "pg_refused_name": (
+        "{subject} is not run on a Postgres source: it shows or ends sessions of the "
+        "source's role, which other callers share, or runs a query written in a string. "
+        "Query an allowed table instead."
+    ),
     "table_not_allowed": "{subject} is not one of this live source's tables. Allowed: {allowed}.",
     "table_not_attested": (
         "EXPLAIN ESTIMATE is answered only for tables an admin attested; {subject} is not. "
@@ -477,6 +496,10 @@ GUARD_SENTENCES: Final[Mapping[GuardRule, str]] = {
 }
 SQL_DISABLED: Final = (
     "This live source runs named operations only; ad hoc SQL is off. Use one of the "
+    "operations below."
+)
+PROMQL_DISABLED: Final = (
+    "This live source runs named operations only; ad hoc PromQL is off. Use one of the "
     "operations below."
 )
 # Added to an SQL refusal whose operations the caller's audience leaves none of.
@@ -544,3 +567,72 @@ def adhoc_field_text(field: str) -> str:
     `fields` or `reduce`."""
     write = "the grouping" if field == "reduce" else "the values and columns"
     return f"Ad hoc SQL takes no {field}: write {write} in the statement, or use a named operation."
+
+
+# ---- the sentences of a PromQL call's refusals
+
+# Text in which the live source's enforced matchers cannot be placed, and text too long
+# once they are, by the rule a refusal names.
+PROMQL_UNREADABLE: Final[Mapping[str, str]] = {
+    "unreadable": "The query could not be read to add the live source's matchers.",
+    "too_long": (
+        "The query is too long once the live source's matchers are added to each "
+        "selector; name fewer selectors."
+    ),
+}
+
+
+def seconds_text(seconds: float, *, grouped: bool = True) -> str:
+    """Seconds as a sentence writes them: never in exponent form, with no fraction when
+    whole, thousands separated when `grouped`, and to the millisecond a request sends,
+    or in full under a millisecond, which that would print as 0."""
+    if 0 < seconds < 0.001:
+        return format(Decimal(repr(seconds)), "f")
+    return f"{seconds:{',' if grouped else ''}.3f}".rstrip("0").rstrip(".")
+
+
+def points_text(
+    range_s: float, step_s: float, points: int, cap: int, min_step_s: float, max_range_s: float
+) -> str:
+    """The sentence of a PromQL call refused for its points per series: the points the
+    range and step make, the cap, and the smallest step and the widest range it allows,
+    the step a whole count rounded up and the range rounded down, so either fix fits."""
+    return (
+        f"{rough_span(range_s)} at {seconds_text(step_s)} s is {points:,} points per series; "
+        f"the cap is {cap:,}. Use a step of at least {math.ceil(min_step_s):,} s, or a range "
+        f"of at most {rough_span(max_range_s, down=True)}."
+    )
+
+
+def query_range_text(range_s: float, max_range_s: float) -> str:
+    """The sentence of a PromQL call whose query reads a range wider than the live source
+    allows."""
+    return (
+        f"A range in the query spans {rough_span(range_s)}, wider than this live source's "
+        f"limit of {human_span(max_range_s)}. Narrow it and call again."
+    )
+
+
+def resolution_text(resolution_s: float, min_step_s: float) -> str:
+    """The sentence of a PromQL call whose subquery steps finer than the live source
+    allows."""
+    return (
+        f"A subquery in the query steps every {seconds_text(resolution_s)} s, finer than this "
+        f"live source's finest step of {seconds_text(min_step_s)} s. Use a coarser resolution."
+    )
+
+
+def promql_field_text(field: str) -> str:
+    """The sentence of a `param_invalid` refusal of an ad hoc PromQL call that sent
+    `fields` or `reduce`."""
+    return (
+        f"Ad hoc PromQL takes no {field}: its result has fixed columns; use a named "
+        "operation to reduce it."
+    )
+
+
+def engine_text(field: str, engine: str, takes: str) -> str:
+    """The sentence of a `param_invalid` refusal of ad hoc text for another engine, such
+    as SQL sent to a PromQL source: `field` the call sent, `takes` the one the engine
+    reads."""
+    return f"This live source is a {engine} source and takes no {field}; send {takes}."

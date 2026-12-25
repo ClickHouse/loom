@@ -21,9 +21,8 @@ import {
   TimeoutError,
 } from "./errors.js";
 import { type SessionCapture, SessionProtectionUnavailable } from "./session-protection.js";
-import type { Transport } from "./transport.js";
+import { ASSISTANT_ROUTE, type Transport } from "./transport.js";
 
-export const ASSISTANT_ROUTE = "/v1/assistant/chat/completions";
 /** How long one read of an answer waits by default: the answer is silent while one tool
  * call runs, and Node's fetch cuts a body read that waits longer than this anyway. */
 export const DEFAULT_READ_TIMEOUT_MS = 300_000;
@@ -71,8 +70,44 @@ export interface AssistantCitation {
   tags: string[];
   /** The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters. */
   snippet: string;
-  /** For sql: the digest of the statement the read ran. */
+  /** For sql: the digest of the statement an insights.query read ran; '' for a knowledge.query read. */
   sqlDigest: string;
+  /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
+  docSets: AssistantCitationDocSet[];
+}
+
+/** One document set a sql citation's statement read: every filter of the set as the op
+ *  applied it (empty or false when not sent), and what the answer reported the set held. */
+export interface AssistantCitationDocSet {
+  /** The statement read it as `docs_<name>`. */
+  name: string;
+  /** The literal text its documents hold (`contains`); '' for none. */
+  predicate: string;
+  /** True when `predicate` matched whole identifiers only. */
+  containsWhole: boolean;
+  /** The words its documents hold (`query`); '' for none. */
+  query: string;
+  /** With `query`: any word kept a document, or all of them. */
+  match: "any" | "all";
+  /** The tags its documents carry: one of them, or each with `tagsEvery`. */
+  tags: string[];
+  /** True when its documents carry every tag of `tags`. */
+  tagsEvery: boolean;
+  /** The address prefixes its documents start with (`uri_prefix`). */
+  prefix: string[];
+  /** The sources its documents came from; empty for all. */
+  sources: string[];
+  /** The kinds of source its documents came from; empty for all. */
+  kinds: string[];
+  /** The dates its documents fall between, ISO UTC ('' for no bound), by the `modified` or
+   *  `created` date; null for no date filter. */
+  window: { since: string; until: string; date: "modified" | "created" } | null;
+  /** How many documents it held. */
+  documents: number;
+  /** True when more documents matched than it held. */
+  truncated: boolean;
+  /** Why it held fewer: `cap` or `deadline`; '' when it held every match. */
+  cut: string;
 }
 
 /** How far an answer rests on what Loom holds: `supported`, `unsupported`, `unchecked` or
@@ -92,6 +127,10 @@ export interface AssistantStep {
   phase: string;
   /** One line of at most 80 characters, such as "Searching Issues, Wiki" or "A read failed". */
   label: string;
+  /** The statement an `insights.query` or `knowledge.query` step ran: for `insights.query`
+   *  the SQL with one comment line per document set leading it, for `knowledge.query` the
+   *  statement its plan compiled to; '' on any other step and from an older server. */
+  statement: string;
 }
 
 /** The tokens of an answer's model turns, summed: input read uncached, output, input read
@@ -107,6 +146,7 @@ export interface AssistantUsage {
 
 /** How an answer ran. `costUsd` is null when the cost is unknown, never 0 for unknown;
  *  `costStatus` says how sure it is (a value this SDK does not know reads as `unknown`).
+ *  `effortApplied`: a model turn was sent with a reasoning effort (false from an older server).
  *  `outcome` is what a client does with the answer: `ok`, `ok_partial`, `ok_unsupported`,
  *  `no_answer` or `needs_choice`. */
 export interface AssistantCompletion {
@@ -123,7 +163,28 @@ export interface AssistantCompletion {
   runId: string;
   model: string;
   requestId: string;
+  effortApplied: boolean;
   outcome: string;
+  /** Whether the request's turn key was checked: false when the server could not check it
+   *  and answered anyway; absent when the request sent no key or the server reads none. */
+  turnKeyChecked?: boolean;
+}
+
+/** A call the answer asked for after it wrapped up, which was not sent: its op and the label
+ *  its step would have had, such as "Searching memories". */
+export interface AssistantNotChecked {
+  op: string;
+  label: string;
+}
+
+/** What an answer did with the earlier turns sent in `history` to fit the server's history
+ *  budget: the turns the model read, whole or cut (`read`), those left out, and how many of
+ *  those read were cut. The counts cover the turns that hold text; one with none is dropped
+ *  and in no count. */
+export interface AssistantHistoryUsed {
+  read: number;
+  leftOut: number;
+  cut: number;
 }
 
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
@@ -156,23 +217,47 @@ export interface AssistantAnswer {
    *  without them. A server that predates options sends no completion, so with `completion`
    *  null the options sent may not have been read. */
   ignoredArgs: string[];
+  /** The answer was asked to finish from what it held before a budget ran out, so its
+   *  reading stopped early; false from an older server. */
+  wrappedUp: boolean;
+  /** The calls it asked for after that, which were not sent; [] from an older server. */
+  notChecked: AssistantNotChecked[];
+  /** What it did with the earlier turns to fit its history budget; null from a server that
+   *  predates fitting, which reads no `name` or `speaker` and refuses a history over its
+   *  context bound. */
+  historyUsed: AssistantHistoryUsed | null;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
 
+/** One earlier turn. `name` (at most 64 characters) and `speaker` (`asker`, `person` or `bot`
+ *  for a user turn, `assistant` for an assistant one) are labels the model reads as data,
+ *  never identity or authority. */
 export interface AssistantTurn {
   role: "user" | "assistant";
   content: string;
+  name?: string;
+  speaker?: "asker" | "person" | "bot" | "assistant";
 }
 
 export interface AskInput {
   /** The namespace the answer reads; the token's default namespace when absent. */
   namespace?: string;
   question: string;
-  /** The earlier turns, oldest first. */
+  /** The earlier turns, oldest first. The server fits them into a budget counted in UTF-8
+   *  bytes, keeping the first user turn and the newest whole ones (`historyUsed`). */
   history?: AssistantTurn[];
   /** About how many characters the answer should be: a hint the model is told, never a cut. */
   answerChars?: number;
+  /** The client's key for this question, 1 to 128 of A-Z, a-z, 0-9, `.`, `_`, `:` and `-`. A
+   *  second request with it while the answer runs, or within the server's window after it
+   *  completed, throws `AnswerAlreadyStarted` with that answer's `runId`. */
+  turnKey?: string;
+  /** Lowers the history budget, in UTF-8 bytes, not characters (at least 1,000). */
+  historyBudgetChars?: number;
+  /** How hard the model reasons, where its provider takes an effort; absent uses the
+   *  deployment's effort, and a request may ask more or less. */
+  effort?: "low" | "medium" | "high";
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -188,10 +273,16 @@ export interface AssistantChat {
 
 export function assistantChat(transport: Transport): AssistantChat {
   async function* stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined> {
+    const options = {
+      ...(input.answerChars === undefined ? {} : { answer_chars: input.answerChars }),
+      ...(input.turnKey === undefined ? {} : { turn_key: input.turnKey }),
+      ...(input.historyBudgetChars === undefined ? {} : { history_budget_chars: input.historyBudgetChars }),
+      ...(input.effort ? { effort: input.effort } : {}),
+    };
     const body = {
       stream: true,
       messages: [...(input.history ?? []), { role: "user", content: input.question }],
-      ...(input.answerChars === undefined ? {} : { loom: { answer_chars: input.answerChars } }),
+      ...(Object.keys(options).length === 0 ? {} : { loom: options }),
     };
     const headers: Record<string, string> = input.namespace ? { "X-Loom-Namespace": input.namespace } : {};
     // One signal for the request: the caller's abort, or no data for `ms`.
@@ -249,6 +340,9 @@ export function assistantChat(transport: Transport): AssistantChat {
         coverage: null,
         completion: null,
         ignoredArgs: [],
+        wrappedUp: false,
+        notChecked: [],
+        historyUsed: null,
       };
       let complete = false;
       try {
@@ -366,6 +460,16 @@ function parse(data: string): Record<string, unknown> | undefined {
   }
 }
 
+/** A text the server sent; '' for none. */
+function text(v: unknown): string {
+  return String(v ?? "");
+}
+
+/** The items of a list the server sent, as text; [] for anything else. */
+function texts(v: unknown): string[] {
+  return Array.isArray(v) ? v.map(String) : [];
+}
+
 /** A count the server sent, or 0 when it is not one. */
 function count(v: unknown): number {
   const n = Math.trunc(Number(v ?? 0));
@@ -385,7 +489,6 @@ function supportOf(v: unknown): AssistantSupport {
 
 /** One citation as the server sent it; a field an older server leaves out reads as empty. */
 function citationOf(c: Record<string, unknown>): AssistantCitation {
-  const text = (v: unknown) => String(v ?? "");
   return {
     kind: text(c.kind),
     text: text(c.text),
@@ -407,9 +510,37 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     namespace: text(c.namespace),
     source: text(c.source),
     sourceKind: text(c.source_kind),
-    tags: Array.isArray(c.tags) ? c.tags.map(String) : [],
+    tags: texts(c.tags),
     snippet: text(c.snippet),
     sqlDigest: text(c.sql_digest),
+    docSets: (Array.isArray(c.doc_sets) ? c.doc_sets : []).filter(isObject).map(docSetOf),
+  };
+}
+
+/** One document set of a sql citation as the server sent it. */
+function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
+  const window: AssistantCitationDocSet["window"] = isObject(d.window)
+    ? {
+        since: text(d.window.since),
+        until: text(d.window.until),
+        date: d.window.date === "created" ? "created" : "modified",
+      }
+    : null;
+  return {
+    name: text(d.name),
+    predicate: text(d.predicate),
+    containsWhole: d.contains_whole === true,
+    query: text(d.query),
+    match: d.match === "all" ? "all" : "any",
+    tags: texts(d.tags),
+    tagsEvery: d.tags_every === true,
+    prefix: texts(d.prefix),
+    sources: texts(d.sources),
+    kinds: texts(d.kinds),
+    window,
+    documents: count(d.documents),
+    truncated: d.truncated === true,
+    cut: text(d.cut),
   };
 }
 
@@ -441,7 +572,9 @@ function completionOf(raw: unknown): AssistantCompletion | null {
     runId: String(raw.run_id ?? ""),
     model: String(raw.model ?? ""),
     requestId: String(raw.request_id ?? ""),
+    effortApplied: raw.effort_applied === true,
     outcome: String(raw.outcome ?? ""),
+    ...(typeof raw.turn_key_checked === "boolean" ? { turnKeyChecked: raw.turn_key_checked } : {}),
   };
 }
 
@@ -462,6 +595,7 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
               durationMs: count(s.duration_ms),
               phase: String(s.phase ?? ""),
               label: s.label,
+              statement: typeof s.statement === "string" ? s.statement : "",
             },
           ]
         : [],
@@ -471,6 +605,14 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
       (s): s is string => typeof s === "string",
     );
     answer.coverage = isObject(event.coverage) ? event.coverage : null;
+    answer.wrappedUp = event.wrapped_up === true;
+    answer.notChecked = (Array.isArray(event.not_checked) ? event.not_checked : [])
+      .filter(isObject)
+      .flatMap((n) => (typeof n.label === "string" ? [{ op: String(n.op ?? ""), label: n.label }] : []));
+    const used = event.history_used;
+    answer.historyUsed = isObject(used)
+      ? { read: count(used.read), leftOut: count(used.left_out), cut: count(used.cut) }
+      : null;
     return "";
   }
   // How the answer ran, which the answer carries: no event of its own.

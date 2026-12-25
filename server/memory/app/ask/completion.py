@@ -12,7 +12,7 @@ from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.ask.identity import memory_identity_where
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.search_sql import hard_tag_where
-from server.memory.domain.search_types import row_identity
+from server.memory.domain.search_types import row_identity, row_label, row_namespace
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -54,12 +54,14 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
     citizen_of`). One FINAL read of the active rows whose key carries the
     bridge's slug beats a second embedding of the same question, which
     returns the first hop's rows again (125 of 165 follows added nothing).
-    Rows come back as wire hits; fails open to []."""
+    Rows come back as wire hits with their label columns; fails open to []."""
     slug = key_slug(bridge)
     # The subject is literal text inside the LIKE pattern.
     escaped_slug = slug.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    identity = memory_identity_where(search_input)
-    if len(slug) < 4 or identity is None:
+    if len(slug) < 4:
+        return []
+    identity = await memory_identity_where(search_input)
+    if identity is None:
         return []
     where, params = identity
     # the hard tags, as the fact legs carry them: an off-tag row must not stand in for
@@ -72,7 +74,8 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
         ch = get_client()
         rows = await ch.query_all(
             f"""
-            SELECT agent, user_id, session_id, memory_key, memory_type, value, status, tags,
+            SELECT namespace, agent, user_id, session_id, memory_key, memory_type, value, status,
+                   tags, label_set_id, reach_removed,
                    version, toString(created_at) AS created_at, toString(valid_at) AS valid_at
             FROM loom.memory FINAL
             WHERE {" AND ".join(where)}
@@ -111,6 +114,8 @@ async def bridge_rows_by_key(search_input: Any, bridge: str, *, top_k: int = 6) 
                 explanation=f"bridge:{bridge}",
             )
             hit._row_identity = row_identity(r)  # the row read, for the pool and the authority
+            hit._row_namespace = row_namespace(r)
+            hit._row_label = row_label(r)  # what the window's note records it with
             stamp_row_tags(hit, r.get("tags"))  # so the hard tag belt judges this row
             out.append(hit)
         return out
@@ -408,7 +413,8 @@ def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation:
                 distance=0.0,
                 similarity=0.0,
                 rank_score=0.0,
-                valid_at=str(r.get("created_at") or "")[:19],
+                # The fact's own date: its write date would show an imported old fact as the newest.
+                valid_at=str(r.get("valid_at") or r.get("created_at") or "")[:19],
                 created_at=str(r.get("created_at") or "")[:10],
                 version=int(r.get("version") or 0),
                 status=str(r.get("status") or "active"),
@@ -419,6 +425,8 @@ def _completion_hits(rows: list[dict[str, Any]], ranked: list[Any], explanation:
             degradations.partial("memory.ask", "completion_row_dropped", exc)
             continue
         hit._row_identity = row_identity(r)  # the row read, for the pool and the authority
+        hit._row_namespace = row_namespace(r)
+        hit._row_label = row_label(r)  # what the window's note records it with
         out.append(hit)
     return out
 

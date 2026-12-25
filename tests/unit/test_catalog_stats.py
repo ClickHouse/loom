@@ -535,17 +535,29 @@ def test_a_follow_items_channels_are_items_and_the_waiting_ones_say_since_when(
 
 
 @pytest.mark.parametrize("access", ["namespace", "members"])
-def test_a_waiting_channel_of_a_source_of_private_channels_is_private(
-    stores: Stores, access: str
+def test_a_channel_a_source_of_private_channels_does_not_read_is_private(
+    stores: Stores, access: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No viewer of the namespace learns of a channel a source that reads private
-    channels waits to read: its row is private, so only admins see it, whoever reads the
-    source's copies. A channel it reads keeps the source's own rule."""
+    channels does not read: one waiting for its notice, or one the follow limit left out
+    before it was read. Its row is private, so only admins see it, whoever reads the
+    source's copies. A channel it reads, read before the limit left it out, or confirmed
+    for the current notice keeps the source's own rule."""
+
+    async def follow_notice_sha256(src: KnowledgeSource, detail: Any) -> str:
+        return "n" * 64
+
+    monkeypatch.setattr(catalog_stats.slack_sources, "follow_notice_sha256", follow_notice_sha256)
+    confirmed, since = "2026-02-01T11:00:00+00:00", "2026-02-01T10:00:00+00:00"
     stores.detail = {
         "slack_channels": {
-            "CA": {"name": "alpha", "follow": "reading"},
+            "CA": {"name": "alpha", "follow": "reading", "confirmed_at": confirmed},
+            "CK": {"name": "kept", "follow": "follow_capped", "confirmed_at": confirmed},
+            "CN": {"name": "notified", "follow": "pending_notice", "pending_since": since},
+            "CU": {"name": "unread", "follow": "follow_capped"},
             "CW": {"name": "welcome", "follow": "pending_notice", "pending_since": NOW.isoformat()},
         },
+        "follow_confirmed": {"CN": {"at": confirmed, "notice_sha256": "n" * 64}},
     }
     options = {"private_channels": {"access": access}, "audience_attested": True}
     mirrored = access == "members"
@@ -558,7 +570,13 @@ def test_a_waiting_channel_of_a_source_of_private_channels_is_private(
     )
     _refresh(src)
     items = {r["item_key"]: r["item_private"] for r in stores.rows("item")}
-    assert items == {"channel:CA": mirrored, "channel:CW": True}
+    assert items == {
+        "channel:CA": mirrored,
+        "channel:CK": mirrored,
+        "channel:CN": mirrored,
+        "channel:CU": True,
+        "channel:CW": True,
+    }
 
 
 def test_a_follow_item_with_no_confirmed_waiting_channel_builds_no_notice(
@@ -592,3 +610,60 @@ def test_a_follow_item_with_no_confirmed_waiting_channel_builds_no_notice(
     items = {r["item_key"]: r["confirmation"] for r in stores.rows("item")}
     assert items == {"channel:CA": "confirmed", "channel:CW": "pending_notice"}
     assert notices == []
+
+
+TEAM_ITEMS = [
+    {"type": "team", "id": "T1"},
+    {"type": "team", "id": "T2"},
+    {"type": "team", "id": "T3"},
+    {"type": "team", "id": "T4"},
+]
+TEAM_STATE = {
+    "linear_teams": {
+        "T1": {"name": "Engineering", "status": "ok", "private": ""},
+        "T2": {"name": "Security", "status": "private_withheld", "private": "1"},
+        # A private team the key's account no longer sees keeps `private` and its name.
+        "T3": {"name": "Legal", "status": "not_visible", "private": "1"},
+        "T4": {"name": "Support", "status": "not_visible", "private": ""},
+    }
+}
+
+
+def test_a_tracker_source_counts_its_issues_per_team_and_its_other_copies_by_source(
+    stores: Stores,
+) -> None:
+    stores.detail = TEAM_STATE
+    stores.groups = [_group("team:T1", 3), _group("", 2)]
+    _refresh(source(kind="linear", name="tracker", items=TEAM_ITEMS))
+    counts = {r["item_key"]: r["documents"] for r in stores.rows("count")}
+    assert counts == {"team:T1": 3, "": 2}
+    items = {r["item_key"]: r for r in stores.rows("item")}
+    assert items["team:T1"]["item_name"] == "Engineering"
+    # A private team withheld or no longer seen is no reader's: only admins see its item.
+    assert {k: r["item_private"] for k, r in items.items()} == {
+        "team:T1": False,
+        "team:T2": True,
+        "team:T3": True,
+        "team:T4": False,
+    }
+
+
+def test_a_tracker_source_in_the_mirror_keeps_every_team_item_private(stores: Stores) -> None:
+    stores.detail = {
+        "linear_teams": {"T1": {"name": "Engineering", "status": "ok", "private": "1"}}
+    }
+    stores.groups = [_group("team:T1", 2, MEMBER_LIST)]
+    options = {"private_teams": {"access": "members"}}
+    src = source(
+        kind="linear",
+        name="tracker",
+        items=TEAM_ITEMS[:1],
+        access=MIRRORED_ACCESS,
+        mirror=MIRROR,
+        kind_options=options,
+    )
+    _refresh(src)
+    [item] = stores.rows("item")
+    assert item["item_private"] and item["item_key"] == "team:T1"
+    [count] = stores.rows("count")
+    assert (count["item_key"], count["access_json"]) == ("team:T1", MEMBER_LIST)

@@ -29,7 +29,7 @@ import pytest
 
 from server.auth import authz, machines, service_accounts
 from server.core import grant_cache, leases, ratelimit, shielded
-from server.core.errors import LoomServerError, OverloadedError
+from server.core.errors import LoomServerError, ModelCallRefused, OverloadedError
 from server.core.hashing import sha256_document_text
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -71,7 +71,8 @@ from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
 from server.memory.domain import trust
-from server.observability import ledger
+from server.memory.domain.labels import LabelSet
+from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -93,6 +94,8 @@ DIGEST = "ab" * 32
 START = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 BOUND = 600
 INTERVAL = 900
+# The op of an upload, whose stored copy leaves one audit row.
+PUT = "knowledge.source.worker.put"
 
 
 class _World:
@@ -107,6 +110,8 @@ class _World:
         self.retiring: set[str] = set()
         # The retirement entries a commit queued, each with its `pending`.
         self.queued: list[tuple[Any, bool]] = []
+        # The revocation purges a commit queued: (source id, cause).
+        self.purges: list[tuple[str, str]] = []
         # Each read of the registry (org, namespace or '' for the whole org, subject),
         # and the sources each cross-namespace state read named.
         self.reads: list[tuple[str, str, str]] = []
@@ -192,6 +197,7 @@ class _World:
                 row.worker_history.config_json,
                 row.source_id,
                 row.access,
+                row.worker_history.options_json,
             )
             for row in sorted(found, key=lambda row: (row.namespace, row.name))
         ][:SUBJECT_SOURCES_MAX]
@@ -309,6 +315,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(turns.leases, "held_by", held_by)
     monkeypatch.setattr(cleanup, "store", fake)
     monkeypatch.setattr(retirement_queue, "write", fake.queue)
+
+    async def queue_purge(src: KnowledgeSource, *, cause: str, learned_at: datetime) -> bool:
+        fake.purges.append((src.source_id, cause))
+        return True
+
+    monkeypatch.setattr(turns.revocation_purge, "queue", queue_purge)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     monkeypatch.setattr(source_ops, "_retirement_pending", retiring)
     monkeypatch.setattr(turns, "utc_now", lambda: fake.now)
@@ -611,8 +623,8 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
     assert "worker_subject = {subject:String} AND worker_subject != ''" in registry
     assert registry.endswith(f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}")
     assert bound == {"org": ORG, "subject": SERVICE} and SUBJECT_SOURCES_MAX == 2000
-    # Narrow: the key, the version, the registration, the id and who reads its copies,
-    # never the items or a credential.
+    # Narrow: the key, the version, the registration, the id, who reads its copies and
+    # its options, never the items or a credential.
     selected = registry.split(" FROM ")[0].removeprefix("SELECT ").split(", ")
     assert selected == [
         "namespace",
@@ -621,6 +633,7 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
         "config_json",
         "toString(source_id) AS source_id",
         "access",
+        "options_json",
     ]
     assert " FROM loom.code_index_state FINAL WHERE org = {org:String} " in states
     assert "(namespace, state_key) IN {keys:Array(Tuple(String, String))}" in states
@@ -1303,6 +1316,62 @@ def test_a_worker_commit_never_clears_revoked(world: _World) -> None:
     assert world.detail()["status"] == "ok"
 
 
+def test_the_claim_lists_upstream_disabled_once_every_process_takes_it(world: _World) -> None:
+    """Fails when a claim lets a worker commit `upstream_disabled` while a live process
+    of an older build, which refuses the code, may serve the commit, or never lets it
+    once every process takes the code."""
+    from server.core import ttl_cache
+
+    world.assign()
+    assert "upstream_disabled" not in _claim().server_features
+    world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
+    ttl_cache.clear_all()  # the fleet answer a process keeps
+    assert _claim().server_features[-1] == "upstream_disabled"
+
+
+def test_a_commit_naming_a_disabled_api_holds_the_source_until_a_request(world: _World) -> None:
+    """Fails when a commit that names a disabled API loses the admin action or keeps its
+    control characters, or the source is claimed again before a person asks for a
+    sync."""
+    world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
+    world.assign()
+    answer = _claim()
+    assert "upstream_disabled" in answer.server_features
+    action = "Turn the API on\x00in the account console\u2028"
+    _done(answer.claim, listing="partial", error="upstream_disabled", disabled_action=action)
+    detail = world.detail()
+    assert (detail["status"], detail["reason"]) == ("upstream_disabled", "upstream_disabled")
+    off = detail["disabled"]
+    assert (off["reason"], off["action"]) == (
+        "upstream_disabled",
+        "Turn the API on in the account console",
+    )
+    world.tick(30 * 86_400)
+    waiting = _claim()
+    assert waiting.status == "none" and waiting.attention[0].status == "upstream_disabled"
+    _sync_now()
+    again = _claim()
+    assert again.status == "claimed"
+    # No action named: the default; and any other ending clears the record.
+    _done(again.claim, listing="partial", error="upstream_disabled")
+    assert world.detail()["disabled"]["action"] == domain.DISABLED_ACTION
+    _sync_now()
+    _done(_claim().claim)
+    assert world.detail()["status"] == "ok" and "disabled" not in world.detail()
+    with pytest.raises(pydantic.ValidationError):
+        KnowledgeSourceWorkerCommitInput(
+            org=ORG, namespace=HOME, name="notes", claim="c", seq=1, disabled_action="x" * 201
+        )
+
+
+def test_a_stored_title_drops_line_and_paragraph_separators() -> None:
+    """Fails when a worker's title keeps a control character, a line or a paragraph
+    separator, each of which breaks the one line a surface shows it on, or is not cut."""
+    assert observations.clean_title(" Q3\u2028plan\u2029review\x07 ") == "Q3 plan review"
+    long = "x" * observations.MAX_TITLE_CHARS
+    assert observations.clean_title(f"{long}\u2028tail") == long
+
+
 def test_a_source_with_a_pending_retirement_is_not_claimed(world: _World) -> None:
     """Fails when a removal that queued its retirement entry before the row went
     inactive still hands out a turn."""
@@ -1633,6 +1702,7 @@ def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:
     assert op_class_for("knowledge.source.worker.commit") == "source.worker.write"
     assert op_class_for("knowledge.source.worker.stored") == "source.worker.poll"
     assert op_class_for("knowledge.source.worker.put") == "source.worker.write"
+    assert op_class_for("knowledge.source.worker.put_identities") == "source.worker.write"
     assert DEFAULT_LIMITS["source.worker.poll"] == Limit(capacity=20, rate=2)
     assert DEFAULT_ORG_LIMITS["source.worker.poll"] == Limit(capacity=200, rate=40)
     assert DEFAULT_LIMITS["source.worker.write"] == Limit(capacity=40, rate=0.5)
@@ -1831,6 +1901,15 @@ class _Library:
     async def get_many(self, org: str, namespace: str, uris: list[str], **_: Any) -> list[Any]:
         return [documents_repo._hydrate(self.docs[uri]) for uri in uris if uri in self.docs]
 
+    async def head_reach(
+        self, org: str, namespace: str, uris: list[str], **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            uri: {**self.docs[uri], "namespace": namespace}
+            for uri in uris
+            if uri in self.docs and self.docs[uri].get("superseded_at") is None
+        }
+
     async def insert_one(self, row: Any, **_: Any) -> None:
         self.writes += 1
         self.docs[row["source_uri"]] = dict(row)
@@ -1947,6 +2026,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
         setattr(world, name, getattr(fake, name))
     monkeypatch.setattr(documents_repo, "get_one", fake.get_one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", fake.get_many)
+    monkeypatch.setattr(documents_repo, "head_reach", fake.head_reach)
     monkeypatch.setattr(documents_repo, "insert_one", fake.insert_one)
     monkeypatch.setattr(documents_repo, "insert_many", fake.insert_many)
     monkeypatch.setattr(knowledge_repo, "insert_chunks", fake.insert_chunks)
@@ -2149,7 +2229,9 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
         with acting_as(_worker()):
             for name in ("knowledge.add", "knowledge.upsert"):
                 op = OPERATIONS_BY_NAME[name]
-                await op.handler(op.input_model(**body, source_uri=f"doc-{name}"))
+                # The worker declares content from outside Loom where the op takes it.
+                declared = {"labels": []} if "labels" in op.input_model.model_fields else {}
+                await op.handler(op.input_model(**body, **declared, source_uri=f"doc-{name}"))
             bulk = OPERATIONS_BY_NAME["knowledge.bulk_add"]
             entry = {"source_uri": "doc-bulk", "content": TEXT}
             await bulk.handler(bulk.input_model(org=ORG, namespace=HOME, entries=[entry]))
@@ -2590,6 +2672,8 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         assert _put(claim, _upload(f"page-{n}")).status == "stored"
     answer = _done(claim, error="access_revoked", listing="partial")
     assert answer.retired == 3 and library.copies(src.source_id) == []
+    # A rolling source's purge is queued beside the retirement; the purge reads its mode.
+    assert world.purges == [(src.source_id, "access_revoked")]
     ((entry, pending),) = world.queued
     assert pending and (entry.source_id, entry.reason, entry.namespace, entry.home) == (
         src.source_id,
@@ -2598,7 +2682,9 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         HOME,
     )
     assert entry.assigned and entry.queued_at
-    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    ((event, subject),) = [
+        (row["event_type"], row["subject"]) for row in library.audits if row["event_type"] != PUT
+    ]
     hashes = subject.pop("address_sha256s")
     assert subject.pop("pass_id").startswith("p_")
     assert (event, subject) == (
@@ -2874,7 +2960,7 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 
     subject = asyncio.run(call())
     assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
-    (audited,) = [row["subject"] for row in library.audits]
+    (audited,) = [row["subject"] for row in library.audits if row["event_type"] != PUT]
     assert audited.pop("pass_id").startswith("p_")
     assert audited == {
         "source_id": src.source_id,
@@ -3305,7 +3391,9 @@ def test_list_and_inspect_show_an_assigned_sources_held_puts(
             "drifted": 0,
             "content_sha256": by_address[addresses[0]]["content_sha256"],
         }
-        assert "listed" not in sync.model_dump_json()
+        # The record's mark as a key, in any object of the answer: `days_listed` is a
+        # field of the sync state of its own.
+        assert f'"{holds.LISTED}":' not in sync.model_dump_json()
     for sync in shown(narrowed=True):
         assert [held.source_uri for held in sync.checks_held] == addresses[:CHECKS_HELD_SHOWN]
         assert sync.checks_held_total == CHECKS_HELD_SHOWN + 5 + 3
@@ -3542,3 +3630,121 @@ def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
     UNKNOWN_ARGUMENT, instead of naming the field in `ignored_args`."""
     before = sorted(set(KnowledgeSourceWorkerCommitInput.model_fields) - {"qualification"})
     assert arg_check.closest_field("qualification", before) is None
+
+
+def test_a_derived_sources_upload_declares_what_it_came_from(
+    world: _World, library: _Library
+) -> None:
+    """Fails when an upload of a source whose options say `derived` is stored without
+    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, or when
+    its audit row names the copy's address."""
+    src = world.assign()
+    assert src.worker_history is not None
+    options = json.dumps({"derived": True})
+    world.write(
+        dataclasses.replace(
+            src, worker_history=dataclasses.replace(src.worker_history, options_json=options)
+        )
+    )
+    claim = _claim().claim
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    assert refused.value.status_code == 422
+    assert refused.value.to_detail()["reason"] == "derivation_required"
+    assert refused.value.to_detail()["cause"] == "derived_source"
+    assert library.copies(src.source_id) == []
+    assert _put(claim, _upload("page-1", labels=[])).status == "stored"
+    (uri,) = library.copies(src.source_id)
+    # The declaration is audited, the copy named by its address's hash alone.
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    assert (event, subject["declaration"]) == ("knowledge.source.worker.put", "external")
+    assert subject["address_sha256"] == address_sha256(uri) and uri not in json.dumps(subject)
+
+
+def test_an_undeclared_upload_is_stored_under_the_implicit_declaration_and_audited(
+    world: _World, library: _Library
+) -> None:
+    """Fails when an upload that declares nothing, from a worker no run of which recorded
+    a read, is refused, labelled, or stored without the audit row of its implicit
+    declaration."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim, _upload("page-1")).status == "stored"
+    (uri,) = library.copies(src.source_id)
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    assert (event, subject["declaration"], subject["label_checked"]) == (PUT, "implicit", True)
+    assert subject["address_sha256"] == address_sha256(uri)
+
+
+def test_a_copy_whose_label_names_a_namespace_is_refused(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload whose label names a namespace is stored: a copy is listed,
+    counted and retired in its home alone, so one in the derived shadow would outlive
+    its document's removal upstream."""
+    src = world.assign()
+    claim = _claim().claim
+
+    async def read_r1(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return LabelSet(("r1#0",), (), "bot", "service_account")
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", read_r1)
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["cause"], detail["limit"]) == (
+        422,
+        "label_too_wide",
+        "source_copy",
+        0,
+    )
+    assert detail["namespaces"] == ["r1"]
+    assert library.copies(src.source_id) == [] and library.audits == []
+
+
+def test_an_upload_that_stores_nothing_reads_no_label(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload answered `unchanged` computes a label: it would read the run
+    records, refuse the upload when they cannot be read, and count a declaration with no
+    copy stored and no audit row."""
+    world.assign()
+    claim = _claim().claim
+    labelled: list[Any] = []
+    label_for_write = turns.write_labels.label_for_write
+
+    async def counted(ctx: Any, declared: Any, **options: Any) -> LabelSet:
+        labelled.append(declared)
+        return await label_for_write(ctx, declared, **options)
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", counted)
+    assert _put(claim).status == "stored" and _put(claim).status == "unchanged"
+    assert len(labelled) == 1
+    assert [row["event_type"] for row in library.audits] == [PUT]
+
+
+def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload's implicit declaration is counted before its copy is written:
+    one the embedding call's refusal answers `over_budget` would count a declaration with
+    no copy stored and no audit row."""
+    world.assign()
+    claim = _claim().claim
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        metrics,
+        "count_write_label_declared_empty",
+        lambda op, declaration: counted.append((op, declaration)),
+    )
+    upsert = kh.handle_knowledge_upsert
+
+    async def over_budget(*_: Any, **__: Any) -> Any:
+        raise ModelCallRefused("over its budget")
+
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", over_budget)
+    assert _put(claim).status == "over_budget"
+    assert counted == [] and library.audits == []
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
+    assert _put(claim).status == "stored"
+    assert counted == [(PUT, "implicit")]

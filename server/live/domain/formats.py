@@ -4,9 +4,10 @@ lifted once into `constants`) or `csv` (one text, a header line then a line per 
 
 The planner sizes a reply before it renders one: `row_sizes` answers what each row adds
 to the reply as `units.reply_chars` measures it, from the size each row's JSON had when
-it was read (`ResultTable.sizes`), so no row is written twice to be measured; only csv,
-whose cells are no JSON values, writes its lines to size them. `render` then writes only
-the rows the reply carries.
+it was read (`ResultTable.sizes`); only csv, whose cells are no JSON values, writes its
+lines to size them. A reply sent fenced also writes the rows it can hold, those within
+its budget unfenced, to measure what the fence adds to each, unless no cell of them can
+be fenced. `render` then writes only the rows the reply carries.
 """
 
 from __future__ import annotations

@@ -39,7 +39,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.sync import SyncAgent
-from loom.tools import AgentTools
+from loom.tools import ToolSource, framework_tools
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -52,20 +52,24 @@ def loom_toolset(
     session_id: str | None = None,
     run_id: str | None = None,
     only: Iterable[str] | None = None,
-    max_result_chars: int = 8_000,
+    max_result_chars: int | None = None,
+    tools: ToolSource | None = None,
 ) -> FunctionToolset[Any]:
     """Loom's agent verbs as a ``FunctionToolset``, bound to one scope.
 
     ``only`` keeps a subset by name, e.g. ``["loom_remember",
-    "loom_recall"]``; ``max_result_chars`` caps the string each call returns
+    "loom_recall"]``; ``max_result_chars`` (8,000 by default) caps the string each call returns
     to the model (``loom_recall`` leaves out its lowest-ranked memories whole
-    to fit, counted in ``omitted``). A call Loom refuses reaches the model as
-    a failed tool result, and the run goes on.
+    to fit, counted in ``omitted``). ``tools`` replaces the verbs with tools built
+    elsewhere, such as a loaded ``agent.tools(toolset="context")``, which carries its
+    own scope and limits: the scope, ``only`` or ``max_result_chars`` beside it raises.
+    A call Loom refuses reaches the model as a failed tool result, and the run goes on.
     """
     if isinstance(agent, SyncAgent):
         raise TypeError("loom_toolset needs a loom.Agent: its tools await the agent's calls")
-    tools = AgentTools(
+    tools = framework_tools(
         agent,
+        tools,
         user_id=user_id,
         session_id=session_id,
         run_id=run_id,
@@ -85,7 +89,7 @@ def loom_toolset(
     )
 
 
-def _runner(tools: AgentTools, name: str) -> Callable[..., Awaitable[str]]:
+def _runner(tools: ToolSource, name: str) -> Callable[..., Awaitable[str]]:
     async def run(**arguments: Any) -> str:
         try:
             return await tools.execute(name, arguments)

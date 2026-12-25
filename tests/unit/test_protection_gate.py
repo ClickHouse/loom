@@ -1,0 +1,142 @@
+"""Whose writes a namespace's memory protection judges, and the read of the rule
+(`server.memory.store.protection_gate`)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+from server.core.errors import OverloadedError
+from server.memory.domain import protection, review_policy
+from server.memory.domain.protection import MemoryProtectedError
+from server.memory.domain.review_policy import INDEPENDENT, NamespaceRules
+from server.memory.store import build_memory_version_row, protection_gate, review_gate
+from server.settings import settings
+from tests.unit.test_memory_verify import _row
+
+pytestmark = pytest.mark.review_gate  # these run the read of the rules
+BOT = "process:bot"
+
+
+class _Namespaces:
+    """A ClickHouse client that answers the rules read from `rules`."""
+
+    def __init__(self, rules: dict[str, NamespaceRules]) -> None:
+        self.rules, self.down = rules, False
+        self.asked: list[list[str]] = []
+
+    async def query_all(self, _sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        self.asked.append(params["namespaces"])
+        if self.down:
+            raise ConnectionError("the namespace table is unreachable")
+        return [
+            {"namespace": n, "review_policy": r.review, "memory_protection": r.protection}
+            for n, r in self.rules.items()
+            if n in params["namespaces"]
+        ]
+
+
+@pytest.fixture(autouse=True)
+def _agents_call(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A server with sign-in, whose request is no person's own call."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    before = protection_gate._own_call
+    protection_gate.use_own_call(lambda: False)
+    yield
+    protection_gate.use_own_call(before)
+
+
+@pytest.fixture
+def ch(monkeypatch: pytest.MonkeyPatch) -> _Namespaces:
+    client = _Namespaces(
+        {
+            "guarded": NamespaceRules("", protection.PEOPLE),
+            "both": NamespaceRules(INDEPENDENT, protection.PEOPLE),
+            "unknown": NamespaceRules("", "strict"),
+        }
+    )
+    monkeypatch.setattr(protection_gate, "_default_client", lambda: client)
+    return client
+
+
+def _new(namespace: str, **over: Any) -> dict[str, Any]:
+    return build_memory_version_row(_row(namespace=namespace, **over))
+
+
+async def _rules(ch: Any, *rows: dict[str, Any], writer: str = BOT) -> review_gate.CommitRules:
+    return await review_gate.rules_for(rows, writer=writer, ch=ch)
+
+
+async def test_one_statement_for_both_rules(ch: _Namespaces) -> None:
+    rows = [_new(ns) for ns in ("both", "guarded", "off", "unknown")]
+    rules = await _rules(ch, *rows, _new("guarded", user_id="u1"))
+    assert ch.asked == [["both", "guarded", "off", "unknown"]]
+    assert rules.review == {
+        ("o", "both"): INDEPENDENT,
+        ("o", "guarded"): "",
+        ("o", "off"): "",
+        ("o", "unknown"): "",
+    }
+    # A stored value this build does not know turns the rule on.
+    assert rules.protection == {("o", "both"), ("o", "guarded"), ("o", "unknown")}
+    # A person's writes through an agent earn no review; the protection judges them.
+    persons = await _rules(ch, _new("both"), writer="human:ann")
+    assert (persons.review, persons.protection) == ({}, {("o", "both")})
+    assert review_gate.orgs_asked([_new("both")], writer="human:ann") == ["o"]
+
+
+async def test_a_pass_judges_its_write_by_one_read(ch: _Namespaces) -> None:
+    """What a guard asked is what the review rule and the commit take."""
+    judged = {("o", "both")}
+    for passes in (1, 2):  # the next pass asks again
+        with review_policy.known():
+            assert await protection_gate.of("o", "both") == judged
+            read = await review_gate.rule_of(ch, "o", "both")  # type: ignore[arg-type]
+            with review_policy.known(read):
+                rules = await _rules(ch, _new("both"))
+        assert (rules.review, rules.protection) == ({("o", "both"): INDEPENDENT}, judged)
+        assert ch.asked == [["both"]] * passes
+
+
+async def test_an_unread_rule_refuses(ch: _Namespaces) -> None:
+    ch.down = True
+    for refused in (_rules(ch, _new("guarded"), writer="human:ann"), protection_gate.of("o", "x")):
+        with pytest.raises(OverloadedError) as unread:
+            await refused
+        assert unread.value.message == review_policy.RULE_UNREAD
+
+
+async def test_an_own_call_and_sign_in_off_read_nothing(
+    ch: _Namespaces, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def nothing_read() -> None:
+        assert await protection_gate.of("o", "guarded") == protection.NONE
+        rules = await _rules(ch, _new("guarded"), writer="human:ann")
+        assert rules == review_gate.CommitRules({}, protection.NONE)
+        assert review_gate.orgs_asked([_new("guarded")], writer="human:ann") == []
+
+    with protection.exempt("review_record"):
+        await nothing_read()
+    protection_gate.use_own_call(lambda: True)
+    await nothing_read()
+    protection_gate.use_own_call(None)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: False)
+    await nothing_read()
+    assert ch.asked == []
+
+
+async def test_an_early_refusal_reads_the_rule_for_a_protected_head_alone(ch: _Namespaces) -> None:
+    pinned = {"pinned": True}
+    await protection_gate.refuse_early([None, _row(namespace="guarded")], "delete")
+    assert ch.asked == []
+    await protection_gate.refuse_early([_row(namespace="off", **pinned)], "delete")
+    with pytest.raises(MemoryProtectedError) as refused:
+        await protection_gate.refuse_early([_row(namespace="guarded", **pinned)], "delete")
+    assert refused.value.extra["refused_action"] == "delete"
+    assert ch.asked == [["off"], ["guarded"]]
+    # A rule the operation already read is not read again.
+    with review_policy.known({("o", "off"): NamespaceRules("", protection.PEOPLE)}):
+        assert await protection_gate.of("o", "off") == {("o", "off")}
+    assert len(ch.asked) == 2

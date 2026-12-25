@@ -16,6 +16,7 @@ Name who answers for a shared memory or a document and how often it is reviewed,
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target_kind` | `Literal['memory', 'document', 'namespace']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
@@ -23,12 +24,15 @@ Name who answers for a shared memory or a document and how often it is reviewed,
 | `agent` | `str` | `'-'` | The agent of the memory row, part of its address; not read for a document or the namespace, each of which is one row whatever agent the call carries. |
 | `steward` | `str \| None` | `None` | A Loom account that holds a writer or admin grant on the namespace, or `group:<id>` of a live group. '' names nobody. |
 | `review_every_days` | `int \| None` | `None` | Days between reviews: 30 to 730, or 0 to end stewardship of the item. |
+| `dry_run` | `bool` | `False` | True to judge the assignment and write nothing: the answer is what the call would leave, and a refusal is the one it would get. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `changed` | `bool` | False when the stored assignment already says what was sent: nothing was written. |
-| `item` | `StewardshipItem \| None` | The target as it reads now; null for a target that was never assigned. |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `changed` | `bool` | True when the call wrote the assignment, or a dry run of it would; false when the stored assignment already says what was sent. |
+| `item` | `StewardshipItem \| None` | The target as it reads after the call, or as a dry run would leave it; null for a target that was never assigned. |
+| `dry_run` | `bool` | True when the call was a dry run: nothing was written. |
 
 ## `stewardship.get`
 
@@ -38,7 +42,11 @@ One target's assignment, state and newest reviews.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target_kind` | `Literal['memory', 'document', 'namespace']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
@@ -48,6 +56,7 @@ One target's assignment, state and newest reviews.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `found` | `bool` | False for a target that was never assigned. |
 | `item` | `StewardshipItem \| None` |  |
 | `reviews` | `list[StewardshipReviewRow]` | The target's newest reviews, newest first, at most 20. |
@@ -60,7 +69,11 @@ The namespace's items under stewardship: who maintains what, and what needs atte
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `state` | `list[Literal['missing', 'never_reviewed', 'out_of_date', 'correction_requested', 'needs_evidence', 'overdue', 'due', 'current']]` | *(computed)* | Only items in one of these states; empty lists every state. |
@@ -72,6 +85,7 @@ The namespace's items under stewardship: who maintains what, and what needs atte
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `items` | `list[StewardshipItem]` |  |
 | `truncated` | `bool` | True when the filters matched more items than `limit`. |
 | `counts` | `StewardshipCounts` |  |
@@ -86,6 +100,7 @@ Record a person's review of the content they read: that it is still right, that 
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `target_kind` | `Literal['memory', 'document', 'namespace']` | required | 'memory': a shared memory of the namespace. 'document': a document of the namespace that belongs to no one user. 'namespace': the namespace itself, whose steward is the fallback for items with nobody to act. |
@@ -97,6 +112,7 @@ Record a person's review of the content they read: that it is still right, that 
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `item` | `StewardshipItem` | The target as it reads after the review. |
 
 <!-- prettier-ignore-end -->

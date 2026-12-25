@@ -79,7 +79,13 @@ def _id(r: Any) -> Any:
 
 
 def _read(row: MemoryRow, op: str = "memory.get_by_id") -> Any:
-    return asyncio.run(row_trust(ORG, row, None, guidance_op=op))
+    """`row_trust` called inside the coroutine, as a handler calls it: the call notes the
+    decision shape in the context it runs in, which outside one is every later test's."""
+
+    async def read() -> Any:
+        return await row_trust(ORG, row, None, guidance_op=op)
+
+    return asyncio.run(read())
 
 
 def test_an_unconfirmed_meeting_decision_read_by_id_is_a_lead(
@@ -148,7 +154,7 @@ def test_a_row_that_is_no_decision_reads_no_guidance(monkeypatch: pytest.MonkeyP
     assert (out.fields, out.guidance()) == (None, None)
     assert reads.calls == []
     # a read that does not want the guidance makes none of its reads
-    plain = asyncio.run(row_trust(ORG, _row(), None))
+    plain = _read(_row(), op="")
     assert plain.guidance() is None and "code" not in reads.calls
 
 

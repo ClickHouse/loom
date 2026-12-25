@@ -591,5 +591,419 @@
         "env": {}
       }
     }
+  },
+  {
+    "mcp_url": "http://x/mcp?toolset=context",
+    "setups": {
+      "claude-desktop": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "command": "npx",
+              "args": [
+                "-y",
+                "mcp-remote",
+                "http://x/mcp?toolset=context",
+                "--allow-http",
+                "--header",
+                "Authorization: Bearer T"
+              ]
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "claude-code": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=context",
+              "headers": {
+                "Authorization": "Bearer T"
+              },
+              "type": "http"
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "claude mcp add --transport http loom \"http://x/mcp?toolset=context\" -H \"Authorization: Bearer T\" -s user",
+        "env": {}
+      },
+      "codex": {
+        "config_key": "mcp_servers",
+        "config": {
+          "mcp_servers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=context",
+              "bearer_token_env_var": "LOOM_API_KEY",
+              "tools": {
+                "loom_code_read": {
+                  "output_token_limit": 25000
+                },
+                "loom_code_rename_plan": {
+                  "output_token_limit": 25000
+                },
+                "loom_op": {
+                  "output_token_limit": 25000
+                }
+              }
+            }
+          }
+        },
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=context\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "command": "codex mcp add loom --url \"http://x/mcp?toolset=context\" --bearer-token-env-var LOOM_API_KEY",
+        "env": {
+          "LOOM_API_KEY": "T"
+        }
+      },
+      "cursor": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "vscode": {
+        "config_key": "servers",
+        "config": {
+          "servers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=context",
+              "headers": {
+                "Authorization": "Bearer T"
+              },
+              "type": "http"
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "cline": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "command": "npx",
+              "args": [
+                "-y",
+                "mcp-remote",
+                "http://x/mcp?toolset=context",
+                "--allow-http",
+                "--header",
+                "Authorization: Bearer T"
+              ]
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "windsurf": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "devin": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "zed": {
+        "config_key": "context_servers",
+        "config": {
+          "context_servers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "gemini": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "httpUrl": "http://x/mcp?toolset=context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "opencode": {
+        "config_key": "mcp",
+        "config": {
+          "mcp": {
+            "servers": {
+              "loom": {
+                "type": "remote",
+                "url": "http://x/mcp?toolset=context",
+                "headers": {
+                  "Authorization": "Bearer T"
+                }
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      }
+    }
+  },
+  {
+    "mcp_url": "http://x/mcp?toolset=coding+context",
+    "setups": {
+      "claude-desktop": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "command": "npx",
+              "args": [
+                "-y",
+                "mcp-remote",
+                "http://x/mcp?toolset=coding+context",
+                "--allow-http",
+                "--header",
+                "Authorization: Bearer T"
+              ]
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "claude-code": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=coding+context",
+              "headers": {
+                "Authorization": "Bearer T"
+              },
+              "type": "http"
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "claude mcp add --transport http loom \"http://x/mcp?toolset=coding+context\" -H \"Authorization: Bearer T\" -s user",
+        "env": {}
+      },
+      "codex": {
+        "config_key": "mcp_servers",
+        "config": {
+          "mcp_servers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=coding+context",
+              "bearer_token_env_var": "LOOM_API_KEY",
+              "tools": {
+                "loom_code_read": {
+                  "output_token_limit": 25000
+                },
+                "loom_code_rename_plan": {
+                  "output_token_limit": 25000
+                },
+                "loom_op": {
+                  "output_token_limit": 25000
+                }
+              }
+            }
+          }
+        },
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=coding+context\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "command": "codex mcp add loom --url \"http://x/mcp?toolset=coding+context\" --bearer-token-env-var LOOM_API_KEY",
+        "env": {
+          "LOOM_API_KEY": "T"
+        }
+      },
+      "cursor": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=coding+context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "vscode": {
+        "config_key": "servers",
+        "config": {
+          "servers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=coding+context",
+              "headers": {
+                "Authorization": "Bearer T"
+              },
+              "type": "http"
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "cline": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "command": "npx",
+              "args": [
+                "-y",
+                "mcp-remote",
+                "http://x/mcp?toolset=coding+context",
+                "--allow-http",
+                "--header",
+                "Authorization: Bearer T"
+              ]
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "windsurf": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=coding+context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "devin": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=coding+context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "zed": {
+        "config_key": "context_servers",
+        "config": {
+          "context_servers": {
+            "loom": {
+              "url": "http://x/mcp?toolset=coding+context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "gemini": {
+        "config_key": "mcpServers",
+        "config": {
+          "mcpServers": {
+            "loom": {
+              "httpUrl": "http://x/mcp?toolset=coding+context",
+              "headers": {
+                "Authorization": "Bearer T"
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      },
+      "opencode": {
+        "config_key": "mcp",
+        "config": {
+          "mcp": {
+            "servers": {
+              "loom": {
+                "type": "remote",
+                "url": "http://x/mcp?toolset=coding+context",
+                "headers": {
+                  "Authorization": "Bearer T"
+                }
+              }
+            }
+          }
+        },
+        "config_toml": "",
+        "command": "",
+        "env": {}
+      }
+    }
   }
 ]

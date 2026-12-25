@@ -49,7 +49,6 @@ TARGETED_MEMORY = {
     "memory.reject",
     "memory.consolidate",
     "memory.consolidate_apply",
-    "consolidations.list",
     "memory.agents_list",
     "memory.health",
     "memory.stack",
@@ -75,6 +74,7 @@ TARGETED_MEMORY = {
 # client default so the typed constructor can omit a caller-supplied agent.
 FILTERED_MEMORY = {
     "memory.ask",
+    "consolidations.list",
     "memory.extraction_status",
     "memory.recall",
     "memory.brief",
@@ -87,6 +87,7 @@ NAMESPACE_FILTERS = {
     "cost.budget_status",
     "cost.agent_summary",
     "audit.list",
+    "audit.reads",
     "ops.health",
     "ops.projection_failures.list",
     "ops.projection_failures.retry",

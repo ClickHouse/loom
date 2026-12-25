@@ -1,0 +1,34 @@
+{
+  "_about": "For platform operators with read access to the full request ledger. Bind checked_at to the Unix seconds in loom.sli.namespace_check_time. Select one affected namespace row to bind org and namespace on both detail tiles. The affected list is limited to 100 rows. Late inserts or erasure can change a repeated read. Keep the dashboard and its results private.",
+  "name": "Loom namespace health",
+  "tiles": [
+    {
+      "id": "organizations",
+      "title": "Organizations over threshold across their namespaces",
+      "chart": "table",
+      "source": "loom.agent_events",
+      "sql": "WITH toDateTime({checked_at:UInt32}) AS checked, checked - INTERVAL 15 MINUTE AS since SELECT org, count() AS requests, countIf(status_class = 'server') AS faults, countIf(status_class = 'ok') AS ok, countIf(status_class = 'ok' AND latency_ms > budget_ms) AS over_budget FROM loom.agent_events WHERE ingested_at >= since AND ts >= since AND ts < checked AND kind = 'request' AND slo_class != '' AND mirror_marked = 0 AND org NOT IN ('', '-', '*') AND namespace NOT IN ('', '-') AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$') AND traffic_class NOT IN ('bench', 'background') GROUP BY org HAVING (requests >= 20 AND faults * 10 > requests) OR (ok >= 20 AND over_budget * 10 > ok) ORDER BY faults DESC, over_budget DESC, org LIMIT 100"
+    },
+    {
+      "id": "affected",
+      "title": "Namespaces over the server fault or latency threshold",
+      "chart": "table",
+      "source": "loom.agent_events",
+      "sql": "WITH toDateTime({checked_at:UInt32}) AS checked, checked - INTERVAL 15 MINUTE AS since SELECT org, namespace, count() AS requests, countIf(status_class = 'server') AS faults, countIf(status_class = 'ok') AS ok, countIf(status_class = 'ok' AND latency_ms > budget_ms) AS over_budget FROM loom.agent_events WHERE ingested_at >= since AND ts >= since AND ts < checked AND kind = 'request' AND slo_class != '' AND mirror_marked = 0 AND org NOT IN ('', '-', '*') AND namespace NOT IN ('', '-') AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$') AND traffic_class NOT IN ('bench', 'background') GROUP BY org, namespace HAVING (requests >= 20 AND faults * 10 > requests) OR (ok >= 20 AND over_budget * 10 > ok) ORDER BY faults DESC, over_budget DESC, org, namespace LIMIT 100"
+    },
+    {
+      "id": "operations",
+      "title": "Requests, faults, successful latency in milliseconds and spend by operation",
+      "chart": "table",
+      "source": "loom.agent_events",
+      "sql": "WITH toDateTime({checked_at:UInt32}) AS checked, checked - INTERVAL 15 MINUTE AS since SELECT operation, transport, count() AS requests, countIf(status_class = 'server') AS faults, countIf(status_class = 'client') AS client_errors, countIf(status_class = 'ok' AND latency_ms > budget_ms) AS over_budget, if(countIf(status_class = 'ok') = 0, [], quantilesTDigestIf(0.95, 0.99)(latency_ms, status_class = 'ok')) AS p95_p99_ms, sum(input_tokens) AS tokens_in, sum(output_tokens) AS tokens_out, sum(embedding_tokens) AS embedded, sum(upstream_cost_usd) AS cost_usd, sum(unpriced_calls) AS unpriced FROM loom.agent_events WHERE ingested_at >= since AND ts >= since AND ts < checked AND kind = 'request' AND slo_class != '' AND mirror_marked = 0 AND org NOT IN ('', '-', '*') AND namespace NOT IN ('', '-') AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$') AND traffic_class NOT IN ('bench', 'background') AND org = {org:String} AND namespace = {namespace:String} GROUP BY operation, transport ORDER BY faults DESC, over_budget DESC, requests DESC LIMIT 100"
+    },
+    {
+      "id": "failures",
+      "title": "Server faults by operation and code with a request to look up",
+      "chart": "table",
+      "source": "loom.agent_events",
+      "sql": "WITH toDateTime({checked_at:UInt32}) AS checked, checked - INTERVAL 15 MINUTE AS since SELECT operation, transport, error_code, count() AS faults, argMax(request_id, ts) AS latest_request FROM loom.agent_events WHERE ingested_at >= since AND ts >= since AND ts < checked AND kind = 'request' AND slo_class != '' AND mirror_marked = 0 AND org NOT IN ('', '-', '*') AND namespace NOT IN ('', '-') AND NOT match(namespace, '^((acl|crs)-[0-9a-f]{24}|.+~derived)$') AND traffic_class NOT IN ('bench', 'background') AND org = {org:String} AND namespace = {namespace:String} AND status_class = 'server' GROUP BY operation, transport, error_code ORDER BY faults DESC LIMIT 100"
+    }
+  ]
+}

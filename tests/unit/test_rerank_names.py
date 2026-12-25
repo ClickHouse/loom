@@ -13,7 +13,7 @@ from server.code.api.models_search import CodeAskInput, CodeSearchInput
 from server.identity.api.models import NamespaceRegisterInput
 from server.memory.api.models_search import MemorySearchInput, MemorySearchTraceInput
 from server.memory.app import rerank as R
-from server.settings import Settings
+from server.settings import Settings, rerank_endpoint_map
 
 _ENDPOINTS = '{"acme": "https://rerank.internal/v1"}'
 _MEMORY_IDENT = {"org": "o", "namespace": "n", "query": "q"}
@@ -196,4 +196,4 @@ def test_the_endpoint_map_is_checked_at_load(raw: str) -> None:
 
 def test_a_valid_endpoint_map_loads() -> None:
     s = Settings(_env_file=None, rerank_endpoints_json=_ENDPOINTS)  # type: ignore[call-arg]
-    assert s.rerank_endpoint_map() == {"acme": "https://rerank.internal/v1"}
+    assert rerank_endpoint_map(s.rerank_endpoints_json) == {"acme": "https://rerank.internal/v1"}

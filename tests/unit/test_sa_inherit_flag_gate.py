@@ -39,6 +39,12 @@ class _Directory:
     def code_entry(self, org: str, namespace: str) -> None:
         return None
 
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""  # no branch takes a trunk's readers
+
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
+
 
 class _CH:
     """service_accounts: one row for SA; namespace_grants: CREATOR holds a
@@ -74,8 +80,8 @@ class _CH:
                     "kind": "",
                 }
             ]
-        if "groupArray((namespace, rank))" in sql:  # the grant map (`grant_cache`)
-            grants = [(TEAM, 1)] if params.get("sub") == CREATOR else []
+        if "groupArray((namespace, rank, classes))" in sql:  # the grant map (`grant_cache`)
+            grants = [(TEAM, 1, [])] if params.get("sub") == CREATOR else []
             return [{"grants": grants, "spellings": [params.get("sub")]}]
         if "namespace_grants" in sql:
             if params.get("ns") not in (None, TEAM):

@@ -8,13 +8,13 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, org_view
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
+from server.auth.org_view import OrgWideView
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput
 from server.erasure.app import speaker_preview as sp
-from server.erasure.app.speaker_authz import OrgWideView
 from server.knowledge.app import speaker_documents as docs
 from server.operations.base import Role
 from server.settings import settings
@@ -61,7 +61,7 @@ def org(monkeypatch: pytest.MonkeyPatch) -> Org:
 
     monkeypatch.setattr(auth_context, "every_namespace_scope", every_namespace_scope)
     monkeypatch.setattr(docs, "discussion_namespaces", discussion_namespaces)
-    monkeypatch.setattr(sp, "org_wide_view", view)
+    monkeypatch.setattr(org_view, "org_wide_view", view)
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: True)
     monkeypatch.setattr(settings, "erasure_preview_org_max_namespaces", 10_000)
     return o

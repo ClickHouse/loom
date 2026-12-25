@@ -537,6 +537,24 @@ async def test_a_refusal_is_replaced_and_a_failure_counts_in_none(
     assert noted == ["decisions_deferred"]
 
 
+async def test_a_row_whose_key_is_pinned_is_not_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 409 of the pinned row that holds the key answers `replaced`, as a refused text
+    does; another 409 is a failure and escapes."""
+    from fastapi import HTTPException
+
+    from server.memory.app import pin_guard
+
+    row = _row(tombstoned_at=datetime.now(UTC), source_trace="decision_cascade:deleted")
+    edge = _edge(row, state="retired")
+    answers: dict[str, Any] = {row.memory_key: pin_guard.pinned_refusal(row.memory_key, "")}
+    _Restore(monkeypatch, [edge], [row], restore=answers)
+    assert await decision_lineage.restore_row("o", "ns", row.memory_key) is None
+    assert await decision_lineage._restore_one("o", edge, {}) == "replaced"
+    answers[row.memory_key] = HTTPException(409, {"code": "PRECONDITION_FAILED"})
+    with pytest.raises(HTTPException):
+        await decision_lineage.restore_row("o", "ns", row.memory_key)
+
+
 async def test_pr_edges_count_as_live_elsewhere(monkeypatch: pytest.MonkeyPatch) -> None:
     """A row that also cites a merged PR's description stays when its document goes: the PR
     edge is live with no document row and no privacy record at its address. A removed

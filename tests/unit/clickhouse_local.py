@@ -11,7 +11,8 @@ import json
 import re
 import shutil
 import subprocess
-from contextlib import nullcontext
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, Any, cast
 from clickhouse_connect.driver.binding import bind_query, format_bind_value
 
 from server.core.ch_params import FIELD_BYTES
+from server.core.label_scope import _PLACE as _LABEL_PLACE
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -34,6 +36,12 @@ def ddl(table: str, database: str = "loom") -> str:
     schema = (ROOT / "schemas" / "schema.sql").read_text()
     body = schema.split(f"CREATE TABLE IF NOT EXISTS {database}.{table}\n", 1)[1]
     return f"CREATE TABLE {database}.{table}\n" + body.split(";", 1)[0]
+
+
+def ddl_less_vector_codec(table: str) -> str:
+    """`ddl(table)` less its vector column's codec, which refuses a row whose vector is
+    empty or shorter than the codec's width: for a test whose rows carry no real vector."""
+    return re.sub(r" CODEC\(Quantized\([^)]*\)\)", "", ddl(table))
 
 
 def migration(name: str) -> list[str]:
@@ -64,6 +72,39 @@ def run(
     return _output(setup, sql, params, path=path, fmt="JSONEachRow")
 
 
+class KeptClient:
+    """The `query` and `command` of a clickhouse-connect client, over clickhouse-local kept
+    under `path`, in the database `loom`, which the tools' client connects to."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> SimpleNamespace:
+        """The rows `sql` returns, as JSON values (a UUID, a datetime or a FixedString as a
+        string), or none for an INSERT, which the driver also sends through `query`."""
+        if sql.lstrip().startswith("INSERT"):
+            self.command(sql, parameters)
+            return SimpleNamespace(result_rows=[])
+        found = run(["USE loom"], sql, parameters, path=self.path)
+        return SimpleNamespace(result_rows=[tuple(r.values()) for r in found])
+
+    def command(self, stmt: str, parameters: Any = None, settings: Any = None) -> None:
+        run(["USE loom", stmt], "SELECT 1", parameters, path=self.path)
+
+
+def _filled(sql: str) -> str:
+    """`sql`, refused while it holds a `/*label*/` or `/*key*/` place: the server sends a
+    statement through `label_scope.fill`, and the bare place leaves a condition with no
+    term, which ClickHouse reports only as a syntax error further on."""
+    for place in _LABEL_PLACE.finditer(sql):
+        if place[1] in ("label", "key"):
+            raise AssertionError(
+                f"{place[0]} is not filled: pass the statement through label_scope.fill, "
+                "as the server does"
+            )
+    return sql
+
+
 def _args(bound: dict[str, str]) -> list[str]:
     """The bound parameters as command-line flags. No argument can carry a NUL, and
     ClickHouse reads `\\0` in a parameter's value as one."""
@@ -72,7 +113,7 @@ def _args(bound: dict[str, str]) -> list[str]:
 
 def _raw(sql: str, params: dict[str, Any] | None, *, path: Path) -> bytes:
     """What `sql` prints in the FORMAT it names, in the database kept under `path`."""
-    _, bound = bind_query(sql, params or {}, UTC)
+    _, bound = bind_query(_filled(sql), params or {}, UTC)
     out = subprocess.run(
         [
             CLICKHOUSE or "clickhouse",
@@ -101,7 +142,7 @@ def _output(
 ) -> list[Any]:
     """The parsed lines `sql` prints in `fmt` after the `setup` statements (see `run`),
     under `settings`."""
-    script = ";\n".join(["CREATE DATABASE IF NOT EXISTS loom", *setup, sql])
+    script = ";\n".join(["CREATE DATABASE IF NOT EXISTS loom", *setup, _filled(sql)])
     # The server's own binder, which also keeps a DateTime64 value's fraction; the
     # session is in UTC, as the server's is, since a zone-less one is read in it.
     _, bound = bind_query(script, params or {}, UTC)
@@ -124,6 +165,10 @@ def _output(
                 "--path",
                 data_path,
                 *binds,
+                # Custom settings under `SQL_`, as a server's default config takes them:
+                # the analysis views read their signed scope from such settings.
+                "--",
+                "--custom_settings_prefixes=SQL_",
             ],
             input=f"{script} FORMAT {fmt}",
             capture_output=True,
@@ -141,6 +186,25 @@ def bytes_read(setup: list[str], sql: str, params: dict[str, Any] | None = None)
     return int([line for line in lines if "progress" in line][-1]["progress"]["read_bytes"])
 
 
+def rows_read(
+    sql: str,
+    params: dict[str, Any] | None = None,
+    *,
+    path: Path,
+    settings: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """The rows `sql` returns in the database kept under `path`, under `settings`, and the
+    rows ClickHouse read to answer it, those it read again for lazily read columns
+    included."""
+    lines = _output([], sql, params, path=path, fmt="JSONEachRowWithProgress", settings=settings)
+    progress = [line["progress"] for line in lines if "progress" in line]
+    read = int(progress[-1]["read_rows"]) if progress else 0
+    return [line["row"] for line in lines if "row" in line], read
+
+
+# The bytes of each chunk `KeptCH.raw_stream` hands over: a prime, so a row of any
+# fixed width ends inside some chunk.
+STREAM_CHUNK_BYTES = 4093
 # one embedding at the codec's declared width, and the setup its table needs
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
@@ -161,6 +225,23 @@ class LocalCH:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
         rows = run(self.setup, sql, params)
         return rows[0] if rows else None
+
+
+class RecordedCH(LocalCH):
+    """A `LocalCH` that keeps each statement, its parameters and its answer."""
+
+    def __init__(self, *setup: str) -> None:
+        super().__init__(*setup)
+        self.answers: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        self.answers.append((sql, dict(params or {}), rows))
+        return rows
+
+
+# The fact read's LIMIT. The gap leg binds it too, but only under an overlay.
+FACT_READ = "{internal_limit:UInt32}"
 
 
 class _MigrationClient:
@@ -228,9 +309,11 @@ class KeptCH:
         *,
         settings: Any = None,
         dedup: bool = True,
+        form_params: bool = False,
     ) -> int:
         """Run `sql`; 0 rows written, as clickhouse-local answers no summary. Each run is
-        one attempt, so `dedup` changes nothing here."""
+        one attempt, so `dedup` changes nothing here, and every parameter is inlined, so
+        `form_params` does not either."""
         # A local process cannot keep mutating after it exits. Await the mutation here;
         # the store's next poll still reads its real system.mutations receipt.
         sql = re.sub(
@@ -298,9 +381,28 @@ class KeptCH:
         `raw_bytes` answers a RowBinary or RawBLOB read)."""
         return _raw(sql, params, path=self.path)
 
-    def rows_read(self, sql: str, params: dict[str, Any] | None = None) -> int:
-        """The rows ClickHouse read to answer `sql`, subqueries included."""
-        lines = _output([], sql, params, path=self.path, fmt="JSONEachRowWithProgress")
+    @asynccontextmanager
+    async def raw_stream(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> AsyncIterator[AsyncIterator[bytes]]:
+        """What `sql` prints in the FORMAT it names, in chunks cut at odd places, as the
+        server's `raw_stream` hands a response over."""
+        body = _raw(sql, params, path=self.path)
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for at in range(0, len(body), STREAM_CHUNK_BYTES):
+                yield body[at : at + STREAM_CHUNK_BYTES]
+
+        yield chunks()
+
+    def rows_read(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+    ) -> int:
+        """The rows ClickHouse read to answer `sql` under `settings`, subqueries
+        included."""
+        lines = _output(
+            [], sql, params, path=self.path, fmt="JSONEachRowWithProgress", settings=settings
+        )
         return int([line for line in lines if "progress" in line][-1]["progress"]["read_rows"])
 
 

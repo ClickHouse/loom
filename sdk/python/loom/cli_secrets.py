@@ -49,13 +49,16 @@ def refusal(command: str, what: str) -> str:
     )
 
 
-def stray_refusal(command: str, op: str, what: str) -> str:
+def stray_refusal(command: str, op: str, what: str, listing: str = "") -> str:
     """The refusal of an argument that is no option of `command` and no field of `op`, a
-    misspelt one included: it may be the secret, so it is not shown."""
+    misspelt one included: it may be the secret, so it is not shown. `listing` is the
+    command that lists the op's fields, printed with the session options of the run; a
+    caller that holds no parsed argument gives none, and the op is named alone."""
+    fields = f"the fields ({listing})" if listing else f"the fields of {op}"
     return (
         f"{command}: an argument is no option of this command and no field of {op}; it may "
         f"be the {what}, so it is not shown, and nothing was sent; check the options "
-        f"({command} --help) and the fields (loom call {op} --help), and {hint(what)}"
+        f"({command} --help) and {fields}, and {hint(what)}"
     )
 
 
@@ -173,18 +176,23 @@ def read_secret(args: argparse.Namespace, *, what: str) -> str:
 
 
 def leftover_refusal(
-    command: str, op: str, tokens: Sequence[str], secret: Sequence[str], fields: Collection[str]
+    command: str,
+    op: str,
+    tokens: Sequence[str],
+    secret: Sequence[str],
+    fields: Collection[str],
+    listing: str,
 ) -> str | None:
     """The refusal of leftover arguments one of which may be a secret, or None when each is
     a field token (`name=…` or `name:=…`, a dotted name included) whose first segment is
     one of `fields` and none of `secret`. A token of a secret's field gets `refusal`. Any
     other argument, such as a stray value, a misspelt option or field, or a value that
-    holds `=` such as padded base64, gets `stray_refusal`: none reaches a refusal that
-    would print it."""
+    holds `=` such as padded base64, gets `stray_refusal` with `listing`, the printed
+    command that lists the op's fields: none reaches a refusal that would print it."""
     for token in tokens:
         named = _FIELD_TOKEN.match(token)
         if named is not None and named.group(1) in secret:
             return refusal(command, named.group(1))
         if named is None or named.group(1) not in fields:
-            return stray_refusal(command, op, secret[0])
+            return stray_refusal(command, op, secret[0], listing)
     return None

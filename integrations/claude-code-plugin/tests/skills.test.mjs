@@ -38,8 +38,8 @@ test("the loom-code skill stays short and names the MCP tools; the tables live i
   // Codex loads a skill by reading SKILL.md whole (`sed -n 1,240p`): a
   // definition question pays for the whole file before the one
   // loom_code_symbol call, and Claude Code pays it on invocation too. The file
-  // is about 5,710 chars and 90 lines (about 1,430 tokens), of which the section
-  // on other runs is about 1,130 chars, the rows for code.why, review briefs
+  // is about 5,570 chars and 87 lines (about 1,390 tokens), of which the section
+  // on other runs is about 1,110 chars, the rows for code.why, review briefs
   // and catch-up about 490, the row that sends a person's own runs and
   // questions to the dashboard or their terminal about 190, and the row for a
   // module's drafted document about 160. Keep the short form short.

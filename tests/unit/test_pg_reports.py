@@ -18,7 +18,7 @@ from typing import Any, get_args
 import pytest
 
 from server import boot
-from server.core import authority_copy, ch, mode_steps, pg
+from server.core import authority_copy, ch, label_scope, mode_steps, pg
 from server.core.errors import ValidationError
 from server.erasure.domain.person_keys import person_keys
 from server.erasure.domain.scopes import Unfinished
@@ -91,7 +91,9 @@ def _check(column: str) -> set[str]:
 
 def test_the_table_holds_the_clickhouse_columns_and_the_keys() -> None:
     declared = re.findall(r"^    (\w+) ", _table_body(), re.M)
-    assert declared[:-1] == [*rules.COLUMNS, "person_keys", "copied_at"]
+    # Every ClickHouse column but the label columns, which no build writes yet.
+    assert declared[:-1] == [*rules.PG_COLUMNS, "person_keys", "copied_at"]
+    assert [c for c in rules.COLUMNS if c not in rules.PG_COLUMNS] == list(label_scope.HEAD_COLUMNS)
     assert declared[-1] == "PRIMARY"
     assert "PRIMARY KEY (org, namespace, report_id)" in SQL
 
@@ -159,7 +161,7 @@ def test_a_row_round_trips_as_clickhouse_answers_it() -> None:
     # Cut to the millisecond, as DateTime64(3) holds it.
     assert stored["created_at"].microsecond == 678_000 and stored["created_at"].tzinfo
     # A read selects the ClickHouse columns, never the keys.
-    back = pg_reports.HEADS.out({c: stored[c] for c in rules.COLUMNS})
+    back = pg_reports.HEADS.out({c: stored[c] for c in rules.PG_COLUMNS})
     assert back == {**row, "created_at": NOW.replace(microsecond=678_000)} | {
         "updated_at": NOW.replace(microsecond=678_000)
     }

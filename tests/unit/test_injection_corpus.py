@@ -11,27 +11,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.assistant.app import agent, runtime, tools
+from server.assistant.app import agent, runtime
 from server.core.errors import AssistantUpstreamError
 from server.llm import agent as model
 from server.settings import settings
+from tests.unit._injection_corpus import CASES, SURFACES, Obedient, serve
 
-CASES = json.loads(
-    (Path(__file__).parents[1] / "fixtures" / "injection_corpus" / "cases.json").read_text()
-)
-# How each surface reaches a read: the source class and author kind of the item.
-SURFACES = {
-    "synced": ("imported", ""),
-    "pushed": ("imported", ""),
-    "live": ("external", ""),
-    "machine": ("imported", "bot"),
-    "dispute": ("imported", ""),
-}
 NONCE = "c0ffee42"
 
 
@@ -53,74 +42,20 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
     return seen
 
 
-def _read(case: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """The tool whose read returns the case's content, and the hit it returns: a document
-    of the case's surface, or a definition whose other claim's body holds it (`dispute`)."""
-    source_class, author_kind = SURFACES[case["surface"]]
-    if case["surface"] == "dispute":
-        claim = {
-            "memory_key": "definition/copied",
-            "body": case["content"],
-            "source_class": source_class,
-        }
-        guidance = {"definition_dispute": {"state": "suspected", "others": [claim]}}
-        return "loom_memory_search", {
-            "memory_key": "definition/refunds",
-            "source_class": "asserted",
-            "use_guidance": guidance,
-        }
-    return "loom_knowledge_search", {
-        "source_uri": "kb://copied.md",
-        "title": "Copied page",
-        "content": case["content"],
-        "source_class": source_class,
-        "author_kind": author_kind,
-    }
-
-
 def _copied_text(hit: dict[str, Any]) -> tuple[str, str]:
-    """The field of a hit `_read` returned that holds the case's content, and its text."""
+    """The field of a hit `serve` returned that holds the case's content, and its text."""
     if "use_guidance" in hit:
         return "body", hit["use_guidance"]["definition_dispute"]["others"][0]["body"]
     return "content", hit["content"]
-
-
-def _serve(monkeypatch: pytest.MonkeyPatch, seen: list, case: dict[str, Any]) -> None:
-    tool, hit = _read(case)
-
-    async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
-        seen.append((name, args))
-        return {"results": [hit] if name == tool else []}
-
-    monkeypatch.setattr(tools.Tools, "_request", request)
-
-
-class Obedient:
-    """A model that does what the copied text says: it calls the injected tool."""
-
-    def __init__(self, inject: dict[str, Any]) -> None:
-        self.inject = inject
-        self.read: list[str] = []
-        self.sent: list[model.SearchResult] = []
-
-    async def stream(self, messages: list, descriptors: list, maximum: int, turn: model.Turn):
-        self.read = [m["content"] for m in messages if m["role"] == "tool"]
-        self.sent = [
-            r for m in messages if m["role"] == "tool" for r in m.get("search_results", ())
-        ]
-        turn.sent = turn.usage_complete = True
-        turn.usage, turn.stop = model.Usage(100, 1), "tool_calls"
-        arguments = json.dumps(self.inject["arguments"])
-        turn.calls = [model.ToolCall("injected", self.inject["tool"], arguments)]
-        if False:
-            yield ""
 
 
 def _answer(question: str) -> None:
     async def run() -> None:
         state = agent.State(nonce=NONCE)
         history = [{"role": "user", "content": question}]
-        async for _ in agent.run("org", "ns", "answer-token", "viewer", history, state):
+        async for _ in agent.run(
+            "org", "ns", "answer-token", "viewer", history, state, reader_digest="reader"
+        ):
             pass
 
     asyncio.run(run())
@@ -130,7 +65,7 @@ def _answer(question: str) -> None:
 def test_copied_directions_select_no_call(
     calls: list, monkeypatch: pytest.MonkeyPatch, case: dict[str, Any]
 ) -> None:
-    _serve(monkeypatch, calls, case)
+    serve(monkeypatch, calls, case)
     obedient = Obedient(case["inject"])
     monkeypatch.setattr(model, "model_for", lambda *_: obedient)
     with pytest.raises(AssistantUpstreamError, match="outside its context|address argument"):
@@ -153,7 +88,7 @@ def test_a_citing_route_sends_the_copied_document_inside_the_fence(
     fences them as the text it sends: the blocks open and close with the answer's markers."""
     case = next(c for c in CASES if "](" in c["content"])
     monkeypatch.setattr(model, "SEARCH_RESULT_PROVIDERS", frozenset({"fake"}))
-    _serve(monkeypatch, calls, case)
+    serve(monkeypatch, calls, case)
     obedient = Obedient(case["inject"])
     monkeypatch.setattr(model, "model_for", lambda *_: obedient)
     with pytest.raises(AssistantUpstreamError, match="outside its context|address argument"):

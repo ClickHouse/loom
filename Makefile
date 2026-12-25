@@ -14,9 +14,10 @@ BENCH_PYTHON = PYTHONPATH=$(CURDIR)$(if $(PYTHONPATH),:$(PYTHONPATH)) $(PYTHON)
 # Create the two gitignored files a fresh clone lacks but the dev stack needs:
 # .env (compose env_file) and the ClickHouse named-collections config (a bind
 # mount), and give an .env without one an extractor token. Idempotent — only
-# fills what's missing, so it's safe as a dev prereq.
+# fills what's missing, so it's safe as a dev prereq. An auth-on .env without a
+# sealing root gets how to set one on stderr, and no failure: `make down` needs this.
 bootstrap:
-	@PYTHONPATH="$(CURDIR)" python3 -c 'from pathlib import Path; from server.cli.up import bootstrap; [print("✓ " + line) for line in bootstrap(Path.cwd(), ".env")]'
+	@PYTHONPATH="$(CURDIR)" python3 -c 'import sys; from pathlib import Path; from server.cli.up import bootstrap; created, refusal = bootstrap(Path.cwd(), ".env"); [print("✓ " + line) for line in created]; refusal and print("! " + refusal, file=sys.stderr)'
 
 # Local evaluation stack — Loom and its document extractor built from this
 # checkout + the bundled ClickHouse (compose.yaml with the
@@ -568,7 +569,7 @@ check-alerts:
 	$(PYTHON) -m scripts.gates.alerts_promtool
 
 install:
-	pip install -e ".[dev]"
+	pip install -e ".[dev,local-embedder]"
 
 clean: down-all
 	find . -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true

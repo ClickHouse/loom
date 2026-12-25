@@ -12,7 +12,9 @@ header changes nothing and the answer names it in `ignored_args`. The header gra
 nothing: the call keeps the caller's own reach.
 
 The HTTP op route binds it once per request (`bind`), before the body is read; MCP does
-not read it.
+not read it. The assistant's chat route files its ledger row under `unmapped:<id>` for a
+well-formed id (`named`), as the op route files a call that names no user, and leaves a
+malformed one off rather than refuse the answer.
 """
 
 from __future__ import annotations
@@ -52,19 +54,40 @@ def acting_as_itself(auth: AuthInfo | None) -> bool:
     )
 
 
+def _honoured(auth: AuthInfo | None, value: str) -> str:
+    """`unmapped:<value>` when `auth` may send the header and `value`, stripped, names an
+    id; '' when it names none or the caller may not send it. ValueError for a value a
+    trusted caller sent that is not 1 to 256 characters of `[A-Za-z0-9._:@-]`."""
+    if not value or not acting_as_itself(auth):
+        return ""
+    if not _SHAPE.fullmatch(value):
+        raise ValueError(MALFORMED)
+    return UNMAPPED + value
+
+
 def bind(auth: AuthInfo | None, raw: str | None) -> None:
     """Set the request's unmapped person from the header's value, or mark the header
     ignored when the caller may not send it. Sets both variables on every call, so a
-    request never reads another's. ValueError for a value a trusted caller sent that is
-    not 1 to 256 characters of `[A-Za-z0-9._:@-]`."""
+    request never reads another's. ValueError for a malformed value (`_honoured`)."""
     value = (raw or "").strip()
-    honoured = bool(value) and acting_as_itself(auth)
-    if honoured and not _SHAPE.fullmatch(value):
+    try:
+        honoured = _honoured(auth, value)
+    except ValueError:
         _named.set("")
         _ignored.set(False)
-        raise ValueError(MALFORMED)
-    _named.set(UNMAPPED + value if honoured else "")
+        raise
+    _named.set(honoured)
     _ignored.set(bool(value) and not honoured)
+
+
+def named(auth: AuthInfo | None, raw: str | None) -> str:
+    """`unmapped:<id>` for the upstream id `raw` names when the header is honoured, ''
+    otherwise, a malformed id included: the `user_id` a route that refuses nothing for the
+    header files its ledger row under (the chat route)."""
+    try:
+        return _honoured(auth, (raw or "").strip())
+    except ValueError:
+        return ""
 
 
 def person() -> str:

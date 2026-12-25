@@ -9,6 +9,7 @@ from typing import Any
 from server.core.errors import BackendUnavailableError, ChecksRequiredError
 from server.memory.domain import suite_gate
 from server.memory.domain.proposal_review import enforce_review
+from server.memory.domain.protection import Protection, enforce_protection
 from server.memory.domain.review_policy import Rules, enforce_policy
 from server.memory.domain.suite_gate import SuiteAnswer
 
@@ -19,6 +20,7 @@ def admit(
     *,
     writer: str,
     rules: Rules,
+    protection: Protection,
     suite: SuiteAnswer,
 ) -> None:
     """Admit `rows` over `current`, the heads read for their identity keys, or raise the
@@ -26,10 +28,13 @@ def admit(
 
     1. the pending-content permit: pending content is activated, or its review state
        dropped, only under a reviewer's exact permit (`enforce_review`);
-    2. the namespace's review rule: with the rule on, new shared content from a
+    2. the namespace's memory protection: where it is on, a write that is not a person's
+       own call changes no memory a person pinned or verified (`enforce_protection` over
+       `protection`, read with the review rule);
+    3. the namespace's review rule: with the rule on, new shared content from a
        `writer` who is not a person is refused (`enforce_policy` over `rules`, the
        answer of the read the commit function made before its commit section);
-    3. the required regression suite: new served content under a key a required suite
+    4. the required regression suite: new served content under a key a required suite
        covers needs satisfied checks for that content (`suite`, the answer of the read
        the commit function made before its commit section).
 
@@ -42,6 +47,7 @@ def admit(
     review rule whose namespace `rules` does not name refuses with 503 too, a pin
     included."""
     enforce_review(rows, current)
+    enforce_protection(rows, current, protection=protection)
     enforce_policy(rows, current, writer=writer, rules=rules)
     held, unanswered = suite_gate.held(suite_gate.newest(rows), current, suite)
     if held:

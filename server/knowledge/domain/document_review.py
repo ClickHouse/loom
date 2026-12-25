@@ -22,7 +22,11 @@ from typing import Literal
 
 from server.core.errors import ValidationError
 from server.knowledge.domain.catalog_card import CARD_URI_SCHEME
-from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR, SYNC_WORKER_ACTOR
+from server.knowledge.domain.sources import (
+    LIVE_CARDS_REVIEW_ROUTE,
+    REPO_DOCUMENTS_ACTOR,
+    SYNC_WORKER_ACTOR,
+)
 from server.memory.domain import review_policy
 
 # The migrations that add protection and Agent drafts: each is turned on only once every
@@ -120,7 +124,6 @@ ROUTES: tuple[Route, ...] = (
         (
             "knowledge.source.worker.put",
             "knowledge.source.worker.commit",
-            "knowledge.source.worker.stored",
             "knowledge.source.worker.claim",
             "knowledge.source.remove",
             "knowledge.source.exclude",
@@ -128,6 +131,7 @@ ROUTES: tuple[Route, ...] = (
             "knowledge.source.held",
             "instance.import",
             "internal:repo-documents",
+            LIVE_CARDS_REVIEW_ROUTE,
             "internal:source-sync",
             "internal:source-retire",
             "internal:rechunk",
@@ -141,10 +145,10 @@ ROUTES: tuple[Route, ...] = (
             "internal:held-release",
             "internal:held-purge",
         ),
-        "the text's owner (a source, the repository mirror, an operator command, erasure, "
-        "retention, a privacy removal, namespace deletion, an attribution opt-out, a "
-        "namespace admin's release or purge of a held value) or a rewrite of the stored "
-        "revision's own text: never refused",
+        "the text's owner (a source, the repository mirror, a live source's schema cards, an "
+        "operator command, erasure, retention, a privacy removal, namespace deletion, an "
+        "attribution opt-out, a namespace admin's release or purge of a held value) or a "
+        "rewrite of the stored revision's own text: never refused",
     ),
 )
 
@@ -161,6 +165,14 @@ _HOLDS = "records, changes or releases a legal hold, which keeps documents and w
 _RETENTION = (
     "sets a source's retention: the governance pass, exempt from review "
     "(internal:retention), deletes the documents past it"
+)
+_LINKS = (
+    "stores an extractor's sampled links and a person's labels on them, or a person's "
+    "assertion of a link, and no document"
+)
+_COMPOSITES = (
+    "stores, approves, discards or retires a declared set of reads and its catalogue card, "
+    "and writes no document"
 )
 
 NO_DOCUMENT_CHANGE: Mapping[str, str] = {
@@ -240,10 +252,28 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         ),
         _HOLDS,
     ),
+    **dict.fromkeys(("knowledge.links.audit", "knowledge.links.confirm"), _LINKS),
+    **dict.fromkeys(
+        (
+            "knowledge.composite.set",
+            "knowledge.composite.approve",
+            "knowledge.composite.remove",
+        ),
+        _COMPOSITES,
+    ),
     "knowledge.source.set_retention": _RETENTION,
+    "knowledge.ingest_retry": "reopens an ingestion job, whose run is reviewed as its first was",
     "knowledge.source.worker.renew": (
         "renews a worker turn's share of its source's upstream budget; the turn's put, "
         "exempt from review, writes its documents"
+    ),
+    "knowledge.source.worker.stored": (
+        "lists the copies a worker source holds and renews the turn's share of its "
+        "source's upstream budget; it writes no document"
+    ),
+    "knowledge.source.worker.put_identities": (
+        "writes a worker source's users as entity records and its groups' members, which "
+        "an access list's group entry reads, and no document"
     ),
 }
 

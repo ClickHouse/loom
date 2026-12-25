@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
+from server.core.label_scope import LabelScope
 from server.memory.app import key_holders
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
@@ -65,7 +66,7 @@ def test_the_store_reads_sequentially_only_under_clickhouse(
             return []
 
     monkeypatch.setattr(pg, "enabled", lambda: postgres)
-    asyncio.run(memory_repo.rows_at_keys(ORG, NS, ["k"], ch=_CH()))
+    asyncio.run(memory_repo.rows_at_keys(ORG, NS, ["k"], label=LabelScope(targets=(NS,)), ch=_CH()))
     (sql,) = sent
     assert ("select_sequential_consistency" in sql) is not postgres
 

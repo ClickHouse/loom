@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from server.code.app.index import sandbox
 from server.code.workers import scip_ts_delta as w
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
@@ -331,6 +332,15 @@ def test_harness_env_passes_only_the_named_variables(monkeypatch, tmp_path: Path
     assert "NPM_TOKEN" not in registry
 
 
+def test_harness_env_disables_pnpm_package_manager_downloads(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("pnpm_config_pm_on_fail", "download")
+    monkeypatch.setattr(w.settings, "code_tier_env_passthrough", "pnpm_config_pm_on_fail")
+    config_env = w._harness_env(tmp_path / "delta.json", (), True, _Cfg())
+    registry_env = w._harness_env(tmp_path / "delta.json", (), True, _Cfg(source="registry"))
+    assert config_env["pnpm_config_pm_on_fail"] == "ignore"
+    assert registry_env["pnpm_config_pm_on_fail"] == "ignore"
+
+
 @pytest.mark.asyncio
 async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
     monkeypatch, tmp_path: Path, checkout: Path
@@ -385,3 +395,29 @@ async def test_a_pass_that_reindexed_every_member_retires_gone_documents(
         "org", "code-ts", {"scip_stale:typescript:packages/lib/src/b.ts": "b" * 40}
     )
     repo.set_state.assert_any_await("org", "code-ts", "scip_commit_ts", "b" * 40)
+
+
+@pytest.mark.parametrize(
+    ("sandboxed", "heap", "limit", "job"),
+    [
+        (True, 16384, 16384, "12288"),
+        (True, 12288, 16384, "12288"),
+        (True, 8192, 16384, "8192"),
+        (False, 16384, 16384, "16384"),
+    ],
+)
+def test_the_node_heap_is_held_under_the_sandboxs_data_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sandboxed: bool,
+    heap: int,
+    limit: int,
+    job: str,
+) -> None:
+    """Capped at three quarters of each process's data limit inside the sandbox on Linux;
+    a plain child process has no data limit and gets the heap as set."""
+    monkeypatch.setattr(sandbox, "_available", sandboxed)
+    monkeypatch.setattr(sandbox, "_SEATBELT", False)
+    monkeypatch.setattr(w.settings, "code_scip_ts_node_heap_mb", heap)
+    monkeypatch.setattr(w.settings, "code_sandbox_memory_mb", limit)
+    assert w._harness_env(tmp_path / "delta.json", (), True, _Cfg())["NODE_HEAP_MB"] == job

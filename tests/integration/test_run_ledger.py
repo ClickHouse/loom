@@ -145,6 +145,52 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_run_keeps_what_misled_and_what_was_likely_used_apart(
+    control_plane_url: str, ch_client
+) -> None:
+    """A failed run charges what it used and calls none of it misleading; a later close adds
+    the key that misled, once, and a retraction takes every label back."""
+    from loom import Agent
+
+    ns = f"run-ledger-{uuid.uuid4().hex[:6]}"
+    keys = ("ci:flaky-runner", "ci:cache", "ci:old-image")
+    async with Agent(org="run-test", namespace=ns, agent="w", base_url=control_plane_url) as a:
+        for key in keys:
+            await a.memory.set(key, {"v": f"a fact about {key}"}, memory_type="semantic")
+        run_id = (await a.run.begin(goal="Pin the CI runner image"))["run_id"]
+        done = await a.run.complete(
+            run_id, status="failed", memories_used=[keys[0]], memories_likely_used=[keys[1]]
+        )
+        assert (done["used_applied"], done["harm_applied"]) == (1, 1)
+        assert (done["misled_applied"], done["likely_used_applied"]) == (0, 1)
+        for applied in (1, 0):
+            later = await a.run.complete(run_id, memories_misled=[keys[2]])
+            assert (later["misled_applied"], later["harm_applied"]) == (applied, applied)
+
+        run = (await a.run.get(run_id))["run"]
+        assert (run["memories_used"], run["likely_used"], run["misled"]) == (
+            [keys[0]],
+            [keys[1]],
+            [keys[2]],
+        )
+        assert not {"memories_misled", "memories_likely_used"} & set(run["metadata"])
+        listed = (await a.run.list(status="failed"))["runs"]
+        assert [(r["misled"], r["likely_used"]) for r in listed] == [([keys[2]], [keys[1]])]
+
+        # The retraction lands this process's buffered labels before it reads them.
+        back = await a.run.retract_credit(run_id)
+        assert (back["used_retracted"], back["harm_retracted"]) == (1, 2)
+        assert (back["misled_retracted"], back["likely_used_retracted"]) == (1, 1)
+        left = ch_client.query(
+            "SELECT event_type, sum(event_count) AS n FROM loom.memory_usage_events "
+            "WHERE namespace = {ns:String} AND run_id = {rid:String} "
+            "GROUP BY event_type HAVING n != 0",
+            parameters={"ns": ns, "rid": run_id},
+        ).result_rows
+        assert left == []
+
+
+@pytest.mark.asyncio
 async def test_an_active_run_is_listed_with_memory_activity_until_its_close(
     control_plane_url: str,
 ) -> None:

@@ -524,6 +524,28 @@ def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
     assert lines[7] == "Recording links: on."
 
 
+# Fails when the deletions Zoom made that Loom holds go unsaid, or the commands out of
+# the hold are missing; a source that does not follow prints none.
+def test_show_prints_the_held_store_deletions_and_the_way_out(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    view = _admin_view() | {"follow_store": True, "sync": {"store_deleted_held": 4}}
+    wired(ScriptedServer(knowledge_source_inspect=[view]))
+    code, out, _ = _run(capsys, "show")
+    lines = out.splitlines()
+    at = lines.index("Delete transcripts Zoom has deleted: on.")
+    assert code == 0
+    assert lines[at + 1] == (
+        "  Zoom deleted 4 copies at once, more than Loom removes on its own: none was removed."
+    )
+    assert "--name board-calls --no-follow-store" in lines[at + 2]
+    assert "--name board-calls --check-store" in lines[at + 3]
+    assert "--name board-calls --follow-store --dry-run" in lines[at + 4]
+    wired(ScriptedServer(knowledge_source_inspect=[view | {"follow_store": False}]))
+    _, out, _ = _run(capsys, "show")
+    assert "Zoom deleted" not in out
+
+
 @pytest.mark.parametrize(
     ("kind", "scope", "clause"),
     [
@@ -535,6 +557,7 @@ def test_show_prints_the_follow_lines_after_retention_and_links_after_pending(
         ),
         ("gdrive", "all", "30 days after each document's last change"),
         ("notion", "all", "30 days after each document's last change"),
+        ("github", "all", "30 days after the issue's last change"),
     ],
 )
 def test_the_retention_clause_counts_from_the_kinds_item_time(
@@ -598,6 +621,7 @@ def test_show_with_no_retention_or_an_unreadable_one(
         ("slack", "No retention: kept while Slack has them"),
         ("notion", "No retention: kept while Notion has them"),
         ("linear", "No retention: kept while Linear has them"),
+        ("github", "No retention: kept while GitHub has them"),
         ("mcp", "No retention"),
     ],
 )
@@ -1259,6 +1283,14 @@ def test_rules_remove_at_a_terminal_asks_and_a_mismatch_sends_nothing(
 def test_what_a_removal_brings_back_agrees_with_its_count(n: int, exact: bool, line: str) -> None:
     answer = {"returns_now": n, "returns_now_exact": exact}
     assert cli_source_rules.returns_line(answer, "gdrive") == line
+
+
+def test_a_recording_removal_names_the_days_its_source_lists_back() -> None:
+    answer = {"returns_now": 2, "returns_now_exact": True}
+    assert "that Zoom still lists (last 90 days)" in cli_source_rules.returns_line(
+        answer, "recording", backfill_days=90
+    )
+    assert "(last 30 days)" in cli_source_rules.returns_line(answer, "recording")
 
 
 def test_rules_cancel_sends_cancel_pending_alone(

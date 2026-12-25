@@ -71,7 +71,7 @@ def _filter(**kw: Any) -> session_lexical.TurnFilter:
 
 
 _SIZED = {"namespace": "ns", "thread_id": "t", "ts": AT, "msg_id": "m", "row_bytes": 2}
-_SIZED["bytes_before"] = 0
+_SIZED["rows_read"] = 1
 _RANKED = {"namespace": "ns", "session_id": "t", "agent": "a", "msg_id": "m", "h": 1}
 _THREAD = [{"thread_id": "t", "msg_count": 2, "first_seen": AT, "last_seen": AT}]
 _COUNTED = [{"thread_id": "t", "n": 2, "last_turn": ("a", "user", "hi")}]
@@ -215,7 +215,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             as_of=AT,
             ch=ch,
         ),
-        {"bytes_before_previous": [_SIZED]},
+        {"rows_read": [_SIZED]},
     ),
     "export_conversations.user": (
         lambda ch: exports.export_conversations(
@@ -228,7 +228,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             as_of=AT,
             ch=ch,
         ),
-        {"bytes_before_previous": [_SIZED]},
+        {"rows_read": [_SIZED]},
     ),
     "list_saved_messages": (
         lambda ch: repo.list_saved_messages(
@@ -264,28 +264,28 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
 DIGESTS = {
     "batch_page": "6f8c72770c4de3a3",
     "batch_size": "b23e6ce0b41cabbc",
-    "candidate_partitions": "27d3741e58b980cd",
-    "conversation_turn_numbers": "d9b5e2f5358d3771",
-    "conversation_window": "1341b4bb049a24d8",
-    "count_thread_msgs": "394c2f7c6a9244a2",
+    "candidate_partitions": "5fcf6ec01c29fbfa",
+    "conversation_turn_numbers": "2942b795c1220ddb",
+    "conversation_window": "0a138769e5d9e0f5",
+    "count_thread_msgs": "3070c2c43af3aeaa",
     "embedding_state": "a29fd399524e7e52",
-    "export_conversations": "6335d0775065e261",
-    "export_conversations.user": "f5ee6db4d8c08461",
-    "instance_export._left_behind": "89c5eccf57ad9b50",
-    "list_saved_messages": "23a81146a4118e9b",
-    "list_thread.agent": "f845ced56e14280f",
-    "list_thread.any_agent": "c3d6cafd3b94d168",
-    "live_messages": "c71df4850618988f",
-    "live_threads": "9f5a9e920e2c7da4",
-    "live_turns": "f0b659c976db77db",
+    "export_conversations": "1f1c94baecd46c6d",
+    "export_conversations.user": "416f2c089f786ace",
+    "instance_export._left_behind": "738819986e962efc",
+    "list_saved_messages": "c0c0fa7a3ae9613c",
+    "list_thread.agent": "6d872a9b559f80c8",
+    "list_thread.any_agent": "4a5b492303be5c3f",
+    "live_messages": "c846409f22916c3e",
+    "live_threads": "8a3a6aff736237ad",
+    "live_turns": "8a942bcac23aca28",
     "message_exists": "4520f2e6b9daab41",
     "message_state": "c7adeb6e64a025df",
     "opening_turns": "babbe8f98daa831f",
-    "rank_conversations": "612bf39c54359424",
-    "rank_conversations.saved": "aa19e0406aa62875",
-    "recent_threads": "b5c64b11d39794cb",
+    "rank_conversations": "8a6b79a3c1974954",
+    "rank_conversations.saved": "43f63b872838fa0b",
+    "recent_threads": "eac0d27a19a897fa",
     "removed_msg_ids": "4d6276bfd985db3d",
-    "saved_message_ids": "daaceb0ae188221c",
+    "saved_message_ids": "79690d4bb0348cfe",
     "term_freq.rebuild": "a104b62e0b14c82d",
     "thread_turns.has_live_turn": "1cd81155dd25a132",
     "thread_turns.live_threads": "72480e83c6f9c36f",
@@ -714,10 +714,6 @@ ALLOWED = {
     "server/knowledge/api/models_conversations.py": "wire models",
     "server/memory/api/models_context.py": "wire models",
     "server/memory/app/context_pack.py": "the request's user, read through session search",
-    "server/memory/app/loom_search/parked.py": (
-        "a section's name and the user a parked list is stored under, no statement"
-    ),
-    "server/observability/event_args.py": "event arguments, no statement",
     "server/settings/catalog.py": "setting comments",
     "server/transport/lean_results.py": "wire fields",
     "server/transport/mcp_tools.py": "wire fields",

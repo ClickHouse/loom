@@ -32,6 +32,84 @@ class FakePool:
         self.released += 1
 
 
+class LostAnswers:
+    """A pooled connection whose commits land and lose their answers, as when the client's
+    command timeout cuts a commit's standby wait. A statement outside a transaction commits
+    on its own, so it raises; inside one it answers `row` (a status for `execute`, `row`
+    as the value for `fetchval`), and the COMMIT raises. `landed` holds the statements whose
+    commit landed."""
+
+    def __init__(self, row: Any = None) -> None:
+        self.row = row
+        self.landed: list[str] = []
+        self._open: list[str] | None = None
+
+    def is_closed(self) -> bool:
+        return False
+
+    def transaction(self) -> LostAnswers:
+        return self
+
+    async def start(self) -> None:
+        self._open = []
+
+    async def commit(self) -> None:
+        self.landed += self._open or []
+        self._open = None
+        raise TimeoutError
+
+    async def rollback(self) -> None:
+        self._open = None
+
+    def _sent(self, sql: str) -> None:
+        if self._open is None:
+            self.landed.append(sql)
+            raise TimeoutError
+        self._open.append(sql)
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self._sent(sql)
+        return "UPDATE 1"
+
+    async def fetch(self, sql: str, *args: Any) -> list[Any]:
+        self._sent(sql)
+        return [] if self.row is None else [self.row]
+
+    async def fetchrow(self, sql: str, *args: Any) -> Any:
+        self._sent(sql)
+        return self.row
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        self._sent(sql)
+        return self.row
+
+
+class SilentStandbys(LostAnswers):
+    """A pooled connection whose COMMIT lands and never answers, as when the standbys a
+    commit waits for stay silent: the wait ends only when its caller is cancelled."""
+
+    async def commit(self) -> None:
+        self.landed += self._open or []
+        self._open = None
+        await asyncio.Event().wait()
+
+
+def pooled(monkeypatch: pytest.MonkeyPatch, conn: Any) -> None:
+    """Every pooled connection `pg` hands out is `conn`."""
+
+    class _Pool:
+        async def acquire(self, **_: float) -> Any:
+            return conn
+
+        async def release(self, held: Any, **_: float) -> None:
+            return None
+
+    async def pool() -> _Pool:
+        return _Pool()
+
+    monkeypatch.setattr(pg, "_pool_for_loop", pool)
+
+
 async def opened_max_size(monkeypatch: pytest.MonkeyPatch) -> int:
     """The `max_size` `pg._pool_for_loop` opens this process's pool with, on a fake."""
     sizes: list[int] = []

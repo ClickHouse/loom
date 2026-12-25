@@ -132,7 +132,9 @@ returned exactly when a provisioned profile or such an approval sorts after it.
 sets the approved modes and team access of one profile, or revokes the approval with an
 empty mode list, and names the generation the administrator read. It applies only to
 that generation and answers the new one. When another change landed first it answers
-`stale`, and the caller reads the list again before retrying.
+`stale`, and the caller reads the list again before retrying. The dashboard's **Worker
+profiles** dialog calls both operations for a collection administrator: it sends the
+generation it read as text, asks before each change and adds no check of its own.
 
 Both answer one `status`. `denied` covers every refusal of the caller, an unprovisioned
 mode or team access, and a collection that an unfinished namespace erasure may reach, so
@@ -323,7 +325,7 @@ ref `loom`, from the list it is given.
 A source in a shared namespace has no host: an operator runs the engine's turns as a
 process, `loom-source-sync` (`source_worker/loom_source_worker/sync_main.py`), over
 `ServiceBackend` (`service_backend.py`) and `HttpLoom` (`loom_client.py`), which sends
-the five turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
+the six turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
 read service, because the two hold different things:
 
 |                         | The dialed read service (`loom-source-worker`)                    | The sync worker (`loom-source-sync`)                                       |
@@ -846,6 +848,9 @@ seconds, a second before the 30 seconds its challenge lives. Both may be retried
 are. `unavailable`, answered only once the caller check passes, means the deployment has
 no routes file or Postgres authority, the collection does not approve the profile, the
 worker has no enrollment key, or the worker failed to answer.
+The dashboard's **Worker accounts** dialog calls it for the signed-in member with the
+row's worker and profile and the two values the member types. It checks their shape and
+nothing else.
 
 The experimental
 [`knowledge.source.worker_accounts`](../reference/operations/knowledge.md#knowledgesourceworker_accounts)
@@ -1244,6 +1249,11 @@ none of those links is active, whether or not this call removed it, even while t
 are off, and `denied` for a caller who may not unlink that reader, a name no worker source
 holds, or an erasure that may still reach the collection.
 
+The dashboard calls `knowledge.source.worker_link` and `knowledge.source.worker_unlink` for
+the signed-in member, and the unlink that names a reader for a collection administrator,
+from a team source's row menu. It adds no check of its own: it offers the items on an entry
+that states `current_team_access` and shows the server's answer.
+
 A team reader's reads stop at the next check when any of these happens: the reader unlinks
 or is unlinked, loses the viewer role, is deactivated, or has a token revoked; the operator
 revokes or changes the reader's connection record, which the worker refuses or Loom's
@@ -1389,8 +1399,8 @@ every key and lookup uses, and the identity tuple's `user_id` is `-`. An approva
 collection's and names no subject; the approving administrator is its `actor`. Erasure
 follows that ownership:
 
-- A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace. The
-  step before it, `worker_credentials.revoke`, has each account's worker delete the
+- A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace. An
+  earlier step, `worker_credentials.revoke`, has each account's worker delete the
   account's token first.
 - An owner's deletion, the canonical-owner lifecycle SCIM deprovisioning runs
   (`connected_accounts.stop_subjects` with `erase_owner`), removes the accounts,
@@ -1709,8 +1719,11 @@ every copy in it.
 owner with the writer role or a namespace administrator, in a request that declares
 session protection: the rule its removal has. A person who is neither is answered
 `CONNECTION_UNAVAILABLE`, a caller with no personal sign-in (a service account)
-`AUTH_INSUFFICIENT` (403), and `paused` beside any other change answers
-`SOURCE_WORKER_OWNED`. Under the namespace's source lease the handler reads the
+`AUTH_INSUFFICIENT` (403), and `paused` beside another change is refused: with that
+change's own refusal where one answers first (for example `BAD_CONFIG` `card_alone`
+beside a card field and `reads_as_alone` beside `reads_as`, `VALIDATION_FAILED`
+`screening_alone` beside `secret_policy`), and otherwise with `SOURCE_WORKER_OWNED`.
+Under the namespace's source lease the handler reads the
 registration again and writes one new version of its row with the flag changed and its
 id, owner, selection and creation kept (`sources.insert_worker_registration`); a value
 the registration already holds writes nothing. The write takes no account fence: it

@@ -7,7 +7,7 @@ import contextlib
 import json
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -16,8 +16,9 @@ import anyio
 import anyio.lowlevel
 import pytest
 
-from server.core import pg, shielded
+from server.core import governance_journal, pg, shielded
 from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
+from server.core.governance_journal import GovernanceBypass
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.erasure.domain.scopes import ERASED
 from server.knowledge.api.models_knowledge import KnowledgeRestoreInput
@@ -32,6 +33,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import deletions
 from server.knowledge.store.documents import DocumentRow
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 # The clock the handler reads (patched in `_World`): written three days before it,
@@ -63,6 +65,9 @@ def _doc(**over: Any) -> DocumentRow:
 
 # The move row's read, as `_World` replaces it.
 _MOVED_TO = deletions.moved_to
+# The store calls of an undo under an erasure, which `_World` replaces.
+_DROP_COMMITTED = restore.documents_repo.drop_committed
+_DELETE_ROW = restore.restore_repo.delete_row
 
 # A namespace list, as the saga reads it: from its scope.
 _LIST = [{"scope_type": "namespace_list", "scope_value": json.dumps({"namespaces": ["team"]})}]
@@ -493,6 +498,73 @@ def test_an_erasure_registered_during_the_restore_deletes_its_row(
     assert w.deleted_rows == [row["version"]] and w.retired_again == [(41, _AT)]
     # Under the Postgres authority the restored head and its delivery go too.
     assert w.dropped_commits == [row["version"]]
+
+
+class _Session:
+    """A Postgres session of its own that holds no head and no delivery of the restored
+    version, and keeps each statement it is sent."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    def is_closed(self) -> bool:
+        return False
+
+    async def execute(self, sql: str, *_a: Any, **_k: Any) -> str:
+        self.sent.append(sql)
+        return "OK"
+
+    async def fetchval(self, sql: str, *_a: Any) -> None:
+        self.sent.append(sql)
+
+    async def fetch(self, sql: str, *_a: Any) -> list[dict[str, Any]]:
+        self.sent.append(sql)
+        return []
+
+    @contextlib.asynccontextmanager
+    async def transaction(self) -> AsyncIterator[None]:
+        yield
+
+
+def test_an_undo_under_an_erasure_deletes_inside_its_journal_path(
+    monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None]
+) -> None:
+    """Under the Postgres authority a restore that an erasure overtook deletes its head,
+    that head's delivery and its document row. The undo's journal path names the three
+    tables, and the document row's delete, the one the guard is shown, runs inside it."""
+    w = _World(monkeypatch, _doc())
+    w.erasure_after = 1  # the second ledger read, after the row lands, finds it
+    ch, session = RecordingCH(), _Session()
+    census_guard(ch)
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**_: Any) -> AsyncIterator[_Session]:
+        yield session
+
+    async def published(*_a: Any) -> bool:
+        return False  # the delete's own publication is done
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    monkeypatch.setattr(restore.documents_repo, "publication_may_land", published)
+    monkeypatch.setattr(restore.restore_repo, "_default_client", lambda: ch)
+    monkeypatch.setattr(restore.documents_repo, "drop_committed", _DROP_COMMITTED)
+    monkeypatch.setattr(restore.restore_repo, "delete_row", _DELETE_ROW)
+
+    assert _restore().reason == "not_restorable"
+
+    assert governance_journal.bypasses() == []
+    # The guard does not observe the head's and the delivery's deletes: a dedicated connection.
+    in_postgres = [sql.split()[2] for sql in session.sent if sql.startswith("DELETE FROM")]
+    assert in_postgres == ["loom.knowledge_heads", "loom.knowledge_deliveries"]
+    path = governance_journal.REMOVAL_PATHS["knowledge.restore_undo"]
+    assert {"loom.documents", *(f"pg:{table}" for table in in_postgres)} <= path.tables
+    [row], [deleted] = w.inserted, ch.statements("DELETE FROM", kind="execute")
+    assert deleted.sql.split()[2] == "loom.documents" and deleted.params["v"] == row["version"]
+    assert w.retired_again == [(41, _AT)]
+    # Outside the undo the guard refuses the document row's delete.
+    with pytest.raises(GovernanceBypass, match=re.escape("loom.documents")):
+        asyncio.run(_DELETE_ROW("acme", "team", "doc://a", row["version"]))
 
 
 @pytest.mark.parametrize(("user", "blocked"), [("u1", True), ("someone-else", False)])

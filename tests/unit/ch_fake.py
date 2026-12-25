@@ -13,10 +13,11 @@ rather than returning an empty result that a wrong query would also get:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,6 +31,15 @@ Answer = Rows | Callable[[str, dict[str, Any]], Rows]
 
 
 SERVER_URL = "http://db.invalid:8123"
+
+
+class UnansweredDriver:
+    """A driver client whose statements are sent and never answered."""
+
+    async def command(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
+        await asyncio.Event().wait()
+
+    query = command
 
 
 def server_error(
@@ -60,6 +70,18 @@ def chdb_error(message: str, code: int = 395) -> DatabaseError:
     Lite): the engine's `Code: <n>. DB::Exception: <message>`, with no driver prefix
     (`chdb_backend.ChdbBackend._wrap_exception`, which needs chdb-core to import)."""
     return DatabaseError(f"Code: {code}. DB::Exception: {message}", code=code)
+
+
+@contextmanager
+def write_attempt() -> Iterator[None]:
+    """One attempt of a write, counted as started, as the real client counts each of its
+    own (`ch.write_attempts`). A fake client that models a send whose outcome is unknown
+    raises inside it: a memory write that fails having started no attempt releases its
+    fences."""
+    from server.core import ch
+
+    ch._count_attempt("write")
+    yield
 
 
 @dataclass(frozen=True)
@@ -169,11 +191,13 @@ class RecordingCH:
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
         form_params: bool = False,
+        dedup: bool = True,
         **_: Any,
-    ) -> None:
+    ) -> int:
         self.calls.append(
             Statement("execute", sql, dict(params or {}), external_data=external_data)
         )
+        return 0  # the real client's count for an answer without a summary
 
     async def insert(
         self,
@@ -219,8 +243,9 @@ class RecordingCH:
 
 class ConversationsCH:
     """loom.conversations for conversation.compact: answers every read with
-    `rows` (none from the embeddings reconcile), and records each insert,
-    by table, and each statement."""
+    `rows` (none from the embeddings reconcile), each turn one the request's label scope
+    admits unless the row says otherwise, and records each insert, by table, and each
+    statement."""
 
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
@@ -234,7 +259,9 @@ class ConversationsCH:
         # ClickHouse answers FINAL on a plain MergeTree with code 181.
         assert "loom.conversations FINAL" not in sql, "FINAL on plain MergeTree"
         # The embeddings reconcile's re-read finds no row left to reconcile.
-        return [] if "FROM loom.conversation_embeddings FINAL" in sql else self.rows
+        if "FROM loom.conversation_embeddings FINAL" in sql:
+            return []
+        return [{"admitted": True, **r} for r in self.rows] if "AS admitted" in sql else self.rows
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         return None  # the shared embedding cache reads it as a miss

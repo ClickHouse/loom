@@ -16,6 +16,7 @@ from __future__ import annotations
 import ipaddress
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -28,12 +29,16 @@ REQUIRED = (
     "publicBaseUrl=https://loom.example.com",
     "clickhouse.host=ch",
 )
+# The chart requires a sealing root, and refuses one beside the operator's own Secret
+# (`secrets.existingSecret`), which holds it there.
+SEALING = "secrets.sealingSecret=" + "s" * 40
 # Every pod that runs the Loom image with EVERYTHING on: a template that stops
 # rendering one, or stops rendering its image, would drop it from the check.
 LOOM_PODS = {
     "Deployment/loom",
     "StatefulSet/loom-workers",
     "Job/loom-publish",
+    "Job/loom-sealing-check",
     "Job/loom-reseal",
     "Job/loom-rollback-check",
     "CronJob/loom-analytics-export",
@@ -52,7 +57,7 @@ EVERYTHING = (
 
 
 def render(*args: str) -> list[dict[str, Any]]:
-    cmd = ["helm", "template", "loom", str(CHART), *sets(*REQUIRED)]
+    cmd = ["helm", "template", "loom", str(CHART), *required(*args)]
     done = subprocess.run([*cmd, *args], capture_output=True, text=True)
     assert done.returncode == 0, f"helm template {' '.join(args)}: {done.stderr}"
     return [d for d in yaml.safe_load_all(done.stdout) if d]
@@ -60,6 +65,23 @@ def render(*args: str) -> list[dict[str, Any]]:
 
 def sets(*values: str) -> tuple[str, ...]:
     return tuple(arg for v in values for arg in ("--set", v))
+
+
+def required(*args: str) -> tuple[str, ...]:
+    """The `--set` flags a render with `args` needs: REQUIRED, and the sealing root
+    unless `args` name the operator's own Secret."""
+    return sets(*REQUIRED, *(() if operator_secret(args) else (SEALING,)))
+
+
+def operator_secret(args: Sequence[str]) -> bool:
+    """Whether `args` set `secrets.existingSecret`, in a `--set` or an overlay file."""
+    if any(a.startswith("secrets.existingSecret=") for a in args):
+        return True
+    overlays = [Path(f) for flag, f in zip(args, args[1:], strict=False) if flag == "-f"]
+    return any(
+        ((yaml.safe_load(f.read_text()) or {}).get("secrets") or {}).get("existingSecret")
+        for f in overlays
+    )
 
 
 def loom_pods(docs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

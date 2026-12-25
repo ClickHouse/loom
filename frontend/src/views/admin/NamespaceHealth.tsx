@@ -57,7 +57,7 @@ function useRead<T>(read: (signal: AbortSignal) => Promise<T>, deps: unknown[]):
 }
 
 /**
- * One namespace's own health: how much of what it stores is recalled within the window
+ * One namespace's own health: how much of what it stores is served within the window
  * picked above the report (memory.health), its weekly user-correction rate (from the same
  * read) and the caller's own corrections (memory.user_corrections.list), the similarity
  * gates calibration gives it (calibration.get), and its newest extraction batches
@@ -123,16 +123,16 @@ function MemoryReport({ health }: { health: MemoryHealth }) {
   return (
     <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
       <Stat label="Live memories" value={health.live.toLocaleString()} />
-      <Stat label="Ever recalled" value={health.recalled_ever.toLocaleString()} />
+      <Stat label="Ever served" value={health.recalled_ever.toLocaleString()} />
       <Stat
         label="Silent"
         value={`${Math.round(health.silent_share * 100)}%`}
-        hint={`not recalled in ${health.silent_after_days} days`}
+        hint={`not served in ${health.silent_after_days} days`}
       />
       <Stat
         label="Silent the whole window"
         value={health.silent_older.toLocaleString()}
-        hint={`${olderShare}% of live · older than ${health.silent_after_days} days and not recalled in them`}
+        hint={`${olderShare}% of live · older than ${health.silent_after_days} days and not served in them`}
       />
       <Stat label="Expiring in 7 days" value={health.staleness.expiring_7d.toLocaleString()} />
       <NativeShare health={health} />

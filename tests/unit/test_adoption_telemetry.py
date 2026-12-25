@@ -823,7 +823,9 @@ async def test_boot_reports_unacknowledged_windows_without_a_stagger(
         adoption_telemetry, "utc_now", lambda: datetime(2026, 11, 24, 12, 59, tzinfo=UTC)
     )
     monkeypatch.setattr(status_store, "resume_cursor", AsyncMock(return_value=cursor))
-    monkeypatch.setattr(status_store, "last_pass_finished", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        status_store, "last_passes", AsyncMock(return_value=status_store.LastPasses(None, None))
+    )
     worker = next(worker for worker in enabled_workers() if worker.name == "adoption_telemetry")
 
     delay, state = await supervisor._begin_loop(worker)

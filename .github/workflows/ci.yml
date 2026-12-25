@@ -303,9 +303,11 @@ jobs:
 
   unit-coverage:
     name: pytest unit coverage, floors and bench
-    needs: [validate-ref, unit]
+    needs: [validate-ref, clickhouse, unit]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -341,6 +343,14 @@ jobs:
       # and supervisor modules (tests/inventory/coverage_floors.toml).
       - name: branch-coverage floors
         run: python -m tests.inventory.coverage_floors coverage.json
+      # The clickhouse binary, as clickhouse-local, for the harness tests that run their
+      # load and query-log SQL; the run's release, as in the unit job.
+      - name: Install the clickhouse binary
+        run: |
+          id=$(docker create "$LOOM_CLICKHOUSE_IMAGE")
+          sudo docker cp -L "$id:/usr/bin/clickhouse" /usr/local/bin/clickhouse
+          docker rm "$id" >/dev/null
+          clickhouse local --query "SELECT version()"
       # The published benchmark harnesses' scoring and dataset readers.
       - name: pytest bench harnesses
         run: pytest bench -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
@@ -406,7 +416,7 @@ jobs:
           done
           uvx --python "$PYTHON_VERSION" --from "$coverage_package" coverage lcov -o "$RUNNER_TEMP/python.lcov"
       - name: Report Python changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: Python server and SDK
           report: ${{ runner.temp }}/python.lcov
@@ -472,6 +482,10 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
+      - name: Install Pillow build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
       - name: Install Loom from uv.lock (dev, code, local-embedder extras)
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
@@ -486,6 +500,110 @@ jobs:
         env:
           LOOM_TEST_REQUIRE_LOCAL_MODEL: "1"
         run: pytest tests/unit/test_windows_fit_embedder.py tests/unit/test_local_models.py -m local_model -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+
+  no-network:
+    needs: [validate-ref, clickhouse]
+    name: no network (a fenced server from source writes, indexes a checkout and searches)
+    runs-on: ubuntu-24.04
+    # Past the script's own bounds (a start, a first index, each 10 minutes at most), so
+    # a wait that ends says which one in the log.
+    timeout-minutes: 45
+    # The server and the check run in a group whose packets the runner's firewall rejects
+    # and counts unless they stay on loopback (scripts/gates/no_network_fence.sh). The
+    # address is a literal one: reaching ClickHouse looks no name up.
+    env:
+      LOOM_CLICKHOUSE_IMAGE: ${{ needs.clickhouse.outputs.image }}
+      LOOM_CH_HOST: 127.0.0.1
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_PASSWORD: loomdev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Pillow build headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
+      - name: Install Loom from uv.lock (dev, code, local-embedder extras)
+        env:
+          PYTHON_PATH: ${{ steps.python.outputs.python-path }}
+        run: |
+          uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code --extra local-embedder
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      # A checkout added by its path is cloned inside the repository-job sandbox. prlimit
+      # and setpriv come with util-linux. Ubuntu 24.04 restricts unprivileged user
+      # namespaces through AppArmor; the sandbox needs them.
+      - name: Install bubblewrap and allow user namespaces
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap util-linux
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --unshare-user --ro-bind / / true
+      - name: Start ClickHouse (loom config + lemmagen dictionary)
+        run: bash dev/ci_start_clickhouse.sh
+      # Fetched on every run, before the fence: no start inside it fetches a file.
+      - name: Fetch the local embedding model
+        run: LOOM_LOCAL_EMBEDDING_MODEL_DIR="$RUNNER_TEMP/models" python -m server.embedding.local_models fetch bge-small
+      # Nothing after this step reaches the network from the fenced group, and the probe
+      # shows it: a lookup and two connects fail, and each IPv4 rule and the two DNS rules
+      # of IPv6 count an attempt. The third IPv6 rule, for what does not leave through
+      # `lo`, is installed and not shown to count: a runner with no IPv6 route sends it
+      # nothing.
+      - name: Fence a group off the network
+        id: fence
+        run: |
+          bash scripts/gates/no_network_fence.sh up
+          bash scripts/gates/no_network_fence.sh probe "$PWD/.venv/bin/python"
+      # The server applies the migrations as it starts, under the embedder the check names.
+      - name: Write, index a checkout and search inside the fence
+        run: |
+          gid=$(bash scripts/gates/no_network_fence.sh gid)
+          bash scripts/gates/no_network_fence.sh run "$PWD/.venv/bin/python" \
+            scripts/gates/no_network_smoke.py --server source \
+            --work "$RUNNER_TEMP/no-network" --models "$RUNNER_TEMP/models" --fence-gid "$gid"
+      # After a check that failed too: what a failed run sent is read the same way.
+      - name: The fence rejected no packet of its group
+        if: ${{ always() && steps.fence.outcome == 'success' }}
+        run: bash scripts/gates/no_network_fence.sh assert-clean
+      # Node runs the coding plugin's own code for the hook's request and its text.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      # In this job because the embedding model is on its disk and its ClickHouse has the
+      # tables at that model's width. It runs outside the fence and calls no provider.
+      - name: Recall under noise (the small set)
+        env:
+          LOOM_AUTH_REQUIRED: "false"
+          LOOM_EMBEDDING_MODEL: local
+          LOOM_LOCAL_EMBEDDING_MODEL_DIR: ${{ runner.temp }}/models
+          LOOM_LLM_PROVIDER: fake
+          LOOM_ADOPTION_TELEMETRY_ENABLED: "false"
+          LOOM_BACKGROUND_WORKERS: "off"
+          LOOM_LATENCY_BUDGET_MULTIPLIER: "10"
+          LOOM_SHUTDOWN_READY_DELAY_S: "0"
+          LOOM_INSTANCE_LABEL: ci:recall-under-noise
+        run: |
+          url=http://127.0.0.1:7788
+          log="$RUNNER_TEMP/recall-under-noise.log"
+          uvicorn server.main:app --host 127.0.0.1 --port 7788 >"$log" 2>&1 &
+          server=$!
+          trap 'kill "$server" || true; wait "$server" || true' EXIT
+          for _ in $(seq 60); do
+            curl -fs "$url/v1/health" >/dev/null && break
+            sleep 1
+          done
+          curl -fsS "$url/v1/health" >/dev/null || { tail -100 "$log"; exit 1; }
+          PYTHONPATH="$PWD" python bench/memory_degradation.py --base-url "$url" --small
 
   schema-check:
     name: schema.sql in sync with migrations
@@ -617,6 +735,7 @@ jobs:
           set -euo pipefail
           chart=deploy/helm/loom
           secret=$(openssl rand -hex 32)
+          sealing=$(openssl rand -hex 32)
           # Every optional object on, so each template renders at least once.
           on=(--set analyticsExport.enabled=true --set analyticsExport.bucket=ci --set analyticsExport.nameKeySecret.name=ci)
           extractor=(--set extractor.enabled=true --set secrets.extractorToken="$(openssl rand -hex 24)")
@@ -636,6 +755,8 @@ jobs:
           # alone; the Postgres cell's on all three.
           for overlays in values-eks.yaml values-kind.yaml "values-eks.yaml values-clickhouse-cloud.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml" "values-eks.yaml values-cell.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml values-cell-postgres.yaml"; do
             args=(--set secrets.jwtSecret="$secret")
+            # The EKS overlay names an existing Secret, which holds the sealing root instead.
+            [[ $overlays == *values-eks.yaml* ]] || args+=(--set secrets.sealingSecret="$sealing")
             for overlay in $overlays; do args+=(-f "$chart/$overlay"); done
             # A publish runs every web pod twice over, which the Postgres cell's connection
             # budget holds at 131 pods with the analytics export on, not its 211.
@@ -653,7 +774,7 @@ jobs:
           # exits non-zero, so the output is taken first and read after.
           refused() {
             local want=$1; shift
-            if out=$(helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@" 2>&1); then
+            if out=$(helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" --set secrets.sealingSecret="$sealing" "$@" 2>&1); then
               echo "the chart accepted $*"; exit 1
             fi
             grep -qF "$want" <<<"$out" || { echo "unexpected refusal for $*: $out"; exit 1; }
@@ -698,7 +819,7 @@ jobs:
           # An existing claim needs its name.
           refused "cache.volume existingClaim needs cache.existingClaim" --set cache.volume=existingClaim
           # A workers existing claim needs no claim size: the template it replaces is not rendered.
-          render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@"; }
+          render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" --set secrets.sealingSecret="$sealing" "$@"; }
           count() { grep -c -e "$1" <<<"$2" || true; }
           render --set workers.enabled=true --set workers.claim.size= --set workers.claim.existingClaim=ci-workers >/dev/null || { echo "a workers existing claim still requires claim.size"; exit 1; }
           # A ReadWriteOnce claim serves one pod: the server's three replicas, an autoscaled
@@ -796,7 +917,8 @@ jobs:
           echo "an existing claim renders as expected"
           # A value `--set` types as a number is compared in its string form. A digits-only
           # Secret name is a legal name, and trustedProxies is a string; neither aborts the render.
-          if ! render --set secrets.existingSecret=12345 >/dev/null 2>"$RUNNER_TEMP/render.err"; then
+          # The sealing root lives in the existing Secret, so the render sets none.
+          if ! render --set secrets.existingSecret=12345 --set secrets.sealingSecret= >/dev/null 2>"$RUNNER_TEMP/render.err"; then
             echo "a numeric secrets.existingSecret does not render: $(cat "$RUNNER_TEMP/render.err")"; exit 1
           fi
           if ! out=$(render --set ingress.enabled=true --set trustedProxies=10 2>&1); then
@@ -812,6 +934,10 @@ jobs:
       # A Secret name `--set` types as a number reaches Kubernetes as a string, and `0` is a name.
       - name: Secret name
         run: python3 -m scripts.gates.helm_secret_name
+      # The sealing root reaches the release and hook Secrets, is guarded on every other route,
+      # rolls the pods, and the reseal Job retries exit 2 and ends on exit 3.
+      - name: sealing
+        run: python3 -m scripts.gates.helm_sealing
       # What the extractor's pods can be reached by and reach, read off the render.
       - name: extractor isolation
         run: python3 scripts/gates/helm_extractor_isolation.py
@@ -878,6 +1004,11 @@ jobs:
       # their tests are node:test files beside them.
       - name: node --test (hook scripts shared by the Claude Code and Codex plugins)
         run: node --test integrations/claude-code-plugin/tests/*.test.mjs
+      # Many sessions of hook processes, whose outcome no platform changes: this job alone runs them,
+      # whatever the suite said.
+      - name: node --test (labelled failures replayed through the recall hooks)
+        if: ${{ !cancelled() }}
+        run: node --test integrations/claude-code-plugin/tests/replay/failures.test.mjs
       - name: node --test (grep shim)
         run: node --test integrations/grep-shim/tests/*.test.mjs
       - name: Cursor hook sample
@@ -949,7 +1080,7 @@ jobs:
       - name: Collect dashboard unit coverage
         run: npm run test -- --coverage --testTimeout=10000
       - name: Report dashboard changed-line coverage
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: Dashboard
           working-directory: frontend
@@ -1026,6 +1157,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       # The caller the acting-for cases send `X-Loom-On-Behalf-Of` as, as the development
       # server trusts it (tests/integration/test_whoami.py).
       LOOM_TRUSTED_CALLERS: gateway
@@ -1050,6 +1182,9 @@ jobs:
       LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      # The read parity test registers a live source on this job's ClickHouse, on the
+      # loopback address (tests/integration/test_read_op_parity.py).
+      LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
       # A pure web replica: tests that exercise a worker call its `run_pass`
       # in-process against their own namespace. A live supervisor's workers
       # have no namespace filter and would drain those tests' rows.
@@ -1121,7 +1256,7 @@ jobs:
           LOOM_PROVIDER_STAGING_LIVE_TEST: "1"
         run: >-
           pytest -q
-          tests/integration/test_provider_cache_live_ch.py
+          tests/integration/test_provider_empty_twins_live_ch.py
           tests/integration/test_provider_coordination_live_ch.py
           tests/integration/test_provider_cleanup_live_ch.py
           tests/integration/test_provider_index_live_ch.py
@@ -1190,9 +1325,11 @@ jobs:
           done
           curl -sf http://127.0.0.1:5000/ >/dev/null
           echo "LOOM_TEST_S3_ENDPOINT=http://127.0.0.1:5000" >> "$GITHUB_ENV"
-      # Split ordinary integration cases over the parts. Signed mirror HTTP cases run in the
-      # authenticated isolation step below on every pull request, and the two
-      # tenant-isolation files in the tenant-isolation job.
+      # Split ordinary integration cases over the parts. Signed mirror HTTP cases, the
+      # result audience labels and the evidence pack's role cases, which an auth-off server
+      # answers for any caller as for a platform admin, run in the authenticated isolation
+      # step below on every pull request, and the two tenant-isolation files in the
+      # tenant-isolation job.
       - name: pytest (this part of tests/integration)
         if: matrix.part != 'isolation'
         env:
@@ -1206,6 +1343,11 @@ jobs:
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
+          --ignore=tests/integration/test_compliance_export.py
+          --ignore=tests/integration/test_compliance_sections.py
+          --ignore=tests/integration/test_compliance_residency.py
+          --ignore=tests/integration/test_compliance_scale.py
+          --ignore=tests/integration/test_result_audience_labels.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1328,9 +1470,14 @@ jobs:
           tests/integration/test_assistant_history.py
           tests/integration/test_assistant_refusals.py
           tests/integration/test_assistant_options.py
+          tests/integration/test_assistant_turn_keys.py
           tests/integration/test_analysis_isolation.py
+          tests/integration/test_write_labels_http.py
+          tests/integration/test_label_shadow_reads.py
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
+          tests/integration/test_token_toolset.py
+          tests/integration/test_plugin_context_session.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_onboard_tenant.py
           tests/integration/test_session_briefs.py
@@ -1351,6 +1498,7 @@ jobs:
           tests/integration/test_mirror_checked_list_http.py
           tests/integration/test_parked_pages.py::test_a_hit_changed_or_no_longer_readable_is_counted_and_the_rest_served
           tests/integration/test_slack_private_mirror_http.py
+          tests/integration/test_recording_attendee_read.py
           tests/integration/test_per_item_reads.py
           tests/integration/test_assigned_mirror_source.py::test_the_probe_is_invisible_to_every_other_principal
           tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
@@ -1358,6 +1506,7 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_access_explain.py
+          tests/integration/test_result_audience_labels.py
           tests/integration/test_library_sources_surfaces.py
           tests/integration/test_discoverability.py
           tests/integration/test_ops_incidents.py
@@ -1379,6 +1528,12 @@ jobs:
           tests/integration/test_cost_summary.py::test_by_model_org_wide_reads_only_the_tokens_namespaces
           tests/integration/test_egress_allowlist.py
           tests/integration/test_cost_measures.py::test_a_token_of_another_namespace_or_org_reads_no_measure_of_team_a
+          tests/integration/test_compliance_export.py
+          tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
+          tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
+          tests/integration/test_compliance_sections.py
+          tests/integration/test_compliance_residency.py
+          tests/integration/test_compliance_scale.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1452,6 +1607,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_TRUSTED_CALLERS: gateway
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
@@ -1463,6 +1619,7 @@ jobs:
       LOOM_MEMORY_WEBHOOK_ALLOW_HTTP: "true"
       LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_MEMORY_WEBHOOK_REFRESH_SECONDS: "1"
+      LOOM_LIVE_PRIVATE_HOSTS: "127.0.0.1"
       LOOM_BACKGROUND_WORKERS: "off"
       LOOM_INSTANCE_LABEL: "ci:integration"
       LOOM_CODE_ORG: ci
@@ -1606,6 +1763,7 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "false"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_BASE_URL: http://localhost:7777
       LOOM_EMBEDDING_MODEL: fake-ngram-1024
@@ -1672,17 +1830,11 @@ jobs:
       - name: Let ClickHouse reach Postgres (the SQL surface's grants)
         run: docker network connect loom-pg-net loom-ch
       # psql, pg_dump and pg_restore of the server's major, first on PATH, for the
-      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py); and
-      # in every profile pg_repack's client, which an erasure runs: the build of the
-      # image's PG_REPACK_VERSION, as the container's extension is
-      # (dev/ci_start_postgres.sh), from the PGDG archive, which keeps every build. Its
-      # package needs a server package, which would start a second Postgres here, so the
-      # binary alone is taken.
-      - name: Install the Postgres client and pg_repack of the server's major
+      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py).
+      - name: Install the Postgres client of the server's major
+        if: ${{ matrix.profile == 'storage' }}
         env:
           PG_MAJOR: ${{ matrix.postgres }}
-          PROFILE: ${{ matrix.profile }}
-          PG_REPACK_VERSION: 1.5.3-3
         run: |
           set -euo pipefail
           keys=/usr/share/postgresql-common/pgdg
@@ -1693,21 +1845,9 @@ jobs:
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
           echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
-          echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt-archive.postgresql.org/pub/repos/apt $codename-pgdg-archive main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg-archive.list >/dev/null
           sudo apt-get update -q
-          if [ "$PROFILE" = storage ]; then
-            sudo apt-get install -y -q --no-install-recommends "postgresql-client-$PG_MAJOR"
-            echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
-          fi
-          sudo apt-get install -y -q --no-install-recommends libpq5
-          release=$(. /etc/os-release && echo "$VERSION_ID")
-          repack=$(mktemp -d)
-          (cd "$repack" \
-            && apt-get download "postgresql-$PG_MAJOR-repack=$PG_REPACK_VERSION.pgdg$release+1" \
-            && dpkg-deb -x ./*.deb .)
-          sudo install -m 0755 "$repack/usr/lib/postgresql/$PG_MAJOR/bin/pg_repack" /usr/local/bin/pg_repack
-          pg_repack --version
+          sudo apt-get install -y -q --no-install-recommends "postgresql-client-$PG_MAJOR"
+          echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
       - name: Create the router directory's database
         run: docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
       - name: Start Postgres with pg_clickhouse
@@ -1780,8 +1920,11 @@ jobs:
           tests/integration/test_auth_attempts_pg.py
           tests/integration/test_oauth_signin_state_pg.py
           tests/integration/test_signing_keys_pg.py
+          tests/integration/test_audit_keys_pg.py
           tests/integration/test_service_accounts_pg.py
           tests/integration/test_bot_flags.py
+          tests/integration/test_run_reads_pg.py
+          tests/integration/test_label_sets_pg.py
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -1789,17 +1932,26 @@ jobs:
           tests/integration/test_sso_links_pg.py
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
+          tests/integration/test_namespace_register_owner.py
+          tests/integration/test_collection_settings_census.py::test_a_registration_postgres_refuses_leaves_label_person_writes_off
+          tests/integration/test_org_identity_ch.py::test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
+          tests/integration/test_org_identity_ch.py::test_under_postgres_a_retirement_leaves_an_alias_rewritten_since_its_pick
           tests/integration/test_grant_cache_spellings.py
+          tests/integration/test_grants_resolve.py
+          tests/integration/test_grant_field_classes.py
+          tests/integration/test_field_class_masking.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
           tests/integration/test_broker_fleet.py
+          tests/integration/test_live_postgres.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
           tests/integration/test_usage_cost_live.py
           tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
+          tests/integration/test_archive_import_governance_ch.py
           tests/integration/test_document_purge.py
           tests/integration/test_document_purge_pg.py
           tests/integration/test_update_metadata_check.py
@@ -1808,6 +1960,7 @@ jobs:
           tests/integration/test_decision_lineage_survivors.py
           tests/integration/test_decision_cascade.py
           tests/integration/test_decision_purge.py
+          tests/integration/test_decision_related.py
           tests/integration/test_decision_origin.py
           tests/integration/test_decision_time.py
           tests/integration/test_store_check.py
@@ -1830,10 +1983,13 @@ jobs:
           tests/integration/test_legal_holds.py
           tests/integration/test_legal_hold_deferral.py
           tests/integration/test_legal_hold_mirror_and_repository.py
+          tests/integration/test_legal_hold_heads_pg.py
           tests/integration/test_vector_reuse_live_ch.py::test_mirror_copies_share_vectors
           tests/integration/test_check_document.py
           tests/integration/test_erasure_legal_holds.py
           tests/integration/test_speaker_erasure.py
+          tests/integration/test_speaker_added_rows.py
+          tests/integration/test_speaker_erasure_derived.py
           tests/integration/test_knowledge_get.py
           tests/integration/test_knowledge_grep.py::test_grep_under_the_postgres_authority
           tests/integration/test_knowledge_covering.py::test_postgres_deleted_head_is_not_covered
@@ -1848,9 +2004,14 @@ jobs:
           tests/integration/test_living_documents_built_from_pg.py
           tests/integration/test_document_suite_requirement.py
           tests/integration/test_document_drafts.py::test_a_publish_and_a_user_erasure_under_the_postgres_authority
+          tests/integration/test_document_drafts.py::test_the_postgres_name_rewrite_runs_in_pages_and_a_rerun_waits_out_a_stopped_run
           tests/integration/test_restored_memory_ids.py
           tests/integration/test_instance_consolidation.py
           tests/integration/test_memory_import.py
+          tests/integration/test_okf_sync.py::test_a_copy_deleted_at_the_target_is_refused_and_a_rejected_one_stays_rejected
+          tests/integration/test_okf_sync.py::test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_no_run
+          tests/integration/test_okf_sync.py::test_the_items_a_call_leaves_out_are_those_that_quote_a_text_their_own_user_deleted
+          tests/integration/test_okf_sync.py::test_an_export_of_a_source_that_holds_a_rejected_row_is_complete_and_drives_the_prune
           tests/integration/test_memory_get.py
           tests/integration/test_structured_value_strings.py
           tests/integration/test_served_reads.py
@@ -1867,14 +2028,33 @@ jobs:
           tests/integration/test_required_suite_batches.py
           tests/integration/test_required_suite_shared_rows.py
           tests/integration/test_review_policy.py
+          tests/integration/test_facet_person_grouping.py::test_the_policy_holds_under_the_postgres_authority
           tests/integration/test_memory_by_id.py
+          tests/integration/test_label_lapse_reads.py
           tests/integration/test_memory_bulk.py
+          tests/integration/test_memory_set_scope.py
           tests/integration/test_memory_pin.py
+          tests/integration/test_memory_protection.py
+          tests/integration/test_private_notes.py
+          tests/integration/test_change_requests.py
+          tests/integration/test_private_reads.py
+          tests/integration/test_empty_says_where.py
+          tests/integration/test_session_receipt.py
+          tests/integration/test_private_runs.py
+          tests/integration/test_private_capture.py
+          tests/integration/test_context_pack_private_notes.py
           tests/integration/test_memory_lock.py
           tests/integration/test_memory_precondition.py
           tests/integration/test_memory_delete_list.py
           tests/integration/test_governance_outbox.py
           tests/integration/test_governance_outbox_pg.py
+          tests/integration/test_governance_journal_pg.py
+          tests/integration/test_governance_journal_outage.py
+          tests/integration/test_reconcile_journal.py
+          tests/integration/test_restore_drill.py
+          tests/integration/test_two_replica_recovery.py
+          tests/integration/test_restore_erases_again.py
+          tests/integration/test_copy_refusal_names_rows.py
           tests/integration/test_memory_conflicts.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
@@ -1883,16 +2063,24 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_memory_unicode_excerpt.py
+          tests/integration/test_context_injection.py
           tests/integration/test_upstream_notes.py
+          tests/integration/test_names_replaced.py
+          tests/integration/test_names_replaced_reads.py
           tests/integration/test_search_heads_pg.py
+          tests/integration/test_past_time_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
           tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
+          tests/integration/test_memory_clean_up.py::test_a_listed_memory_expires_at_the_version_listed
+          tests/integration/test_clean_up_auto.py::test_a_misleading_memory_expires_once_and_an_undo_brings_it_back
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
+          tests/integration/test_hold_columns.py
           tests/integration/test_decision_review.py
           tests/integration/test_review_queue.py
           tests/integration/test_consolidation_run_ids.py
@@ -1916,6 +2104,7 @@ jobs:
           tests/integration/test_suites_postgres.py
           tests/integration/test_source_states_postgres.py
           tests/integration/test_erasure.py
+          tests/integration/test_erasure_memory_principals.py
           tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_erasure_ledger_fences_pg.py
           tests/integration/test_erasure_compaction_pass_ch.py
@@ -1937,16 +2126,20 @@ jobs:
           tests/integration/test_pg_head_readers.py
           tests/integration/test_pg_key_rows_left.py
           tests/integration/test_memory_code_links_pg.py
+          tests/integration/test_list_code_state.py
+          tests/integration/test_still_true_clears_code_marks.py
           tests/integration/test_memory_code_link_cursors_pg.py
           tests/integration/test_code_link_view_drop_pg.py
           tests/integration/test_pg_content_keys.py
           tests/integration/test_pg_sealed_documents.py
+          tests/integration/test_knowledge_heads_no_text.py
           tests/integration/test_pg_commit_generation.py
           tests/integration/test_pg_file_rows.py
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_pg_refusal_hints.py
           tests/integration/test_pg_usage_reconcile.py
+          tests/integration/test_rank_by_use.py
           tests/integration/test_cell_unset_gate_pg.py
           tests/integration/test_cell_cli_unset_pg.py
           tests/integration/test_cell_probe_stores.py
@@ -1959,6 +2152,7 @@ jobs:
           tests/integration/test_cell_bot_bootstrap_native.py
           tests/integration/test_capacity_observations_native.py
           tests/integration/test_cell_attach.py
+          tests/integration/test_write_trace.py
           tests/integration/test_authority_migrate.py
           tests/integration/test_partition_layout_live_ch.py
           tests/integration/test_cell_place.py
@@ -1990,6 +2184,7 @@ jobs:
           tests/integration/test_cache_generations_pg.py
           tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_namespaces_head_pg.py
+          tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_groups_collections_head_pg.py
           tests/integration/test_runtime_overrides_head_pg.py
@@ -2010,6 +2205,8 @@ jobs:
           tests/integration/test_pg_publish_jobs.py
           tests/integration/test_mode_steps_pg.py
           tests/integration/test_delete_checks_boot_pg.py
+          tests/integration/test_memory_refusal_policy.py::test_a_withdrawn_version_refuses_no_text_and_comes_back
+          tests/integration/test_memory_refusal_policy.py::test_a_dry_run_of_a_deleted_value_answers_the_refusal_of_the_write
           tests/integration/test_run_claims_pg.py
           tests/integration/test_knowledge_uploads_pg.py
           tests/integration/test_pg_threads_pg.py
@@ -2020,6 +2217,7 @@ jobs:
           tests/integration/test_task_event_outbox_pg.py
           tests/integration/test_extraction_jobs_pg.py
           tests/integration/test_working_memory_pg.py
+          tests/integration/test_working_memory_labels.py
           tests/integration/test_threads_switch_pg.py
           tests/integration/test_document_catalog_pg.py
           tests/integration/test_projection_repairs_pg.py
@@ -2034,6 +2232,7 @@ jobs:
           tests/integration/test_conversation_saved_messages_live_ch.py
           tests/integration/test_conversation_unsave_message_live_ch.py
           tests/integration/test_knowledge_source_lists_pg.py
+          tests/integration/test_source_sync_pods.py
           tests/integration/test_conversation_saves_pg.py
           tests/integration/test_context_offloads_pg.py
           tests/integration/test_record_schemas_pg.py
@@ -2050,6 +2249,7 @@ jobs:
           tests/integration/test_corrections_apply.py::test_a_wrong_hash_is_refused_with_the_current_one
           tests/integration/test_corrections_apply.py::test_an_edited_source_makes_the_plan_stale_and_writes_nothing
           tests/integration/test_corrections_apply.py::test_a_moved_target_makes_the_plan_stale
+          tests/integration/test_corrections_apply.py::test_a_row_stored_again_with_its_text_keeps_its_plan
           tests/integration/test_corrections_apply.py::test_a_reviewer_without_source_access_is_refused_and_the_plan_stays_open
           tests/integration/test_corrections_apply.py::test_a_second_accept_answers_applied_with_the_first_accepts_revision
           tests/integration/test_corrections_apply.py::test_accept_on_a_rejected_stale_or_applied_plan_writes_nothing
@@ -2085,6 +2285,7 @@ jobs:
           tests/integration/test_curator_status.py::test_a_reported_document_is_listed_only_while_the_namespace_holds_it
           tests/integration/test_definition_disputes.py::test_two_hundred_requests_on_one_claim_do_not_hide_another_claims
           tests/integration/test_definition_disputes.py::test_five_hundred_definitions_and_two_hundred_open_requests_cost_one_report_statement
+          tests/integration/test_dispute_mark_rows.py::test_under_the_postgres_authority_a_listed_definition_serves_a_trailing_claim_at_its_head
           tests/integration/test_schema_check_runs.py::test_a_report_cites_a_drift_result_and_a_second_tenant_cannot_resolve_it
           tests/integration/test_namespace_worklist.py::test_open_reports_are_listed_to_an_admin_oldest_first
           tests/integration/test_namespace_worklist.py::test_a_writer_and_a_viewer_get_the_report_kind_in_not_listed
@@ -2108,15 +2309,20 @@ jobs:
           tests/integration/test_vector_index_read.py
           tests/integration/test_vector_index_writes.py
           tests/integration/test_vector_search_option.py
+          tests/integration/test_cost_measures.py::test_index_memory_is_the_loaded_bytes_the_vector_search_status_reports
           tests/integration/test_vector_method_slots.py
+          tests/integration/test_ivf_method.py
           tests/integration/test_erasure_chunk_vectors.py
+          tests/integration/test_chunk_ivf_rows.py
           tests/integration/test_chunk_terms_worker_ch.py
           tests/integration/test_instance_transfers_pg.py
+          tests/integration/test_instance_export_shadows_pg.py
           tests/integration/test_code_scip_jobs_pg.py
           tests/integration/test_code_scip_carry_pg.py
           tests/integration/test_code_scip_bucket_pg.py
           tests/integration/test_code_paths_jobs_pg.py
           tests/integration/test_code_paths_apply_pg.py
+          tests/integration/test_code_ship.py
           tests/integration/test_instance_transfers_ch.py::test_an_org_exports_downloads_uploads_and_imports
           tests/integration/test_instance_transfers_ch.py::test_a_boot_under_the_postgres_authority_carries_the_ledger_into_jobs
           tests/integration/test_pg_journal_partitions.py
@@ -2309,6 +2515,10 @@ jobs:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_INSTANCE_LABEL: "ci:integration-postgres-auth"
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
+          # The assistant on its offline provider, which calls no model, for the turn
+          # key file below.
+          LOOM_ASSISTANT_ENABLED: "true"
+          LOOM_ASSISTANT_PROVIDER: fake
         run: |
           LOOM_WEB_WORKERS=3 PORT=7778 nohup sh scripts/serve.sh > server-auth.log 2>&1 &
           for _ in $(seq 1 60); do
@@ -2335,18 +2545,27 @@ jobs:
       # authority. A brief save's claim is a Postgres row lease under the authority, so its
       # two concurrent-save cases run here as well. The org limit routes refuse an org admin
       # only under auth, and only this authority counts an org's documents against its limit.
+      # A completed answer's turn key marker is a sealed row of this authority's idempotency
+      # table, so the turn key file runs here too. A plugin session on the read listing writes
+      # memory with a person's agent token, so its file runs here as well. Only a server
+      # that enforces auth labels a write, and a parked memory page reads its rows' label
+      # columns from the Postgres heads, so the label shadow file runs here and in the
+      # ClickHouse job's auth-on step.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
           LOOM_AUTH_REQUIRED: "true"
           LOOM_BASE_URL: http://localhost:7778
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
+          # This server's assistant answers with its offline provider (set where it boots).
+          LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
           tests/integration/test_session_briefs.py
           tests/integration/test_session_brief_concurrent.py::test_two_concurrent_saves_keep_both_histories
           tests/integration/test_session_brief_concurrent.py::test_a_brief_save_reads_its_head_again_under_the_claim
           tests/integration/test_token_mint.py
+          tests/integration/test_plugin_context_session.py
           tests/integration/_sdk_handoff_ci.py
           tests/integration/test_mcp_session_run_scope.py
           tests/integration/test_onboard_tenant.py
@@ -2368,6 +2587,8 @@ jobs:
           tests/integration/test_plugin_run_ledger.py::test_an_answer_in_the_session_is_the_persons_decision_on_the_run
           tests/integration/test_extraction_status_mine.py::test_only_the_queuing_principal_requeues_its_failed_job
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
+          tests/integration/test_assistant_turn_keys.py
+          tests/integration/test_label_shadow_reads.py
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.
@@ -2396,7 +2617,7 @@ jobs:
     name: tenant isolation (${{ matrix.mode }})
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    # The two files take about a quarter of an hour in each mode, before the setup.
+    # The two files take about 20 minutes in each mode, before the setup.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -2419,6 +2640,9 @@ jobs:
       LOOM_CH_SECURE: "false"
       LOOM_AUTH_REQUIRED: "true"
       LOOM_JWT_SECRET: ci-only-jwt-secret
+      LOOM_SEALING_SECRET: ci-only-sealing-root-0123456789abcdef
+      # The caller the acting-for and ceiling cases send as, as the integration jobs trust it.
+      LOOM_TRUSTED_CALLERS: gateway
       LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS: "1"
       LOOM_MODEL_CALLS_POLICY_REFRESH_SECONDS: "2"
       LOOM_BASE_URL: http://localhost:7777
@@ -2519,34 +2743,21 @@ jobs:
     needs: validate-ref
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    env:
-      # Off until the chdb-core release Lite pins (lite/pyproject.toml) is on PyPI, where
-      # every install of Lite comes from. The pull request that turns the check on deletes
-      # this switch and the conditions on it, and is the check's first run.
-      CHDB_CHECK: "off"
     steps:
-      - name: The chdb check is off
-        if: env.CHDB_CHECK != 'on'
-        run: >-
-          echo "::notice title=tenant isolation (chdb) is off::It runs nothing until the
-          chdb-core release Lite pins is on PyPI (CHDB_CHECK in ci.yml)."
       - *integration_checkout
       - *integration_python
       - *integration_uv
-      - name: Install Loom from uv.lock (dev, code extras) and the engine Lite pins
-        if: env.CHDB_CHECK == 'on'
+      - name: Install Loom from uv.lock (dev, code extras) and the newest engine Lite takes
         env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
-          engine=$(sed -n 's/^ *"\(chdb-core==[^"]*\)".*/\1/p' lite/pyproject.toml)
+          engine=$(sed -n 's/^ *"\(chdb-core>=[^"]*\)".*/\1/p' lite/pyproject.toml)
           uv pip install --python "$PWD/.venv/bin/python" "$engine"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Test end-user issuer
-        if: env.CHDB_CHECK == 'on'
         run: python -m tests.end_user_issuer "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: pytest tenant isolation on Loom Lite
-        if: env.CHDB_CHECK == 'on'
         run: >-
           python -m tests.integration._lite_server --auth --keep -q
           tests/integration/test_cross_principal_leakage.py
@@ -2594,14 +2805,15 @@ jobs:
       # target branch's tip can carry a newer migration by the time the run starts.
       - name: Mixed-version gate
         run: python scripts/gates/mixed_version.py --require --base HEAD~1
-      # v1.3.0 checks the analyst version before probing retired relations. Head creates
-      # the schema here (--schema-from-head): v1.3.0's migrations set the block-number
-      # columns with MODIFY SETTING, which the resolved ClickHouse release can refuse, and
-      # a published tag cannot change. The step checks that the published build serves
-      # beside head on head's schema, not that it installs on an empty ClickHouse or that
-      # head migrates a schema the published build created.
+      # v1.5.0 is the oldest release head serves beside: it seals stored values under the
+      # sealing root, which head alone opens them under, and the gate gives every build
+      # the same one. Head creates the schema here (--schema-from-head): the published
+      # migrations set the block-number columns with MODIFY SETTING, which the resolved
+      # ClickHouse release can refuse, and a published tag cannot change. The step checks
+      # that the published build serves beside head on head's schema, not that it installs
+      # on an empty ClickHouse or that head migrates a schema the published build created.
       - name: Published build event-view compatibility
-        run: python scripts/gates/mixed_version.py --require --base 47b479dcdae4c089aef2690428fa4c9a8f54554c --schema-from-head
+        run: python scripts/gates/mixed_version.py --require --base v1.5.0 --schema-from-head
 
   sdk-rust:
     needs: validate-ref
@@ -2665,7 +2877,7 @@ jobs:
       - name: Report Rust SDK changed-line coverage
         if: steps.rust-coverage.outcome == 'success'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: Rust SDK
           working-directory: sdk/rust
@@ -2730,7 +2942,7 @@ jobs:
       - name: Report TypeScript SDK changed-line coverage
         if: github.event_name == 'pull_request'
         continue-on-error: true
-        uses: ClickHouse/loom/.github/actions/patch-coverage@f6618b4849338300e5ffdb3399c812afb8294b18
+        uses: ClickHouse/loom/.github/actions/patch-coverage@0972d04065d573f1a25678d6b892117ab09990d1
         with:
           component: TypeScript SDK
           working-directory: sdk/typescript

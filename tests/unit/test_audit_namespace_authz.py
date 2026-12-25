@@ -58,7 +58,7 @@ def member_of_own_ns(monkeypatch) -> _Capture:
     import server.auth.context as ctx
     from server.insights.app import audit as h
 
-    async def _mine(org, subject=None):
+    async def _mine(org, subject=None, **_k):
         return ["own-ns"]
 
     async def _none(*a, **k):
@@ -84,7 +84,7 @@ async def test_non_admin_cannot_read_foreign_namespace(monkeypatch) -> None:
 
     monkeypatch.setattr(ctx, "current_auth", lambda: _auth("bob", ("bobs-ns",), (Role.VIEWER,)))
 
-    async def _mine(org, subject=None):
+    async def _mine(org, subject=None, **_k):
         return ["bobs-ns"]  # not the requested namespace
 
     monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
@@ -185,7 +185,7 @@ async def test_wildcard_token_is_not_blocked(monkeypatch) -> None:
         ctx, "current_auth", lambda: _auth("svc", ("*",), (Role.ADMIN, Role.WRITER))
     )
 
-    async def _mine(org, subject=None):
+    async def _mine(org, subject=None, **_k):
         return []  # `*` is stripped → empty; can_access must carry it
 
     monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
@@ -256,7 +256,7 @@ async def test_restricted_namespace_is_hidden_when_named(monkeypatch, roles) -> 
     svc = _auth("svc", ("*",), roles)
     monkeypatch.setattr(ctx, "current_auth", lambda: svc)
 
-    async def _mine(org, subject=None):
+    async def _mine(org, subject=None, **_k):
         return []
 
     monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)

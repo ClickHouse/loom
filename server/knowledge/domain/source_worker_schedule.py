@@ -19,7 +19,14 @@ from typing import Any
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain.mcp_worker_source import copied_at
-from server.knowledge.domain.sources import CUT_ABSENCE_CHECK, CUT_RATE_LIMITED, CUT_READER_BOUND
+from server.knowledge.domain.sources import (
+    CUT_ABSENCE_CHECK,
+    CUT_RATE_LIMITED,
+    CUT_READER_BOUND,
+    FIRST_FULL_KEY,
+    UPSTREAM_DISABLED,
+    disabled_record,
+)
 
 OK = "ok"
 IMPORTING = "importing"
@@ -27,9 +34,9 @@ NEEDS_RECONNECT = "needs_reconnect"
 BLOCKED = "blocked"
 FAILED = "failed"
 REVOKED = "revoked"
-# A status only a person ends: by changing the assignment, or for the first two by
-# asking for a sync.
-NEEDS_PERSON = frozenset({NEEDS_RECONNECT, BLOCKED, REVOKED})
+# A status only a person ends: by changing the assignment, or for the first two and an
+# API the upstream's admin turned off by asking for a sync.
+NEEDS_PERSON = frozenset({NEEDS_RECONNECT, BLOCKED, REVOKED, UPSTREAM_DISABLED})
 # What a turn that ended without an error leaves.
 HEALTHY = frozenset({OK, IMPORTING})
 
@@ -45,6 +52,7 @@ _ERRORS: dict[str, tuple[str, bool]] = {
     "protocol": (FAILED, True),
     "internal": (FAILED, True),
     "access_revoked": (REVOKED, False),
+    "upstream_disabled": (UPSTREAM_DISABLED, True),
 }
 ERROR_CODES = tuple(sorted(_ERRORS))
 MAX_BACKOFF_SECONDS = 6 * 3600  # not a setting: the longest a failing source waits
@@ -215,8 +223,8 @@ def gap_seconds(state: TurnState, *, interval: int) -> int:
 
 def needs_person(state: TurnState, version: int) -> bool:
     """Whether no turn starts until a person acts: the status was decided on this row
-    version and nothing has asked since. A request ends the wait of `needs_reconnect`
-    and `blocked`; only a new row version ends `revoked`."""
+    version and nothing has asked since. A request ends the wait of `needs_reconnect`,
+    `blocked` and `upstream_disabled`; only a new row version ends `revoked`."""
     if state.status not in NEEDS_PERSON or state.decided_version != version:
         return False
     return state.status == REVOKED or not state.requested_at
@@ -423,18 +431,23 @@ def ended(
     absence_cut: bool = False,
     absence_checked: bool = False,
     absent_held: bool = False,
+    disabled_action: str = "",
 ) -> dict[str, Any]:
     """The sync state a turn's last commit leaves, from the state `detail` it read; the
     turn was claimed at `claimed_at` on row version `version`, `absence_cut` says its
     time cut the absence check of its complete listing, `absence_checked` that every
     copy the listing did not name was judged, by an absence check that ran to its end or
     for a source whose listing names each document it holds, and `absent_held` that the
-    share guard holds the retirement of the copies it found absent. A full listing that
-    completes sweeps the record of the puts a required suite holds, and revoked access
-    clears it (`source_worker_held`). One read under a changed field profile clears the
-    mark when none of its turns noted a document unsent (`profile_noted`), every copy it
-    did not name was judged and its absence check retired every copy it found absent,
-    and otherwise clears the note, so the next listing is judged on its own."""
+    share guard holds the retirement of the copies it found absent. A source's first full
+    listing records when it was claimed (`changes_from`) and its first complete one when it
+    ended (`first_full_at`), each once. A full listing that completes sweeps the record of
+    the puts a required suite holds, and revoked access clears it (`source_worker_held`).
+    One read under a changed field profile clears the mark when none of its turns noted a
+    document unsent (`profile_noted`), every copy it did not name was judged and its
+    absence check retired every copy it found absent, and otherwise clears the note, so
+    the next listing is judged on its own. A turn that ended `upstream_disabled` records
+    what an admin does (`disabled_action`) and when, under the code alone: no upstream
+    text leaves the worker; any other ending clears it."""
     state = turn_state(detail)
     own = own_request(state, claimed_at)
     was_full = claimed_full(
@@ -455,6 +468,7 @@ def ended(
     after.pop("not_before", None)
     after.pop("decided_version", None)
     after.pop("absence_cut_at", None)
+    _record_disabled(after, status, disabled_action, stamp)
     if absence_cut:
         after["absence_cut_at"] = stamp
     if status in NEEDS_PERSON:
@@ -463,25 +477,16 @@ def ended(
         wait = timedelta(seconds=backoff_seconds(interval, after["failures"]))
         after["not_before"] = (now + wait).replace(microsecond=0).isoformat()
     if not error:
-        # The gap is kept only between two stamps: a first verified turn writes no key,
-        # and a stamp ahead of `now` keeps 0.
-        verified = parsed_time(state.verified_at)
-        if verified is not None:
-            gap = max(0, int((now.replace(microsecond=0) - verified).total_seconds()))
-            # A turn that goes on with a partial listing is the same pass over the
-            # source, due at once: it keeps the gap that pass began with when that is
-            # the longer, and writes none when the pass is the source's first, so the
-            # gap says how far apart the passes are.
-            if not state.turn_partial:
-                after["verified_gap_s"] = gap
-            elif state.verified_gap_s:
-                after["verified_gap_s"] = max(gap, state.verified_gap_s)
-        after["verified_at"] = stamp
+        after.update(_verified(state, now, stamp))
     if was_full:
         # A full listing that has not completed leaves none recorded, so every later
         # turn is full until one completes.
         after["last_full_at"] = stamp if complete else ""
+        # Set once: the first full listing's claim.
+        after.setdefault("changes_from", claimed_at.replace(microsecond=0).isoformat())
         if complete:
+            # Set once: the end of the first full listing that completed.
+            after.setdefault(FIRST_FULL_KEY, stamp)
             # The listing named every document: a held put it did not repeat is of a
             # document that left the source or whose text is the stored copy's again.
             after = holds.swept(after)
@@ -517,6 +522,34 @@ def ended(
     return after
 
 
+def _record_disabled(after: dict[str, Any], status: str, action: str, stamp: str) -> None:
+    """Record in `after` what an admin does about an upstream that turned its API off
+    (`action`) and when (`stamp`), under the code alone, for a turn that ended `status`
+    `upstream_disabled`; any other ending clears the record."""
+    after.pop("disabled", None)
+    if status == UPSTREAM_DISABLED:
+        after["disabled"] = {"reason": UPSTREAM_DISABLED, "action": action, "at": stamp}
+
+
+def _verified(state: TurnState, now: datetime, stamp: str) -> dict[str, Any]:
+    """What a turn that ended with no error writes: `verified_at`, and the gap since the
+    last verified turn. The gap is kept only between two stamps: a first verified turn
+    writes no key, and a stamp ahead of `now` keeps 0."""
+    keys: dict[str, Any] = {}
+    verified = parsed_time(state.verified_at)
+    if verified is not None:
+        gap = max(0, int((now.replace(microsecond=0) - verified).total_seconds()))
+        # A turn that goes on with a partial listing is the same pass over the source, due
+        # at once: it keeps the gap that pass began with when that is the longer, and
+        # writes none when the pass is the source's first, so the gap says how far apart
+        # the passes are.
+        if not state.turn_partial:
+            keys["verified_gap_s"] = gap
+        elif state.verified_gap_s:
+            keys["verified_gap_s"] = max(gap, state.verified_gap_s)
+    return keys | {"verified_at": stamp}
+
+
 def _asked_since(detail: dict[str, Any], claimed_at: datetime) -> bool:
     """Whether a qualification was asked after the turn claimed at `claimed_at` started."""
     asked = parsed_time(detail.get(QUALIFY_REQUESTED_KEY))
@@ -545,7 +578,8 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
     retirement the share guard holds with the copies it was measured against (both 0
     when none is held), the turn's counts and the copies it retired as the sync block
     names them, the counts its reader last reported, whether a changed profile is still
-    to be rewritten, and what the turn's field profile did (None for nothing)."""
+    to be rewritten, what the turn's field profile did (None for nothing), and with
+    `upstream_disabled` what an admin of the upstream does."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -579,6 +613,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "reader_stats": reader_stats(detail),
         "profile_changed": isinstance(detail.get(_PROFILE_CHANGED), dict),
         "fields": _fields(counts),
+        "disabled": disabled_record(detail) if state.status == UPSTREAM_DISABLED else None,
     }
 
 
@@ -611,21 +646,340 @@ def reader_stats(detail: dict[str, Any]) -> dict[str, int]:
     }
 
 
+# The sync state's key of a source's identity stream (`IdentityState`): a document turn
+# keeps it as it reads it, and an identity turn writes nothing else.
+IDENTITIES = "identities"
+# An identity turn's error that is no reader's: the worker runs no identity reader for
+# the source.
+NO_IDENTITY_READER = "no_identity_reader"
+# What an identity turn's end leaves as its status.
+IDENTITY_OK = "ok"
+IDENTITY_PARTIAL = "partial"
+IDENTITY_RATE_LIMITED = "rate_limited"
+
+
+@dataclass(frozen=True)
+class OrgTurn:
+    """The last whole turn of a source while it was its org's identity source: when it was
+    claimed, the clock of the org's memberships, and its counts (`IdentityState`). Only
+    such a turn writes it and a designation clears it, so a turn the source ran under its
+    own key never shows here. `designated_at`, when the source was last designated, is
+    where its bound counts from until such a turn ends."""
+
+    read_at: str = ""
+    kept_out: int = 0
+    depth_cut: int = 0
+    cycle_cut: int = 0
+    designated_at: str = ""
+
+
+def _org_turn(raw: object) -> OrgTurn:
+    held = raw if isinstance(raw, dict) else {}
+    return OrgTurn(
+        read_at=_text(held.get("read_at")),
+        kept_out=_number(held.get("kept_out")),
+        depth_cut=_number(held.get("depth_cut")),
+        cycle_cut=_number(held.get("cycle_cut")),
+        designated_at=_text(held.get("designated_at")),
+    )
+
+
+@dataclass(frozen=True)
+class IdentityState:
+    """The identity stream's part of a stored sync state; a key of another type reads as
+    unset."""
+
+    # The turn whose put wrote last (as `TurnState.turn` names one) and that put's `seq`.
+    turn: str = ""
+    seq: int = 0
+    # Whether that turn's last put landed.
+    done: bool = False
+    # When the last whole identity turn was claimed, ISO 8601: the identity clock.
+    read_at: str = ""
+    # How the last identity turn ended: ok, partial, rate_limited, failed or
+    # no_identity_reader, failed from a turn's claim until its last page lands; '' before
+    # the first.
+    status: str = ""
+    # No identity turn starts before it: a turn that is under way or did not end ok, or
+    # a budget that granted none, waits.
+    not_before: str = ""
+    # Identity turns in a row that did not end ok, the one under way counted until its
+    # last page lands.
+    failures: int = 0
+    # The users and groups the turn sent so far, or the last turn sent in all.
+    users: int = 0
+    groups: int = 0
+    # How the turn's users were recorded: ok, or the first of its pages that was not,
+    # kind_unknown or records_pending (`put_identities`' `users_status`); '' before any
+    # page.
+    users_status: str = ""
+    # Whether the turn refused a group past the bound on one source's groups, so it
+    # cannot end whole.
+    overflow: bool = False
+    # The org identity source's turn: whether a write found its keep-out lists or its
+    # source's designation unreadable and wrote nothing, so it cannot end whole.
+    unread: bool = False
+    # The org identity source's turn so far, or the last turn in all: the addresses of its
+    # directory's people an erasure or a keep-out entry held out, and the edges between
+    # its groups its flattening cut past the depth bound and back into a cycle, each once
+    # (`org_identity.cut_edges`).
+    kept_out: int = 0
+    depth_cut: int = 0
+    cycle_cut: int = 0
+    # The last whole turn of the source as its org's identity source.
+    org_turn: OrgTurn = field(default_factory=OrgTurn)
+
+
+def identity_state(detail: dict[str, Any]) -> IdentityState:
+    raw = detail.get(IDENTITIES)
+    held = raw if isinstance(raw, dict) else {}
+    return IdentityState(
+        turn=_text(held.get("turn")),
+        seq=_number(held.get("seq")),
+        done=held.get("done") is True,
+        read_at=_text(held.get("read_at")),
+        status=_text(held.get("status")),
+        not_before=_text(held.get("not_before")),
+        failures=_number(held.get("failures")),
+        users=_number(held.get("users")),
+        groups=_number(held.get("groups")),
+        users_status=_text(held.get("users_status")),
+        overflow=held.get("overflow") is True,
+        unread=held.get("unread") is True,
+        kept_out=_number(held.get("kept_out")),
+        depth_cut=_number(held.get("depth_cut")),
+        cycle_cut=_number(held.get("cycle_cut")),
+        org_turn=_org_turn(held.get("org_turn")),
+    )
+
+
+def _with_identities(detail: dict[str, Any], state: IdentityState) -> dict[str, Any]:
+    after = dict(detail)
+    after[IDENTITIES] = {
+        "turn": state.turn,
+        "seq": state.seq,
+        "done": state.done,
+        "read_at": state.read_at,
+        "status": state.status,
+        "not_before": state.not_before,
+        "failures": state.failures,
+        "users": state.users,
+        "groups": state.groups,
+        "users_status": state.users_status,
+        "overflow": state.overflow,
+        "unread": state.unread,
+        "kept_out": state.kept_out,
+        "depth_cut": state.depth_cut,
+        "cycle_cut": state.cycle_cut,
+        "org_turn": {
+            "read_at": state.org_turn.read_at,
+            "kept_out": state.org_turn.kept_out,
+            "depth_cut": state.org_turn.depth_cut,
+            "cycle_cut": state.org_turn.cycle_cut,
+            "designated_at": state.org_turn.designated_at,
+        },
+    }
+    return after
+
+
+def org_designated(detail: dict[str, Any], at: datetime) -> dict[str, Any]:
+    """The sync state of a source designated its org's identity source at `at`: no last
+    whole turn as such, so the source shows none until its first turn under the org's key
+    ends whole, and its bound counted from `at` until then."""
+    state = identity_state(detail)
+    return _with_identities(detail, replace(state, org_turn=OrgTurn(designated_at=at.isoformat())))
+
+
+def identities_due_at(state: IdentityState, *, bound_s: int, now: datetime) -> datetime:
+    """When the source's next identity turn may start: half its bound after the last
+    whole one was claimed, so its memberships are read again before readers stop trusting
+    them, `now` when none was; and never before `not_before`."""
+    read = parsed_time(state.read_at)
+    at = now if read is None else read + timedelta(seconds=bound_s // 2)
+    held = parsed_time(state.not_before)
+    return at if held is None else max(at, held)
+
+
+def _identity_wait(interval: int, bound_s: int, failures: int) -> int:
+    """Seconds the next identity turn waits after `failures` turns in a row that did not
+    end ok: `min(interval, bound_s // 2)`, doubled for each, at most 16 times."""
+    return min(interval, max(1, bound_s // 2)) << min(failures, 4)
+
+
+def identities_claimed(
+    detail: dict[str, Any],
+    *,
+    turn: str,
+    now: datetime,
+    lapse_s: int,
+    interval: int,
+    bound_s: int,
+) -> dict[str, Any]:
+    """The sync state once the identity turn `turn` was claimed at `now`: it has sent no
+    page, and it counts as a failed turn until its last page lands, in its status too, so
+    the state never shows an earlier turn's end beside this one's counts. A turn whose
+    lease lapses (`lapse_s` after its claim) with no last page therefore stays failed and
+    waits as one does from then, and the source's document turns run meanwhile."""
+    state = identity_state(detail)
+    failures = state.failures + 1
+    held = now + timedelta(seconds=lapse_s + _identity_wait(interval, bound_s, failures))
+    return _with_identities(
+        detail,
+        replace(
+            state,
+            turn=turn,
+            seq=0,
+            done=False,
+            status=FAILED,
+            users=0,
+            groups=0,
+            users_status="",
+            overflow=False,
+            unread=False,
+            kept_out=0,
+            depth_cut=0,
+            cycle_cut=0,
+            failures=failures,
+            not_before=held.replace(microsecond=0).isoformat(),
+        ),
+    )
+
+
+def identities_put(
+    detail: dict[str, Any],
+    *,
+    turn: str,
+    seq: int,
+    done: bool,
+    users: int,
+    groups: int,
+    users_status: str,
+    overflow: bool,
+    unread: bool = False,
+    kept_out: int = 0,
+    depth_cut: int = 0,
+    cycle_cut: int = 0,
+) -> dict[str, Any]:
+    """The sync state once the put `seq` of the identity turn `turn` landed: its users,
+    groups and the org identity source's counts added to the turn's, which a put of another
+    turn starts again, and its `users_status` kept unless an earlier page of the turn was
+    not ok."""
+    state = identity_state(detail)
+    same = state.turn == turn
+    kept = same and state.users_status not in ("", IDENTITY_OK)
+    return _with_identities(
+        detail,
+        replace(
+            state,
+            turn=turn,
+            seq=seq,
+            done=done,
+            users=(state.users if same else 0) + users,
+            groups=(state.groups if same else 0) + groups,
+            users_status=state.users_status if kept else users_status,
+            overflow=(state.overflow and same) or overflow,
+            unread=(state.unread and same) or unread,
+            kept_out=(state.kept_out if same else 0) + kept_out,
+            depth_cut=(state.depth_cut if same else 0) + depth_cut,
+            cycle_cut=(state.cycle_cut if same else 0) + cycle_cut,
+        ),
+    )
+
+
+def identity_status(*, complete: bool, error: str) -> str:
+    """What an identity turn that ended with `error`, `complete` when it sent every user
+    and group, leaves as its status."""
+    if error in (IDENTITY_RATE_LIMITED, NO_IDENTITY_READER):
+        return error
+    if error:
+        return FAILED
+    return IDENTITY_OK if complete else IDENTITY_PARTIAL
+
+
+def identities_ended(
+    detail: dict[str, Any],
+    *,
+    claimed_at: datetime,
+    complete: bool,
+    error: str,
+    interval: int,
+    bound_s: int,
+    now: datetime,
+    designated: bool = False,
+) -> dict[str, Any]:
+    """The sync state once the identity turn claimed at `claimed_at` ended. A whole turn
+    without an error moves the identity clock to its claim and clears the wait, and, when
+    the source was its org's identity source at the claim (`designated`), records itself
+    as the org's last whole turn (`OrgTurn`); any other waits from `now` as its claim
+    counted it (`identities_claimed`) and leaves the clocks where they were, so its
+    memberships age past the bound rather than look fresher than their last whole
+    read."""
+    state = identity_state(detail)
+    status = identity_status(
+        complete=complete and not state.overflow and not state.unread, error=error
+    )
+    if status == IDENTITY_OK:
+        read = parsed_time(state.read_at)
+        read_at = claimed_at if read is None else max(read, claimed_at)
+        ended = replace(
+            state,
+            done=True,
+            status=status,
+            read_at=read_at.isoformat(),
+            not_before="",
+            failures=0,
+            org_turn=OrgTurn(
+                claimed_at.isoformat(),
+                state.kept_out,
+                state.depth_cut,
+                state.cycle_cut,
+                state.org_turn.designated_at,
+            )
+            if designated
+            else state.org_turn,
+        )
+    else:
+        wait = _identity_wait(interval, bound_s, state.failures)
+        ended = replace(
+            state,
+            done=True,
+            status=status,
+            not_before=(now + timedelta(seconds=wait)).replace(microsecond=0).isoformat(),
+        )
+    return _with_identities(detail, ended)
+
+
+def identities_held(detail: dict[str, Any], *, until: datetime) -> dict[str, Any]:
+    """The sync state once a claim found no upstream budget for an identity turn: none
+    starts before `until`."""
+    state = identity_state(detail)
+    return _with_identities(
+        detail, replace(state, not_before=until.replace(microsecond=0).isoformat())
+    )
+
+
 __all__ = [
     "BLOCKED",
     "ERROR_CODES",
     "EXPIRED_WEEK_SECONDS",
     "FAILED",
     "HEALTHY",
+    "IDENTITIES",
+    "IDENTITY_OK",
+    "IDENTITY_PARTIAL",
+    "IDENTITY_RATE_LIMITED",
     "IMPORTING",
     "MAX_BACKOFF_SECONDS",
     "MAX_CHECKPOINT_BYTES",
     "NEEDS_PERSON",
     "NEEDS_RECONNECT",
+    "NO_IDENTITY_READER",
     "OK",
     "QUALIFY_REQUESTED_KEY",
     "REVOKED",
     "SILENT_SECONDS",
+    "IdentityState",
+    "OrgTurn",
     "TurnState",
     "accepts_absent",
     "backoff_seconds",
@@ -638,8 +992,16 @@ __all__ = [
     "fields_read",
     "full",
     "gap_seconds",
+    "identities_claimed",
+    "identities_due_at",
+    "identities_ended",
+    "identities_held",
+    "identities_put",
+    "identity_state",
+    "identity_status",
     "interval_seconds",
     "needs_person",
+    "org_designated",
     "outcome",
     "own_request",
     "parsed_time",

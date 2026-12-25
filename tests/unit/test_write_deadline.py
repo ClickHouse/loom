@@ -402,6 +402,9 @@ _DRAW_NONE = {
     ("server/auth/source_registration.py", "_validate"): "after the gate, or in a worker pass",
     ("server/cli/_ch.py", "check_orgs"): "a CLI command",
     ("server/cli/instance_jobs.py", "_import"): "a worker pass",
+    ("server/transport/code_answers.py", "connection_binding"): (
+        "what a handshake says: it admits no call, and each call's gate draws its own"
+    ),
 }
 
 

@@ -24,10 +24,13 @@ from server.memory.api.models_session_brief import (
     SessionBriefSaveInput,
     SessionBriefSaveOutput,
 )
+from server.memory.app import private_echo
 from server.memory.app import session_brief as h
 from server.memory.domain import session_brief as sb
 from server.memory.domain import session_brief_render as sb_render
+from server.memory.domain.private_echo import index
 from server.memory.domain.session_brief import BriefEvent as E
+from server.tasks.app import run
 from tests.unit.test_claim_write_settlement import Keeper
 from tests.unit.test_session_brief import IDENT, _MemCH, mem  # noqa: F401 — fixture reuse
 
@@ -135,6 +138,68 @@ def test_a_save_rebases_onto_a_head_another_save_wrote_during_its_model_call(
     # The sessions come from the head, which the other session's save wrote.
     assert mem._newest()[KEY]["source_sessions"] == ["s1", "s2"]
     assert sent == [mirrored_insert_settings(), mirrored_insert_settings()]
+
+
+NOTE = "The staging password is hunter2-xyz."
+
+
+def _a_brief_with_anns_note(monkeypatch: pytest.MonkeyPatch, base: sb.BriefSections) -> list[str]:
+    """`base`, which repeats `NOTE`, saved before Ann kept that note. The one item returned is
+    whose session saves next: hers alone is cut."""
+    notes = {"ann": index([NOTE])}
+    person = ["bob"]
+
+    async def session_notes(org: str, team: str, whose: str) -> Any:
+        return notes.get(whose, private_echo.NO_NOTES)
+
+    monkeypatch.setattr(private_echo, "session_person", lambda: person[0])
+    monkeypatch.setattr(private_echo, "session_notes", session_notes)
+    _claim(monkeypatch)
+    _save(sections=base)
+    person[0] = "ann"
+    return person
+
+
+def test_a_rebase_compares_what_is_left_once_the_savers_private_notes_are_cut(
+    mem: _MemCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other save, of a teammate, keeps what repeats the note. The rebase onto that head
+    brings none of it back, adds no item twice, and leaves the goal the teammate changed."""
+    base = _sections("base").model_copy(update={"goal": f"Move the ledger. {NOTE}"})
+    base.done = [sb.BriefDone(what=f"The base is done. {NOTE}"), sb.BriefDone(what=NOTE)]
+    person = _a_brief_with_anns_note(monkeypatch, base)
+
+    async def a_teammates_save() -> None:
+        person[0] = "bob"
+        theirs = _sections("theirs").model_copy(update={"goal": "Ship the ledger."})
+        await _another_save(session_id="s2", sections=theirs)()
+        person[0] = "ann"
+
+    _claim(monkeypatch, meanwhile=a_teammates_save)
+    _save(sections=_sections("ours"))
+    assert NOTE in mem.rows[-2]["sections"] and NOTE not in mem.rows[-1]["rendered"]
+    stored = _stored(mem)
+    assert [d.what for d in stored.done] == ["The base is done.", "theirs done", "ours done"]
+    assert stored.goal == "Ship the ledger."
+
+
+def test_an_item_the_cut_changed_is_not_the_runs_own(
+    mem: _MemCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = sb.BriefSections(
+        done=[sb.BriefDone(what=f"The base is done. {NOTE}")],
+        dead_ends=[sb.BriefDeadEnd(tried=f"A second index. {NOTE}")],
+    )
+    _a_brief_with_anns_note(monkeypatch, base)
+    filled: list[Any] = []
+
+    async def fill(*args: Any) -> None:
+        filled.append(args[2:])
+
+    monkeypatch.setattr(run, "fill_summary_from_brief", fill)
+    _save(sections=_sections("ours"), run_id="run-1")
+    assert filled == [("run-1", ["ours done"], ["ours dead end"])]
+    assert [d.what for d in _stored(mem).done] == ["The base is done.", "ours done"]
 
 
 def test_a_state_section_the_other_save_changed_survives_a_save_that_left_it_alone(

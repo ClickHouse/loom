@@ -21,11 +21,11 @@ import type { TrackerEdge, TrackerGraph as TrackerGraphModel, TrackerNode } from
  * present readout, memoised nodes and edges, a ≥ 12 px hit target, and no React state on
  * hover.
  *
- * Layout is a tree from the seed: the PR the graph names as the cause to
+ * Layout is a tree from the seed: the PR the graph records as the cause to
  * the left, the fixing PRs to the right, duplicates below; every edge is
  * typed (`data-rel`), directed (an arrowhead) and labelled. Issues are
- * circles, PRs rounded squares. A culprit PR carries the "named by graph"
- * mark.
+ * circles, PRs rounded squares. A PR the issue's recorded `caused_by` edge
+ * names carries the "caused_by edge" mark: what the record says, not a verified culprit.
  */
 
 const W = 820;
@@ -199,16 +199,16 @@ const Node = memo(function Node({ n, selected, sel }: { n: Placed; selected: boo
       >
         {label}
       </text>
-      {n.namedByGraph && (
+      {n.causedByEdge && (
         <text
-          className="tracker-named"
+          className="tracker-cause-edge"
           x={-n.r - 6}
           y={n.r + 14}
           textAnchor="end"
-          fill="var(--color-danger)"
+          fill="var(--color-text-muted)"
           style={{ pointerEvents: "none", paintOrder: "stroke", stroke: "var(--color-surface)", strokeWidth: 3 }}
         >
-          named by graph
+          caused_by edge
         </text>
       )}
     </g>
@@ -295,7 +295,7 @@ export function TrackerGraph({ graph, loading, error, hint, selected, onSelect, 
       } else if (placed && node) {
         px = node.x;
         py = node.y;
-        text = `${node.kind === "pr" ? "PR" : "issue"} #${node.number}${node.title ? ` · ${shorten(node.title, 60)}` : " · not in the tracker"}${node.severity ? ` · ${node.severity}` : ""}${node.namedByGraph ? " · named by the tracker graph as the cause" : ""}`;
+        text = `${node.kind === "pr" ? "PR" : "issue"} #${node.number}${node.title ? ` · ${shorten(node.title, 60)}` : " · not in the tracker"}${node.severity ? ` · ${node.severity}` : ""}${node.causedByEdge ? " · a caused_by edge the tracker records" : ""}`;
         r = node.r;
         sels.push(`[data-id="${node.id}"]`);
         for (const e of edgesOf.get(node.id) || [])

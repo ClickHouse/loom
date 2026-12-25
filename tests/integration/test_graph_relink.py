@@ -1182,13 +1182,17 @@ async def test_an_erasure_counts_and_removes_a_keyed_link_written_after_its_dele
     await _bare_links(ch, org, (str(row["memory_id"]), USER, _sha(row), "jazz"))
     assert (await _pass(ch, org)).keyed == 2
 
-    residue = await census.table_residue(org, "user_id", USER, ch=ch, spellings=[USER])
+    residue = await census.table_residue(
+        org, "user_id", USER, ch=ch, contact_keys=[], spellings=[USER]
+    )
     # The copy the pass wrote counts, and the one with no key until a merge removes it.
     assert all(residue.get(f"loom.{table}", 0) >= 1 for table in _LINK_TABLES), residue
     assert "graph_links.delete" in census.steps_to_reopen(residue, "user_id")
     await delete_graph_links_by_user(org, USER, ch=ch)
     await _mutations_done(ch, org)
-    residue = await census.table_residue(org, "user_id", USER, ch=ch, spellings=[USER])
+    residue = await census.table_residue(
+        org, "user_id", USER, ch=ch, contact_keys=[], spellings=[USER]
+    )
     assert [residue.get(f"loom.{table}", 0) for table in _LINK_TABLES] == [0, 0]
     for table in _LINK_TABLES:
         assert await _link_keys(ch, org, table, merged=False) == []

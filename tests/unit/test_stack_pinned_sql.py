@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.test_pinned_list_sql import keys_subquery
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -66,8 +67,7 @@ async def test_the_stack_pins_only_keys_whose_newest_version_is_pinned(
     # The keys are found without FINAL in the identity's own range, and a set past the cap
     # filters without pruning.
     [sql] = [s for s in ch.sql if "pinned = 1" in s]
-    _, _, keys = sql.partition("(agent, user_id, session_id, memory_key) IN (")
-    subquery = keys.split(")", 1)[0]
+    subquery = keys_subquery(sql)
     assert "FINAL" not in subquery and "pinned = 1" in subquery
     assert "agent = {agent:String}" in subquery and "session_id = {sid:String}" in subquery
     assert sql.rstrip().endswith("SETTINGS use_index_for_in_with_subqueries_max_values = 10000")

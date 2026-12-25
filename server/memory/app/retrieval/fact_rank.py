@@ -53,7 +53,6 @@ class _FactRankTerms:
     preference_boost_expr: str
     # Personalization and bare ranking.
     no_priors: bool = False
-    eligible: Any = None
     trust_boost_expr: str = "0.0"
     # The per-mode rank expression, then the tail's prior group.
     rank_score_expr: str = ""
@@ -209,8 +208,8 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
         )
         params["sensitivity_penalty"] = float(q.sensitivity_penalty)
 
-    # Decayed-reinforcement boost: reinforcement_count (folded from recall +
-    # positive memory.outcome by usage_fold) log-scaled and decayed by time
+    # Decayed-reinforcement boost: reinforcement_count (folded from reported use,
+    # citations and evidence by usage_fold) log-scaled and decayed by time
     # since last reinforcement. Makes outcome feed ranking and gives efficacy
     # decay — un-reinforced memories fade. Capped so it can't outrank relevance.
     reinforcement_boost_expr = "0.0"
@@ -262,26 +261,33 @@ def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
     )
 
 
+def no_priors(q: SearchQuery) -> bool:
+    """Whether `q` ranks on relevance alone: no user-derived term, before or after the
+    fetch. `personalization="none"` asks for it, and semantic mode ranks bare."""
+    return q.personalization == "none" or q.search_mode == "semantic"
+
+
+def eligible_sql(q: SearchQuery, params: dict[str, Any], expr: str, otherwise: str = "0.0") -> str:
+    """The user-derived term `expr` of a row `e`, `otherwise` when the row's `source_class`
+    may earn none (`source_class_boost_eligible`)."""
+    if q.source_class_boost_eligible is None:
+        return expr
+    params["sc_eligible"] = q.source_class_boost_eligible
+    return f"if(has({{sc_eligible:Array(String)}}, e.source_class), {expr}, {otherwise})"
+
+
 def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRankTerms) -> None:
     """Phase 3 of `vector_search`: gate the user-derived terms on the
     personalization arm and provenance, add the trust term, and decide bare
     ranking. Mutates `t`; binds its parameters into `params`."""
-    # Personalization arm + provenance eligibility. "none" (and semantic
-    # mode, which ranks bare) zeroes every user-derived term below; the
-    # eligibility set wraps each of them in `has(eligible, e.source_class)` so
-    # an extracted or LLM-derived row is ranked on relevance alone while a
-    # user-asserted one keeps its priors. Both are per request.
-    no_priors = q.personalization == "none" or q.search_mode == "semantic"
-    _eligible = q.source_class_boost_eligible
-    if _eligible is not None:
-        params["sc_eligible"] = [str(x) for x in _eligible]
+    # Personalization arm + provenance eligibility. `no_priors` zeroes every
+    # user-derived term below; `eligible_sql` gates each of them on the row's
+    # class, so an extracted or LLM-derived row is ranked on relevance alone
+    # while a user-asserted one keeps its priors. Both are per request.
+    t.no_priors = no_priors(q)
 
     def _user_derived(expr: str) -> str:
-        if no_priors or expr == "0.0":
-            return "0.0"
-        if _eligible is not None:
-            return f"if(has({{sc_eligible:Array(String)}}, e.source_class), {expr}, 0.0)"
-        return expr
+        return "0.0" if t.no_priors or expr == "0.0" else eligible_sql(q, params, expr)
 
     t.preference_boost_expr = _user_derived(t.preference_boost_expr)
     t.reinforcement_boost_expr = _user_derived(t.reinforcement_boost_expr)
@@ -295,8 +301,6 @@ def _personalize_fact_terms(q: SearchQuery, params: dict[str, Any], t: _FactRank
     from server.settings import settings as _trust_settings
 
     trust_boost_expr = _trust_boost_sql(float(_trust_settings.memory_search_trust_weight), params)
-    t.no_priors = no_priors
-    t.eligible = _eligible
     t.trust_boost_expr = trust_boost_expr
 
 
@@ -571,12 +575,9 @@ def _fact_rank_tail(q: SearchQuery, params: dict[str, Any], t: _FactRankTerms) -
         )
         if capped:
             params["prior_cap"] = float(q.prior_cap)
-        if t.eligible is not None:
-            # The stored-confidence term lives inside the group and is a
-            # user-derived prior too: gate the whole group on provenance.
-            prior_group = (
-                f"if(has({{sc_eligible:Array(String)}}, e.source_class), {prior_group}, 0.0)"
-            )
+        # The stored-confidence term lives inside the group and is a
+        # user-derived prior too: gate the whole group on provenance.
+        prior_group = eligible_sql(q, params, prior_group)
         t.prior_group_select = prior_group
         t.rank_score_expr = (
             f"({t.rank_score_expr}) + ({prior_group}) "

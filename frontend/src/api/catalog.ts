@@ -175,17 +175,34 @@ export interface PendingItem {
   age_s: number | null;
 }
 
-/** One example's last run: `ok`, `no_hit` (it found nothing) or `unknown`. */
+/** One example's last run: `ok`, `no_hit` (it failed, `reason` saying why) or `unknown`.
+ *  `card_rank` is the card's place among the catalogue hits for its question: 0 past the
+ *  first ten, null when that search did not rank every card. */
 export interface ExampleResult {
   example: number;
   outcome: string;
   reason: string;
+  card_rank: number | null;
 }
 
 export interface ProbeView {
   ran_at: string;
   failing: boolean;
   examples: ExampleResult[];
+  hit_at_1: number | null;
+}
+
+/** The read that answers an example's question: an op and its arguments. */
+export interface ExpectedCall {
+  op: string;
+  arguments: Record<string, unknown>;
+}
+
+/** What an example's answer must show. */
+export interface ExpectedProperty {
+  min_hits: number;
+  from_source: boolean;
+  contains: string | null;
 }
 
 /** A question the source answers, which the catalogue runs as a plain reader. */
@@ -193,6 +210,8 @@ export interface CardExample {
   query: string;
   tags: string[];
   fields: string[];
+  expected_call: ExpectedCall | null;
+  expected_property: ExpectedProperty | null;
 }
 
 /** A card's archive: `archived` from `archived_on` on, `current` before it; `preferred`
@@ -213,6 +232,29 @@ export interface CostView {
   window_days: number;
 }
 
+/** A move of a data set's mode the catalogue advises from its reads, live legs and spend.
+ *  `to` is the value an admin sends unchanged as the data set's `modes` entry on
+ *  `knowledge.source.update`. */
+export interface ModeMove {
+  data_set: string;
+  current: RungView;
+  to: RungView;
+  /** Codes: `reads_high`, `latency_over_share`, `rate_limited`, `repeats`, `reads_low`,
+   *  `cost_high`, `capped_by_terms`, `capped_by_capability`. */
+  reasons: string[];
+  /** The figures read, by name; null for anyone but a namespace or platform admin. */
+  signals: Record<string, number> | null;
+  /** Whether the reader may set the data set's mode. */
+  applicable: boolean;
+}
+
+/** The moves that apply now, from the figures of the `window_days` before `computed_at`. */
+export interface ModeAdvice {
+  computed_at: string;
+  window_days: number;
+  moves: ModeMove[];
+}
+
 /** A lint finding on a card's text: `refuse` keeps it from being saved or served, `advise`
  *  does not. */
 export interface CardLintFinding {
@@ -220,6 +262,65 @@ export interface CardLintFinding {
   action: string;
   field: string;
   detail: string;
+}
+
+/** One parameter of a live operation, as its approved spec declares it. */
+export interface LiveParamView {
+  name: string;
+  /** `string`, `int`, `float`, `bool`, `datetime`, `duration`, `enum`, `array_string` or
+   *  `array_int`. */
+  type: string;
+  required: boolean;
+  /** An enum's allowed values. */
+  values: string[];
+  /** On the first datetime of a pair: the widest span between the two, in seconds. */
+  max_range_s: number | null;
+  /** The other datetime of a range. */
+  pair: string | null;
+  description: string;
+}
+
+/** An approved live operation, with a `live.query` call that can be sent unchanged. */
+export interface LiveOperationView {
+  id: string;
+  /** `<namespace>/<source>/<operation>`: what a call names. */
+  address: string;
+  /** `query`, `get`, `status` or `search`. */
+  kind: string;
+  title: string;
+  description: string;
+  params: LiveParamView[];
+  /** The name and type of each column it answers, in order. */
+  columns: string[][];
+  /** What its last probe found: `ok`, `failing` or `unknown`. */
+  probe_state: string;
+  probed_at: string | null;
+  /** Why the last probe failed; "" when it passed or none ran. */
+  probe_reason: string;
+  example: { op: string; arguments: Record<string, unknown> };
+}
+
+/** What a live source's card adds: the operations its reader may call and the addresses
+ *  of its tables' schema cards. */
+export interface LiveCardView {
+  source_name: string;
+  engine: string;
+  /** The approved spec's digest. */
+  active_spec: string;
+  operations: LiveOperationView[];
+  schema_cards: string[];
+  ad_hoc_sql: boolean;
+}
+
+/** What an approved composite read's card adds: its parameters, its parts in order and a
+ *  call `live.query` takes as one of its `calls`. */
+export interface CompositeCardView {
+  /** The approved version's digest. */
+  digest: string;
+  /** The JSON Schema of a call's `params`. */
+  params: Record<string, unknown>;
+  example: Record<string, unknown>;
+  parts: { id: string; kind: string }[];
 }
 
 /** A source's card as `knowledge.source.list`, `.inspect` and a card write answer it. The
@@ -238,7 +339,7 @@ export interface SourceCardSummary {
 }
 
 export interface CatalogCard {
-  /** `source`, `repository_set` or `registration`. */
+  /** `source`, `repository_set`, `registration` or `composite`. */
   type: string;
   name: string;
   namespace: string;
@@ -246,7 +347,9 @@ export interface CatalogCard {
   engine: string;
   authority: string;
   owner: string;
-  /** How current its copies are: `current`, `behind`, `not_syncing`, `paused`, `unknown`. */
+  /** How current its copies are: `current`, `behind`, `not_syncing`, `paused`, `unknown`; or
+   *  `failed` for a live registration one of whose operations failed its scheduled probe three
+   *  times in a row. */
   state: string;
   description: string | null;
   tags: string[];
@@ -270,10 +373,17 @@ export interface CatalogCard {
    *  server sent and computes none of them. */
   rate: KnowledgeSourceRate | null;
   cost_30d: CostView | null;
+  /** Null when no move applies; absent from an older server's card. */
+  mode_advice?: ModeAdvice | null;
   /** The contract `mode`, `capabilities` and `data_sets` are read from; null unless
    *  `fields` names `contract`, on a repository set's card, and when the source's card
    *  could not be read. */
   contract: ContractView | null;
+  /** A live source's operations and schema cards; null on every other card. */
+  live: LiveCardView | null;
+  /** An approved composite read's parameters, parts and call; null on every other card,
+   *  absent from an older server's card. */
+  composite?: CompositeCardView | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
 }
@@ -364,22 +474,17 @@ export async function readRepositorySetCard(
   return read.pages.flatMap((p) => p.repository_sets).find((c) => c.name === tag) ?? null;
 }
 
-/** One source's clocks and mode (which carries its tier), for its Overview; null when the
- *  server sends no card of it. */
-export async function readCardClocks(
+/** One source's card holding only `fields`: its Overview's clocks and mode (which carries
+ *  its tier), its Contract's mode advice. Null when the server sends no card of it. */
+export async function readSourceCard(
   scope: Scope,
   name: string,
+  fields: readonly string[],
   opts: { signal?: AbortSignal } = {},
 ): Promise<CatalogCard | null> {
   const page = await post<KnowledgeCatalogOutput>(
     "/v1/knowledge.catalog",
-    {
-      org: scope.org,
-      namespace: scope.namespace,
-      sources: [name],
-      fields: ["clocks", "mode"],
-      include_items: false,
-    },
+    { org: scope.org, namespace: scope.namespace, sources: [name], fields, include_items: false },
     opts.signal,
   );
   return page.sources.find((c) => c.name === name && !c.continued) ?? null;

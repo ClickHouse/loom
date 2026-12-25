@@ -1,0 +1,17 @@
+{{- if eq .Values.store.mode "embedded" }}
+{{- /* The embedded store's file. One replica holds it; a Recreate rollout stops the old
+Pod before the new one mounts the claim. */}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "loom-chat-app.fullname" . }}-store
+  namespace: {{ .Release.Namespace | quote }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.store.embedded.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.store.embedded.size | quote }}
+{{- end }}

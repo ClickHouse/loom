@@ -111,6 +111,21 @@ async def test_a_blank_namespace_is_the_one_a_local_add_gets(receiving: Any) -> 
     assert out.namespace == "code-widgets"
 
 
+async def test_an_external_add_keeps_the_brackets_of_a_host_written_in_brackets(
+    receiving: Any,
+) -> None:
+    """Fails when an external add, which reads no remote, stores a URL on an IPv6 address
+    without the brackets of its host: the stored remote would parse as no remote, and the
+    row would be keyed by its name and not by the key this build derives for the indexer's
+    entry of the same URL, so no shipment built to that key would fit it."""
+    url = "https://[2001:db8::1]:8443/acme/api.git"
+    await admin.handle_code_repo_add(_external(repo=url, index_namespace="api-main"))
+    (row,) = _registered(receiving)
+    assert (row["repo"], row["git_remote"]) == ("[2001:db8::1]/acme/api", url)
+    (cfg,) = [c for c in repos.configured_repos() if c.namespace == "api-main"]
+    assert path_snapshot.shape_of(cfg)["repo"] == json.dumps("[2001:db8::1]:8443/acme/api")
+
+
 async def test_an_external_add_derives_a_named_namespace_only_without_an_explicit_one(
     receiving: Any,
 ) -> None:
@@ -205,7 +220,14 @@ async def test_a_name_in_use_in_the_org_is_refused(receiving: Any) -> None:
     receiving.ch.taken.add("widgets-main")
     with pytest.raises(ValidationError) as refused:
         await admin.handle_code_repo_add(_external())
-    assert refused.value.to_detail()["code"] == "REPO_EXISTS"
+    detail = refused.value.to_detail()
+    assert detail["code"] == "REPO_EXISTS"
+    # Another namespace here alone would fit no shipment: the sentence says the condition.
+    assert detail["message"] == (
+        "the namespace 'widgets-main' is taken in this org; a shipment fits an entry only "
+        "under the namespace of the indexer's own entry, so give both entries the same "
+        "other namespace"
+    )
     assert _registered(receiving) == []
 
 

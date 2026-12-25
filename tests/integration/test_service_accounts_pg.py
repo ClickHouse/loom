@@ -164,6 +164,8 @@ _EVERY_FLAG: dict[str, Any] = {
     "grants_only_max_role": "writer",
     "acting_for": "strict",
     "require_audience": True,
+    "companion_writer": "writer-bot",
+    "declares_derivation": True,
     "delegation": "consented",
     "public_client": True,
     "client_id_url": "https://bot.example.com/client.json",
@@ -499,6 +501,8 @@ async def test_a_flagged_bot_reads_back_with_its_flags_after_every_write(
         "grants_only_max_role": "writer",
         "acting_for": "strict",
         "require_audience": True,
+        "companion_writer": "writer-bot",
+        "declares_derivation": True,
     }
 
     assert await machines.forget_namespace(org, "docs", ch=ch) == [name]
@@ -523,6 +527,8 @@ async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
         "read_only": 1,
         "grants_only": 1,
         "grants_only_max_role": "writer",
+        "companion_writer": "writer-bot",
+        "declares_derivation": 1,
         "reads_as": ["support"],
         "redirect_uris": ["https://bot.example.com/back"],
     }
@@ -536,6 +542,8 @@ async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
         read_only=True,
         grants_only=True,
         grants_only_max_role=Role.WRITER,
+        companion_writer="writer-bot",
+        declares_derivation=True,
         reads_as=("support",),
         redirect_uris=("https://bot.example.com/back",),
     )
@@ -560,6 +568,8 @@ async def test_the_copy_keeps_a_flagged_bots_flags(admin: Any, ch: Any) -> None:
         "read_only": True,
         "grants_only": True,
         "grants_only_max_role": "writer",
+        "companion_writer": "writer-bot",
+        "declares_derivation": True,
     }
 
 

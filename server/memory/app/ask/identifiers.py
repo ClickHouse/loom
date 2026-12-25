@@ -18,7 +18,7 @@ from server.memory.app.ask.question_shapes import (
 )
 from server.memory.app.ask.result import _is_chunk_hit
 from server.memory.domain.query_planner import IDENTIFIER_STOP_WORDS, technical_identifiers
-from server.memory.domain.search_types import row_identity
+from server.memory.domain.search_types import row_identity, row_label, row_namespace
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
 from server.observability import degradations
 
@@ -136,8 +136,10 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
         qvec: list[float] = []
         try:
             from server.embedding import get_embedder
+            from server.embedding.bound import fit_search_query
 
-            qvec = list(await get_embedder().embed(question))
+            embedder = get_embedder()
+            qvec = list(await embedder.embed(await fit_search_query(embedder, question)))
         except Exception as exc:  # noqa: BLE001 — length order is the fallback
             degradations.partial("memory.ask", "mention_ranking_dropped", exc)
             qvec = []
@@ -172,21 +174,24 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
             continue
         have.add(k)
         try:
-            out.append(
-                _MemorySearchHit(
-                    memory_key=k,
-                    memory_type="episodic",
-                    content_excerpt=str(r.get("content_excerpt") or ""),
-                    distance=0.05,
-                    similarity=0.95,
-                    rank_score=0.95,
-                    source="chunk",
-                    valid_at=str(r.get("valid_at") or "")[:19],
-                )
+            hit = _MemorySearchHit(
+                memory_key=k,
+                memory_type="episodic",
+                content_excerpt=str(r.get("content_excerpt") or ""),
+                distance=0.05,
+                similarity=0.95,
+                rank_score=0.95,
+                source="chunk",
+                # The row the passage was cut from: its receipt and the run's record.
+                parent_memory_key=str(r.get("parent_memory_key") or ""),
+                valid_at=str(r.get("valid_at") or "")[:19],
             )
         except Exception as exc:  # noqa: BLE001 — skip a row that won't validate
             degradations.partial("memory.ask", "mention_chunk_dropped", exc)
             continue
+        hit._row_namespace = row_namespace(r)
+        hit._row_label = row_label(r)  # what the window's note records it with
+        out.append(hit)
     return out
 
 
@@ -504,6 +509,8 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
                 # Injected chunks rank just under the injected facts.
                 rank_score=1.0 if not k.startswith("chunk:") else 0.95,
                 source="chunk" if k.startswith("chunk:") else "fact",
+                # A chunk's row is the memory it was cut from: its receipt and the run's record.
+                parent_memory_key=str(r.get("parent_memory_key") or ""),
                 # The fact's own clock (valid_at), not the ingest wall-clock:
                 # the latest-statement verifier compares this against the
                 # `[user @ ...]` turn stamps in chunks, and created_at is
@@ -515,6 +522,8 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
             degradations.partial("memory.ask", "identifier_rows_dropped", exc)
             continue
         hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
+        hit._row_namespace = row_namespace(r)
+        hit._row_label = row_label(r)  # what the window's note records it with
         out.append(hit)
     return out
 
@@ -542,10 +551,12 @@ async def _inject_identifier_memories(
         qvec: list[float] = []
         try:
             from server.embedding import get_embedder
+            from server.embedding.bound import fit_search_query
 
             q = getattr(search_input, "query", "") or ""
             if q:
-                qvec = list(await get_embedder().embed(q))
+                embedder = get_embedder()
+                qvec = list(await embedder.embed(await fit_search_query(embedder, q)))
         except Exception as err:  # noqa: BLE001 — relevance ranking is best-effort
             degradations.partial("embedder", "identifier_ranking_dropped", err)
             qvec = []
@@ -593,7 +604,7 @@ async def _inject_identifier_memories(
                         case_insensitive=case_insensitive,
                         # Identity eligibility must match the main retrieval leg — else the
                         # injected rows (prepended to synthesis at rank 1.0) can carry
-                        # another agent's/user's private or expired memories on a shared
+                        # another agent's/user's own or expired memories on a shared
                         # namespace.
                         scope=getattr(search_input, "scope", "private"),
                         agent=getattr(search_input, "agent", "*"),

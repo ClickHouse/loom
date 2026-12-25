@@ -29,6 +29,8 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeIngestCancelOutput,
     KnowledgeIngestInput,
     KnowledgeIngestOutput,
+    KnowledgeIngestRetryInput,
+    KnowledgeIngestRetryOutput,
     KnowledgeIngestStatusInput,
     KnowledgeIngestStatusOutput,
     KnowledgeListInput,
@@ -51,6 +53,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeUpsertOutput,
 )
 from server.knowledge.api.models_query import KnowledgeQueryInput, KnowledgeQueryOutput
+from server.knowledge.app import links_expand
 from server.knowledge.app.datasets import (
     handle_knowledge_dataset_approve,
     handle_knowledge_dataset_get,
@@ -61,6 +64,7 @@ from server.knowledge.app.ingest import (
     handle_knowledge_formats,
     handle_knowledge_ingest,
     handle_knowledge_ingest_cancel,
+    handle_knowledge_ingest_retry,
     handle_knowledge_ingest_status,
 )
 from server.knowledge.app.inspect import handle_knowledge_inspect
@@ -76,14 +80,14 @@ from server.knowledge.app.restore import handle_knowledge_restore
 from server.knowledge.app.synthesize import handle_knowledge_synthesize
 from server.knowledge.app.writes import (
     handle_knowledge_add,
-    handle_knowledge_bulk_add,
+    handle_knowledge_bulk_add_op,
     handle_knowledge_bulk_delete,
     handle_knowledge_delete,
     handle_knowledge_update_metadata,
-    handle_knowledge_upsert,
+    handle_knowledge_upsert_op,
 )
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S, Operation, Role
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import OFFSET, ReplyShape
 
 knowledge_add = Operation(
     name="knowledge.add",
@@ -100,9 +104,10 @@ knowledge_upsert = Operation(
     maturity="experimental",
     input_model=KnowledgeUpsertInput,
     output_model=KnowledgeUpsertOutput,
-    handler=handle_knowledge_upsert,
+    handler=handle_knowledge_upsert_op,
     idempotent=True,
     required_role=Role.WRITER,
+    stores_content=True,
     audit=False,
 )
 
@@ -115,13 +120,17 @@ knowledge_search = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # The live sources' hits come last, and a cut names the live handle that pages the
+    # ones it left out (`cut.next_live`).
     reply_shape=ReplyShape(
         kind="items",
-        paths=("results",),
-        narrow=("top_k",),
+        paths=("results", "live.results"),
+        narrow=("top_k", "fields", "snippet_chars"),
         # The fold count counts the copies of every hit the answer held: a page of the cut
         # counts those of the hits it serves.
         derived=(("results", ("dedupe_collapsed",)),),
+        live_paths=("live.results",),
+        shed=links_expand.shed_linked,
     ),
 )
 
@@ -204,9 +213,10 @@ knowledge_bulk_add = Operation(
     name="knowledge.bulk_add",
     input_model=KnowledgeBulkAddInput,
     output_model=KnowledgeBulkAddOutput,
-    handler=handle_knowledge_bulk_add,
+    handler=handle_knowledge_bulk_add_op,
     idempotent=True,
     required_role=Role.WRITER,
+    stores_content=True,
     audit=False,
     criticality="batch",
 )
@@ -266,6 +276,8 @@ knowledge_synthesize = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=True,
+    # The answer is a read under the caller's access at the time of the call.
+    replays=False,
 )
 
 knowledge_outline = Operation(
@@ -277,6 +289,16 @@ knowledge_outline = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # The section's text is served first, then the outline and the anchors, marks and
+    # warnings of the whole document, which a document with no headings holds alone; a
+    # cut continues by replay.
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("sections", "document_anchors", "document_marks", "anchor_warnings"),
+        lead=("section_content",),
+        narrow=("section_path", "include_children"),
+        resume=OFFSET,
+    ),
 )
 
 knowledge_dedup_resolve = Operation(
@@ -326,6 +348,17 @@ knowledge_ingest_cancel = Operation(
     maturity="experimental",
 )
 
+knowledge_ingest_retry = Operation(
+    name="knowledge.ingest_retry",
+    input_model=KnowledgeIngestRetryInput,
+    output_model=KnowledgeIngestRetryOutput,
+    handler=handle_knowledge_ingest_retry,
+    idempotent=True,  # a second call finds the job pending and queues nothing
+    required_role=Role.ADMIN,
+    audit=True,
+    maturity="experimental",
+)
+
 knowledge_formats = Operation(
     name="knowledge.formats",
     input_model=KnowledgeFormatsInput,
@@ -368,6 +401,15 @@ knowledge_query = Operation(
     required_role=Role.VIEWER,
     audit=False,
     maturity="experimental",
+    # The rows are cut, and each page holds the row ids of the rows it holds; a cut
+    # continues by replay.
+    reply_shape=ReplyShape(
+        kind="items",
+        paths=("rows",),
+        paired=(("rows", "row_ids"),),
+        narrow=("limit",),
+        resume=OFFSET,
+    ),
 )
 
 knowledge_inspect = Operation(
@@ -402,6 +444,7 @@ OPERATIONS: list[Operation] = [
     knowledge_ingest,
     knowledge_ingest_status,
     knowledge_ingest_cancel,
+    knowledge_ingest_retry,
     knowledge_formats,
     knowledge_dataset_get,
     knowledge_dataset_approve,

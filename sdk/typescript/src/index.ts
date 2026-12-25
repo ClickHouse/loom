@@ -8,23 +8,38 @@ export type {
   TokenRevoked,
   TokenRow,
 } from "./account.js";
-export type { Body, Scope } from "./agent.js";
+export type { AgentOptions, Body, Scope } from "./agent.js";
 export { Agent, Datapack, SENTINEL } from "./agent.js";
 export type {
   AskInput,
   AssistantAnswer,
   AssistantChat,
   AssistantCitation,
+  AssistantCitationDocSet,
   AssistantCompletion,
   AssistantEvent,
+  AssistantHistoryUsed,
+  AssistantNotChecked,
   AssistantStep,
   AssistantSupport,
   AssistantTurn,
   AssistantUsage,
 } from "./assistant.js";
-export { ASSISTANT_ROUTE } from "./assistant.js";
-export type { ProbeResult } from "./capabilities.js";
-export { Capabilities, capabilities, probe } from "./capabilities.js";
+export type { Postable } from "./audience.js";
+export {
+  askerNote,
+  chooseAudience,
+  DEFAULT_MEMBERSHIP_CACHE_S,
+  MAX_MEMBERSHIP_CACHE_S,
+  MembershipCheck,
+  postable,
+  WITHHELD_FOR_AUDIENCE,
+  within,
+} from "./audience.js";
+export { auditReads, auditReadsPage } from "./audit-reads.js";
+export { canonicalJson } from "./canonical-json.js";
+export type { ProbeResult, WriteLabels } from "./capabilities.js";
+export { Capabilities, capabilities, probe, writeLabelsOf } from "./capabilities.js";
 export type {
   GroupClient,
   Groups,
@@ -37,10 +52,14 @@ export type {
 export { LoomClient, readEnv } from "./client.js";
 export type { CredentialOptions, LoginOptions, WhoAmI } from "./credentials.js";
 export { accessToken, defaultProfile, login, logout, StoredLogin, sameServer, whoami } from "./credentials.js";
+export type { ConsentLinkOptions, DelegationOptions, GrantStore, TokenForOptions } from "./delegation.js";
+export { DelegatedToken, Delegation, MemoryGrantStore } from "./delegation.js";
 export type { ErrorCategory, LoomErrorDetail, LoomErrorOptions } from "./errors.js";
 export {
+  AnswerAlreadyStarted,
   AuthError,
   BackendUnavailable,
+  DelegationRequired,
   errorFromResponse,
   IdempotentConflict,
   IdempotentInProgress,
@@ -63,7 +82,7 @@ export type { FileData, IngestFileInput, KnowledgeFiles, Upload, UploadOptions, 
 export { INGEST_DONE } from "./files.js";
 export type * from "./generated/ops.js";
 export type { OpMap, OpName, OpSpec } from "./generated/ops.js";
-export { GENERATED_OP_COUNT, OP_BY_NAME, OPS } from "./generated/ops.js";
+export { GENERATED_OP_COUNT, MCP_TOOL_OPS, OP_BY_NAME, OPS } from "./generated/ops.js";
 export type { Logger, LogLevel } from "./logging.js";
 export {
   consoleLogger,
@@ -103,13 +122,17 @@ export type {
   AgentToolsOptions,
   AnthropicToolDefinition,
   JsonSchema,
+  LoomToolsOptions,
   OpenAIToolDefinition,
   ToolDefinition,
   ToolFormat,
   ToolName,
+  ToolSource,
   ToolSpec,
 } from "./tools.js";
 export { AgentTools, LOOM_TOOL_SPECS, toolDefinitions } from "./tools.js";
+export type { ListedSchema, ToolCallOptions, ToolsetToolsOptions } from "./toolset-tools.js";
+export { ToolsetTools } from "./toolset-tools.js";
 export type { CallOptions, CallResult, FetchLike, RateState, TransportOptions } from "./transport.js";
-export { randomId, Transport } from "./transport.js";
+export { ASSISTANT_ROUTE, randomId, Transport } from "./transport.js";
 export { SDK_IDENT, SDK_NAME, SDK_VERSION } from "./version.js";

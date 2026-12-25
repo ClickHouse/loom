@@ -44,6 +44,7 @@ from loom.transport import (
     check_header_value,
     parse_retry_after,
     retry_after_from,
+    runtime_ident,
     unreachable_error,
 )
 
@@ -886,6 +887,7 @@ _STACK_LOGGERS = frozenset({"loom", "httpx", "httpcore", "h11", "h2", "hpack"})
 _VALUE_RULE = "must be printable ASCII text with no space at either end"
 _CALL_PATH = "/v1/memory.get"
 _STREAM_PATH = "/v1/assistant.chat"
+_REQUEST_PATH = "/mcp"
 #: A header whose value is a key as a file holds it, line break included.
 _KEY_FROM_A_FILE = {"X-Api-Key": "pw-made-up-key-0123456789\n"}
 #: A request id of another form than the one the server keeps.
@@ -992,6 +994,10 @@ async def _in_stream_headers(t: Transport, given: Any) -> None:
         pass
 
 
+async def _in_request_headers(t: Transport, given: Any) -> None:
+    await t.request("POST", _REQUEST_PATH, json={}, headers=given)
+
+
 async def _from_the_hook(t: Transport, given: Any) -> None:
     async def hook(op_path: str, payload: dict[str, Any]) -> Any:
         return given
@@ -1005,6 +1011,7 @@ async def _from_the_hook(t: Transport, given: Any) -> None:
 _ENTRIES: dict[str, tuple[Any, str, str]] = {
     "extra_headers of a call": (_in_extra_headers, _CALL_PATH, "extra_headers"),
     "headers of a stream": (_in_stream_headers, _STREAM_PATH, "headers"),
+    "headers of a request": (_in_request_headers, _REQUEST_PATH, "headers"),
     "what a before_post hook returns": (_from_the_hook, _CALL_PATH, "the before_post hook"),
 }
 
@@ -1308,17 +1315,103 @@ async def test_a_header_a_request_can_carry_is_sent_as_given_by_a_call_and_by_a_
 ) -> None:
     """Fails when a header whose name is an HTTP token and whose value is printable ASCII
     text with no space at either end, in `str` or in `bytes`, is refused, or reaches the
-    server under another name or with another value."""
+    server under another name or with another value, from a call, a stream or a raw
+    request."""
 
     def as_bytes(text: Any) -> bytes:
         return text if isinstance(text, bytes) else text.encode("ascii")
 
     sent: list[httpx.Request] = []
     t = _recording(sent)
-    for send in (_in_extra_headers, _in_stream_headers):
+    for send in (_in_extra_headers, _in_stream_headers, _in_request_headers):
         await send(t, {name: value})
     await t.close()
-    assert [(as_bytes(name), as_bytes(value)) in req.headers.raw for req in sent] == [True, True]
+    assert [(as_bytes(name), as_bytes(value)) in req.headers.raw for req in sent] == [True] * 3
+
+
+@pytest.mark.parametrize("entry", ["headers of a stream", "headers of a request"])
+@pytest.mark.parametrize(
+    "name",
+    ["Authorization", "authorization", "AUTHORIZATION", b"authorization"],
+    ids=["as written", "lower case", "upper case", "bytes"],
+)
+async def test_a_stream_or_a_request_refuses_an_authorization_header_in_any_letter_case(
+    entry: str, name: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when an `Authorization` header a stream or a raw request is given is sent,
+    which would replace the transport's credential, raises another error than the SDK's
+    refusal, or when a text of the refusal or a log record holds its value."""
+    given = {"X-Team": "made-up-team", name: "Bearer made-up-token-0002"}
+    said = await _refusal(_ENTRIES[entry], given, caplog)
+    assert said == (
+        f"{_ENTRIES[entry][1]}: not sent: headers cannot carry a credential: the transport sends it"
+    )
+
+
+async def test_a_stream_sends_its_own_headers_over_a_callers_of_the_same_name() -> None:
+    """Fails when a header a stream is given replaces, in any letter case or named in
+    bytes, one the transport sends itself (the credential, the SDK's identity, `Accept`,
+    the request id) or goes beside it, names an audience to a route that takes none, or
+    when a header of another name is not sent."""
+    sent: list[httpx.Request] = []
+    t = _recording(sent)
+    given = {
+        "User-Agent": "made-up-agent",
+        "x-loom-sdk": "made-up-sdk",
+        "X-LOOM-RUNTIME": "made-up-runtime",
+        b"accept": "made-up/type",
+        "X-Request-Id": "made-up-id",
+        "X-Loom-Audience": "group:ops",
+        "X-Team": "made-up-team",
+    }
+    await _in_stream_headers(t, given)
+    await t.close()
+    headers = sent[0].headers
+    own = ("Authorization", "User-Agent", "X-Loom-SDK", "X-Loom-Runtime", "Accept")
+    assert [headers.get_list(name) for name in own] == [
+        [f"Bearer {_OWN_KEY}"],
+        [SDK_IDENT],
+        [SDK_IDENT],
+        [runtime_ident()],
+        ["text/event-stream"],
+    ]
+    [request_id] = headers.get_list("X-Request-Id")
+    assert re.fullmatch(r"[0-9a-f-]{36}", request_id)
+    assert "X-Loom-Audience" not in headers
+    assert headers.get_list("X-Team") == ["made-up-team"]
+
+
+async def test_a_request_sends_its_own_headers_over_a_callers_of_the_same_name() -> None:
+    """Fails when a header a raw request is given replaces, in any letter case or named in
+    bytes, one the transport sends itself (the credential, the SDK's identity, the request
+    id) or goes beside it, names an audience or declares session protection, which are the
+    transport's, or when a header of another name, `Accept` among them, is not sent."""
+    sent: list[httpx.Request] = []
+    t = _recording(sent)
+    given = {
+        "user-agent": "made-up-agent",
+        b"x-loom-sdk": "made-up-sdk",
+        "X-REQUEST-ID": "made-up-id",
+        "x-loom-audience": "group:ops",
+        "x-loom-session-protection": "v1",
+        "Accept": "application/json, text/event-stream",
+        "X-Team": "made-up-team",
+    }
+    await _in_request_headers(t, given)
+    await t.close()
+    headers = sent[0].headers
+    own = ("Authorization", "User-Agent", "X-Loom-SDK", "X-Loom-Runtime")
+    assert [headers.get_list(name) for name in own] == [
+        [f"Bearer {_OWN_KEY}"],
+        [SDK_IDENT],
+        [SDK_IDENT],
+        [runtime_ident()],
+    ]
+    [request_id] = headers.get_list("X-Request-Id")
+    assert re.fullmatch(r"[0-9a-f-]{36}", request_id)
+    assert "X-Loom-Audience" not in headers and "X-Loom-Session-Protection" not in headers
+    assert headers.get_list("Accept") == ["application/json, text/event-stream"]
+    assert headers.get_list("X-Team") == ["made-up-team"]
 
 
 # ---- identifying headers and the response envelope ----------------------

@@ -396,6 +396,7 @@ def _score_row(key: str, status: str) -> dict[str, Any]:
         "tags": [],
         "entities": [],
         "source_trace": "",
+        "source_class": "",
         "verified_by": "",
         "verified_sha256": "",
         "content_sha256": "",

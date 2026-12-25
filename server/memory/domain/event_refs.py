@@ -21,9 +21,8 @@ from typing import Any, ClassVar, Literal
 from pydantic import BaseModel
 
 from server.core.datetimes import as_aware_utc
-from server.core.hashing import hash_text
+from server.memory.domain.code_change import clear_times
 from server.memory.domain.temporal_sql import SERVED_STATUSES
-from server.memory.domain.trust import CONFIRMED_STATES, verification_state
 
 # Raise on any change to the patterns below: the worker extracts every memory again.
 CUE_VERSION = 3
@@ -351,8 +350,8 @@ def marks(
 ) -> bool:
     """Whether `ref` makes the memory `head` out of date now: a cued ref of a repository
     indexed here, made from the memory's current inputs (`inputs_now`), whose item
-    merged or closed after the text was written, on a served head that no attestation
-    dated at or after the event covers. `head` is a served row (with `content_sha256`)
+    merged or closed after the text was written, on a served head that nobody said at or
+    after the event is still true. `head` is a served row (with `content_sha256`)
     or a link worker head (with `sha`)."""
     if ref["cue"] not in CUE_CLASSES:
         return False
@@ -364,21 +363,14 @@ def marks(
         return False
     if head["status"] not in SERVED_STATUSES or head.get("tombstoned_at") is not None:
         return False
-    return not _attested_since(head, item.event_at)
+    return not _confirmed_since(head, item.event_at)
 
 
-def _attested_since(head: Mapping[str, Any], at: datetime | None) -> bool:
-    """A current attestation of the head's text (a person's or a service account's),
-    dated at or after `at`."""
-    sha = hash_text(head.get("content_sha256") or head.get("sha"))
-    state = verification_state(head.get("verified_by"), head.get("verified_sha256"), sha)
-    verified_at = as_aware_utc(head.get("verified_at"))
-    return (
-        state in CONFIRMED_STATES
-        and verified_at is not None
-        and at is not None
-        and verified_at >= at
-    )
+def _confirmed_since(head: Mapping[str, Any], at: datetime | None) -> bool:
+    """Somebody (a person, a service account or an agent) said at or after `at` that the
+    head's current text is still true (`code_change.clear_times`)."""
+    times = [as_aware_utc(t) for t in clear_times(head) if t is not None]
+    return at is not None and any(t >= at for t in times)
 
 
 # --- what a read serves ----------------------------------------------------------------

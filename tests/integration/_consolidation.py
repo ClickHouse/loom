@@ -104,14 +104,13 @@ async def consolidated(
 ) -> Any:
     """`memory.consolidate` run in this process once the `rows` written are candidates
     (their vectors, and under Postgres their rows, reach ClickHouse after the write
-    answers), the merge model answering `answer`."""
+    answers), the merge model answering `answer`. The wait reads them as the handler
+    does, through `consolidate.candidates`."""
     from server.core import pg
     from server.embedding import get_embedder
     from server.memory.api.models_admin import MemoryConsolidateInput
     from server.memory.app import consolidate
     from server.memory.app.pg_delivery import deliver_namespace
-    from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
-    from server.memory.domain.memory_types import JUDGED_ALONE_TYPES
 
     input = MemoryConsolidateInput(org=org, namespace=namespace, agent=AGENT, min_age_seconds=0)
 
@@ -120,21 +119,12 @@ async def consolidated(
             # A write may answer at its commit, before the server's lanes publish it:
             # publish what is due here too, as a lane would.
             await deliver_namespace(org, namespace)
-        found = await ch.query_all(
-            consolidate._CONSOLIDATION_CANDIDATES_SQL,
-            params={
-                "org": org,
-                "ns": namespace,
-                "agent": AGENT,
-                "uid": input.user_id,
-                "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
-                "ids": [],
-                "keys": [],
-                "limit": int(input.limit),
-                "model": get_embedder().model_name,
-                "unmerged": sorted(JUDGED_ALONE_TYPES),
-                "sent": sorted(SENTINEL_ENTITIES),
-            },
+        found, _ = await consolidate.candidates(
+            ch,
+            input,
+            age_cutoff=datetime.now(UTC).replace(tzinfo=None),
+            limit=input.limit,
+            model=get_embedder().model_name,
         )
         return len(found) == rows
 

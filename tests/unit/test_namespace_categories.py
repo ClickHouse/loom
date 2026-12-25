@@ -26,6 +26,7 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import namespace_catalog as catalog
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, VECTOR, LocalCH, ddl
 
 # ClickHouse's clock in the fake, in nanoseconds.
 _CLOCK = 1_700_000_000_000_000_000
@@ -38,12 +39,18 @@ def _sha(text: str) -> str:
 
 class _Embedder:
     model_name = "fake-embed"
+    dim = 3
 
     def __init__(self) -> None:
-        self.texts: list[str] = []
+        self.texts: list[str] = []  # documents: what a register stores
+        self.queries: list[str] = []  # what a search embeds
+
+    async def embed_many(self, texts: list[str]) -> list[list[float]]:
+        self.texts.extend(texts)
+        return [[0.1, 0.2, 0.3] for _ in texts]
 
     async def embed(self, text: str) -> list[float]:
-        self.texts.append(text)
+        self.queries.append(text)
         return [0.1, 0.2, 0.3]
 
 
@@ -152,7 +159,7 @@ def ch(monkeypatch: pytest.MonkeyPatch, embedder: _Embedder, leased: list[str]) 
     return fake
 
 
-def test_a_registration_outranks_an_imported_row(ch: _CH) -> None:
+def test_a_registration_outranks_an_imported_row(ch: _CH, embedder: _Embedder) -> None:
     imported_version = _CLOCK + _HOUR
     ch.stored.append(_stored(version=imported_version))
     out = _register()
@@ -160,6 +167,8 @@ def test_a_registration_outranks_an_imported_row(ch: _CH) -> None:
     assert row["version"] > imported_version, "the later write must win under FINAL"
     assert row["embedding_dim"] == 3 and row["embedding_model"] == "fake-embed"
     assert out.written is True and out.embedded is True
+    # Stored and searched with a query's vector: a document, never a query.
+    assert embedder.texts == ["billing"] and embedder.queries == []
 
 
 def test_absent_refuses_a_registered_name_and_echoes_no_stored_text(ch: _CH) -> None:
@@ -335,11 +344,11 @@ def test_a_guarded_register_lands_over_a_head_stamped_ahead_of_the_clock(
 def test_a_category_registered_during_the_embedding_is_refused_under_the_lease(
     ch: _CH, embedder: _Embedder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _embed_while_another_registers(text: str) -> list[float]:
+    async def _embed_while_another_registers(texts: list[str]) -> list[list[float]]:
         ch.stored.append(_stored("theirs"))
-        return [0.1, 0.2, 0.3]
+        return [[0.1, 0.2, 0.3]]
 
-    monkeypatch.setattr(embedder, "embed", _embed_while_another_registers)
+    monkeypatch.setattr(embedder, "embed_many", _embed_while_another_registers)
     with pytest.raises(PreconditionFailedError):
         _register(description="mine", if_match_sha256="absent")
     assert ch.inserted == [] and len(ch.live_reads) == 2
@@ -410,17 +419,17 @@ def test_two_guarded_registers_of_one_name_write_once(
             async with lock:
                 yield True
 
-        async def _embed(text: str) -> list[float]:
+        async def _embed(texts: list[str]) -> list[list[float]]:
             # Each caller's first read has found no category; the second caller stays
             # here until the first has left the lease.
             await both_read.wait()
             task = asyncio.current_task()
             if task is not None and task.get_name() == second:
                 await first_left.wait()
-            return [0.1, 0.2, 0.3]
+            return [[0.1, 0.2, 0.3]]
 
         monkeypatch.setattr(catalog.leases, "holding", _exclusive)
-        monkeypatch.setattr(embedder, "embed", _embed)
+        monkeypatch.setattr(embedder, "embed_many", _embed)
 
         async def _call(who: str) -> Any:
             body = NamespaceRegisterCategoryInput(
@@ -497,3 +506,47 @@ def test_search_categories_filters_the_query_embedding_space(
     assert statement.params["org"] == "o" and statement.params["ns"] == "n"
     assert "embedding_dim > 0" in where and "tombstoned_at IS NULL" in where
     assert out.results == []
+
+
+def _category(category_id: str, name: str, embedding: str) -> str:
+    return (
+        "INSERT INTO loom.categories (org, namespace, category_id, name, description, summary, "
+        "embedding, embedding_model, embedding_dim) VALUES "
+        f"('o', 'n', '{category_id}', '{name}', '', '', {embedding}, 'fake-embed', 3072)"
+    )
+
+
+class _WideEmbedder(_Embedder):
+    async def embed(self, text: str) -> list[float]:
+        self.texts.append(text)
+        return [0.1] * 3072
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("stored", [(3, 2, 1), (1, 2, 3)], ids=["ids-falling", "ids-rising"])
+def test_search_categories_at_one_distance_come_in_the_order_of_their_ids(
+    monkeypatch: pytest.MonkeyPatch, stored: tuple[int, ...]
+) -> None:
+    """A cut answer continues by replaying the call, so categories at one distance come in
+    the order of their ids on every call, whichever order the table stores them in (by
+    name and by insert, here alike), and a later page serves each once. The nearest still
+    comes first."""
+    orthogonal = "[" + ",".join(["0.1", "-0.1"] * 1536) + "]"
+    ties = [_category(f"c-{n}", name, orthogonal) for n, name in zip(stored, "abc", strict=True)]
+    ch = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("categories"),
+        _category("c-9", "z", VECTOR),
+        *ties,
+    )
+    monkeypatch.setattr(catalog, "get_client", lambda: ch)
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: _WideEmbedder())
+
+    out = asyncio.run(
+        catalog.handle_namespace_search_categories(
+            NamespaceSearchCategoriesInput(org="o", namespace="n", query="bills")
+        )
+    )
+
+    assert [hit.category_id for hit in out.results] == ["c-9", "c-1", "c-2", "c-3"]
+    assert len({hit.distance for hit in out.results[1:]}) == 1

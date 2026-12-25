@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Final
 
-from server.core import ch_params, governance_journal
+from server.core import ch_params, governance_journal, label_scope
 from server.core.ch import own_write_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import to_naive_utc
@@ -94,10 +94,14 @@ _KEY: Final = "(namespace, agent, user_id, session_id, memory_key, doc_namespace
 _KEY_COLUMNS: Final = _KEY[1:-1]
 _KEY_TYPE: Final = "Tuple(String, String, String, String, String, String, String)"
 _KEYS: Final = f"{{keys:Array({_KEY_TYPE})}}"
-_PREFIX: Final = (
-    "org = {org:String} AND namespace = {ns:String} AND agent = 'loom-decisions'"
-    " AND user_id = '-' AND session_id = '-'"
-)
+# The extractor's team rows; `_PREFIX` of one namespace, and `_SERVED_PREFIX` with the
+# request's label condition in a read that serves rows (`label_scope.fill`): the whole
+# condition on `loom.memory` after FINAL, the names alone on the edges, which hold no
+# label column.
+_EXTRACTOR_ROWS: Final = "agent = 'loom-decisions' AND user_id = '-' AND session_id = '-'"
+_PREFIX: Final = f"org = {{org:String}} AND namespace = {{ns:String}} AND {_EXTRACTOR_ROWS}"
+_SERVED_PREFIX: Final = f"org = {{org:String}} AND /*label*/ AND {_EXTRACTOR_ROWS}"
+_EDGE_PREFIX: Final = f"org = {{org:String}} AND /*key*/ AND {_EXTRACTOR_ROWS}"
 NIL_UUID: Final = "00000000-0000-0000-0000-000000000000"
 # not a setting: a read of a document's edges that answers more is a defect, not a page.
 _DOCUMENT_EDGES_MAX: Final = 100_000
@@ -804,17 +808,17 @@ async def kept_edges(
     """The namespace's kept edges of served rows, newest first: own edges only, since a
     kept edge whose row a person deleted is no finding and an earlier edge names a row no
     read serves."""
-    rows = await (ch or _default_client()).query_all(
-        f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
-        WHERE {_PREFIX} AND state = 'kept'
+    params: dict[str, Any] = {"org": org, "decidable": list(DECIDABLE_STATUSES), "limit": limit}
+    sql = f"""SELECT {_COLUMNS} FROM loom.decision_sources FINAL
+        WHERE {_EDGE_PREFIX} AND state = 'kept'
           AND (memory_key, memory_id) IN (
               SELECT memory_key, memory_id FROM loom.memory FINAL
-              WHERE {_PREFIX} AND memory_type = 'decision' AND tombstoned_at IS NULL
+              WHERE {_SERVED_PREFIX} AND memory_type = 'decision' AND tombstoned_at IS NULL
                 AND status IN {{decidable:Array(String)}})
         ORDER BY changed_at DESC
-        LIMIT {{limit:UInt32}}""",
-        {"org": org, "ns": namespace, "decidable": list(DECIDABLE_STATUSES), "limit": limit},
-    )
+        LIMIT {{limit:UInt32}}"""
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    rows = await (ch or _default_client()).query_all(sql, params)
     return [_decode(org, r) for r in rows]
 
 
@@ -1109,27 +1113,28 @@ async def source_decisions(
     """(unfrozen, frozen) of the served decisions with a live own edge to the source's
     documents of the namespace: frozen when pinned, attested or with a recorded outcome
     (an edit by a person is not read here)."""
-    rows = await (ch or _default_client()).query_all(
-        f"""SELECT countIf(m.frozen = 0) AS unfrozen, countIf(m.frozen = 1) AS frozen
+    # `ns` names the source's namespace as the edges' document namespace.
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "name": source_name,
+        "outcome": OUTCOME_KNOWN_TAG,
+        "decidable": list(DECIDABLE_STATUSES),
+    }
+    sql = f"""SELECT countIf(m.frozen = 0) AS unfrozen, countIf(m.frozen = 1) AS frozen
         FROM (SELECT DISTINCT memory_key, toString(memory_id) AS memory_id
               FROM loom.decision_sources FINAL
-              WHERE {_PREFIX} AND doc_namespace = {{ns:String}}
+              WHERE {_EDGE_PREFIX} AND doc_namespace = {{ns:String}}
                 AND source_name = {{name:String}} AND state = 'live') AS e
         INNER JOIN (SELECT memory_key, toString(memory_id) AS memory_id,
                            toUInt8(pinned = 1 OR {attested_sql()}
                                    OR has(tags, {{outcome:String}})) AS frozen
                     FROM loom.memory FINAL
-                    WHERE {_PREFIX} AND tombstoned_at IS NULL
+                    WHERE {_SERVED_PREFIX} AND tombstoned_at IS NULL
                       AND status IN {{decidable:Array(String)}}) AS m
-        USING (memory_key, memory_id)""",
-        {
-            "org": org,
-            "ns": namespace,
-            "name": source_name,
-            "outcome": OUTCOME_KNOWN_TAG,
-            "decidable": list(DECIDABLE_STATUSES),
-        },
-    )
+        USING (memory_key, memory_id)"""
+    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    rows = await (ch or _default_client()).query_all(sql, params)
     r = rows[0] if rows else {"unfrozen": 0, "frozen": 0}
     return int(r["unfrozen"]), int(r["frozen"])
 

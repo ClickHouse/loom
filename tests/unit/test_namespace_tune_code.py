@@ -90,15 +90,15 @@ class World:
         async def readable_repo_ids(org: str, ids: Any) -> frozenset[str]:
             return frozenset(i for i in ids if i not in self.unreadable)
 
-        async def readable_repository(org: str, *, repo: str, namespace: str) -> Any:
+        async def readable_kept_repository(org: str, repo: str) -> Any:
             found = next((r for r in (SHOP, API) if repo in (r.name, r.repo_id)), None)
             if found is None or found.repo_id in self.unreadable:
                 return None
-            return SimpleNamespace(repository=found)
+            return found
 
         async def listed(inp: Any) -> Any:
-            # Every status and kind of the namespace's own entries.
-            assert (inp.status, inp.origin) == (None, "namespace")
+            # Every status, kind and origin: a seed relation's words are taken too.
+            assert (inp.status, inp.origin) == (None, None)
             self.reads.append("ontology")
             return SimpleNamespace(entries=self.entries)
 
@@ -133,7 +133,7 @@ class World:
         monkeypatch.setattr(code_refs, "code_refs_writable", writable)
         monkeypatch.setattr(code_refs, "namespace_repositories", namespace_repositories)
         monkeypatch.setattr(code_refs, "readable_repo_ids", readable_repo_ids)
-        monkeypatch.setattr(ntc, "readable_repository", readable_repository)
+        monkeypatch.setattr(code_refs, "readable_kept_repository", readable_kept_repository)
         monkeypatch.setattr(ntc, "handle_namespace_list_ontology", listed)
         monkeypatch.setattr(memory_links, "indexed_head", indexed_head)
         monkeypatch.setattr(domain_types, "candidates", candidates)
@@ -182,7 +182,14 @@ async def test_a_draft_registers_its_name_with_code_refs_in_id_form(world: World
     ]
     # The id form: the repository's id, so a ref names the repository it was drafted from.
     assert [split_stored(r) for r in refs][1] == (SHOP.repo_id, "db/schema.sql", "customers")
-    args = {"org": "o", "namespace": "ns", "kind": "entity_type", "name": "customer"}
+    args = {
+        "org": "o",
+        "namespace": "ns",
+        "kind": "entity_type",
+        "name": "customer",
+        # Either write is refused once the namespace stores an entry of this kind and name.
+        "if_match_sha256": "absent",
+    }
     description = "One row per paying customer."
     assert customer.apply.op == "namespace.register_ontology"
     assert customer.apply.args == {
@@ -300,6 +307,16 @@ async def test_named_repositories_replace_the_namespaces(world: World) -> None:
     assert "repositories" not in world.reads
     assert _skips(out) == [("repository_unknown", "acme/nope")]
     assert run.skipped == ["code: repository acme/nope is unknown or not readable"]
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_repository_is_quoted_without_its_user_info(world: World) -> None:
+    named = "https://ci:made-up@git.example/acme/nope.git"
+    _, out, run = await _drafts(code_repos=[named, "acme/api"])
+    read = "https://git.example/acme/nope.git"
+    assert _skips(out) == [("repository_unknown", read)]
+    assert run.skipped == [f"code: repository {read} is unknown or not readable"]
+    assert "made-up" not in out.model_dump_json()
 
 
 @pytest.mark.asyncio

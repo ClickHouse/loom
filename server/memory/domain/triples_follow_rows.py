@@ -28,7 +28,7 @@ from __future__ import annotations
 import functools
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -42,6 +42,15 @@ from server.memory.domain.graph_quality import (
 from server.memory.domain.triple_provenance import FACET
 
 Triple = tuple[str, str, str]
+# The forms a stored relation's facts are stored under (`RelationMap.alias_forms`). A
+# write stores a fact stated with an alias under its verb's name, while the row's text
+# keeps the alias, so a text is read for the words of every form.
+Forms = Callable[[str], Collection[str]]
+
+
+def _one_form(relation: str) -> tuple[str, ...]:
+    """A stored relation's own form alone: the `forms` of a caller with no relation map."""
+    return (relation,)
 
 
 _LEAD_INS: tuple[tuple[str, ...], ...] = (
@@ -506,15 +515,17 @@ def _mentions(clause: list[str], entity: list[str]) -> bool:
     )
 
 
-def _relation_words(triple: Triple) -> list[str]:
-    return [w for w in triple[1].split("_") if len(w) >= 3]
+def _relation_words(relation: str, forms: Forms) -> list[str]:
+    """The words of each form of `relation` (`forms`): "client of" says a fact stored as
+    `custom_of` when `client_of` is one of its forms."""
+    return [w for form in forms(relation) for w in form.split("_") if len(w) >= 3]
 
 
-def _clauses_saying(text: str, triple: Triple) -> list[list[str]]:
+def _clauses_saying(text: str, triple: Triple, forms: Forms) -> list[list[str]]:
     """The clauses of `text` naming the triple's object with its relation's words: "work
     in London" of "I live in Rome and work in London" says `(user, work_in, london)`."""
     obj = _words_and_signs(triple[2])
-    relation_words = _relation_words(triple)
+    relation_words = _relation_words(triple[1], forms)
     return [
         clause
         for sentence in _sentences(text, triple)
@@ -523,24 +534,26 @@ def _clauses_saying(text: str, triple: Triple) -> list[list[str]]:
     ]
 
 
-def _says_in_one_clause(text: str, triple: Triple) -> bool:
-    return bool(_clauses_saying(text, triple))
+def _says_in_one_clause(text: str, triple: Triple, forms: Forms) -> bool:
+    return bool(_clauses_saying(text, triple, forms))
 
 
-def _still_says(pair: RowSupersession, triple: Triple) -> bool:
+def _still_says(pair: RowSupersession, triple: Triple, forms: Forms) -> bool:
     # A clause the update left word for word still says the triple; a changed one
     # ("I no longer work in London") does not.
-    was = _clauses_saying(pair.loser_text, triple)
-    return any(clause in was for clause in _clauses_saying(pair.winner_text, triple))
+    was = _clauses_saying(pair.loser_text, triple, forms)
+    return any(clause in was for clause in _clauses_saying(pair.winner_text, triple, forms))
 
 
-def _statements(sentences: list[_Sentence], triple: Triple) -> dict[int, list[list[str]]]:
+def _statements(
+    sentences: list[_Sentence], triple: Triple, forms: Forms
+) -> dict[int, list[list[str]]]:
     """The statements of `triple`, by sentence: each sentence naming the object that
     does not ask, cut after the clause naming it or the first with the relation's
     words, whichever comes later. A sentence without the relation's words is a
     statement only whole. Statements with the relation's words are preferred."""
     obj = _words_and_signs(triple[2])
-    relation_words = _relation_words(triple)
+    relation_words = _relation_words(triple[1], forms)
 
     def has_relation(clause: list[str]) -> bool:
         return any(w.startswith(r) for w in clause for r in relation_words)
@@ -560,15 +573,16 @@ def _statements(sentences: list[_Sentence], triple: Triple) -> dict[int, list[li
     return preferred or found
 
 
-def restates(old: str, new: str, triple: Triple) -> bool:
+def restates(old: str, new: str, triple: Triple, forms: Forms = _one_form) -> bool:
     """`new` says nothing `old` did not and still states the triple: its sentences
     are `old`'s, in order, each whole or cut to a statement of the triple
     (`_statements`), and no statement is dropped. "I live in London, not Paris" is
     restated by "I live in London" and "I live in London, not Paris."; not by "I
     live in London, near the river", "Still, I live in London", "I live in
-    London?" or "I live in Rome and visited London"."""
+    London?" or "I live in Rome and visited London". The relation's words are those
+    of each of its `forms`."""
     was, now = _sentences(old, triple), _sentences(new, triple)
-    statements = _statements(was, triple)
+    statements = _statements(was, triple, forms)
     if not statements:
         return False
     used = 0  # sentences of `new` matched so far
@@ -586,13 +600,16 @@ def _gainsaid(
     stated: frozenset[Triple],
     triple: Triple,
     declared: Mapping[str, str] | None,
+    forms: Forms,
 ) -> bool:
     """What a row's extractor stated says otherwise: the triple's single-valued
-    relation holds another object ("lives in Rome"). Another relation to the same
-    object ("works in London") is another fact, not a contradiction."""
+    relation, under any of its `forms`, holds another object ("lives in Rome").
+    Another relation to the same object ("works in London") is another fact, not a
+    contradiction."""
     subject, relation, obj = triple
+    same = forms(relation)
     return is_single_valued_relation(relation, declared) and any(
-        s == subject and r == relation and o != obj for s, r, o in stated
+        s == subject and r in same and o != obj for s, r, o in stated
     )
 
 
@@ -602,13 +619,16 @@ def carried(
     stated: frozenset[Triple],
     written: Mapping[Triple, Mapping[str, str]],
     declared: Mapping[str, str] | None = None,
+    *,
+    forms: Forms = _one_form,
 ) -> frozenset[Triple]:
     """The triples written or stated for a row that its value (`text`, hashed
     `sha256`) holds now. `written` maps each to the hashes of the values it was written
     or stated for, and those values' text. One written for this value was judged
     against it by the follow that wrote it. One for a value the row was revised from holds
     while the value says nothing the old one did not and still states it
-    (`restates`), and nothing its extractor stated for this value says otherwise."""
+    (`restates`), and nothing its extractor stated for this value says otherwise. A
+    relation is read under each of its `forms`."""
     words = _tokens(text)
     return frozenset(
         t
@@ -617,8 +637,8 @@ def carried(
         or t in stated
         or (
             _still_named(words, t)
-            and not _gainsaid(stated, t, declared)
-            and any(restates(old, text, t) for old in olds.values() if old)
+            and not _gainsaid(stated, t, declared, forms)
+            and any(restates(old, text, t, forms) for old in olds.values() if old)
         )
     )
 
@@ -672,7 +692,9 @@ def _attested_links(
     return links
 
 
-def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]) -> FollowPlan:
+def plan_follow(
+    open_triples: list[dict[str, Any]], pairs: list[RowSupersession], *, forms: Forms = _one_form
+) -> FollowPlan:
     """Which open triples each superseded row attests and its successor does
     not, and which successor triples the substituted span yields.
 
@@ -687,7 +709,8 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
     listed too, for the winner's links to it; the writer does not write it again.
     A triple the loser attests or links and a winner keeps, its own pair's or another's,
     is linked to that winner (`links`); `attested` holds the same link for the pairs of
-    a plan merged with this one. No retirement closes a facet edge."""
+    a plan merged with this one. No retirement closes a facet edge. A clause says a
+    triple with the words of any of its relation's `forms`."""
     have_open = {
         (str(t.get("subject", "")), str(t.get("relation", "")), str(t.get("object", "")))
         for t in open_triples
@@ -714,7 +737,7 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
             if _winner_attests(pair, (s, r, o)):
                 links += _kept_link(pair, (s, r, o))
                 continue  # the successor still attests it
-            if _still_says(pair, (s, r, o)):
+            if _still_says(pair, (s, r, o), forms):
                 kept.add((s, r, o))
                 links += _kept_link(pair, (s, r, o))
                 continue
@@ -735,7 +758,7 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
             elif entity_in(old_mid, s) or entity_in(s, old_mid):
                 succ = (new_mid, r, o)
             # The winner still says it: the span substituted was another fact's object.
-            if succ is None or _says_in_one_clause(pair.winner_text, (s, r, o)):
+            if succ is None or _says_in_one_clause(pair.winner_text, (s, r, o), forms):
                 continue
             # Open already or not, the winner's key and row are named as its source, so
             # the winner's retirement closes it whatever else the winner's row states.
@@ -761,7 +784,7 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
     links += [link for link in attested if link.triple in seen_close]
     closes = [t for t in closes if t not in kept]
     closed_at = {t: at for t, at in closed_at.items() if t not in kept}
-    ends = _linked_ends(pairs, kept, links)
+    ends = _linked_ends(pairs, kept, links, forms)
     return FollowPlan(
         closes=closes,
         inserts=inserts,
@@ -775,7 +798,7 @@ def plan_follow(open_triples: list[dict[str, Any]], pairs: list[RowSupersession]
 
 
 def _linked_ends(
-    pairs: list[RowSupersession], kept: set[Triple], links: list[RowLink]
+    pairs: list[RowSupersession], kept: set[Triple], links: list[RowLink], forms: Forms
 ) -> dict[Triple, datetime | None]:
     """When each triple a loser's row linked stopped holding there (`FollowPlan.ends`).
     One not open ("until December") the winner still says is added to `kept`, and its
@@ -785,7 +808,7 @@ def _linked_ends(
         for linked in pair.loser_triples | pair.loser_inferred:
             end = pair.loser_valid_to
             ends[linked] = _later(ends[linked], end) if linked in ends else end
-            if _winner_attests(pair, linked) or _still_says(pair, linked):
+            if _winner_attests(pair, linked) or _still_says(pair, linked, forms):
                 kept.add(linked)
                 links += _kept_link(pair, linked)
     return ends

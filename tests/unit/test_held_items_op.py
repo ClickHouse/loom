@@ -383,7 +383,9 @@ async def test_a_purge_masks_and_deletes_the_versions_older_than_its_decision(
     assert recorded["body"]["item_id"] == held["item_id"] and recorded["body"]["below"] == 3
     order = [k for k, _ in world.log if k in ("removal", "insert", "purge", "drop", "removal_end")]
     assert order == ["insert", "removal", "purge", "drop", "removal_end"]
-    assert world.events("purge")[0] == ([URI], {"below_revision": {URI: 3}, "vectors": "now"})
+    # A held value's purge is no erasure's: it names no saga to raise a receipt.
+    purge = ([URI], {"below_revision": {URI: 3}, "vectors": "now", "sagas": []})
+    assert world.events("purge")[0] == purge
     # Only the versions older than the decision go.
     assert world.events("drop") == [(URI, held["match_hmac"], 101)]
     (removed,), kw = world.events("audit_removed")[0]

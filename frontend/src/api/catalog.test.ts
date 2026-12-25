@@ -6,9 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CardUnreadError,
   CATALOG_MAX_PAGES,
-  readCardClocks,
   readCatalog,
   readRepositorySetCard,
+  readSourceCard,
   readSourceItems,
   type CatalogCard,
   type KnowledgeCatalogOutput,
@@ -17,6 +17,8 @@ import fixture from "./catalog.fixture.json";
 
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
+const LIVE: CatalogCard = fixture.live;
+const COMPOSITE: CatalogCard = fixture.composite;
 const SCOPE = { org: "acme", namespace: "eng" };
 
 let answer: (body: Record<string, unknown>) => KnowledgeCatalogOutput;
@@ -47,6 +49,21 @@ describe("the fixture's pages", () => {
     expect(admin.cost_30d?.window_days).toBe(30);
     expect(admin.rate?.state).toBe("throttled");
     expect(admin.card_lint?.[0].rule).toBe("missing_limits");
+  });
+
+  // Fails when a live source's card stops carrying its operations' calls and schema cards.
+  it("carry a live source's operations", () => {
+    const [op] = LIVE.live?.operations ?? [];
+    expect(op?.example.op).toBe("live.query");
+    expect(op?.params.map((p) => p.name)).toEqual(["start", "level"]);
+    expect(LIVE.live?.schema_cards).toEqual(["live-card:events:db.errors"]);
+  });
+
+  // Fails when a composite read's card stops carrying its parts in order and its call.
+  it("carry a composite read's parts and call", () => {
+    expect(COMPOSITE.type).toBe("composite");
+    expect(COMPOSITE.composite?.parts.map((p) => p.id)).toEqual(["blockers", "branches", "fixes", "lines"]);
+    expect(COMPOSITE.composite?.example.op).toBe("eng/composite/blocker_fixes");
   });
 });
 
@@ -98,14 +115,15 @@ describe("one source's reads", () => {
     });
   });
 
-  // Fails when the Overview's read asks for more than the clocks and the mode, or lists items.
-  it("reads one source's clocks and mode", async () => {
+  // Fails when a one-source read asks for more than the fields its view shows, or lists
+  // items.
+  it("reads one source's card with only the fields asked for", async () => {
     answer = () => ADMIN;
-    expect((await readCardClocks(SCOPE, "private-chat"))?.name).toBe("private-chat");
+    expect((await readSourceCard(SCOPE, "private-chat", ["clocks", "mode"]))?.name).toBe("private-chat");
     expect(sent()).toEqual([
       { org: "acme", namespace: "eng", sources: ["private-chat"], fields: ["clocks", "mode"], include_items: false },
     ]);
-    expect(await readCardClocks(SCOPE, "gone")).toBeNull();
+    expect(await readSourceCard(SCOPE, "gone", ["mode_advice"])).toBeNull();
   });
 });
 

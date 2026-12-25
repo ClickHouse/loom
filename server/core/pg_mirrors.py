@@ -29,6 +29,7 @@ from server.core import ch_errors, ch_names, org_registry, pg, pg_lease
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
+from server.core.schema import table_rebuild
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -152,10 +153,12 @@ _INSERT_INTO = re.compile(
     r'([\w`"]+(?:\s*\.\s*[\w`"]+)?)',
     re.IGNORECASE,
 )
-# Statements that neither read nor change the rows of the tables they name. Not OPTIMIZE:
-# its DEDUPLICATE BY removes rows.
+# Statements that neither read nor change the rows of the tables they name, and BACKUP,
+# which copies a mirror's parts as they stand and changes no row: a restore of it is
+# reconciled from Postgres (`loom reconcile`). Not OPTIMIZE: its DEDUPLICATE BY removes
+# rows.
 _NO_ROWS = re.compile(
-    _LEAD + r"(?:CHECK|DESC|DESCRIBE|EXISTS|EXPLAIN|SHOW|SYSTEM)\b", re.IGNORECASE
+    _LEAD + r"(?:BACKUP|CHECK|DESC|DESCRIBE|EXISTS|EXPLAIN|SHOW|SYSTEM)\b", re.IGNORECASE
 )
 
 
@@ -440,7 +443,7 @@ async def rebuild(
     `convert`, into a twin made from the live table less its `left_out` columns, exchanged
     for it, the old table dropped, and then every delivery of the table, which the rebuild
     satisfied, deleted."""
-    twin = f"{mirror.table}_rebuild"
+    twin = mirror.table + table_rebuild.TWIN_SUFFIX
     key = ("org", *mirror.key)
     marks = ", ".join(f"${i}" for i in range(1, len(key) + 1))
     sql = (

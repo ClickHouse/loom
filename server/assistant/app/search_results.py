@@ -29,17 +29,22 @@ _LAST_SPACE = re.compile(r"\s(?=\S*\Z)")
 
 
 def documents(op: str, fenced: Mapping[str, Any]) -> tuple[list[SearchResult], str]:
-    """The documents a `knowledge.search` or `knowledge.get` result read, as search
-    results, and the result as JSON with each sent document's `content` replaced by
-    `"search_result": <its index among them>`; ([], "") when it sends none. `fenced`: the
-    result as `prompt_fence.fence_untrusted` fenced it, so the text of an item copied from
-    outside Loom or read live is a fence block.
+    """The documents a `knowledge.search`, `search.query` or `knowledge.get` result read,
+    as search results, and the result as JSON with each sent document's `content` replaced
+    by `"search_result": <its index among them>`; ([], "") when it sends none. `fenced`:
+    the result as `prompt_fence.fence_untrusted` fenced it, so the text of an item copied
+    from outside Loom or read live is a fence block.
 
-    A search sends each hit with text, at most MAX_RESULTS; a read sends its document when
-    it was found with text. A document whose marker would not parse back to its address
-    and section is not sent, and keeps its text in the details, as every later hit does."""
-    if op == "knowledge.search":
-        hits = fenced.get("results")
+    A search sends each document hit with text, at most MAX_RESULTS: a `search.query`'s
+    are its `knowledge` section's; a read sends its document when it was found with text.
+    A document whose marker would not parse back to its address and section is not sent,
+    and keeps its text in the details, as every later hit does."""
+    section: Mapping[str, Any] = fenced
+    if op == "search.query":
+        found = fenced.get("knowledge")
+        section = found if isinstance(found, Mapping) else {}
+    if op in ("knowledge.search", "search.query"):
+        hits = section.get("results")
         nodes = hits if isinstance(hits, list) else []
     elif op == "knowledge.get" and fenced.get("found") is True:
         nodes = [fenced]
@@ -59,7 +64,8 @@ def documents(op: str, fenced: Mapping[str, Any]) -> tuple[list[SearchResult], s
     if op == "knowledge.get":
         details = _detail(fenced, 0)
     else:
-        details = {**fenced, "results": [_detail(n, shown.get(p)) for p, n in enumerate(nodes)]}
+        listed = {**section, "results": [_detail(n, shown.get(p)) for p, n in enumerate(nodes)]}
+        details = {**fenced, "knowledge": listed} if op == "search.query" else listed
     return sent, json.dumps(details, ensure_ascii=False)
 
 

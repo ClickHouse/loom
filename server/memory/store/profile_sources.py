@@ -25,10 +25,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import label_scope
 from server.core.ch import statement_timeout
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain import fact_scope, memory_stage, record_kinds, served_label
+from server.memory.domain.excerpt import readable_json
 from server.memory.store.lifecycle import served_rows
 
 # `{types:Array(String)}` is the caller's parameter, so the string is no f-string.
@@ -170,7 +172,9 @@ async def user_facts(
         params=params,
     )
     for r in rows:
-        r["value"] = served_label.served_json(str(r["value"] or ""), memory_stage.decided_value)
+        r["value"] = served_label.served_json(
+            readable_json(str(r["value"] or "")), memory_stage.decided_value
+        )
     return await served_rows(rows)
 
 
@@ -182,23 +186,23 @@ async def sources_digest(
     scope: ReadFilters,
     ch: _CHClient | None = None,
 ) -> tuple[str, int]:
-    """The user's sources digest and count now; ('', 0) when there are none."""
+    """The user's sources digest and count now; ('', 0) when there are none. A fact
+    compared with the digest the profile was built at, which the worker reads over every
+    source: it is read by the namespace's names alone, and serves no source."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {
-        "org": org,
-        "ns": namespace,
-        "uid": user_id,
-        "types": STRUCTURED_TYPES,
-    }
-    row = await ch.query_one(
+    params: dict[str, Any] = {"org": org, "uid": user_id, "types": STRUCTURED_TYPES}
+    sql = await label_scope.filled(
         f"""
         SELECT {SOURCES_DIGEST} AS digest, count() AS n
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+        WHERE org = {{org:String}} AND /*key*/
           AND user_id = {{uid:String}} AND {CURRENT_FACTS}{scope_and(scope, params)}
         """,
-        params=params,
+        params,
+        org=org,
+        targets=[namespace],
     )
+    row = await ch.query_one(sql, params=params)
     if not row or not int(row["n"]):
         return "", 0
     return str(row["digest"]), int(row["n"])
@@ -218,17 +222,17 @@ async def profile_row(
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
-        "ns": namespace,
         "uid": user_id,
         "label": label,
         "actor": WORKER_ACTOR,
     }
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row: dict[str, Any] | None = await ch.query_one(
         f"""
         SELECT toString(memory_id) AS memory_id, version, value, tags, valid_at,
                pinned, lock_mode, lock_until, sensitivity
         FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}} AND user_id = {{uid:String}}
+        WHERE org = {{org:String}} AND {names} AND user_id = {{uid:String}}
           AND {_LIVE_PROFILE}{scope_and(scope, params)}
         LIMIT 1
         """,

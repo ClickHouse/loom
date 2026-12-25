@@ -58,10 +58,11 @@ from tests.integration._spawn import loom_server  # noqa: E402
 
 _FACT = "the launch moved to friday"
 Mint = Callable[..., str]  # the suite's `mint_test_token`
-# The flags this build does not enforce, alone and beside one it does.
+# This build enforces every flag it sets, so a flag it does not enforce is a word it
+# cannot read, alone and beside a flag it enforces.
 _PENDING = {
-    "require_audience": BotFlags(require_audience=True),
-    "read_only_beside_it": BotFlags(read_only=True, require_audience=True),
+    "unread_word": BotFlags(acting_for="later"),  # type: ignore[arg-type]
+    "read_only_beside_it": BotFlags(read_only=True, acting_for="later"),  # type: ignore[arg-type]
 }
 
 
@@ -262,7 +263,7 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         return await _saved_bot(org, {ns: "writer"}, flags, tmp_path)
 
     token = _issued(base, _stores(base, seed), tmp_path)
-    assert _claim(token) == bot_flags.to_claim(flags)
+    assert _claim(token) == bot_flags.to_claim(bot_flags.from_row(bot_flags.to_row(flags)))
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
     at = {"org": org, "namespace": ns}
     fact = {**at, "agent": "itest", "memory_key": "fact/1", "value": _FACT}
@@ -423,7 +424,7 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
     who = _whoami(base, granter).json()
     assert who["bot_flags"] == "enforced"
     assert who["flags"] == bot_flags.flags_out(BotFlags(grants_only=True), row=False)
-    assert "acting_for_mode" not in who
+    assert (who["act"], who["acting_for_mode"]) == ("", "own")
 
     operator = mint_test_token(
         org=org, roles=["platform_admin"], subject="ops@example.com", is_service_account=False

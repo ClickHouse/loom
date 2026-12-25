@@ -37,7 +37,7 @@ AUTHORITY_SHARE: Final[Mapping[Authority, float]] = MappingProxyType(
 )
 # The bounded priors, which share the bound alike when both are asked.
 _PRIORS: Final = ("current", "authoritative")
-_DAY_S: Final = 86_400.0
+_DAY_S: Final = 86_400.0  # not a setting: the seconds of a day
 
 
 def served(input: KnowledgeSearchInput, *, fused: bool) -> list[str]:

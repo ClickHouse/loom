@@ -3,6 +3,7 @@
 // loads with them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
+import type { OntologyKind } from "./structure";
 
 export interface AuditEntry {
   ts: string;
@@ -21,9 +22,15 @@ export async function listAuditLog(
   opts: {
     limit?: number;
     event_type?: string;
+    /** Only resolver judgements of the given memories, up to 500 per read. */
+    resolver_memory_ids?: string[];
     /** Only rows whose actor is exactly one of these, at most 20, sent as given. */
     actor?: string[];
     since?: string;
+    /** Only the rows of team vocabulary terms of this kind, and with `term_name` of the term
+     *  of that exact name. */
+    term_kind?: OntologyKind;
+    term_name?: string;
     fields?: string[];
     cursor?: string;
   } & RequestOpts = {},
@@ -42,8 +49,11 @@ export async function listAuditLog(
   // all, regular users to their accessible namespaces).
   if (id.namespace) body["namespace"] = id.namespace;
   if (opts.event_type) body["event_type"] = opts.event_type;
+  if (opts.resolver_memory_ids) body["resolver_memory_ids"] = opts.resolver_memory_ids;
   // The op refuses an empty list: no actor filter is no field.
   if (opts.actor && opts.actor.length > 0) body["actor"] = opts.actor;
+  if (opts.term_kind) body["term_kind"] = opts.term_kind;
+  if (opts.term_name) body["term_name"] = opts.term_name;
   // The previous page's `next_cursor`: the next, older page.
   if (opts.cursor) body["cursor"] = opts.cursor;
   return post("/v1/audit.list", body, opts.signal);

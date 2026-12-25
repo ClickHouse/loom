@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,12 +11,13 @@ from server.core.errors import ValidationError
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import provenance as prov
 from server.memory.domain.delete_marks import amend_trace, move_trace, set_aside_trace
+from tests.unit.principals import principal
 
 
 def test_writer_actor_kind_comes_from_the_token() -> None:
-    set_current_auth(SimpleNamespace(org="o", subject="alice", is_service_account=False))
+    set_current_auth(principal(subject="alice", service_account=False))
     assert writer_actor() == "human:alice"
-    set_current_auth(SimpleNamespace(org="o", subject="ci-bot", is_service_account=True))
+    set_current_auth(principal(subject="ci-bot"))
     assert writer_actor() == "process:ci-bot"
     set_current_auth(None)
     assert writer_actor() == ""
@@ -278,6 +278,26 @@ def test_every_class_is_known_and_downgrades_are_a_subset() -> None:
         "imported",
         "external",
     } == prov.SOURCE_CLASSES
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [
+        ((), ""),
+        (("asserted", "derived"), ""),
+        (("asserted", "external"), "external"),
+        (("external", "imported"), "imported"),
+        (("external", ""), "imported"),
+        (("derived", "unknown"), "imported"),
+    ],
+)
+def test_text_from_several_records_is_served_under_their_strictest_copied_class(
+    stored: tuple[str, ...], served: str
+) -> None:
+    """Fails when text built from records of the `stored` classes is not served under
+    `imported` while one of them names it or no known class, else `external` while one
+    names it, else '' (`copied_of`)."""
+    assert prov.copied_of(*stored) == served
 
 
 _CANDIDATE = "0b7e4a52-6a39-4d0c-9c1e-3f1f5a8d2e11"

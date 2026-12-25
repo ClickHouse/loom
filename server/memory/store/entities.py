@@ -10,12 +10,13 @@ import functools
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
-from server.core import org_registry
+from server.core import label_scope, org_registry
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.repair_walk import KeySlice
+from server.memory.domain.temporal_sql import HOLDS_VALUE_SQL
 from server.memory.store.embeddings import retire_copies_under_unembedded_heads
 from server.memory.store.inserts import insert_embedding_rows
 from server.memory.store.key_slices import slice_where
@@ -77,18 +78,20 @@ async def find_unentitied_keys(
     # pre-merge; the worker is idempotent on races. WHERE columns are
     # alias-qualified (m.memory_type) so CH doesn't bind them to the SELECT
     # aggregate alias of the same name — that raises ILLEGAL_AGGREGATION.
+    # A decision with no name is read here: one an agent recorded, one whose read named
+    # none, or one a later write left with none. A mined decision carries the names its
+    # read found.
     return await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key
         FROM loom.memory AS m
-        WHERE m.memory_type IN ('semantic', 'procedural', 'preference')
+        WHERE m.memory_type IN ('semantic', 'procedural', 'preference', 'decision')
           {extra_where}
         GROUP BY org, namespace, agent, user_id, session_id, memory_key
         HAVING argMax(empty(m.entities), version) = 1
-           AND argMax(m.tombstoned_at IS NULL, version) = 1
            AND argMax(m.redacted_at IS NULL, version) = 1
-           -- a high value is never sent to the extractor's model
-           AND argMax(m.sensitivity, version) != 'high'
+           -- a value it still holds: no model call on a retired row, nor on a high one
+           AND argMax({HOLDS_VALUE_SQL}, version) = 1
         ORDER BY {order}
         LIMIT {{lim:UInt32}}
         """,
@@ -99,28 +102,27 @@ async def find_unentitied_keys(
 async def read_unentitied_rows(
     keys: list[dict[str, Any]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """Phase two: type, value and writer (`actor`, whom the extraction's model
-    call is for) for the keys phase one found, under FINAL
-    with the sort key in PREWHERE, the emptiness and liveness re-checked
-    after the merge so a row entitied
-    or tombstoned since the keys were read is not extracted again."""
+    """Phase two: type, value, writer (`actor`, whom the extraction's model
+    call is for) and run (which the call's spend books to) for the keys phase one
+    found, under FINAL with the sort key in PREWHERE, the emptiness and liveness
+    re-checked after the merge so a row entitied or tombstoned since the keys were
+    read is not extracted again."""
     if not keys:
         return []
     ch = ch or _default_client()
     rows = await ch.query_all(
-        """
+        f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key,
-               memory_type, value, actor, version,
+               memory_type, value, actor, run_id, version,
                toStringCutToZero(content_sha256) AS content_sha256,
                redacted_at, created_at
         FROM loom.memory FINAL
         PREWHERE (org, namespace, agent, user_id, session_id, memory_key)
-                 IN {keys:Array(Tuple(String, String, String, String, String, String))}
-        WHERE tombstoned_at IS NULL
+                 IN {{keys:Array(Tuple(String, String, String, String, String, String))}}
+        WHERE {HOLDS_VALUE_SQL}
           AND redacted_at IS NULL
           AND empty(entities)
-          AND sensitivity != 'high'
-          AND memory_type IN ('semantic', 'procedural', 'preference')
+          AND memory_type IN ('semantic', 'procedural', 'preference', 'decision')
         ORDER BY created_at DESC
         """,
         params={"keys": [identity_key(k) for k in keys]},
@@ -383,25 +385,26 @@ async def held_entity_spellings(
 
     Reads every version, not only the latest: a spelling only a replaced version holds
     joins the entity filter and matches no row, which costs a share of the entity boost
-    and never a result, and the read stays on the `entities` skip index without a merge."""
+    and never a result, and the read stays on the `entities` skip index without a merge.
+    For the same reason it reads the namespaces by their names alone: a spelling only a
+    row the request may not read holds matches no row the search serves."""
     if not spellings:
         return set()
-    rows = await ch.query_all(
+    params: dict[str, Any] = {"org": org, "spellings": list(spellings), "n": len(spellings)}
+    sql = await label_scope.filled(
         """
         SELECT DISTINCT arrayJoin(arrayIntersect(entities, {spellings:Array(String)})) AS entity
         FROM loom.memory_embeddings
         WHERE org = {org:String}
-          AND namespace IN {namespaces:Array(String)}
+          AND /*key*/
           AND hasAny(entities, {spellings:Array(String)})
         LIMIT {n:UInt32}
         """,
-        params={
-            "org": org,
-            "namespaces": sorted(set(namespaces)),
-            "spellings": list(spellings),
-            "n": len(spellings),
-        },
+        params,
+        org=org,
+        targets=namespaces,
     )
+    rows = await ch.query_all(sql, params=params)
     return {str(r["entity"]) for r in rows}
 
 
@@ -419,14 +422,16 @@ async def row_entities(
     scope: ReadFilters,
 ) -> RowEntities:
     """The entities of each live row of `keys` in the namespaces that `scope` reaches, by
-    writer, in one keyed statement, so a narrowed token never reads another user's row."""
-    params: dict[str, Any] = {"org": org, "nss": list(namespaces), "keys": sorted(set(keys))}
+    writer, in one keyed statement, so a narrowed token never reads another user's row,
+    and only of the rows the request's label condition admits."""
+    params: dict[str, Any] = {"org": org, "keys": sorted(set(keys))}
     scoped = scope_and(scope, params)
+    names = await label_scope.where(params, org=org, targets=namespaces)
     rows = await ch.query_all(
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key, any(entities) AS entities
         FROM loom.memory_embeddings FINAL
-        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+        WHERE org = {{org:String}} AND {names}
           AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{scoped}
         GROUP BY namespace, agent, user_id, session_id, memory_key
         """,

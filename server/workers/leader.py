@@ -55,13 +55,15 @@ A process whose workers cannot start gives the lease up (`give_up`) and
 contends again GIVE_UP_COOLDOWN_S later.
 
 In Postgres mode a workers pod (`runs_shards`, set by its lifespan) also runs the sharded
-workers (`WorkerSpec.sharded`), the code workers whose work is per entry and reads the
-entry's mirror, whether or not it holds the lease: each runs over the code entries the pod
-owns (`server.code.app.index.shards`), under each entry's or repository's lease or with
-writes a second run repeats harmlessly, not under this one, and stops only while the pod
-stands aside (`stand_aside_reason`). The shipment apply is sharded too: it claims the
+workers (`WorkerSpec.sharded`), whether or not it holds the lease: the code workers whose
+work is per entry and reads the entry's mirror, each over the code entries the pod owns
+(`server.code.app.index.shards`), and the document source sync, each turn under its
+source's lease. They run under each entry's, repository's or source's lease or with writes
+a second run repeats harmlessly, not under this one, and stop only while the pod stands
+aside (`stand_aside_reason`). The shipment apply is sharded too: it claims the
 `code_paths` jobs of its shard group's namespaces, each under the job's own lease. Every
-other worker stays with the holder.
+other worker, and the deployment-wide part of a sharded one (`runs_deployment_part`), stays
+with the holder.
 
 Modes (`LOOM_BACKGROUND_WORKERS`, as `settings.workers_mode()` resolves it):
   auto  — contend for the lease (default); `off` outside the deployment
@@ -359,6 +361,7 @@ def stand_aside_reason() -> str:
     """Why this process must not run the deployment's workers now ('' when it may)."""
     if readiness.draining():
         return "this process is draining"
+    # `?include=workers` shows the reason without a token: the lines name no host.
     if found := deployment_config.drift():
         return "configuration differs from the deployment's: " + "; ".join(found)
     if reason := cell.gate_reason():
@@ -385,10 +388,10 @@ def serve_shards() -> None:
 
 
 def runs_shards() -> bool:
-    """Whether this process runs the sharded workers (`WorkerSpec.sharded`) over the code
-    entries it owns whether or not it leads: a workers pod in Postgres mode whose lifespan
-    called `serve_shards`. Never ClickHouse-only, where the leader runs every entry, and
-    never in a CLI process."""
+    """Whether this process runs the sharded workers (`WorkerSpec.sharded`) whether or not
+    it leads: a workers pod in Postgres mode whose lifespan called `serve_shards`. Never
+    ClickHouse-only, where the leader runs every entry and every source, and never in a CLI
+    process."""
     return _SHARDS
 
 
@@ -793,6 +796,15 @@ def leading_term() -> Term | None:
     return lease.term()
 
 
+def runs_deployment_part() -> bool:
+    """Whether this process runs the deployment-wide part of a sharded worker, what one
+    process does for every pod (the history walk, the retirements of removed sources):
+    every process where the sharded workers run with the leader alone (`runs_shards`), and
+    among the workers pods the one leading on a fresh lease (`leading_term`). A holder
+    whose renewals lapsed, which another pod may have replaced, runs none. No store call."""
+    return not runs_shards() or leading_term() is not None
+
+
 def advertised_lease() -> str:
     """The lease this process's instance row names ('' when it does not contend)."""
     lease = current()
@@ -818,6 +830,7 @@ __all__ = [
     "newer_build",
     "read_holder",
     "row_call_timeout_s",
+    "runs_deployment_part",
     "runs_shards",
     "serve_shards",
     "set_current",

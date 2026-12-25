@@ -120,7 +120,11 @@ class EditRepo:
 
 
 def run_edit_context(
-    repo: EditRepo, after: Callable[[], None] | None = None, **fields: Any
+    repo: EditRepo,
+    after: Callable[[], None] | None = None,
+    *,
+    include_lessons: bool = False,
+    **fields: Any,
 ) -> CodeSymbolOutput:
     """`code.edit_context` over `repo`; `after()` runs in the same loop once it answers or
     fails, before the loop's shutdown cancels what the call left running."""
@@ -142,7 +146,7 @@ def run_edit_context(
             try:
                 return await h.handle_code_edit_context(
                     CodeEditContextInput(
-                        include_lessons=False, include_related_source=False, **fields
+                        include_lessons=include_lessons, include_related_source=False, **fields
                     )
                 )
             finally:

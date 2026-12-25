@@ -146,7 +146,8 @@ function onPopstate(redraw: () => void): () => void {
  *  Library: Document sources while its Sources panel is open (`?sources=open`), Documents
  *  otherwise. Memories stands for its section's other routes too. */
 export function railActive(item: NavItem, view: View | null, sourcesOpen: boolean): boolean {
-  if (item.id === "memories") return view === "memories" || view === "recall" || view === "copy-rules";
+  if (item.id === "memories")
+    return view === "memories" || view === "clean-up" || view === "recall" || view === "copy-rules";
   return view === item.id && (view !== "knowledge" || !!item.query === sourcesOpen);
 }
 
@@ -309,10 +310,11 @@ export function newClientsLabel(n: number): string {
 
 /** The Admin entries a caller sees, in the drawer's order, with their badges. None unless
  *  the caller admins the namespace (an admin grant from list_mine, or an admin claim), so a
- *  viewer never sees an entry with a 403 behind it. Guardrails holds the org's rules and is
- *  listed for an org admin; Policies is listed while the deployment checks rules
- *  (`policiesOn`, from `/v1/health`). The operator entries follow the caller's claims. The
- *  sidebar and the phone's More sheet both list these. */
+ *  viewer never sees an entry with a 403 behind it, except while the caller's roles cannot
+ *  be read (`isNamespaceAdmin`): the drawer then stays and the server decides each call.
+ *  Guardrails holds the org's rules and is listed for an org admin; Policies is listed while
+ *  the deployment checks rules (`policiesOn`, from `/v1/health`). The operator entries
+ *  follow the caller's claims. The sidebar and the phone's More sheet both list these. */
 export function adminItems(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,

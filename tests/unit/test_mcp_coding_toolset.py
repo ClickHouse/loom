@@ -52,6 +52,7 @@ from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS,
 )
 from server.transport.mcp_schemas import plugin_profile
+from tests.unit.code_fixtures import configure_repositories, repo_config
 from tests.unit.loom_op_marks import (
     assert_marked_once_outside_parentheses,
     synthetic_descriptors,
@@ -157,6 +158,7 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
     assert curated_roster("readonly", code_tools=True) is None
     # `tasks` is the fourth curated roster (the task inbox plane)
     # `qa` is the fifth curated roster (tracker record, bisect, pr_check, impact)
+    # `context` is the sixth: the typed read tools, joinable with any other
     assert MCP_TOOLSETS == (
         "core",
         "coding",
@@ -166,8 +168,9 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
         "readonly",
         "assistant",
         "all",
+        "context",
     )
-    assert CURATED_TOOLSETS == {"core", "coding", "atomic", "tasks", "tracker"}
+    assert CURATED_TOOLSETS == {"core", "coding", "atomic", "tasks", "tracker", "context"}
 
 
 def test_coding_listing_is_its_roster_plus_the_code_tools_regardless_of_the_flag():
@@ -295,15 +298,18 @@ def test_activation_triggers_are_one_list_on_both_tiers():
     from server.transport.mcp_descriptions import (
         coding_search_description,
         every_tag_to_document_search,
+        without_facet_counts,
     )
 
     core_s = next(d for d in synthetic_descriptors("core") if d["name"] == "loom_search")
     coding_s = next(d for d in synthetic_descriptors("coding") if d["name"] == "loom_search")
     # Its schema leaves out `tags_every`, so it sends documents carrying every tag to
-    # knowledge.search.
-    assert coding_s["description"] == every_tag_to_document_search(
-        coding_search_description(core_s["description"])
+    # knowledge.search, and `facet_counts`, so the sentence on the counts goes.
+    assert coding_s["description"] == without_facet_counts(
+        every_tag_to_document_search(coding_search_description(core_s["description"]))
     )
+    assert "facet_counts" in core_s["description"]
+    assert "facet_counts" not in coding_s["description"]
     assert (
         "profile, knowledge, past conversations and readable issues and pull requests"
         in coding_s["description"]
@@ -317,7 +323,8 @@ def test_activation_triggers_are_one_list_on_both_tiers():
     ):
         assert must in coding_s["description"], must
     # The same schema less the date window, the every-tag and excluded-tag filters, the
-    # section options and the live deadline, which the coding listing does not list.
+    # section options, the live deadline, the reply shaping, the linked items and the facet
+    # options, which the coding listing does not list.
     unlisted = (
         "since",
         "until",
@@ -326,6 +333,12 @@ def test_activation_triggers_are_one_list_on_both_tiers():
         "sections",
         "coverage",
         "live_deadline_ms",
+        "snippet_chars",
+        "fields",
+        "format",
+        "expand",
+        "facets",
+        "facet_counts",
     )
     core_schema = core_s["inputSchema"]
     assert set(unlisted) <= core_schema["properties"].keys()
@@ -630,7 +643,7 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
     async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "acme", "namespace": "home", "agent": "claude-code"}
 
-    async def admitted(req_id: Any, op: Any, auth: Any) -> None:
+    async def admitted(req_id: Any, op: Any, auth: Any, arguments: Any) -> None:
         return None
 
     async def no_repo_tag(org: str, namespace: str) -> str:
@@ -641,6 +654,7 @@ def test_a_tool_the_listing_of_code_tools_alone_leaves_out_stays_callable(monkey
     monkeypatch.setattr(mcp_call, "_caller_defaults", defaults)
     monkeypatch.setattr(mcp_call, "_session_content_refusal", admitted)
     monkeypatch.setattr(mcp_call, "session_repo_tag", no_repo_tag)
+    configure_repositories(monkeypatch, repo_config(org="acme", namespace="code-repo"))
     stub("loom_code_grep")
     stub("loom_memory_set")
     app = FastAPI()
@@ -767,7 +781,7 @@ def _stubbed_mcp(
     async def defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
         return {"org": "acme", "namespace": "home", "agent": "claude-code"}
 
-    async def admitted(req_id: Any, op: Any, auth: Any) -> None:
+    async def admitted(req_id: Any, op: Any, auth: Any, arguments: Any) -> None:
         return None
 
     async def no_repo_tag(org: str, namespace: str) -> str:

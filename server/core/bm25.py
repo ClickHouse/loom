@@ -33,12 +33,12 @@ MIN_TERM_LEN = 3
 # What ClickHouse's splitByNonAlpha splits on: ASCII whitespace and ASCII
 # punctuation except `~`. Everything else, digits and non-ASCII bytes
 # included, stays inside a token.
-_SEPARATORS = frozenset(string.whitespace + string.punctuation.replace("~", ""))
+SEPARATORS = frozenset(string.whitespace + string.punctuation.replace("~", ""))
 
 
 def is_separator(ch: str) -> bool:
     """Whether `splitByNonAlpha` ends a token at the character `ch`."""
-    return ch in _SEPARATORS
+    return ch in SEPARATORS
 
 
 def idf(df: int, n: int) -> float:
@@ -76,7 +76,7 @@ def query_tokens(text: str, *, min_len: int) -> list[str]:
             buf.clear()
 
     for ch in (text or "").lower():
-        if ch in _SEPARATORS:
+        if ch in SEPARATORS:
             flush()
         else:
             buf.append(ch)

@@ -84,7 +84,9 @@ def _head(
     )
 
 
-def _passage(now: datetime, version: int, revision: int) -> dict[str, Any]:
+def _passage(
+    now: datetime, version: int, revision: int, source_class: str = "asserted"
+) -> dict[str, Any]:
     return {
         "chunk_idx": 0,
         "content": "text",
@@ -94,6 +96,7 @@ def _passage(now: datetime, version: int, revision: int) -> dict[str, Any]:
         "user_id": "-",
         "hidden_reason": "",
         "hidden": 0,
+        "source_class": source_class,
     }
 
 
@@ -174,6 +177,21 @@ async def test_a_read_by_revision_answers_todays_description(
     block = got.history_coverage
     assert block is not None and block.todays == ["access"]
     assert "title" not in str(block.kinds[0].reason) and "title" not in block.summary.lower()
+
+
+async def test_an_earlier_revision_names_the_class_its_passages_were_written_with(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of an earlier revision, answered as its passages, labels them with
+    the class the head row holds now rather than the class they were written with."""
+    _revisions(now, monkeypatch, 60.0, source_class="imported")
+    stamp = _stamp(now, 60.0)
+    written = AsyncMock(return_value=[_passage(now, stamp, 1, source_class="derived")])
+    monkeypatch.setattr(past_store, "passages_of_revision", written)
+    whole, passages = await _by_revision(2), await _by_revision(1)
+    assert (whole.as_recorded, whole.source_class) == ("exact", "imported")
+    assert (passages.as_recorded, passages.source_class) == ("identified", "derived")
+    assert passages.model_dump()["_meta"]["ifc"]["source_class"] == "derived"
 
 
 async def test_a_read_that_finds_no_passages_names_only_access_as_todays(
@@ -561,13 +579,15 @@ def _chunk(
     namespace: str = NS,
     tags: str = "[]",
     content: str = "text",
+    reach_removed: tuple[str, ...] = (),
 ) -> str:
-    """One embedded chunk of `uri` written at the stamp `version` under `model`."""
+    """One embedded chunk of `uri` written at the stamp `version` under `model`, carrying
+    the removal entries `reach_removed`."""
     return (
         "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx, "
-        f"doc_version, content, tags, embedding_dim, embedding) VALUES ('{org}', "
+        f"doc_version, content, tags, embedding_dim, embedding, reach_removed) VALUES ('{org}', "
         f"'{namespace}', '{model}', '{uri}', 0, {version}, '{content}', {tags}, 3072, "
-        "arrayWithConstant(3072, toBFloat16(0.1)))"
+        f"arrayWithConstant(3072, toBFloat16(0.1)), {list(reach_removed)})"
     )
 
 
@@ -841,6 +861,66 @@ async def test_a_search_and_a_document_read_agree_on_the_ingestions_live_then(
     assert _UNSEARCHED.removeprefix("incomplete: ").removesuffix(".") in out.coverage.summary
 
 
+@needs_clickhouse
+@pytest.mark.parametrize("newest_only", [False, True], ids=["clickhouse", "postgres"])
+async def test_an_ingestion_the_label_condition_hides_is_never_replaced_by_an_older_one(
+    now: datetime, newest_only: bool
+) -> None:
+    """The statements on the real tables, for two documents with two ingestions each live
+    at the time asked: one whose newer ingestion carries a removal entry the reader does
+    not hold, and one whose older ingestion does. Fails when the document read at that
+    time or the search's ingestions serve the older ingestion of the first in place of the
+    hidden one, serve the hidden older ingestion of the second, or change anything for a
+    reader who holds the entry."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+
+    entry, other = "r#0:default_label", "notes/older.md"
+    asked = past_time._Asked.at(now - timedelta(days=1))
+    old, new = asked.k - 10, asked.k - 5
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk(URI, old, TODAYS, content="old"),
+        _chunk(URI, new, TODAYS, content="new", reach_removed=(entry,)),
+        _chunk(other, old, TODAYS, content="old", reach_removed=(entry,)),
+        _chunk(other, new, TODAYS, content="new"),
+    )
+
+    def reader(*unheld: str) -> None:
+        async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+            return LabelScope(targets=targets, unheld={NS: unheld} if unheld else {})
+
+        label_scope.install(loader)
+
+    async def read(uri: str) -> list[str]:
+        rows = await past_store.passages_at(
+            ORG, NS, TODAYS, uri, asked.k, asked.k_s, newest_only=newest_only, ch=tables
+        )
+        return [str(r["content"]) for r in rows]
+
+    async def ingestions() -> list[tuple[str, int, int]]:
+        rows = await past_store.ingestions_at(
+            ORG, NS, TODAYS, [URI, other], asked.k, asked.k_s, ch=tables
+        )
+        return sorted((str(r["source_uri"]), int(r["doc_version"]), int(r["newest"])) for r in rows)
+
+    reader(entry)
+    assert await read(URI) == []
+    assert await read(other) == ["new"]
+    assert await ingestions() == [(other, new, new)]
+    reader()
+    both = ["new"] if newest_only else ["old", "new"]
+    assert await read(URI) == both and await read(other) == both
+    assert await ingestions() == [
+        (other, old, new),
+        (other, new, new),
+        (URI, old, new),
+        (URI, new, new),
+    ]
+
+
 # ------------------------------------------- a search and what ranked its lexical leg
 
 
@@ -884,3 +964,43 @@ async def test_a_search_at_a_past_time_names_what_ranked_its_lexical_leg(
     )
     out = await world.run(search_mode="lexical", top_k=2, collapse_sections=False)
     assert (out.lexical_methods, out.tie_shortlisted_legs) == (["text"], ["lexical"])
+
+
+# ------------------------------------------------------- a search at a past time and a reranker
+
+
+@pytest.mark.parametrize("state", ["applied", "skipped"])
+async def test_a_search_at_a_past_time_serves_the_rerankers_order_or_the_fused_one(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    """The legs rank three chunks of today's model live at the time asked, and the
+    request names a reranker that reverses them or skips the call. Fails when the search
+    fails, when an applied rerank does not order the page and name its endpoint in
+    `reranked_by`, or when a skipped one moves a hit or names it."""
+    from server.knowledge.app import hit_documents
+    from server.memory.app import rerank as rerank_mod
+
+    world = _Search(monkeypatch, now)
+    uris = ["notes/a.md", "notes/b.md", "notes/c.md"]
+    world.unread = [(uri, world.k - 5) for uri in uris]
+    world.read_by_legs = set(uris)
+    fused = [
+        ChunkHit(NS, uri, 0, f"text of {uri}", [], 0.1, doc_version=world.k - 5, score=3.0 - i)
+        for i, uri in enumerate(uris)
+    ]
+    monkeypatch.setattr(past_time, "_ranked_at", AsyncMock(return_value=fused))
+    monkeypatch.setattr(hit_documents, "fill", AsyncMock())
+    monkeypatch.setattr(live, "_rerank_endpoint", lambda _input: "acme")
+
+    async def outcome(**asked: Any) -> rerank_mod.RerankOutcome:
+        if state == "skipped":
+            return rerank_mod.RerankOutcome(asked["candidates"], "skipped", "timeout")
+        return rerank_mod.RerankOutcome(list(reversed(asked["candidates"])), "applied")
+
+    monkeypatch.setattr(rerank_mod, "rerank_outcome", outcome)
+    out = await world.run(collapse_sections=False)
+    served = [hit.source_uri for hit in out.results]
+    if state == "applied":
+        assert (served, out.reranked_by) == (uris[::-1], "acme")
+    else:
+        assert (served, out.reranked_by) == (uris, "")

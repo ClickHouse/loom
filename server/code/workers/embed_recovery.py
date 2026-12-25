@@ -38,7 +38,7 @@ from typing import Any, NamedTuple
 
 from server.clients._http_errors import CredentialsRefused, refused_credentials, refused_key
 from server.code.app.index import erasing
-from server.core import governance_journal, org_registry
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ProviderUnavailableError, caller_text
@@ -228,10 +228,7 @@ async def run_pass() -> CodeEmbedRecoveryResult:
     from server.code.domain.index.repos import derived_once
 
     result = CodeEmbedRecoveryResult()
-    with (
-        record_pass("code_embed_recovery") as rec,
-        governance_journal.not_journalled("code.reindex"),
-    ):
+    with record_pass("code_embed_recovery") as rec:
         # the entries to scan, then each namespace with a chunk is asked for its entry
         with derived_once():
             await _run(result)

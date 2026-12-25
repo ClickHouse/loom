@@ -123,7 +123,7 @@ class _World:
             return rows[: kw.get("limit", 200)]
 
         async def _working_memory(input: Any) -> NS:
-            blocks = [NS(block_key="note", content=self.working_memory)]
+            blocks = [NS(block_key="note", content=self.working_memory, _row={"namespace": "n"})]
             return NS(blocks=blocks if self.working_memory else [])
 
         async def _profile(input: Any) -> NS:
@@ -821,6 +821,7 @@ def test_context_pack_section_positions(monkeypatch: pytest.MonkeyPatch) -> None
         "mentor": "_advisory_mentor",
         "memory_stack": "_pack_memory_stack",
         "memories": "_pack_memories",
+        "private_notes": "_pack_private_notes",
         "procedures": "_pack_procedures",
         "knowledge": "_pack_knowledge",
         "conversations": "_pack_conversations",

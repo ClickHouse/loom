@@ -51,10 +51,10 @@ def _attach(
     primary_rows: list[dict[str, Any]] = code_lessons.dump_python(unit.lessons, mode="json")
     fitted = fit_symbol_lessons([*primary_rows, *proposals.values()])
     primary = len(primary_rows)
-    if fitted[:primary] != primary_rows:
+    if [*map(_key, fitted[:primary])] != [*map(_key, primary_rows)]:
         return 0
-    kept = code_lessons.validate_python(fitted[primary:])
-    unit.lessons.extend(kept)
+    unit.lessons = code_lessons.validate_python(fitted)
+    kept = unit.lessons[primary:]
     seen.update(map(_key, kept))
     return len(kept)
 

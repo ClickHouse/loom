@@ -1,6 +1,6 @@
 // A source card as its namespace admin edits it in the Edit card dialog: the stored card,
 // the draft the fields hold, and the change a save sends. Pure: no request, no view.
-import type { CardLintFinding, SourceCardSummary } from "../api/catalog";
+import type { CardExample, CardLintFinding, SourceCardSummary } from "../api/catalog";
 import type { KnowledgeSourceUpdateChanges } from "../api/knowledgeSources";
 import { EXAMPLES_MAX } from "./catalogCard";
 import { ApiError } from "./errors";
@@ -56,6 +56,14 @@ export interface CardDraft {
   item_tags: Record<string, string>;
 }
 
+/** An example as its editor shows it: a read or a property left to the probe's default
+ *  (null) is left out, as an admin types it. */
+const editedExample = ({ expected_call, expected_property, ...rest }: CardExample) => ({
+  ...rest,
+  ...(expected_call && { expected_call }),
+  ...(expected_property && { expected_property }),
+});
+
 /** The stored card of an inspect answer; the card a server without it leaves out reads
  *  as an empty one. A card the server could not read (null) is no stored card: the caller
  *  refuses it. */
@@ -64,7 +72,7 @@ export function storedCard(card: Partial<SourceCardSummary> | undefined): Stored
     description: card?.description ?? "",
     tags: card?.tags ?? [],
     authority: card?.authority ?? "unrated",
-    examples: card?.examples ?? [],
+    examples: (card?.examples ?? []).map(editedExample),
     archived_on: card?.lifecycle?.archived_on ?? "",
     preferred: card?.lifecycle?.preferred ?? [],
     item_descriptions: card?.item_descriptions ?? {},

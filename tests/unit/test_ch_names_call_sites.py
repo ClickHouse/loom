@@ -72,10 +72,11 @@ def test_running_work_checks_match_the_qualified_statements() -> None:
 
 
 def test_reclaim_reads_the_configured_database() -> None:
+    from server.core import replicas
     from server.erasure.store import reclaim
 
     ch = _Capture(answer={"n": 0}, rows=[{"database": "acme-loom", "table": "memory"}])
-    assert asyncio.run(reclaim.cluster(ch)) == ""
+    assert asyncio.run(replicas.cluster(ch)) == ""
     assert asyncio.run(reclaim.masked_tables(ch, "")) == ["loom.memory"]
     assert asyncio.run(reclaim.is_masked(ch, "loom.memory", "")) is False
     assert asyncio.run(reclaim.mutations_running(ch, "loom.memory", "")) == 0

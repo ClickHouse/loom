@@ -820,12 +820,18 @@ _ASKS_FOR_A_TOKEN = {
 _ASKS_FOR_A_SUBJECT = {
     ("server/auth/oauth.py", "_redirect_with_code"),
     ("server/auth/oauth.py", "_account_for"),
-    ("server/auth/oauth.py", "_refused_sign_in"),
+    ("server/auth/oauth.py", "_sign_in_refusal"),
     ("server/auth/oauth.py", "issue_tokens"),
     ("server/auth/oauth.py", "_refresh_session"),
     ("server/auth/device.py", "device_approve"),
     ("server/auth/org_claims.py", "_redeem_for_email"),
     ("server/knowledge/app/connected_accounts.py", "_standing"),
+    # The consent page's password sign-in, in the account's own org
+    # (`login.password_org(link.org)`, the org host's on one).
+    ("server/auth/delegation_page.py", "delegate_password"),
+    # A delegation code's redemption and token exchange, for the consent's person in the
+    # consent's org.
+    ("server/auth/consent.py", "_checked_roles"),
 }
 _BUILDS_A_DECISION = {
     ("server/auth/scim_people.py", "refuses_subject"),

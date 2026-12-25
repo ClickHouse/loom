@@ -175,8 +175,9 @@ hold the cell's document graphs.
 Originals go to the bucket, and under the Postgres authority (every cell) context offloads
 too, so no ClickHouse backup carries their bytes: the pod role needs S3 rights on
 `document_s3_prefix`, under the Postgres authority on `<document_s3_prefix>-offloads` and
-`<document_s3_prefix>-scip` (compiler-tier upload parts) too, and the bucket versioning with
-a `NoncurrentVersionExpiration` rule ([backup and
+`<document_s3_prefix>-scip` (compiler-tier upload parts) and
+`<document_s3_prefix>-governance-journal` (the governance journal) too, and the bucket
+versioning with a `NoncurrentVersionExpiration` rule ([backup and
 recovery](backup-and-recovery.md#the-portable-dump)). Sign-up stays off, both for
 namespaces and for new orgs: an org a sign-up makes is one no operator chose, and the org
 count is what keeps `chunk_vectors` and any table that still partitions by org within the

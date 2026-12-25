@@ -1011,7 +1011,9 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
 
     # Before the step the census finds the user in the copy, and reopens the step.
     spellings = await saga_steps.census_spellings(org, "user_id", user)
-    before = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    before = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert before["copy:loom.memory_current"] == 1
     assert "authority_copy.forget" in census.steps_to_reopen(before, "user_id")
     # The step counts the user's head, not the other writer's in that namespace, which go
@@ -1030,12 +1032,14 @@ async def test_a_users_erasure_step_removes_their_namespaces_from_the_copy(
     )
     assert kept == 1, "the erasure removed a namespace the user holds nothing in"
     # The census counts the copy, and finds the user gone from it.
-    counted = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    counted = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert {k: counted[k] for k in authority_copy.residue_tables()} == dict.fromkeys(
         authority_copy.residue_tables(), 0
     )
     evidence, errors = await census.evidence_census(
-        org, "user_id", user, ch=stores, spellings=spellings
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
     )
     assert not errors
     assert {k: evidence[k] for k in authority_copy.residue_tables()} == dict.fromkeys(
@@ -1087,11 +1091,13 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     assert await _copied_column(org, ns, DOCS[2], "protected_by") == f"human:{user}"
     # The census finds the head through the name alone: the user wrote nothing.
     spellings = await saga_steps.census_spellings(org, "user_id", user)
-    before = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    before = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert before["copy:loom.knowledge_heads"] == 1
     assert "authority_copy.forget" in census.steps_to_reopen(before, "user_id")
     evidence, errors = await census.evidence_census(
-        org, "user_id", user, ch=stores, spellings=spellings
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
     )
     assert not errors and evidence["copy:loom.knowledge_heads"] == 1
     # The documents step blanks the name in ClickHouse; the copy step takes the namespace
@@ -1099,7 +1105,9 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     assert await steps_living_documents.scrub_document_people(org, spellings, ch=stores)
     assert await saga_steps.forget_copy_by_user(org, user) == 1
     assert await _copied_column(org, ns, DOCS[2], "protected_by") is None
-    counted = await census.residue_census(org, "user_id", user, ch=stores, spellings=spellings)
+    counted = await census.residue_census(
+        org, "user_id", user, ch=stores, contact_keys=[], spellings=spellings
+    )
     assert counted["copy:loom.knowledge_heads"] == 0
     # The next pass copies the namespace again, without the name.
     await _pass(stores)
@@ -1108,6 +1116,58 @@ async def test_a_users_erasure_takes_another_writers_head_naming_them_out_of_the
     await _set_on_head(stores, org, ns, DOCS[2], "human:another")
     await _pass(stores)
     assert await _copied_column(org, ns, DOCS[2], "protected_by") == "human:another"
+
+
+@pytest.mark.asyncio
+async def test_a_users_erasure_takes_a_head_naming_them_as_another_memorys_writer_out_of_the_copy(
+    stores: Any,
+) -> None:
+    """Fails when a user's erasure leaves a copied head of another writer's memory whose
+    current version the user wrote, which the principal rewrite blanks in ClickHouse in
+    place, when the census stops counting that head once ClickHouse no longer names the
+    user, or when the erasure takes out a namespace holding only the user's own memory,
+    which it leaves whole: the copy's heads are matched by the user's own memories, which
+    the rewrite keeps."""
+    from server.erasure.app import saga_steps
+    from server.erasure.domain.scopes import ERASED
+    from server.erasure.store import census, steps_memory
+    from server.memory.app.provenance import acting_as
+
+    org = unique_org("mover-erase-writer")
+    ana, bo = "ana@loom.test", "bo@loom.test"
+    revised, own = NAMESPACES
+    with acting_as(f"human:{ana}"):
+        await handle_memory_set(_set(org, revised, "window", "deploys on Tuesday"))
+    with acting_as(f"human:{bo}"):
+        await handle_memory_set(_set(org, revised, "window", "deploys on Thursday"))
+        await handle_memory_set(_set(org, own, "note", "the cache key holds the lockfile hash"))
+    await _pass(stores)
+    spellings = await saga_steps.census_spellings(org, "user_id", bo)
+
+    async def copied() -> int:
+        counts = await census.residue_census(
+            org, "user_id", bo, ch=stores, contact_keys=[], spellings=spellings
+        )
+        return counts["copy:loom.memory_current"]
+
+    assert await copied() == 1, "the census counted Bo's own memory, or not Ana's"
+    assert await steps_memory.scrub_principals_by_user(org, spellings, ch=stores)
+    # ClickHouse no longer names Bo on Ana's memory, and the copied head still does.
+    assert await copied() == 1
+    assert await saga_steps.forget_copy_by_user(org, bo) == 1
+    heads = await pg.fetch(
+        "SELECT namespace, row->>'actor' AS actor FROM loom.memory_current WHERE org = $1", org
+    )
+    assert [(r["namespace"], r["actor"]) for r in heads] == [(own, f"human:{bo}")]
+    assert await copied() == 0
+    # The next pass copies the namespace again, with Bo's name blanked.
+    await _pass(stores)
+    window = await pg.fetchval(
+        "SELECT row->>'actor' FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+        org,
+        revised,
+    )
+    assert window == f"human:{ERASED}"
 
 
 @pytest.mark.asyncio

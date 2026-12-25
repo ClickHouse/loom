@@ -28,9 +28,11 @@ TEXT_INDEX_CANDIDATE = (
 )
 
 
-def statement(q: HybridSearchQuery, *, limit: int, candidate: str = CANDIDATE) -> tuple[str, Any]:
+async def statement(
+    q: HybridSearchQuery, *, limit: int, candidate: str = CANDIDATE
+) -> tuple[str, Any]:
     """The single ranked statement over `q`'s filters and its first `limit` rows."""
-    where, params = _common_where(q)
+    where, params = await _common_where(q)
     params["toks"] = q.tokens
     params["idfs"] = [float(x) for x in q.idfs]
     params["avgdl"] = float(q.avgdl)
@@ -74,7 +76,7 @@ async def hits(
     q: HybridSearchQuery, *, ch: Any, limit: int, candidate: str = CANDIDATE
 ) -> list[ChunkHit]:
     """The statement's first `limit` rows as hits, in the order it returned them."""
-    sql, params = statement(q, limit=limit, candidate=candidate)
+    sql, params = await statement(q, limit=limit, candidate=candidate)
     rows = await ch.query_all(sql, params=params)
     return [
         ChunkHit(

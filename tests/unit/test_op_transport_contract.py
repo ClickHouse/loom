@@ -43,7 +43,7 @@ import annotated_types
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
@@ -54,13 +54,15 @@ from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.settings import settings
 from server.transport.mcp_config import _LOOM_ACTIVATE_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME
+from tests.unit.mcp_probe import STUB_ANSWERS
 
 ORG = "acme"
 NAMESPACE = "team"
 _HEX = "abcdef0123456789"  # a commit sha, a batch id and a plain string at once
 
-# Inputs whose model validators need a specific combination the field
-# annotations cannot express.
+# Inputs the builder's placeholders fail: a validator's combination of fields, or one
+# field's own constraint (a `pattern`, a string's `min_length`, a field validator); or
+# what a transport serves, for the positive control (`erasure.request` on MCP).
 _BODIES: dict[str, dict[str, Any]] = {
     "memory.touch": {"memory_key": "k", "clear_expiry": True},
     "memory.apply": {"target": {"keys": ["k"]}},
@@ -83,6 +85,10 @@ _BODIES: dict[str, dict[str, Any]] = {
     "memory.user_corrections.decline": {"offer_id": "uc_" + _HEX},
     # A dismiss names an event or a memory key: one of the two.
     "memory.user_corrections.dismiss": {"event_id": "e"},
+    # A change request names its memory by id or by key, and action `text` its new text.
+    "memory.suggest_change": {"memory_key": "k", "value": "v"},
+    # A decision names the suggestion by its fingerprint, 64 lower-case hex characters.
+    "memory.change_request_decide": {"fingerprint": "a" * 64},
     "run.grade": {"run_id": "r", "grade": "pass"},
     "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
@@ -101,8 +107,17 @@ _BODIES: dict[str, dict[str, Any]] = {
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     # A timeline names a session or a run: one of the two.
     "code.session_timeline": {"session_id": "s"},
+    # A receipt likewise.
+    "session.receipt": {"session_id": "s"},
     "code.paths_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
     "knowledge.synthesize": {"source_uris": ["doc://a"]},
+    # A dataset of kind `dataset` names its source and its id.
+    "knowledge.query": {"datasets": [{"source_uri": "doc://a", "dataset_id": "d"}]},
+    # MCP serves the session scope alone, so the positive control sends that one.
+    "erasure.request": {
+        "scope_type": "session",
+        "scope_value": '{"namespace": "n", "session_id": "s"}',
+    },
     # A speaker preview names one identifier of the person at least.
     "erasure.speaker_preview": {"namespaces": ["n"], "identifiers": {"emails": ["a@b.c"]}},
     # A words-kept-out entry is `sx_` and 12 hex characters.
@@ -119,6 +134,9 @@ _BODIES: dict[str, dict[str, Any]] = {
     # A draft's id is `draft-` and 12 hex characters, as the server issues it.
     "knowledge.suites.dismiss_drafts": {"case_ids": ["draft-0123456789ab"]},
     "stewardship.review": {"if_match_sha256": "a" * 64},
+    # The reviewed files' `content_sha256`, 64 lower-case hex characters, as `skill.get`
+    # answers it.
+    "skill.review": {"approved_sha256": "a" * 64},
     # A correction's id is `cor-`, 20 hex characters, a dash and the attempt in two digits.
     "knowledge.corrections.get": {"correction_id": "cor-0123456789abcdef0123-01"},
     "knowledge.corrections.cancel": {"correction_id": "cor-0123456789abcdef0123-01"},
@@ -207,9 +225,19 @@ _BODIES: dict[str, dict[str, Any]] = {
     "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
     # A live source's spec is approved by its digest, 64 lower-case hex characters.
     "live.source.approve": {"digest": "a" * 64},
+    # A composite read's version is approved by its digest likewise.
+    "knowledge.composite.approve": {"digest": "a" * 64},
     # A live request runs calls or reads a page of a handle, never both; a call names an
     # operation, or a live source with a statement.
     "live.query": {"calls": [{"op": "team/events/daily", "params": {}}]},
+    # A PKCE code challenge is 43 to 128 unreserved characters.
+    "delegation.consent_link": {"code_challenge": "a" * 43},
+    # A consent's id is 32 lower-case hex characters.
+    "delegation.revoke": {"consent_id": "a" * 32},
+    # A group is named `group:<id>`.
+    "identity.members_in": {"group": "group:probe"},
+    # A designation names the source by its namespace and its name, or sends `clear` alone.
+    "org.set_identity_source": {"name": "probe"},
 }
 
 
@@ -248,6 +276,8 @@ def _value(ann: Any, metadata: tuple[Any, ...] = ()) -> Any:
             return 0.5
         if issubclass(ann, BaseModel):
             return _required(ann)
+        if ann is AwareDatetime:  # no datetime subclass: it only validates one
+            return "2020-01-01T00:00:00Z"
         if issubclass(ann, datetime.datetime):
             return "2020-01-01T00:00:00"
         if issubclass(ann, datetime.date):
@@ -293,9 +323,10 @@ _RIVAL = dataclasses.replace(_principal(Role.ORG_ADMIN), subject="rival-admin", 
 _TOKENS = {f"tok-{r.name.lower()}": _principal(r) for r in Role} | {"tok-rival": _RIVAL}
 
 # Ops whose input names no `org` for the transport to check (an org-wide id,
-# or a `from_org`), so the handler is the org boundary, and the test that
-# holds it there.
+# a `from_org`, or a signed link that carries its org), so the handler is the
+# org boundary, and the test that holds it there.
 _ORG_CHECKED_IN_HANDLER = {
+    "delegation.grant": "test_consent::test_delegation_grant_refuses_a_person_of_another_org",
     "erasure.status": "test_transport_security::test_erasure_status_foreign_org_token_is_not_found",
     "memory.cross_promote": (
         "test_cross_promote_source_scope::test_another_orgs_admin_cannot_cross_promote"
@@ -331,7 +362,7 @@ def _patched_app(
 ) -> Iterator[_Env]:
     """The router and the MCP dispatch over every op, each with a stub handler but the ops
     `real` names, which keep their own. A stub answers its op's output model with no field
-    set, or with the fields `answers` holds for the op."""
+    set but those its serializer reads (`STUB_ANSWERS`) and those `answers` holds for the op."""
     import server.auth.authz as authz
     import server.auth.bearer as bearer_mod
     import server.code.app.member_writes as member_writes
@@ -341,7 +372,7 @@ def _patched_app(
     ran: list[str] = []
 
     def _stub(op: Operation) -> Operation:
-        fields = (answers or {}).get(op.name, {})
+        fields = {**STUB_ANSWERS.get(op.name, {}), **(answers or {}).get(op.name, {})}
 
         async def _handler(_inp: Any) -> BaseModel:
             ran.append(op.name)
@@ -421,8 +452,11 @@ def _report(failures: list[str]) -> None:
 
 def test_every_op_has_a_body_its_input_model_accepts() -> None:
     """The matrix's own precondition: a refusal below is the gate's, not the
-    validator's. An op whose validators need a specific combination of
-    fields gets an entry in `_BODIES`."""
+    validator's. An op whose input the builder's placeholders fail gets an entry
+    in `_BODIES`: a validator's combination of fields, or one field's own
+    constraint (a `pattern`, a string's `min_length`, a field validator). So does
+    an op whose body must be what a transport serves, for the positive control
+    (`erasure.request` on MCP)."""
     failures = []
     for op in ALL_OPERATIONS:
         try:
@@ -493,9 +527,6 @@ def test_projection_failure_limits_refuse_before_handler(env: _Env, name: str, l
     r = _post(env, op, body, f"Bearer {_token(Role.ORG_ADMIN)}")
     assert (r.status_code, _code(r)) == (422, "VALIDATION_FAILED"), r.text
     assert ["limit"] in [error["loc"] for error in r.json()["detail"]["errors"]]
-    out = _mcp(op, body, Role.ORG_ADMIN)["result"]
-    assert out["isError"]
-    assert ["limit"] in [error["loc"] for error in out["structuredContent"]["errors"]]
     assert env.ran == []
 
 

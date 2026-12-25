@@ -237,11 +237,11 @@ async def test_a_rerank_endpoint_call_waits_its_setting(
 
     monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 3.5)
     monkeypatch.setattr(settings, "rerank_endpoints_json", '{"gw": "https://rerank.example/v1"}')
-    candidate = rerank.RerankCandidate("k", "ns", "text", "fact", 0.5)
+    candidates = [rerank.RerankCandidate(key, "ns", "text", "fact", 0.5) for key in ("k1", "k2")]
     kept = await rerank.rerank(
-        endpoint="gw", prompt_template="", query="q", candidates=[candidate], org="o"
+        endpoint="gw", prompt_template="", query="q", candidates=candidates, org="o"
     )
-    assert kept == [candidate]  # fail open
+    assert kept is candidates  # fail open
     assert [t.read for t in recording_client] == [3.5]
 
 
@@ -311,8 +311,7 @@ async def test_a_provider_check_waits_its_setting_then_reports_timeout(
 async def test_a_tracker_source_connects_within_its_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import clickhouse_connect
-
+    from server.core import remote_ch
     from server.tracker.store.source import qa_intel
 
     seen: dict[str, Any] = {}
@@ -322,7 +321,7 @@ async def test_a_tracker_source_connects_within_its_setting(
         return object()
 
     monkeypatch.setattr(settings, "tracker_source_connect_timeout_s", 2.5)
-    monkeypatch.setattr(clickhouse_connect, "get_async_client", _client)
+    monkeypatch.setattr(remote_ch, "driver_client", _client)
     await qa_intel.connect(
         "tracker.example",
         address="",

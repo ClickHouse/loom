@@ -1,7 +1,7 @@
 """What an answer that ended reports about itself (`AssistantCompletion`): its cost and how
-sure that cost is, its time, usage, steps, tool calls, ids and the client's outcome. The
-stream sends it as `loom.done`; `assistant.ask` and the whole chat response carry it as
-`completion`."""
+sure that cost is, its time, usage, steps, tool calls, ids, whether its model turns were
+sent with a reasoning effort, and the client's outcome. The stream sends it as `loom.done`;
+`assistant.ask` and the whole chat response carry it as `completion`."""
 
 from __future__ import annotations
 
@@ -18,23 +18,24 @@ if TYPE_CHECKING:
 
 
 def cost(state: State) -> tuple[float | None, CostStatus]:
-    """The answer's cost and its status: its model turns as priced, its tool calls as
-    their receipts observed them, plus every estimate (a reservation booked for a send
-    that reported no usage); `estimated` when an estimate is in it. None and `unknown`
-    when the sum is not finite: an unknown cost is never 0. A route without a verified
-    price never gets here: its first model turn fails the answer (`model_failed`). Not
-    `state.spent`, which counts a reported send at its reservation when that is larger,
-    for the ceiling."""
+    """The answer's cost and its status: its model turns as priced, its tool calls (a
+    refused one's too) as each call observed them, plus every estimate (a reservation
+    booked for a send that reported no usage); `estimated` when an estimate is in it. None
+    and `unknown` when the sum is not finite: an unknown cost is never 0. A route without
+    a verified price never gets here: its first model turn fails the answer
+    (`model_failed`). Not `state.spent`, which counts a reported send at its reservation
+    when that is larger, for the ceiling."""
     total = math.fsum(
-        [state.model_cost_usd, state.estimated_usd, *(r.cost_usd for r in state.receipts)]
+        [state.model_cost_usd, state.estimated_usd, *(c.cost_usd for c in state.calls)]
     )
     if not math.isfinite(total):
         return None, "unknown"
     return round(total, 6), ("estimated" if state.estimated_usd > 0 else "reported")
 
 
-def build(answer: Answer) -> AssistantCompletion:
-    """The completion of `answer`, whose checks ran."""
+def build(answer: Answer, *, turn_key_checked: bool | None = None) -> AssistantCompletion:
+    """The completion of `answer`, whose checks ran; `turn_key_checked` is its claim's
+    (`turn_keys.TurnClaim.checked`), None for a request with no turn key."""
     state = answer.state
     assert state is not None, "an answer that ended ran its loop"
     cost_usd, status = cost(state)
@@ -48,15 +49,17 @@ def build(answer: Answer) -> AssistantCompletion:
             output=state.output_tokens,
             cache_read=state.cache_read_tokens,
             cache_write=state.cache_write_tokens,
-            reasoning=state.reasoning_tokens if state.reasoning_known and state.turns else None,
+            reasoning=state.reasoning,
         ),
         steps=state.turns,
-        tool_calls=len(state.receipts),
+        tool_calls=state.calls_used,
         run_id=answer.run_id,
         model=state.model,
         request_id=answer.request_id,
+        turn_key_checked=turn_key_checked,
+        effort_applied=bool(state.effort),
         outcome=outcomes.answer_outcome(
-            support=answer.support, wrapped_up=False, clarification=False
+            support=answer.support, wrapped_up=answer.wrapped_up, clarification=False
         ),
     )
 

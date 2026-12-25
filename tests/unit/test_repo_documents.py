@@ -83,6 +83,12 @@ _UNSET: dict[str, Any] = {
     "protected_by": "",
     "protected_at": None,
     "protected_channel": "",
+    # The row's label (`label_scope.HEAD_COLUMNS`), which a write keeps from the row it
+    # replaces as it keeps the settings.
+    "input_namespaces": [],
+    "label_set_id": 0,
+    "reach_removed": [],
+    "derived_from_run": "",
 }
 assert tuple(_UNSET) == STICKY_COLUMNS
 _SET_AT = datetime(2026, 1, 2, 3, 4, 5)
@@ -563,7 +569,7 @@ class World:
 
     def set_on(self, uri: str, *settings: str) -> dict[str, Any]:
         """Store the columns of each of `settings` (keys of `_SETTINGS`) on the document
-        at `uri`, as an edit of it does; the nine columns it then holds."""
+        at `uri`, as an edit of it does; the sticky columns it then holds."""
         for name in settings:
             vars(self.docs[uri]).update(_SETTINGS[name])
         return _settings_of(self.docs[uri])
@@ -591,7 +597,7 @@ class World:
 
 
 def _settings_of(doc: Any) -> dict[str, Any]:
-    """The nine columns a text write keeps, as `doc` holds them."""
+    """The sticky columns a text write keeps, as `doc` holds them."""
     return {c: getattr(doc, c) for c in STICKY_COLUMNS}
 
 

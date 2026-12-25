@@ -60,6 +60,7 @@ def _row(uri: str, namespace: str = NS) -> dict[str, Any]:
         "namespace": namespace,
         "source_uri": uri,
         "title": uri,
+        "source_class": "",
         "description": "",
         "tags": [],
         "ingested_at": AT,

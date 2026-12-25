@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
+from unittest.mock import AsyncMock
 
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
@@ -180,6 +181,8 @@ async def _drive(ch: RecordingCH, monkeypatch: pytest.MonkeyPatch) -> dict[str, 
     plan: Any = SimpleNamespace(
         discovery_sources={("mirror", "s1"): "a"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
+        check=AsyncMock(return_value=[]),
         failed=False,
         unread=False,
     )

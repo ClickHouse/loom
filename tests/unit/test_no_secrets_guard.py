@@ -70,7 +70,7 @@ CAUGHT = [
     # Assignments to the other secret settings, whose values carry no provider prefix.
     ("scim.txt", _line("LOOM_SCIM_TOKEN", _VALUE)),
     ("oidc.yaml", "LOOM_OIDC_CLIENT_SECRET: " + _VALUE),
-    ("jwt_previous.txt", _line("LOOM_JWT_SECRET_PREVIOUS", _VALUE)),
+    ("sealing_previous.txt", _line("LOOM_SEALING_SECRET_PREVIOUS", _VALUE)),
     ("connect.txt", _line("LOOM_CONNECT_NOTION_CLIENT_SECRET", _VALUE)),
     ("coverage.txt", _line("export LOOM_CODE_COVERAGE_SOURCE_PASSWORD", '"', _VALUE, '"')),
     ("name_key.txt", _line("LOOM_ANALYTICS_EXPORT_NAME_KEY", _VALUE)),

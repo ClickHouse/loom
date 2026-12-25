@@ -41,12 +41,12 @@
 // last moments before the caller's deadline.
 //
 // Side effects, all in $TMPDIR: the shared repository cache
-// (lib/repo-scope.mjs); per-session denial budgets for the read-window cap,
-// symbol greps and tracker searches, and the whole files whose lookup gave no
-// declarations, with why (sessionStatePath "shunt-cap"); the session's
-// answered calls (sessionStatePath "code-answers"); the committed part of a
-// checkout's local set and the server's changed paths ("code-local",
-// "code-changed"); and the event spool.
+// (lib/repo-scope.mjs); per-session denial budgets (the read-window cap,
+// symbol greps and each tracker search query's denial) and the whole files
+// whose lookup gave no declarations, with why (sessionStatePath
+// "shunt-cap"); the session's answered calls (sessionStatePath
+// "code-answers"); the committed part of a checkout's local set and the
+// server's changed paths ("code-local", "code-changed"); and the event spool.
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -274,7 +274,7 @@ const TRANSIENT_CAUSES = new Set(["no_mirror", "unreachable"]);
 
 /** How long a git call may run that ends 150 ms before `deadline`: 0 when
  *  that leaves it under 50 ms, and it is not run. */
-function gitMs(deadline) {
+export function gitMs(deadline) {
   const timeoutMs = Math.min(GIT_TIMEOUT_MS, deadline - Date.now() - 150);
   return timeoutMs < 50 ? 0 : timeoutMs;
 }
@@ -286,10 +286,10 @@ export function gitBefore(deadline, args, cwd, raw = false) {
   return timeoutMs ? git(args, cwd, { timeoutMs, raw, fallback: null }) : null;
 }
 
-/** The paths that differ between two commits, renames under both names; null
- *  when git failed or timed out. */
-function diffNames(deadline, root, from, to) {
-  const out = gitBefore(deadline, ["diff", "--name-only", "-z", "--no-renames", from, to], root, true);
+/** The paths that differ between two commits (`from to`, or one range
+ *  `from...to`), renames under both names; null when git failed or timed out. */
+function diffNames(deadline, root, ...revisions) {
+  const out = gitBefore(deadline, ["diff", "--name-only", "-z", "--no-renames", ...revisions], root, true);
   return out == null ? null : out.split("\0").filter(Boolean);
 }
 
@@ -318,24 +318,42 @@ function baseRef(deadline, root, entry) {
   return ref ? { ref, sha: found.get(ref) } : null;
 }
 
+/** The answer to one code.changed_paths call, as postBoundedResult gives it; null when the
+ *  deadline left no time to ask. */
+async function askChangedPaths(entry, base, asOf, { deadline, post = postBoundedResult }) {
+  const timeoutMs = Math.min(CHANGED_PATHS_TIMEOUT_MS, deadline - Date.now() - 300);
+  if (timeoutMs <= 0) return null;
+  return post(
+    "code.changed_paths",
+    { org: entry.org || "", namespace: entry.namespace, base_commit: base, as_of: asOf, consumer: SHUNT_CONSUMER },
+    { timeoutMs },
+  );
+}
+
+/** The commit the server's index is at, in full, when it starts with `short`, the start of
+ *  it that an answer carries; "" for another commit and for no answer by `deadline`. */
+export async function servedCommit(root, short, entry, { deadline }) {
+  const head = gitBefore(deadline, ["rev-parse", "HEAD"], root); // the op needs a base; its list is not read
+  const res = head && (await askChangedPaths(entry, head, "", { deadline }));
+  const asOf = String(okBody(res)?.as_of ?? "");
+  return SHA_RE.test(asOf) && asOf.startsWith(short) ? asOf : "";
+}
+
 /** code.changed_paths for (base, asOf): {known, reason, paths}, the reason
  *  `old_server` for a server that does not serve the op, `unreachable` for no
  *  answer. Cached in $TMPDIR per server, namespace and commit pair: a complete
  *  list (or a capped one) a day, a commit the server does not hold or an older
  *  server ten minutes, anything else a minute. null when the deadline left no
- *  time to ask. */
-async function changedPaths(entry, base, asOf, { deadline, now, post, tmp }) {
+ *  time to ask. With `offline` only a cached answer counts: reason `not_asked`
+ *  without one. */
+async function changedPaths(entry, base, asOf, { deadline, now, post, offline, tmp }) {
   const key = `${resolveServerUrl()}|${entry.org || ""}/${entry.namespace}|${base}|${asOf}`;
   const file = tmpStatePath("code-changed", key, { tmp });
   const cached = readJsonFile(file, null);
   if (cached && cached.expires > now() && cached.answer) return cached.answer;
-  const timeoutMs = Math.min(CHANGED_PATHS_TIMEOUT_MS, deadline - Date.now() - 300);
-  if (timeoutMs <= 0) return null;
-  const res = await post(
-    "code.changed_paths",
-    { org: entry.org || "", namespace: entry.namespace, base_commit: base, as_of: asOf, consumer: SHUNT_CONSUMER },
-    { timeoutMs },
-  );
+  if (offline) return { known: false, reason: "not_asked", paths: [] };
+  const res = await askChangedPaths(entry, base, asOf, { deadline, post });
+  if (!res) return null;
   const body = res.status === 200 && res.body && typeof res.body === "object" ? res.body : null;
   let answer;
   if (body?.known === true && Array.isArray(body.paths)) answer = { known: true, reason: "", paths: body.paths };
@@ -354,25 +372,30 @@ async function changedPaths(entry, base, asOf, { deadline, now, post, tmp }) {
 /**
  * The committed part of the local set of the checkout at `root` against the
  * indexed commit of `entry` (its repository entry):
- * {v, root, head, asOf, mode, base, ref, remoteSha, committed, reason, cause,
- * expires, committedSet}. `mode` is `local` (asOf is in the checkout's
+ * {v, root, head, asOf, mode, base, ref, remoteSha, committed, mine, reason,
+ * cause, expires, committedSet}. `mode` is `local` (asOf is in the checkout's
  * history: base asOf), `server` (the server listed what changed between the
  * base and asOf), `unknown` (no base both hold, or nobody could tell: every
  * file runs with index_base_unknown, `cause` saying why) or `capped` (more
- * than `cap` files: base_diff_capped). `ref` and `remoteSha` name the remote
- * ref the base came from.
+ * than `cap` files: base_diff_capped). `mine` are the files that changed on the
+ * checkout's side since its history and asOf's parted; the rest of `committed`
+ * changed only on the index's side. It is null when git could not tell the two
+ * apart, as in a shallow clone without the commit where they parted. `ref` and
+ * `remoteSha` name the remote ref the base came from.
  *
  * Cached per (root, HEAD, asOf) in $TMPDIR: a day when built from commits
  * alone, ten minutes for a commit the server does not hold, a minute for a
  * failure. A cached server answer is kept only while its remote ref has not
  * moved. A git call or request the deadline left no time for makes the state
  * `unknown` with cause `no_time`, not kept: the call runs unanswered
- * (localReason). opts: {deadline, now, post, cap, tmp}, all for tests but
- * `deadline`.
+ * (localReason). With `offline` no request is made: a server answer nobody has
+ * asked for yet makes it `unknown` with cause `not_asked`, not kept. opts:
+ * {deadline, offline, now, post, cap, tmp}, all for tests but the first two.
  */
 export async function localChanges(root, entry, opts = {}) {
   const {
     deadline = Date.now() + 2500,
+    offline = false,
     now = Date.now,
     post = postBoundedResult,
     cap = LOCAL_DIFF_CAP,
@@ -380,7 +403,7 @@ export async function localChanges(root, entry, opts = {}) {
   } = opts;
   const asOf = String(entry.asOf || "");
   const head = gitBefore(deadline, ["rev-parse", "HEAD"], root) || "";
-  const state = { v: 1, root, head, asOf, mode: "unknown", base: "", ref: "", remoteSha: "", committed: [] };
+  const state = { v: 2, root, head, asOf, mode: "unknown", base: "", ref: "", remoteSha: "", committed: [], mine: [] };
   const file = tmpStatePath("code-local", `${root}|${head}|${asOf}`, { tmp });
   // The state for `fields`, kept for `ttl` ms (0: not kept).
   const done = (fields, ttl = 0) => {
@@ -396,7 +419,7 @@ export async function localChanges(root, entry, opts = {}) {
   if (!SHA_RE.test(asOf)) return done({ cause: "as_of_unknown" });
   const cached = readJsonFile(file, null);
   if (
-    cached?.v === 1 &&
+    cached?.v === 2 &&
     cached.expires > now() &&
     cached.root === root &&
     cached.head === head &&
@@ -410,7 +433,8 @@ export async function localChanges(root, entry, opts = {}) {
     const names = diffNames(deadline, root, asOf, "HEAD");
     if (names == null) return gitMs(deadline) ? done({ mode: "capped", cause: "git_failed" }, TRANSIENT_MS) : noTime();
     if (names.length > cap) return done({ mode: "capped", cause: "local_diff" }, DAY_MS);
-    return done({ mode: "local", committed: names.sort() }, DAY_MS);
+    const mine = names.length ? diffNames(deadline, root, `${asOf}...HEAD`) : [];
+    return done({ mode: "local", committed: names.sort(), mine }, mine ? DAY_MS : TRANSIENT_MS);
   }
   // Case 2: behind the index, a shallow clone, an unfetched branch: a base both
   // sides hold, its local diff, and the server's diff from it to asOf.
@@ -422,16 +446,17 @@ export async function localChanges(root, entry, opts = {}) {
   if (local == null)
     return gitMs(deadline) ? done({ ...remote, mode: "capped", cause: "git_failed" }, TRANSIENT_MS) : noTime();
   if (local.length > cap) return done({ ...remote, mode: "capped", cause: "local_diff" }, DAY_MS);
-  const answer = await changedPaths(entry, base, asOf, { deadline, now, post, tmp });
+  const answer = await changedPaths(entry, base, asOf, { deadline, now, post, offline, tmp });
   if (!answer) return noTime();
   if (answer.known) {
     const committed = [...new Set([...local, ...answer.paths.map(String)])].sort();
     if (committed.length > cap) return done({ ...remote, mode: "capped", cause: "local_diff" }, DAY_MS);
-    return done({ ...remote, mode: "server", committed }, DAY_MS);
+    return done({ ...remote, mode: "server", committed, mine: local }, DAY_MS);
   }
   if (answer.reason === "capped") return done({ ...remote, mode: "capped", cause: "capped" }, DAY_MS);
   const ttl = TRANSIENT_CAUSES.has(answer.reason) ? TRANSIENT_MS : UNKNOWN_MS;
-  return done({ ...remote, cause: answer.reason }, ttl);
+  // Not kept offline: the next caller that may ask finds nothing in its way.
+  return done({ ...remote, cause: answer.reason }, offline ? 0 : ttl);
 }
 
 /** `git status` of one path, ignored files included: its porcelain line ("" when
@@ -453,14 +478,23 @@ export function worktreeStatus(root, rel, deadline = Date.now() + GIT_TIMEOUT_MS
   return gitBefore(deadline, [...args, "-z", "--", rel], root, true);
 }
 
-/** The paths the working tree at `root` changed against HEAD, untracked files
- *  included and ignored ones not, a rename under both names; null when git
- *  did not answer by `deadline` or listed more than its output buffer holds. */
-export function worktreeChanges(root, deadline) {
+/** What the working tree at `root` changed against HEAD, untracked files
+ *  included and ignored ones not, a rename under both names: each file's
+ *  {path, xy}, `xy` being its porcelain status; null when git did not answer by
+ *  `deadline` or listed more than its output buffer holds. */
+export function worktreeEntries(root, deadline) {
   const args = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--no-renames"];
   const out = gitBefore(deadline, [...args, "--untracked-files=all", "--ignored=no"], root, true);
   // Each entry is `XY <path>`; with no rename detection, one path each.
-  return out == null ? null : out.split("\0").flatMap((entry) => (entry.length > 3 ? [entry.slice(3)] : []));
+  if (out == null) return null;
+  return out
+    .split("\0")
+    .flatMap((entry) => (entry.length > 3 ? [{ path: entry.slice(3), xy: entry.slice(0, 2) }] : []));
+}
+
+/** The paths of `worktreeEntries`, or null. */
+export function worktreeChanges(root, deadline) {
+  return worktreeEntries(root, deadline)?.map((entry) => entry.path) ?? null;
 }
 
 /** Why `rel` runs locally under `state` (localChanges) and its `statusLine`
@@ -943,7 +977,7 @@ const TEMPLATE_ARGUMENTS = /<(?!=>)[^<>]*>/g;
  *  compiler and parser tiers spell alike. The compiler tier scopes a file-local
  *  name under `$anonymous_namespace_<path>` or the path, and names a member of
  *  a template without its arguments. */
-function bareName(qualified) {
+export function bareName(qualified) {
   let name = String(qualified || "");
   // Innermost first: `A<B<int>>` takes two passes.
   for (let was = ""; was !== name; ) {

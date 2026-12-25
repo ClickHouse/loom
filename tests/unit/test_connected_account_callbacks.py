@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 import traceback
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from http.cookies import SimpleCookie
@@ -27,7 +27,10 @@ from server.core.secrets_at_rest import unseal
 from server.erasure.store import census
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import connection_routes as routes
+from server.knowledge.app import revocation_purge, source_push
+from server.knowledge.app import sources as source_ops
 from server.knowledge.domain.connected_accounts import CREDENTIAL_PURPOSE, ConnectedAccount
+from server.knowledge.domain.sources import KnowledgeSource
 from server.operations.base import Role
 
 _ACCESS = "callback-private-access"
@@ -134,12 +137,12 @@ class _World:
         self.exchange_entered = asyncio.Event()
         self.exchange_release = asyncio.Event()
         self.exchange_active = 0
+        self.provider_subject = "provider-person"  # the identity the provider's userinfo names
 
         configured = {
             "auth_required": True,
             "identity_provider": "gateway",
             "jwt_secret": "connected-account-callback-test-root",
-            "jwt_secret_previous": "",
             "public_base_url": "https://app.example/prefix",
             "connect_gdrive_client_id": "document-client",
             "connect_gdrive_client_secret": "document-client-secret",
@@ -292,7 +295,7 @@ class _World:
         assert str(request.url) == "https://openidconnect.googleapis.com/v1/userinfo"
         return httpx.Response(
             200,
-            json={"sub": "provider-person", "email": "display@example.com"},
+            json={"sub": self.provider_subject, "email": "display@example.com"},
         )
 
     def expire(self, state: str) -> None:
@@ -605,14 +608,66 @@ async def test_start_route_requires_its_own_valid_bearer(world: _World, credenti
         {"session_id": ""},
         {"is_service_account": True},
         {"creator": "person", "parents": ("delegating-token",)},
+        # An MCP client's sign-in: a session, but not a first-party one.
+        {"first_party": False},
     ],
 )
 @pytest.mark.asyncio
 async def test_non_primary_identity_cannot_start_provider_consent(
     world: _World, changed: dict[str, Any]
 ):
-    with pytest.raises(AuthInsufficientError):
+    with pytest.raises(AuthInsufficientError) as refused:
         await accounts.start(_auth(**changed), "gdrive")
+    # The refusal names the sign-in it needs, not a role, so the dashboard words it so.
+    assert refused.value.to_detail()["reason"] == "sign_in_session_required"
+    assert "single sign-on session" in refused.value.message
+    assert world.rows == world.keeper == {}
+    assert world.requests == [] and world.directory_reads == 0
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        # A password sign-in to the dashboard: a year-long token with no session.
+        {"session_id": "", "first_party": False},
+        {"is_service_account": True},
+        {"creator": "person", "parents": ("delegating-token",)},
+    ],
+    ids=["password_sign_in", "service_token", "acting_for"],
+)
+@pytest.mark.asyncio
+async def test_a_caller_without_its_own_session_is_told_to_sign_in_with_single_sign_on(
+    world: _World, changed: dict[str, Any]
+) -> None:
+    with pytest.raises(AuthInsufficientError) as refused:
+        await accounts.own_subject(_auth(**changed))
+    assert refused.value.to_detail()["reason"] == "sign_in_session_required"
+    assert refused.value.message.startswith(
+        "connected accounts need your own sign-in session, from single sign-on in the"
+        " dashboard or from `loom login`"
+    )
+    assert world.directory_reads == 0
+
+
+@pytest.mark.asyncio
+async def test_with_sign_in_off_the_refusal_names_the_setting_not_a_sign_in(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Nobody holds a session with sign-in off: no password or single sign-on step helps.
+    monkeypatch.setattr(type(accounts.settings), "auth_actually_required", lambda _self: False)
+    calls: tuple[Callable[[], Awaitable[object]], ...] = (
+        lambda: accounts.own_subject(_auth()),
+        lambda: accounts.start(_auth(), "gdrive"),
+    )
+    for call in calls:
+        with pytest.raises(AuthInsufficientError) as refused:
+            await call()
+        assert refused.value.to_detail()["reason"] == "sign_in_session_required"
+        assert refused.value.message == (
+            "connected accounts need sign-in, which is off on this server: an operator turns"
+            " it on with LOOM_AUTH_REQUIRED=true and an identity provider other than"
+            " single-user"
+        )
     assert world.rows == world.keeper == {}
     assert world.requests == [] and world.directory_reads == 0
 
@@ -680,6 +735,77 @@ async def test_concurrent_and_replayed_callbacks_exchange_exactly_once(world: _W
     with pytest.raises(ValidationError):
         await accounts.callback("gdrive", state, binding, "older-code")
     assert len(world.requests) == 2
+
+
+def _connected_source(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """One active connected source of the account from here on; the purges its stops
+    queue, as (source id, cause)."""
+    source = KnowledgeSource(
+        "team",
+        "shared-space",
+        "drive",
+        "gdrive",
+        "source-drive",
+        credential_mode="connected",
+        owner_subject="person",
+    )
+    rows = {source.name: source}
+    purges: list[tuple[str, str]] = []
+
+    @asynccontextmanager
+    async def lease(*_args: Any, **_kw: Any) -> AsyncIterator[None]:
+        yield
+
+    async def connected(_org: str, _subject: str) -> list[KnowledgeSource]:
+        return list(rows.values())
+
+    async def latest(_org: str, _ns: str, name: str) -> KnowledgeSource:
+        return rows[name]
+
+    async def insert(source: KnowledgeSource) -> None:
+        rows[source.name] = source
+
+    async def queue_purge(source: KnowledgeSource, *, cause: str, **_kw: Any) -> bool:
+        purges.append((source.source_id, cause))
+        return True
+
+    async def nothing(*_args: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(accounts.source_store, "connected_sources", connected)
+    monkeypatch.setattr(accounts.source_store, "latest_source", latest)
+    monkeypatch.setattr(accounts.source_store, "insert_source", insert)
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "_queue_retirement", nothing)
+    monkeypatch.setattr(source_push, "retire", nothing)
+    monkeypatch.setattr(revocation_purge, "queue", queue_purge)
+    return purges
+
+
+@pytest.mark.parametrize(("identity", "purged"), [("provider-person", False), ("other", True)])
+@pytest.mark.asyncio
+async def test_a_reconnect_purges_only_when_it_revokes_the_old_credential(
+    world: _World, monkeypatch: pytest.MonkeyPatch, identity: str, purged: bool
+):
+    """Fails when a reconnect under the same provider identity, whose owner still grants
+    the credential, queues the purge of its rolling sources' copies for good; or when one
+    under another identity, which revokes the old credential with the provider, stops them
+    without queuing it, so their copies outlive the credential they came from."""
+    revoked: list[str] = []
+
+    async def revoke(account: ConnectedAccount, **_kw: Any) -> None:
+        revoked.append(account.account_id)
+
+    monkeypatch.setattr(accounts, "_revoke", revoke)
+    _url, state, binding = await accounts.start(_auth(), "gdrive")
+    await accounts.callback("gdrive", state, binding, "first-code")
+    purges = _connected_source(world, monkeypatch)
+    world.provider_subject = identity
+    _url, state, binding = await accounts.start(_auth(), "gdrive")
+    await accounts.callback("gdrive", state, binding, "second-code")
+    assert world.account().active and world.account().account_id == identity
+    assert purges == ([("source-drive", "credential_revoked")] if purged else [])
+    assert revoked == (["provider-person"] if purged else [])
 
 
 @pytest.mark.asyncio

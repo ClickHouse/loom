@@ -48,7 +48,7 @@ from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core import pg, pg_lease
+from server.core import label_scope, pg, pg_lease
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
@@ -212,14 +212,50 @@ async def writer_heads(
     org: str, namespace: str, recs: Mapping[str, Mapping[str, Any]]
 ) -> dict[str, MemoryRow]:
     """The live row of each record's writer (`rec["_identity"]`), by memory key, in one
-    read. A record whose writer's row is gone, or lies outside the read scope, is absent:
-    that row is never read, since its id would tell of it."""
-    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
+    read, as a read serves it. A record whose writer's row is gone, lies outside the read
+    scope or is one the request's label scope leaves out (`label_scope.admits`) is
+    absent, so it reads as headless: that row is never served, since its id would tell
+    of it."""
+    return await admitted_heads(org, namespace, await held_writer_heads(org, namespace, recs))
+
+
+async def admitted_heads(
+    org: str, namespace: str, found: Mapping[str, MemoryRow]
+) -> dict[str, MemoryRow]:
+    """The rows of `found` (`held_writer_heads`, `in_read_scope`) the request's label scope
+    admits (`label_scope.admits`)."""
+    if not found:
+        return dict(found)
+    label = await label_scope.scope(org, [namespace])
+    return {key: row for key, row in found.items() if label_scope.admits(row, label)}
+
+
+async def held_writer_heads(
+    org: str, namespace: str, recs: Mapping[str, Mapping[str, Any]]
+) -> dict[str, MemoryRow]:
+    """`writer_heads` for a record write, which decides on the writer's row whatever the
+    caller may see: a row the label scope leaves out still answers, so a write never
+    retypes or rewrites it blind. A row outside the read scope is absent."""
     scope = request_scope()
-    found = await memory_rows_by_identity_keys(
-        [i for i in idents.values() if row_in_read_scope(scope, i[3], i[4])]
-    )
+    in_scope = {k: r for k, r in recs.items() if row_in_read_scope(scope, *r["_identity"][1:])}
+    return await writer_rows(org, namespace, in_scope)
+
+
+async def writer_rows(
+    org: str, namespace: str, recs: Mapping[str, Mapping[str, Any]]
+) -> dict[str, MemoryRow]:
+    """The live row of each record's writer (`rec["_identity"]`), by memory key, in one
+    read, whatever the caller may see: what a read of the records takes their class from
+    (`_decision_rows`), never a row it serves (`in_read_scope`)."""
+    idents = {key: (org, namespace, *rec["_identity"], key) for key, rec in recs.items()}
+    found = await memory_rows_by_identity_keys(list(idents.values()))
     return {key: found[i] for key, i in idents.items() if i in found}
+
+
+def in_read_scope(found: Mapping[str, MemoryRow]) -> dict[str, MemoryRow]:
+    """The rows of `found` the request's read scope holds (`row_in_read_scope`)."""
+    scope = request_scope()
+    return {k: r for k, r in found.items() if row_in_read_scope(scope, r.user_id, r.session_id)}
 
 
 async def checked_text(
@@ -337,7 +373,7 @@ async def record_kind(
     # Read sequentially, as memory.set reads its head: a lagging replica could show a
     # deleted or retired row as live and assessed, which would skip the recompute below.
     with own_write_reads():
-        head = (await writer_heads(org, namespace, {key: {"_identity": identity}})).get(key)
+        head = (await held_writer_heads(org, namespace, {key: {"_identity": identity}})).get(key)
     if head is not None and head.memory_type != spec.kind:
         # A silent retype would turn a fact into a kind.
         raise ValidationError(
@@ -503,10 +539,11 @@ def _stated_now(status: str) -> dict[str, str]:
 async def _written_state(
     org: str, namespace: str, key: str, identity: tuple[str, str, str], kind: str
 ) -> KindState:
-    """The kind state of the writer's row at `key`, read back by its identity as the
-    caller may read it, however many other rows the key holds."""
+    """The kind state of the writer's row at `key`, read back by its identity inside the
+    caller's read scope, however many other rows the key holds: the write answers for
+    the row it wrote, whatever its label (`held_writer_heads`)."""
     with own_write_reads():
-        head = (await writer_heads(org, namespace, {key: {"_identity": identity}})).get(key)
+        head = (await held_writer_heads(org, namespace, {key: {"_identity": identity}})).get(key)
     state = state_of(kind, head.tags if head else ())
     assert state is not None  # a kind's row reads a state
     return KindState.of(state)

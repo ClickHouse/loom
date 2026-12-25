@@ -154,7 +154,8 @@ def test_the_statement_groups_by_the_folded_id(dim: str, include_cache: bool) ->
     )
     ((sql, sent),) = ch.calls
     assert f"SELECT if({dim} IN ('', '-'), '', {dim}) AS turn_key" in sql
-    assert "GROUP BY turn_key ORDER BY turn_key = '' DESC, start_ms DESC LIMIT 5000" in sql
+    order = "turn_key = '' DESC, calls > 0 DESC, start_ms DESC"
+    assert f"GROUP BY turn_key ORDER BY {order} LIMIT 5000" in sql
     assert "WHERE org = {org:String} AND toDate(ts) BETWEEN {from_d:Date} AND {to_d:Date}" in sql
     assert "AND mirror_marked = 0 AND namespace = {ns:String} GROUP BY" in sql
     assert (cost_store.CACHE_SELECT in sql) is include_cache
@@ -364,6 +365,33 @@ def test_loom_time_and_provider_waits_sum_the_calls_alone(
     )
     (row,) = _local_summary(monkeypatch, ch).rows
     assert (row.ops, row.calls, row.provider_wait_ms, row.loom_ms) == (2, 1, 100, 200)
+
+
+@real_sql
+def test_a_worker_row_neither_starts_a_session_that_called_nor_outranks_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker embeds a session's memories before the first of its calls in the window, and
+    those of a session whose calls all came before it."""
+    work = {"operation": "worker.embedding", "kind": "worker"}
+    ch = _local(
+        _call(100, 50, session_id="s-1", **work),
+        _call(500, 100, session_id="s-1", operation="memory.search", args={"out_hits": "1"}),
+        _call(600, 100, session_id="s-2"),
+        _call(900, 50, session_id="s-old", **work),
+        _call(950, 50, session_id="-", **work),
+    )
+    rows = _local_summary(monkeypatch, ch, dim="session_id").rows
+    assert [(r.session_id, r.ops, r.calls) for r in rows] == [
+        ("", 1, 0),
+        ("s-2", 1, 1),
+        ("s-1", 2, 1),
+        ("s-old", 1, 0),
+    ]
+    started = {r.session_id: r.started_at for r in rows}
+    assert started["s-1"] == NOW + timedelta(milliseconds=400)
+    assert started["s-old"] == NOW + timedelta(milliseconds=850)
+    assert rows[2].first_evidence_ms == 100
 
 
 @real_sql

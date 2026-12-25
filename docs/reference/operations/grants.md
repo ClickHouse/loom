@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Accept an invitation link as the signed-in person.
 
-`POST /v1/grants.accept_invite` · MCP `loom_grants_accept_invite` · role `viewer` · write · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/grants.accept_invite` · MCP `loom_grants_accept_invite` · role `viewer` · write, no replay · audited · not listed under the MCP `all` toolset · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -78,6 +78,7 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `role` | `Literal['viewer', 'writer', 'admin']` | required | `viewer`, `writer` or `admin`; a code namespace takes only `viewer` (reader) and `admin` (maintainer). |
 | `granted_by` | `str` | `'admin'` | Ignored under auth: the server stamps the authenticated caller. |
 | `replace` | `bool` | `False` | The table replaces on (org, namespace, subject), so a create below the subject's current active role would lower it silently. |
+| `field_classes` | `list[str] \| None` | `None` | The field classes this grant lets its subject read unmasked: contact, customer_id, security_posture or a class the deployment defines. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -86,6 +87,7 @@ Grant another subject (user or service-account) viewer / writer / admin role on 
 | `subject` | `str` | The subject as the request spelled it (the row is stored under the login handle of the account whose verified email it is, else as spelled). |
 | `role` | `Literal['viewer', 'writer', 'admin']` | The role now active for the subject. |
 | `granted_at` | `datetime` | When the grant row was written (UTC). |
+| `field_classes` | `list[str]` | The field classes the grant now lists. |
 
 ## `grants.invite`
 
@@ -120,6 +122,9 @@ List active grants on a namespace — who has access, at which role.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `limit` | `int` | `100` | Rows per page, one per person, newest grant first; 1 to 500. |
@@ -131,6 +136,7 @@ List active grants on a namespace — who has access, at which role.
 | `rows` | `list[_GrantEntry]` | Live grants on the namespace, active and pending (revoked ones excluded), newest first; one row per person, their other spellings in `also`. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more people follow this page (`next_cursor` is set). |
+| `defined_field_classes` | `list[str]` | Every field class this deployment defines, which a grant may list. |
 
 ## `grants.list_invites`
 
@@ -160,12 +166,31 @@ The pending requests the caller can decide, newest first.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `limit` | `int` | `500` | At most this many requests, newest first; 1 to 2,000. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_PendingForMeEntry]` | Pending join or elevation requests the caller can decide, newest first; empty for an anonymous caller. |
+
+## `grants.resolve`
+
+For each spelling of a person, the live grant on the namespace it folds onto.
+
+`POST /v1/grants.resolve` · MCP `loom_grants_resolve` · role `admin` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `subjects` | `list[str]` | required | The people to look up, each a login handle, an email or a service-account `sub`; 1 to 500, each answered in the order sent. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `rows` | `list[_ResolvedGrant]` | One entry per spelling sent, in the order sent, a repeat answered each time it is sent. |
 
 ## `grants.revoke`
 

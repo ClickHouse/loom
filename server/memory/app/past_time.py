@@ -9,11 +9,14 @@ a `high` key past its expiry) with the window's test of each version (`aged_out`
 the erasure fence (an erasure still running, or just finished), the refusal probe (a
 text its writer deleted) and the label check (a key that is `high` in any version is
 `high` in every one). `memory.history` applies the same checks to the versions it
-lists (`history_guard`). `read_scope` answers one page of a namespace's keys the same
-way: one statement names the page's keys in key order, and the keys are then read as
-`read_keys` reads them, under the caller-shaped row limit, so a scope too large to read
-is refused before it is read. A key those checks drop takes no place on a page: the
-page is the one a scope that never held the key answers with.
+lists (`history_guard`). The versions are read with their label columns, those the
+request may not read too, and the request's label scope judges the version that
+decides: one it leaves out hides the key, and no version below it answers instead.
+`read_scope` answers one page of a namespace's keys the same way: one statement names
+the page's keys in key order, and the keys are then read as `read_keys` reads them,
+under the caller-shaped row limit, so a scope too large to read is refused before it is
+read. A key those checks drop takes no place on a page: the page is the one a scope
+that never held the key answers with.
 
 With ClickHouse alone, a read that serves a key under the identity asked sends three
 statements: the versions, the bounds with the heads and the namespace's directory row,
@@ -48,7 +51,7 @@ from datetime import datetime, timedelta
 from itertools import islice
 from typing import Any, Literal
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -56,6 +59,7 @@ from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
 )
+from server.core.label_scope import LabelScope
 from server.core.naming import named
 from server.core.past_time import (
     KIND_LEVELS,
@@ -332,13 +336,18 @@ def judge(
     *,
     window: Window | None,
     fence: Fence,
+    label: LabelScope,
     stated_dates_only: bool,
     now: datetime,
     rule: ReadRule = KEY_RULE,
 ) -> KeyAnswer:
     """What one key answers: the head check, the fence and the label check, then the
     rule over the versions read. A read by key and a list both ask it, each with the
-    `rule` of its own read."""
+    `rule` of its own read. `rows` hold the versions the request may not read too, and
+    `label`, the request's label scope of the namespace, judges the version that
+    decides, one withheld for its unstated start too: one it leaves out answers as a key
+    that never existed. A delete decides as the delete it is, which serves no version,
+    so a hidden version never gives its place to the version below it."""
 
     def absent(*gaps: str, verdict: Verdict | None = None) -> KeyAnswer:
         # As a key that never existed answers: nothing held, or still pending.
@@ -390,6 +399,9 @@ def judge(
     )
     gaps = {"cut"} if decision.cut else set()
     row = decision.row
+    decider = row if row is not None else decision.withheld
+    if decider is not None and not label_scope.admits(decider, label):
+        return absent()
     if row is None:
         return KeyAnswer(decision, high=bounds.high, gaps=frozenset(gaps))
     return KeyAnswer(
@@ -936,9 +948,10 @@ async def scope_coverage(
     The oldest version is read whatever `past_time_retained_from` says: where the
     history starts is this read's answer. Under the Postgres authority the read first
     waits at the barrier a read by key waits at (`_admit`). The erasure fence is read
-    after the statements; when it holds a user they ran with, they run again without
-    what that fence drops, and a fence over the namespace answers as a namespace that
-    holds no history. Nothing in the answer says an erasure is pending. A store or a
+    after the statements; when it holds a user or the extractor they ran with, they run
+    again without what that fence drops, and a fence over the namespace answers as a
+    namespace that holds no history. Nothing in the answer says an erasure is pending.
+    The counts hold no key a read by key would not serve (`store._changes`). A store or a
     ledger that fails fails the request; a read whose fence changed on each reading
     is refused with a 503."""
     started_s, now = int(time.time()), utc_now()
@@ -970,6 +983,7 @@ async def scope_coverage(
                         retention_days=None if window is None else window.days,
                         now_s=int(now.timestamp()),
                         fenced_users=users,
+                        fenced_extractor=fence.extractor,
                     ),
                     scope=scope,
                 )
@@ -1059,6 +1073,7 @@ async def _guarded[K](
     text: it reads the versions the answers serve, whole, before the probe inspects
     them."""
     window = _window(content.registration, now)
+    label = await label_scope.scope(org, [namespace])
 
     def judged(fence: Fence) -> dict[K, KeyAnswer]:
         out: dict[K, KeyAnswer] = {}
@@ -1078,6 +1093,7 @@ async def _guarded[K](
                 asked,
                 window=window,
                 fence=fence,
+                label=label,
                 stated_dates_only=stated_dates_only,
                 now=now,
                 rule=rule,
@@ -1394,6 +1410,7 @@ async def _judged(
         )
     else:
         # Every key is dropped by its head: no ledger and no refusal is read.
+        label = await label_scope.scope(org, [namespace])
         answers = {
             key: judge(
                 key,
@@ -1403,6 +1420,7 @@ async def _judged(
                 page.instants,
                 window=window,
                 fence=Fence(),
+                label=label,
                 stated_dates_only=page.stated_dates_only,
                 now=page.now,
                 rule=page.rule,
@@ -1453,6 +1471,7 @@ async def heads_behind(
     if not heads:
         return ()
     fence = await _fence(query.org, query.namespace, started_s)
+    label = await label_scope.scope(query.org, [query.namespace])
     now = utc_now()
     answers = (
         judge(
@@ -1463,6 +1482,7 @@ async def heads_behind(
             instants,
             window=window,
             fence=fence,
+            label=label,
             stated_dates_only=False,
             now=now,
         )
@@ -1647,7 +1667,7 @@ class RankedRead:
     ) -> Coverage:
         """What the search covers: its counts are of the hits and of the candidates a
         gap left out, and `shared` is what it holds of the namespace's shared copies.
-        `cut` says private candidates may be missing, `shared_cut` shared copies."""
+        `cut` says own rows may be missing, `shared_cut` shared copies."""
         return _coverage(
             instants,
             namespace,
@@ -1751,6 +1771,7 @@ async def read_ranked(
 
     candidates: list[tuple[KeyId, MemoryRow]] = []
     counted: list[KeyId] = []
+    label = await label_scope.scope(org, [namespace])
     for key in matched:
         answer = judge(
             key,
@@ -1760,6 +1781,7 @@ async def read_ranked(
             instants,
             window=window,
             fence=Fence(),
+            label=label,
             stated_dates_only=stated_dates_only,
             now=now,
             rule=rule,
@@ -1818,8 +1840,8 @@ class HistoryGuard:
     # Keys no version of which is listed: the erasure fence drops the key, or `head_verdict` answers
     # anything but `serve` (`pending` too: the version the history lacks may withhold those below).
     hidden: frozenset[KeyId]
-    # Per key, the newest version an expiry anonymized, with its redaction time and reason.
-    anonymized: dict[KeyId, tuple[int, datetime | None, str]]
+    # Per key, the newest version an expiry anonymized, with its redaction time.
+    anonymized: dict[KeyId, tuple[int, datetime | None]]
     # The (memory_id, version) of each revision whose text matches a deletion.
     refused_rows: frozenset[tuple[str, int]]
     # The (memory_id, version) of each revision the retention window has removed
@@ -1829,7 +1851,7 @@ class HistoryGuard:
     def _key(self, r: HistoryVersion) -> KeyId:
         return (r.agent, r.user_id, r.session_id, self.memory_key)
 
-    def _marker(self, r: HistoryVersion) -> tuple[int, datetime | None, str] | None:
+    def _marker(self, r: HistoryVersion) -> tuple[int, datetime | None] | None:
         mark = self.anonymized.get(self._key(r))
         return mark if mark is not None and r.version <= mark[0] else None
 
@@ -1848,8 +1870,13 @@ class HistoryGuard:
         return r.redacted_at or (mark[1] if mark else None)
 
     def redaction_reason(self, r: HistoryVersion) -> str:
-        mark = self._marker(r)
-        return str(r.redaction_reason or (mark[2] if mark else ""))
+        """`r`'s own reason, else the expiry's marker alone on a version an anonymized one
+        redacts. The anonymized version's reason is `expired:anonymize`, followed by
+        `|<expire_reason>` when its write gave one, which may be copied text, and only
+        that version names the class it was written under."""
+        if r.redaction_reason:
+            return str(r.redaction_reason)
+        return ANONYMIZED_REASON if self._marker(r) is not None else ""
 
 
 async def history_guard(
@@ -1880,19 +1907,13 @@ async def history_guard(
         or head_verdict(heads.get(key), bounds.get(key), window, now) != "serve"
     )
     aged = frozenset((r.memory_id, r.version) for r in rows if aged_out(r.created_at, window, now))
-    anonymized: dict[KeyId, tuple[int, datetime | None, str]] = {}
-    for key, bound in bounds.items():
-        through = bound.anonymized_through
-        if through is None:
-            continue
-        # The marker's time is read with the bounds: a page of a period, or one a
-        # cursor continues, may start below the anonymized version.
-        at = next((r for r in by_key[key] if r.version == through), None)
-        anonymized[key] = (
-            through,
-            bound.anonymized_at,
-            str(at.redaction_reason) if at is not None else ANONYMIZED_REASON,
-        )
+    # The marker's time is read with the bounds: a page of a period, or one a cursor
+    # continues, may start below the anonymized version.
+    anonymized = {
+        key: (bound.anonymized_through, bound.anonymized_at)
+        for key, bound in bounds.items()
+        if bound.anonymized_through is not None
+    }
     guard = HistoryGuard(memory_key, hidden, anonymized, frozenset(), aged)
     # A version at or below its key's newest delete is retained history of a deleted
     # key: only an erasure's refusal withholds it.

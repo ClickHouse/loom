@@ -15,13 +15,18 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.ch_writes import encodable_row
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
 from server.memory.domain import trust
 from server.memory.domain.lineage import EXTRACTOR_ACTORS, EXTRACTOR_AGENT
-from server.memory.domain.review_state import AS_ADMIN, CORRECTABLE_FIELDS, ReviewRecord
+from server.memory.domain.review_state import (
+    AS_ADMIN,
+    AS_AGENT,
+    CORRECTABLE_FIELDS,
+    ReviewRecord,
+)
 from server.memory.store.sql import attested_sql
 
 log = logging.getLogger(__name__)
@@ -70,6 +75,14 @@ class RecordsRead(NamedTuple):
         return _uuid_text(memory_id) in self.over_cap
 
 
+# The `fields` values a record of each action may hold; none for any other action.
+_RECORD_FIELDS: Final[Mapping[str, tuple[str, ...]]] = {
+    "confirm": (AS_AGENT,),
+    "correct": (*CORRECTABLE_FIELDS, AS_AGENT),
+    "withdraw": (AS_ADMIN,),
+}
+
+
 def record_row(
     org: str,
     identity: Mapping[str, Any],
@@ -92,9 +105,7 @@ def record_row(
     session_id and memory_key. `fields` holds names only, never text: ValueError for any
     other value. The actor is stored case-folded (or ERASED), since the user scrub's
     `label_actors` and every fold compare folded strings."""
-    allowed: tuple[str, ...] = (
-        CORRECTABLE_FIELDS if action == "correct" else (AS_ADMIN,) if action == "withdraw" else ()
-    )
+    allowed = _RECORD_FIELDS.get(action, ())
     if not set(fields) <= set(allowed):
         raise ValueError(f"a {action} record names no field {sorted(set(fields) - set(allowed))}")
     return {
@@ -213,8 +224,10 @@ async def records_of(
 # attests it. The actor of the row's first version proves the extractor mined it: the
 # server sets every actor from the token or the pipeline, while the identity a row is
 # written under is a request field, and a lineage edge is backfilled for any row under
-# that identity that cites a document. Every IN tuple reads the raw UUID column; `n` is
-# the number of candidates, which bounds the distinct ids answered.
+# that identity that cites a document. The first version is read by the namespaces'
+# names alone: the candidates are rows a search already served, and the answer is a fact
+# of each one's history. Every IN tuple reads the raw UUID column; `n` is the number of
+# candidates, which bounds the distinct ids answered.
 _CORRECTED_SQL: Final = f"""
 SELECT DISTINCT toString(memory_id) AS mid
 FROM {TABLE}
@@ -225,7 +238,7 @@ WHERE org = {{org:String}}
       IN {{quads:Array(Tuple(String, UUID, String, String))}}
   AND (namespace, memory_id) IN (
       SELECT namespace, memory_id FROM loom.memory_versions
-      WHERE org = {{org:String}} AND agent = {{agent:String}}
+      WHERE org = {{org:String}} AND /*key*/ AND agent = {{agent:String}}
         AND user_id = '-' AND session_id = '-'
         AND (namespace, memory_key) IN {{keys:Array(Tuple(String, String))}}
       GROUP BY namespace, memory_id
@@ -263,18 +276,18 @@ async def corrected_in_review(
     if not read:
         return set()
     quads = sorted({(c.namespace, c.memory_id, c.actor, c.content_sha256) for c in read})
-    rows = await (ch or _default_client()).query_all(
-        _CORRECTED_SQL,
-        {
-            "org": org,
-            "agent": EXTRACTOR_AGENT,
-            "pairs": sorted({(c.namespace, c.memory_id) for c in read}),
-            "quads": quads,
-            "keys": sorted({(c.namespace, c.memory_key) for c in read}),
-            "extractors": sorted(EXTRACTOR_ACTORS),
-            "n": len(quads),
-        },
-    )
+    params: dict[str, Any] = {
+        "org": org,
+        "agent": EXTRACTOR_AGENT,
+        "pairs": sorted({(c.namespace, c.memory_id) for c in read}),
+        "quads": quads,
+        "keys": sorted({(c.namespace, c.memory_key) for c in read}),
+        "extractors": sorted(EXTRACTOR_ACTORS),
+        "n": len(quads),
+    }
+    targets = {c.namespace for c in read}
+    sql = await label_scope.filled(_CORRECTED_SQL, params, org=org, targets=targets)
+    rows = await (ch or _default_client()).query_all(sql, params)
     return {named[str(r["mid"])] for r in rows if str(r["mid"]) in named}
 
 

@@ -29,7 +29,10 @@ def test_stage_one_is_the_shape_the_codes_first_read_serves(
     from server.settings import settings
 
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
-    sql = _chunk_candidates_sql(60, "AND c.agent = {agent:String}")
+    # the namespace condition arrives with the identity terms (`_chunk_identity_pred`)
+    sql = _chunk_candidates_sql(
+        60, "AND (c.namespace = {ls_t0:String}) AND c.agent = {agent:String}"
+    )
     assert "FROM loom.memory_chunks AS c\n" in sql or "FROM loom.memory_chunks AS c " in sql
     assert " FINAL" not in sql
     assert "JOIN" not in sql
@@ -38,7 +41,7 @@ def test_stage_one_is_the_shape_the_codes_first_read_serves(
     assert "vector_search_index_fetch_multiplier" in sql
     for pred in (
         "c.org = {org:String}",
-        "c.namespace = {ns:String}",
+        "(c.namespace = {ls_t0:String})",
         "c.embedding_model = {model:String}",
         "c.tombstoned_at IS NULL",
         "AND c.agent = {agent:String}",
@@ -418,6 +421,50 @@ async def test_one_trip_neighbors_come_from_the_window_rows() -> None:
     assert nb["chunk:s1:2"].distance == 0.5
     anchors = [h for h in out if "chunk_parent_boost" in h.score_components]
     assert [h.memory_key for h in anchors][:2] == ["chunk:s1:3", "chunk:s2:0"]
+
+
+@pytest.mark.asyncio
+async def test_each_served_chunk_goes_to_the_runs_record_with_its_label() -> None:
+    """memory.ask hands the model a window wider than the `results` it names, so the chunk
+    leg notes each chunk it serves at fetch with the label columns of its row: an anchor
+    and a neighbour of a derived shadow add their own sets and removals, a target chunk adds
+    no fallback, and a chunk held back as high adds nothing."""
+    from server.core import request_work
+    from server.memory.app.retrieval.chunks import _search_memory_chunks
+    from tests.unit._fake_credentials import OPENAI_KEY
+
+    shadow = "ns~derived"
+
+    def labelled(r: dict[str, Any], ns: str, label_set_id: int, removed: list[str]) -> Any:
+        return {**r, "namespace": ns, "label_set_id": label_set_id, "reach_removed": removed}
+
+    held = labelled(_union_row("s3", 5, 0.25, neighbor=False, parent="pc"), shadow, 11, [])
+    held["content_full"] = f"binoculars and the key {OPENAI_KEY}"
+    ch = StubCH()
+    ch.query_all_returns.append(
+        _cands_with_parent(("s1", 3, 0.10, "pa"), ("s2", 0, 0.20, "pb"), ("s3", 5, 0.25, "pc"))
+    )
+    ch.query_all_returns.append(
+        [
+            labelled(
+                _union_row("s1", 3, 0.10, neighbor=False, parent="pa"),
+                shadow,
+                7,
+                ["finance#0:default_label"],
+            ),
+            labelled(_union_row("s2", 0, 0.20, neighbor=False, parent="pb"), "ns", 0, []),
+            held,
+            labelled(_union_row("s1", 2, 0.50, neighbor=True), shadow, 9, []),
+        ]
+    )
+    q = _q(entity_filter=[], query_text="binoculars trip", top_k=5)
+    with request_work.collect_served() as served:
+        out = await _search_memory_chunks(ch, q, {"q": q.query_vec})
+    assert sorted(h.memory_key for h in out) == ["chunk:s1:2", "chunk:s1:3", "chunk:s2:0"]
+    assert served.label_sets == {(shadow, 7), (shadow, 9)}
+    assert served.removals == {"finance#0"}
+    assert served.namespaces == {"ns"}
+    assert not served.fallback_shadows and not served.fallback_targets
 
 
 @pytest.mark.asyncio

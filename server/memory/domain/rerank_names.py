@@ -18,6 +18,7 @@ from server.settings import (
     is_builtin_cohere,
     local_rerank_alias,
     local_rerank_refusal,
+    rerank_endpoint_map,
     settings,
 )
 
@@ -47,7 +48,11 @@ def is_builtin(name: str) -> bool:
 
 def is_rerank_choice(name: str) -> bool:
     """True when `name` is one a request or a namespace may send."""
-    return name in ("", "none") or is_builtin(name) or name in settings.rerank_endpoint_map()
+    return (
+        name in ("", "none")
+        or is_builtin(name)
+        or name in rerank_endpoint_map(settings.rerank_endpoints_json)
+    )
 
 
 def check_rerank_name(value: str, *, pick: bool = False) -> str:
@@ -72,7 +77,9 @@ def check_rerank_name(value: str, *, pick: bool = False) -> str:
         raise ValueError(refusal)  # the reranker would fail open on every search, unseen
     if is_rerank_choice(name):
         return name
-    configured = ", ".join(sorted(settings.rerank_endpoint_map())) or "none configured"
+    configured = (
+        ", ".join(sorted(rerank_endpoint_map(settings.rerank_endpoints_json))) or "none configured"
+    )
     raise ValueError(
         "rerank takes a name, not a URL: '', 'none', 'builtin:openai[:<model>]', "
         f"'builtin:cohere[:<model>]', 'builtin:local[:<alias>]'"

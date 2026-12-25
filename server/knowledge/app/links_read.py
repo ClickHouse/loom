@@ -18,7 +18,7 @@ import asyncio
 from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, cast
+from typing import Literal, NamedTuple, cast
 
 from server.core import ch_params
 from server.core.error_summary import error_summary
@@ -153,12 +153,31 @@ def _served(edge: LinkRow, readable: set[Address], titles: Mapping[Address, str]
 
 
 async def titles(org: str, targets: Sequence[Address]) -> dict[Address, str]:
-    """The live documents among `targets`, each with its title, a read per form field's
-    worth."""
+    """The live documents among `targets`, each with its title (`titled`)."""
+    return {address: read.title for address, read in (await titled(org, targets)).items()}
+
+
+class Titled(NamedTuple):
+    """A live document's title, the revision of the row it was read from and that row's
+    class as stored."""
+
+    title: str
+    revision: int
+    source_class: str
+
+
+async def titled(org: str, targets: Sequence[Address]) -> dict[Address, Titled]:
+    """The live documents among `targets`, each with its title, the revision of the row
+    it was read from and its class, a read per form field's worth."""
     rows = [
         r for part in ch_params.chunks(targets) for r in await documents.page_documents(org, part)
     ]
-    return {(r["namespace"], r["source_uri"]): r["title"] for r in rows}
+    return {
+        (r["namespace"], r["source_uri"]): Titled(
+            r["title"], int(r["revision"]), str(r.get("source_class") or "")
+        )
+        for r in rows
+    }
 
 
 def _of_kind(rows: Sequence[LinkRow], kind: Kind) -> list[LinkRow]:
@@ -227,8 +246,9 @@ def _replacer(edge: LinkRow, readable: set[Address], live: Mapping[Address, str]
 def _replaces(
     rows: Sequence[LinkRow], readable: set[Address], live: Mapping[Address, str]
 ) -> tuple[ReplacesOut, ...]:
-    """A document's live replaces edges on the wire: the readable ones by address, then
-    the others."""
+    """A document's live replaces edges on the wire, each holding its target's address,
+    which a get matches with the frontmatter it serves (`ReplacesOut._target`): the
+    readable ones by address, then the others."""
     out = []
     for e in rows:
         if e["tombstoned_at"] is not None:
@@ -236,10 +256,9 @@ def _replaces(
         target = (e["target_namespace"], e["target_uri"])
         declared_by = cast(Literal["field", "frontmatter"], e["declared_by"])
         if not e["target_key"] or target not in readable:
-            out.append(ReplacesOut(readable=False, declared_by=declared_by))
-            continue
-        out.append(
-            ReplacesOut(
+            served = ReplacesOut(readable=False, declared_by=declared_by)
+        else:
+            served = ReplacesOut(
                 readable=True,
                 declared_by=declared_by,
                 namespace=target[0],
@@ -247,7 +266,8 @@ def _replaces(
                 title=live.get(target, ""),
                 live=target in live,
             )
-        )
+        served._target = target
+        out.append(served)
     return tuple(sorted(out, key=lambda r: (not r.readable, r.namespace, r.source_uri)))
 
 

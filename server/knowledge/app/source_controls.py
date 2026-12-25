@@ -57,7 +57,7 @@ from server.knowledge.domain.legal_holds import (
     source_names_of,
     unreadable_message,
 )
-from server.knowledge.domain.removals import MECHANISM_OF_CAUSE
+from server.knowledge.domain.removals import MAX_CANDIDATES, MECHANISM_OF_CAUSE
 from server.knowledge.domain.source_controls import (
     ACTING_STATES,
     AUTHORED_KINDS,
@@ -67,6 +67,7 @@ from server.knowledge.domain.source_controls import (
     PENDING_DELAY,
     PREVIEW_TTL,
     RETENTION_CAUSES,
+    RETENTION_GATES,
     RETENTION_KINDS,
     RETENTION_UNREADABLE,
     SOURCE_CONTROLS_MIGRATION,
@@ -93,6 +94,7 @@ from server.knowledge.domain.source_controls import (
     merge_blocked,
     not_governable,
     restored_sentence,
+    retention_not_governable,
     shortened,
     store_kind_refused,
     utc_instant,
@@ -118,7 +120,7 @@ log = logging.getLogger(__name__)
 # counts are lower bounds and `decisions_exact` false.
 # not a setting: it holds one preview to at most 30 statements
 DECISION_COUNT_MAX = 5_000
-CANDIDATE_PAGE = document_removals.MAX_CANDIDATES
+CANDIDATE_PAGE = MAX_CANDIDATES
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _STALE = "The documents changed since this preview. Review the new counts and confirm again."
 _SYNC_OFF = "Loom cannot ask Zoom while source syncing is off on this deployment; ask the operator."
@@ -135,10 +137,14 @@ T = TypeVar("T")
 # ======================================================================================
 
 
-async def require_controls_fleet() -> None:
+async def require_controls_fleet(kind: str = "", retention_days: int = 0) -> None:
     """A write of source controls is refused until every live replica runs the controls
-    migration: a build before it would fetch an item past a retention it does not read."""
+    migration: a build before it would fetch an item past a retention it does not read.
+    One of a retention above 0 on a `kind` of `RETENTION_GATES` waits for that kind's
+    migration too: an older build reads the row as unreadable."""
     await machines.require_fleet(ch.get_client(), SOURCE_CONTROLS_MIGRATION)
+    if retention_days and (at := RETENTION_GATES.get(kind)):
+        await machines.require_fleet(ch.get_client(), at)
 
 
 def require_governable(src: KnowledgeSource) -> None:
@@ -151,7 +157,7 @@ def require_governable(src: KnowledgeSource) -> None:
 def require_retention_governable(src: KnowledgeSource) -> None:
     """Retention and the store check: only a source whose copies live in the namespace."""
     if not domain.served(src):
-        raise not_governable(src.name)
+        raise retention_not_governable(src)
 
 
 def require_controls_kind(src: KnowledgeSource) -> None:
@@ -518,6 +524,8 @@ class GovernanceView:
     rules: list[RuleOut] | None = None  # namespace admins only
     follow_store: bool = False  # off when unreadable
     store_check: StoreCheck | None = None  # a recording source's, for an admin only
+    # The follow candidates governance holds over the absent share, while it follows.
+    store_deleted_held: int = 0
     secret_policy: str = ""  # '' for the deployment default, and when unreadable
     secret_allow_pattern_count: int = 0
     exclude_authors: list[str] | None = None  # a chat source's, for an admin only
@@ -683,6 +691,7 @@ def _view(
         counts_of(state.detail) if state and state.source_id == src.source_id else counts_of({})
     )
     held = counts["retention_pending_held"]
+    follows = src.kind == "recording" and controls.follow_store
     return GovernanceView(
         unreadable=controls_unreadable or changes_unreadable,
         controls_unreadable=controls_unreadable,
@@ -696,8 +705,9 @@ def _view(
         pending_changes=pending,
         recording_links=src.kind == "recording" and controls.recording_links,
         optout_reaction=controls.optout_reaction,
-        follow_store=src.kind == "recording" and controls.follow_store,
+        follow_store=follows,
         store_check=check_view,
+        store_deleted_held=counts["store_deleted_held"] if follows else 0,
         secret_policy=controls.secret_policy,
         secret_allow_pattern_count=len(controls.secret_allow_patterns),
         exclude_authors=(
@@ -735,7 +745,7 @@ async def handle_knowledge_source_set_retention(
     if not state.changes_readable:
         raise _change_unreadable(state)
     if not input.dry_run:
-        await require_controls_fleet()
+        await require_controls_fleet(src.kind, input.retention_days or 0)
     stored = state.stored or StoredControls(defaults(src.kind, src.source_id), "")
     before = stored.controls
     after = merge(src.kind, stored, _request(input))
@@ -1108,7 +1118,8 @@ async def _follow_off(
         fresh = await read_state(again)
         moved = fresh.fingerprint() != state.fingerprint()
         if not moved:
-            await _add_unsettled(src, ids)
+            # Off, nothing is held: the held count goes with the candidates it counted.
+            await _add_unsettled(src, ids, counts={"store_deleted_held": 0})
             await write_controls(src, after, actor=writer_actor(), raw_scope=stored.raw_scope)
             await _clear_blocked(src, (RETENTION_UNREADABLE,))
     if moved:
@@ -1339,10 +1350,12 @@ async def _after_controls_change(
         log.warning("knowledge.source.set_retention: %s: counts not written: %s", src.name, e)
 
 
-async def _add_unsettled(src: KnowledgeSource, ids: Sequence[str]) -> None:
+async def _add_unsettled(
+    src: KnowledgeSource, ids: Sequence[str], *, counts: Mapping[str, int] | None = None
+) -> None:
     """Under the caller's lease: ids whose candidates governance cancels if this call's
-    own cancel does not finish. A concurrent pass keeps them (it drops only what it
-    settled)."""
+    own cancel does not finish, with any `counts` the same write replaces. A concurrent
+    pass keeps them (it drops only what it settled)."""
     if isinstance(ids, str):
         raise TypeError("_add_unsettled takes a sequence of change ids, not one id")
     await gov_store.update_state(
@@ -1350,7 +1363,7 @@ async def _add_unsettled(src: KnowledgeSource, ids: Sequence[str]) -> None:
         src.namespace,
         src.name,
         source_id=src.source_id,
-        delta=StateDelta(add_unsettled=tuple(ids)),
+        delta=StateDelta(add_unsettled=tuple(ids), counts=counts),
     )
 
 

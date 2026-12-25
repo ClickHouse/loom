@@ -828,7 +828,7 @@ describe("Sidebar collapsed rail", () => {
   });
 
   // Fails if a route of the Memories section leaves the rail with no current entry.
-  it.each(["recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
+  it.each(["clean-up", "recall", "copy-rules"] as const)("keeps Memories current on its %s tab", (view) => {
     seed(viewer, [row("team-a", "viewer")]);
     useStore.setState({ view });
     render(<Sidebar />);

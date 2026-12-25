@@ -100,9 +100,9 @@ def pdf(
     writer = PdfWriter()
     writer.append(io.BytesIO(_assemble(objs, pages_id)))
     for title, page, children in outline:
-        parent = writer.add_outline_item(title, page)
+        parent = writer.add_outline_item(title=title, page_number=page)
         for child, child_page in children:
-            writer.add_outline_item(child, child_page, parent=parent)
+            writer.add_outline_item(title=child, page_number=child_page, parent=parent)
     out = io.BytesIO()
     writer.write(out)
     return out.getvalue()

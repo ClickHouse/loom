@@ -53,5 +53,6 @@ OPERATIONS: list[Operation] = [
         h.handle_delete,
         idempotent=True,
         audit=True,
+        audit_subject=h.delete_audit_subject,
     ),
 ]

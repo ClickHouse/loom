@@ -338,7 +338,7 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
     await keys_search(q, ch=ch)
     await recent_page(replace(q, recent=True), ch=ch)
     await lexical_leg.rank(q, ch=ch)
-    where, common = search_app._common_where(q)
+    where, common = await search_app._common_where(q)
     key = ("ns", "doc", 0, 1)
     await source_candidates.chunks_at([key], lexical_leg._FIELDS, where, common, ch=ch)
     await lexical.tie_group(
@@ -363,6 +363,7 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
         org="o",
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
+        discovery_keys=lambda: ["anyone"],
         failed=False,
         unread=False,
         check=AsyncMock(return_value=[]),

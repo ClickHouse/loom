@@ -150,7 +150,7 @@ def test_a_failed_retrieval_is_not_saved_as_a_continuation(
     monkeypatch.setattr(search_cursor, "put_pool", lambda *args, **kwargs: stored.append(args))
     monkeypatch.setattr(search_cursor, "encode", lambda **kwargs: "cursor")
     inp = CodeSearchInput(query="how are queries executed")
-    cursor = handler._issue_search_cursor(
+    cursor, pool = handler._issue_search_cursor(
         inp,
         "org",
         "namespace",
@@ -160,4 +160,5 @@ def test_a_failed_retrieval_is_not_saved_as_a_continuation(
         indexed_commit="c" * 40,
         scope=handler._scope_of(inp),
     )
-    assert cursor == "" and stored == []
+    # nor held for a cut of the reply to store
+    assert cursor == "" and pool is None and stored == []

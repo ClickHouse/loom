@@ -46,7 +46,7 @@ mapping and no tool channel.
   the sync engine, one turn of one source a call.
 - `source_worker/loom_source_worker/sync_binding.py`: `SyncBinding`, the source a claim
   answered, and `SyncBackend`, which supplies its reader.
-- `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the five turn ops, and
+- `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the six turn ops, and
   `ToolCallerLoom`, which sends them through the server's generic op tool.
 - `source_worker/loom_source_worker/host_backend.py` (`HostBackend`) and `host.py`
   (`run_once`, `HostLimits`, `RunSummary`): the backend and the run of a worker beside
@@ -731,11 +731,15 @@ checkpoint is the turn's state in Loom.
 ## The engine's turn
 
 `run_turn(loom, backend, readers=..., digests=..., limits=..., now=...)` runs one turn of
-one source and answers a `TurnReport`. It uses the four turn ops:
+one source and answers a `TurnReport`. It uses the six turn ops:
 [`knowledge.source.worker.claim`](../reference/operations/knowledge.md#knowledgesourceworkerclaim),
 [`.stored`](../reference/operations/knowledge.md#knowledgesourceworkerstored),
-[`.put`](../reference/operations/knowledge.md#knowledgesourceworkerput) and
-[`.commit`](../reference/operations/knowledge.md#knowledgesourceworkercommit).
+[`.put`](../reference/operations/knowledge.md#knowledgesourceworkerput),
+[`.commit`](../reference/operations/knowledge.md#knowledgesourceworkercommit),
+[`.renew`](../reference/operations/knowledge.md#knowledgesourceworkerrenew), which renews
+the turn's upstream share, and
+[`.put_identities`](../reference/operations/knowledge.md#knowledgesourceworkerput_identities),
+which sends an identity turn's pages.
 
 - `loom` is a `LoomOps`. `ToolCallerLoom` sends each op as `{"op": ..., "arguments": ...}`
   through the server's generic op tool, so a worker beside an account host reaches Loom
@@ -915,7 +919,7 @@ whatever its list's age.
 
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against
-`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the five ops.
+`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the six ops.
 `tests/unit/test_source_worker_wire_fixture.py` fails when that file differs from the op
 models, and rewrites it when run with `LOOM_UPDATE_WORKER_OPS_FIXTURE=1`.
 
@@ -967,7 +971,9 @@ harness reads every `{name, arguments, result}` file of an epoch and answers a c
 its tool name and canonical arguments; `tools.json` and `expected.json` are not
 exchanges. An HTTP reader's fixtures hold one `{"request": {"method", "path", "query",
 "body"}, "response": {"status", "headers", "body"}}` file an exchange instead, answered
-by method, path, sorted query and body.
+by method, path, sorted query and body. The recorder fetches one document an epoch: a
+manifest that sets `watermark` also needs a fetch of every document of `e0` and of each
+change in `e1`, which that cursor step's sync turns read.
 `loom-source-sync qualify --fixtures-digest <dir>` prints the digest the block pins.
 
 `source_worker/tests/test_mapping_proof.py` replays two recordings through `Replay`,

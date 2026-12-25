@@ -9,15 +9,20 @@ that lead to one; `ops_grants.py` declares each op and the role it needs.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Final, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from server.operations.base import GrantRoleStr
+from server.core.field_classes import CLASS_PATTERN, MAX_GRANT_CLASSES
+from server.operations.base import LEDGER_HIDDEN, GrantRoleStr
 from server.operations.read_projection import ProjectedRow
-from server.operations.reply_shape import ReplyChars
+from server.operations.reply_shape import ReplyResume
 
 GrantStatusStr = Literal["active", "pending"]
+FieldClassName = Annotated[str, Field(pattern=CLASS_PATTERN, max_length=64)]
+
+# not a setting: the op's wire bound, stated in its input schema, the SDKs and the guide
+RESOLVE_MAX_SUBJECTS: Final = 500
 
 
 class GrantsCreateInput(BaseModel):
@@ -38,6 +43,12 @@ class GrantsCreateInput(BaseModel):
     # the explicit "yes, lower it". Same-role re-creates and upgrades never
     # need it.
     replace: bool = False
+    # The field classes this grant lets its subject read unmasked: contact, customer_id,
+    # security_posture or a class the deployment defines. Unset keeps the grant's
+    # classes (none for a new grant); [] clears them. A namespace admin reads every class.
+    field_classes: list[FieldClassName] | None = Field(
+        default=None, max_length=MAX_GRANT_CLASSES, fail_fast=True
+    )
 
 
 class GrantsCreateOutput(BaseModel):
@@ -50,9 +61,11 @@ class GrantsCreateOutput(BaseModel):
     role: GrantRoleStr
     # When the grant row was written (UTC).
     granted_at: datetime
+    # The field classes the grant now lists.
+    field_classes: list[str] = Field(default_factory=list)
 
 
-class GrantsListInput(ReplyChars):
+class GrantsListInput(ReplyResume):
     org: str
     namespace: str
     # Rows per page, one per person, newest grant first; 1 to 500.
@@ -80,6 +93,8 @@ class _GrantEntry(ProjectedRow):
     # The person's other spellings whose rows folded onto
     # this one (a login handle's verified email, or the reverse).
     also: list[str] = Field(default_factory=list)
+    # The field classes the person's active grants list; an admin reads every class.
+    field_classes: list[str] = Field(default_factory=list)
 
 
 class GrantsListOutput(BaseModel):
@@ -90,9 +105,50 @@ class GrantsListOutput(BaseModel):
     next_cursor: str | None = None
     # True when more people follow this page (`next_cursor` is set).
     truncated: bool = False
+    # Every field class this deployment defines, which a grant may list.
+    defined_field_classes: list[str] = Field(default_factory=list)
 
 
-class GrantsPendingForMeInput(ReplyChars):
+class GrantsResolveInput(BaseModel):
+    """For each spelling of a person, the live grant on the namespace it folds onto."""
+
+    # The spellings are people's addresses: an input error repeats none of them.
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: str
+    namespace: str
+    # The people to look up, each a login handle, an email or a service-account `sub`; 1 to
+    # 500, each answered in the order sent. The audit row keeps each only as a keyed hash,
+    # and the ledger row nothing of them.
+    subjects: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=320)]], LEDGER_HIDDEN
+    ] = Field(min_length=1, max_length=RESOLVE_MAX_SUBJECTS)
+
+
+class _ResolvedGrant(BaseModel):
+    # The spelling as the request sent it.
+    asked: str
+    # The person's live grant row on the namespace that covers the spelling, named as
+    # grants.list names the person; None when no live row there that the gate reads covers
+    # it (a row stored under an address beyond ASCII that only a verified alias ties admits
+    # nobody).
+    subject: str | None = None
+    # The person's highest active role there, or the role a pending request asks for.
+    role: GrantRoleStr | None = None
+    # `active`, or `pending` while the person holds only a request.
+    status: GrantStatusStr | None = None
+    # When the person's newest grant row there that the gate reads was written (UTC).
+    granted_at: datetime | None = None
+    # Who wrote that row.
+    granted_by: str | None = None
+
+
+class GrantsResolveOutput(BaseModel):
+    # One entry per spelling sent, in the order sent, a repeat answered each time it is sent.
+    rows: list[_ResolvedGrant]
+
+
+class GrantsPendingForMeInput(ReplyResume):
     org: str
     # At most this many requests, newest first; 1 to 2,000.
     limit: int = Field(default=500, ge=1, le=2000)

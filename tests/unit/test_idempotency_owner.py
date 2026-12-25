@@ -86,7 +86,9 @@ class _StubCH:
         self.commands.append((sql, params or {}))
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
-        if "startsWith(t.name, '_provider_rebuild_')" in sql:
+        # Every mutation is done; any other read, such as of the provider rebuild tables or
+        # of the memories naming a user, finds no row.
+        if "system.mutations" not in sql:
             return []
         return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
 
@@ -127,6 +129,10 @@ def test_the_census_counts_the_table_org_wide_in_both_scopes() -> None:
     (sql,) = [q for q, _ in ch.counts if "FROM loom.idempotency" in q]
     assert "namespace" not in sql and "org = {org:String}" in sql
     ch = _StubCH(count=0)
-    asyncio.run(erasure_census.residue_census("o", "user_id", "alice", ch=ch, spellings=["alice"]))
+    asyncio.run(
+        erasure_census.residue_census(
+            "o", "user_id", "alice", ch=ch, contact_keys=[], spellings=["alice"]
+        )
+    )
     (sql,) = [q for q, _ in ch.counts if "FROM loom.idempotency" in q]
     assert "subject" not in sql and "org = {org:String}" in sql

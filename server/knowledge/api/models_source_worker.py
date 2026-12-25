@@ -32,6 +32,7 @@ from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.api.models_contract import DeclaredContract, DeclaredContractField
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
+from server.knowledge.domain.group_cap import GROUP_MEMBERS_MAX
 from server.knowledge.domain.source_contract import LINK_PATTERN_MAX, WORDS, Word
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_fields import MAX_AUTHOR_CHARS, MAX_DATE_CHARS
@@ -42,6 +43,7 @@ from server.knowledge.domain.source_worker_observations import (
     MAX_TITLE_CHARS,
 )
 from server.knowledge.domain.source_worker_schedule import MAX_CHECKPOINT_BYTES
+from server.memory.api.models_labels import LABELS_MAX, LabelName
 
 _PRIVATE = ConfigDict(hide_input_in_errors=True)
 STORED_PAGE_MAX = 500  # not a setting: the stored op's wire contract
@@ -52,6 +54,25 @@ _Feature = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,32}$")]
 READER_KEYS_MAX = 16  # not a setting: the commit op's wire contract
 READER_OPTIONS_MAX_BYTES = 4096  # not a setting: the commit op's wire contract
 _READER_KEY = re.compile(r"[a-z][a-z0-9_]{0,39}")
+# What a turn reads: a source's documents, or its users and groups.
+TurnKind = Literal["documents", "identities"]
+IDENTITY_USERS_MAX = 1000  # not a setting: the put_identities op's wire contract
+IDENTITY_GROUPS_MAX = 500  # not a setting: the put_identities op's wire contract
+# The members one put_identities call carries across its groups, so one page stays one
+# bounded insert.
+IDENTITY_MEMBERS_MAX = 50_000  # not a setting: the put_identities op's wire contract
+# The longest address a user's `email` or a group's member may be.
+IDENTITY_EMAIL_MAX = 320  # not a setting: the put_identities op's wire contract
+# The longest group id, as long as an address: access lists may name a group by its address.
+IDENTITY_GROUP_ID_MAX = 320  # not a setting: the put_identities op's wire contract
+# The addresses a directory user lists beyond its primary: the most aliases a person may
+# hold (`knowledge_identity_alias_max_per_person`'s upper bound).
+IDENTITY_USER_EMAILS_MAX = 50  # not a setting: the put_identities op's wire contract
+# The addresses one directory group lists, and the groups it holds.
+IDENTITY_GROUP_EMAILS_MAX = 16  # not a setting: the put_identities op's wire contract
+IDENTITY_GROUP_EDGES_MAX = 1000  # not a setting: the put_identities op's wire contract
+_Member = Annotated[str, StringConstraints(max_length=IDENTITY_EMAIL_MAX)]
+_GroupId = Annotated[str, StringConstraints(max_length=IDENTITY_GROUP_ID_MAX)]
 
 
 def _reader_key(key: str) -> str:
@@ -191,6 +212,14 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         "turn names; `qualify_revision` qualifies a revision of a source's spec it holds "
         "beside the assigned one. A word this server does not know is ignored.",
     )
+    kinds: list[TurnKind] = Field(
+        default=["documents"],
+        min_length=1,
+        max_length=2,
+        description="The turn kinds this worker runs: `documents`, and `identities` when one "
+        "of its readers reads a source's users and groups. An identity turn is offered only "
+        "to a claim that lists it and sends budget_want_rps, and before any document turn.",
+    )
 
 
 class KnowledgeSourceWorkerItem(BaseModel):
@@ -288,10 +317,10 @@ class KnowledgeSourceWorkerAttention(BaseModel):
 
     namespace: str
     name: str
-    # `needs_reconnect`, `blocked` or `revoked`; on a `none` answer also
-    # `qualification_required`: a mirrored source whose per-document permissions are not
-    # proven, by a worker that does not put the access probe or after a probe that failed.
-    # Its turns go on, each copy read through its own access list.
+    # `needs_reconnect`, `blocked`, `revoked` or `upstream_disabled`; on a `none` answer
+    # also `qualification_required`: a mirrored source whose per-document permissions are
+    # not proven, by a worker that does not put the access probe or after a probe that
+    # failed. Its turns go on, each copy read through its own access list.
     status: str
     # The error code a `blocked` source ended on; '' for another status.
     reason: str = ""
@@ -319,10 +348,15 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # name `qualify`, and the last commit's `qualification` is stored. `put_dates`: a put
     # takes `created_at` and `source_author` and stores them. `contract_declared`: a done
     # commit's `contract` is stored. `link_patterns`: a done commit's `link_pattern` and
-    # `link_pattern_check` are stored.
+    # `link_pattern_check` are stored. `upstream_disabled`: a commit takes that error code
+    # and `disabled_action`.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
+    # With `claimed`: `documents`, a turn that lists and uploads the source's documents
+    # and ends with a commit; `identities`, one that reads its users and groups and sends
+    # them with knowledge.source.worker.put_identities, with no item, listing or commit.
+    turn_kind: TurnKind = "documents"
 
 
 class KnowledgeSourceWorkerCounts(BaseModel):
@@ -563,7 +597,15 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         max_length=32,
         description="With `done`: why the turn failed, one of reconnect_required, "
         "tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, "
-        "timeout, protocol, internal, access_revoked; '' when it did not.",
+        "timeout, protocol, internal, access_revoked, upstream_disabled; '' when it did not.",
+    )
+    disabled_action: str = Field(
+        "",
+        max_length=200,
+        description="With `error: upstream_disabled` (the upstream's admin turned its API "
+        "off, so no turn is offered until a person asks for a sync): what an admin of the "
+        "upstream does to turn it back on, as the reader's mapping names it; '' gives the "
+        "default.",
     )
     observations: list[KnowledgeSourceWorkerObservation] = Field(
         default_factory=list,
@@ -829,6 +871,20 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
         description="Who may read the document, as the upstream listed it: required on a "
         "mirrored source, refused on a namespace source.",
     )
+    labels: list[LabelName] | None = Field(
+        None,
+        max_length=LABELS_MAX,
+        description="Namespaces the document's content came from beyond the run's reads; "
+        "[] for content from outside Loom. Default none, read as []; a source that carries "
+        "content built from Loom reads refuses a document that sends neither this nor "
+        "derived_from_run.",
+    )
+    derived_from_run: str = Field(
+        "",
+        max_length=128,  # as `LabelFields.derived_from_run`
+        description="A run whose recorded reads the document derives from; they join its "
+        "label. Default none.",
+    )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
@@ -873,3 +929,165 @@ class KnowledgeSourceWorkerRenewOutput(BaseModel):
     source_id: str
     # The turn's renewed share.
     budget: KnowledgeSourceWorkerBudget
+
+
+class KnowledgeSourceWorkerIdentityUser(BaseModel):
+    """One upstream user of a source."""
+
+    model_config = _PRIVATE
+
+    id: str = Field(..., min_length=1, max_length=256, description="The upstream user id.")
+    name: str = Field("", max_length=256, description="The user's display name.")
+    email: str = Field("", max_length=IDENTITY_EMAIL_MAX, description="The user's email address.")
+    email_verified: bool = Field(
+        False,
+        description="Whether the upstream verified `email`: only a verified address becomes "
+        "a match value of the user's entity record.",
+    )
+    emails: list[_Member] = Field(
+        default_factory=list,
+        max_length=IDENTITY_USER_EMAILS_MAX,
+        fail_fast=True,
+        description="The org identity source only: the user's other addresses, which become "
+        "verified aliases of the person whose account holds the verified `email`. Ignored "
+        "on any other source.",
+    )
+    active: bool = Field(
+        True,
+        description="The org identity source only: false for a user the directory lists as "
+        "deactivated.",
+    )
+
+
+class KnowledgeSourceWorkerIdentityGroup(BaseModel):
+    """One upstream group of a source and its members."""
+
+    model_config = _PRIVATE
+
+    id: str = Field(
+        ...,
+        min_length=1,
+        max_length=IDENTITY_GROUP_ID_MAX,
+        description="The group's name as the source's access lists name it.",
+    )
+    members: list[_Member] = Field(
+        default_factory=list,
+        max_length=GROUP_MEMBERS_MAX,
+        fail_fast=True,
+        description=f"The verified emails of the group's members, at most {GROUP_MEMBERS_MAX}, "
+        f"each at most {IDENTITY_EMAIL_MAX} characters; a member without one is left out.",
+    )
+    complete: bool = Field(
+        True,
+        description="Whether every member was read; a group sent incomplete admits nobody.",
+    )
+    display_name: str = Field(
+        "",
+        max_length=256,
+        description="The org identity source only: the group's display name, which no access "
+        "list entry is matched by.",
+    )
+    emails: list[_Member] = Field(
+        default_factory=list,
+        max_length=IDENTITY_GROUP_EMAILS_MAX,
+        fail_fast=True,
+        description="The org identity source only: the group's own addresses, by which an "
+        "access list entry is matched where the directory is declared authoritative.",
+    )
+    member_groups: list[_GroupId] = Field(
+        default_factory=list,
+        max_length=IDENTITY_GROUP_EDGES_MAX,
+        fail_fast=True,
+        description="The org identity source only: the ids of the groups this group holds, "
+        "whose members become its members within the nesting depth bound.",
+    )
+
+
+def _bounded_members(
+    groups: list[KnowledgeSourceWorkerIdentityGroup],
+) -> list[KnowledgeSourceWorkerIdentityGroup]:
+    if sum(len(group.members) for group in groups) > IDENTITY_MEMBERS_MAX:
+        raise ValueError(f"groups: at most {IDENTITY_MEMBERS_MAX} members in all")
+    if sum(len(group.member_groups) for group in groups) > IDENTITY_MEMBERS_MAX:
+        raise ValueError(f"groups: at most {IDENTITY_MEMBERS_MAX} held groups in all")
+    return groups
+
+
+class KnowledgeSourceWorkerPutIdentitiesInput(BaseModel):
+    """Send one page of a claimed identity turn: the source's users become entity records
+    of its `identity_kind` in its namespace, a verified email the one contact match value,
+    and on a mirrored source each group's members are stored with the turn's start as the
+    time they were read, so an access list that names the group admits them while that
+    time is within the source's permission_lag_bound_s. Pages carry `seq` 1, 2, ...; a
+    page whose `seq` already landed writes nothing. The page with `done` ends the turn
+    and counts the readers in more of the source's groups than the deployment allows,
+    whom a group entry no longer admits there; with `complete` (every user and group was
+    sent and none failed) it first retires the groups this turn did not send. Until a
+    source's first count, no group entry of the source admits anyone. The claim must be a
+    current identity claim: 409 CLAIM_LOST otherwise, and for any caller but the source's
+    worker subject."""
+
+    model_config = _PRIVATE
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(..., description="The namespace of the claimed source.")
+    name: str = Field(..., max_length=64, description="The claimed source's name.")
+    claim: str = Field(..., max_length=256, description="The claim the turn was answered with.")
+    seq: int = Field(..., ge=1, le=1_000_000, description="The page's number in the turn, from 1.")
+    users: list[KnowledgeSourceWorkerIdentityUser] = Field(
+        default_factory=list,
+        max_length=IDENTITY_USERS_MAX,
+        description=f"The page's users, at most {IDENTITY_USERS_MAX}.",
+    )
+    groups: Annotated[
+        list[KnowledgeSourceWorkerIdentityGroup], AfterValidator(_bounded_members)
+    ] = Field(
+        default_factory=list,
+        max_length=IDENTITY_GROUPS_MAX,
+        description=f"The page's groups, at most {IDENTITY_GROUPS_MAX}, with at most "
+        f"{IDENTITY_MEMBERS_MAX} members in all.",
+    )
+    done: bool = Field(False, description="The turn's last page.")
+    complete: bool = Field(
+        False, description="With `done`: every user and group of the source was sent."
+    )
+    error: str = Field(
+        "",
+        max_length=64,
+        description="With `done`: why the turn ended early, one of the commit op's error "
+        "codes or `no_identity_reader`; empty for none.",
+    )
+    budget_want_rps: float | None = _want_rps()
+    rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
+
+
+class KnowledgeSourceWorkerPutIdentitiesOutput(BaseModel):
+    # `ok`.
+    status: str = "ok"
+    # `ok`; `kind_unknown`: the namespace defines no entity kind of the source's
+    # `identity_kind`, so no user was recorded; `records_pending`: entity records cannot be
+    # written now, so no user was recorded and the next turn sends them again.
+    users_status: str = "ok"
+    # Users recorded as entity records.
+    users_written: int = 0
+    # Users already recorded as sent, so not written again.
+    users_unchanged: int = 0
+    # Users sent without an email the upstream verified, whatever was written for them: a
+    # record written for one has no contact match value.
+    users_unverified: int = 0
+    # Users refused, each counted once whatever the reason.
+    users_refused: int = 0
+    # Groups stored, with their members or with none.
+    groups_written: int = 0
+    # Groups stored with no member, because they were sent incomplete or with more members
+    # than one group holds, or not stored, because they passed the bound on one source's
+    # groups, had a blank id or repeated an id of the page; each counted once.
+    groups_incomplete: int = 0
+    # Groups not stored, because the source's copies are not mirrored.
+    groups_skipped: int = 0
+    # Groups a complete turn's last page retired, because the turn did not send them.
+    groups_retired: int = 0
+    # With `done`: seconds until the source's next turn of either kind may start.
+    next_due_s: int = 0
+    # With `budget_want_rps`: the turn's renewed share.
+    budget: KnowledgeSourceWorkerBudget | None = _share()

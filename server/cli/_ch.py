@@ -319,7 +319,11 @@ async def connect_declared(
     `check_authority`, or on a cell for an org-free write or revocation, it first refuses a
     deployment other than its own (`check_configured`): an org's rows and its tenancy row
     land only in this deployment's stores, and the cell state is read from this
-    deployment's Postgres. An org-free command is then judged by `check_org_free`."""
+    deployment's Postgres. An org-free command is then judged by `check_org_free`.
+
+    A store it cannot reach or open raises its own error, not an exit: `loom doctor`'s
+    checks connect here alone and make each failure a line of the report. Every other
+    command has passed `connect_verified` first, which exits for it."""
     from server.settings import settings
 
     named = _declared(orgs, org_free)
@@ -364,8 +368,8 @@ async def check_acceptance(
 
 
 class ClickHouseUnreachable(SystemExit):
-    """An operator command found no ClickHouse at the configured address: it exits with
-    the address and the reason, not with the driver's traceback."""
+    """An operator command found no ClickHouse at the configured address, or could not
+    start chDB: it exits with the reason, not with a traceback."""
 
 
 class ModeStepsOpen(SystemExit):
@@ -418,7 +422,9 @@ async def connect_verified(ch: CHClient) -> None:
 
     Native commands enroll next, then repeat their accepting org/cell checks.
     Operator-only commands may keep using the org-free checked composition.
+    A store it cannot reach or open exits with one line (`ClickHouseUnreachable`).
     """
+    from server.core.chdb import ChdbUnavailable
     from server.core.pg_profile import check_configured
 
     if not ch.connected:
@@ -433,9 +439,13 @@ async def connect_verified(ch: CHClient) -> None:
             ) from None
     try:
         await check_configured(ch)
-    except BaseException:  # Keep the pairing failure while closing its clients.
+    except BaseException as e:  # Keep the pairing failure while closing its clients.
         with suppress(BaseException):
             await disconnect(ch)
+        if isinstance(e, ChdbUnavailable):
+            # chDB opens its directory at the first statement, this check's read: the
+            # connect's probes log their failure and go on.
+            raise ClickHouseUnreachable(f"  ✗ could not start chDB: {e.reason}") from None
         raise
     from server import boot
     from server.core.background import register_buffer_drainer
@@ -518,16 +528,42 @@ def run_connected[T](
     return run_interruptible(_go())
 
 
+def run_restore_step(step: Callable[[CHClient], Awaitable[int]]) -> int:
+    """`step(ch)`, a step of `loom backup restore --apply` into the fresh database its
+    first migrate created, on its own loop and client, disconnected on every path. No gate
+    runs, as for `loom migrate`'s files: the fresh database records no authority yet, so
+    `check_configured` would refuse it under Postgres. A failed connect exits 1 with its
+    reason."""
+    from server.core.ch import get_client, set_query_tag
+
+    async def _go() -> int:
+        ch = get_client()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
+            print(f"loom backup restore: could not connect to ClickHouse: {e}", file=sys.stderr)
+            return 1
+        try:
+            set_query_tag("backup.restore")
+            return await step(ch)
+        finally:
+            await disconnect(ch)
+
+    return run_interruptible(_go())
+
+
 def run_postgres_migrations() -> int:
     """Under Postgres, `loom migrate`'s step after the ClickHouse preflight, as at a boot
     that migrates: Postgres's pending files, once `LOOM_PG_DSN` is checked against the
     deployment ClickHouse records (`pg_profile.check_recorded_deployment`), then the
-    journal readied (`pg_journal.start`), so a server that boots without migrating finds
-    it done. They take no lease; the provider configuration lock that fences ClickHouse's
-    files is a row of a table they create, in the database this step checked."""
-    from server.core import pg, pg_profile
+    journal readied (`pg_journal.start`) and the published document copies' partitions
+    added, so a server that boots without migrating finds it done. They take no lease; the
+    provider configuration lock that fences ClickHouse's files is a row of a table they
+    create, in the database this step checked."""
+    from server.core import hourly_partitions, pg, pg_profile
     from server.core.ch import get_client
     from server.core.schema import pg_migrate
+    from server.knowledge.store import pg_documents
     from server.memory.store import pg_journal
 
     async def _go() -> int:
@@ -541,6 +577,7 @@ def run_postgres_migrations() -> int:
             await pg_profile.check_recorded_deployment(ch)
             applied = await pg_migrate.migrate()
             await pg_journal.start(migrating=True)
+            await hourly_partitions.prepare(pg_documents.PUBLISHED)
         except pg.AuthorityMismatch as e:
             print(f"  ✗ {e}", file=sys.stderr)
             return 1
@@ -794,10 +831,11 @@ async def _to_the_end(run: asyncio.Future[int], *, lost: Callable[[], bool]) -> 
 
 
 def run_control_connected[T](run: Callable[[CHClient], Awaitable[T]], *, org_free: OrgFree) -> T:
-    """Connect an operator-only coordinator without admitting model or org work.
+    """Connect an operator-only command without admitting model or org work.
 
-    Such a coordinator cannot join the participant set whose retirement it waits
-    for. It still verifies paired stores and the explicit org-free write gate.
+    A coordinator cannot join the participant set whose retirement it waits for,
+    and a check an upgrade runs reads the stores the previous release left. It
+    still verifies paired stores and the explicit org-free write gate.
     """
     from server.core.ch import get_client
 

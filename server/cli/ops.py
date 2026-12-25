@@ -217,8 +217,9 @@ class _Rechunk:
         self.private = is_mirror_name(counts.home)
 
     async def pages(self) -> None:
-        """The documents newest first, a page at a time. A rewritten document moves above
-        the cursor, so no page reads it again. A write checks the spend cap before the
+        """The documents newest first by the time of their text, a page at a time. A
+        rewritten document keeps its place, at or above the cursor its page set, so no
+        page reads it again. A write checks the spend cap before the
         first page and before each page after one that spent, and stops when it holds."""
         # not served: lists addresses; `_page` reads each row's text to cut it again
         from server.knowledge.domain import list_order
@@ -750,13 +751,14 @@ def _cmd_lexical_postings_status(args: argparse.Namespace) -> int:
     state, its chunk rows against the chunks lexical search ranks (the two counts a
     search compares before it ranks a complete namespace from its postings), the last
     check and a reset still to be answered; the largest first. It writes nothing."""
-    from server.embedding import get_embedder
+    from server.embedding.embedder import served_model_label
     from server.knowledge.store import chunk_terms
+    from server.settings import settings
 
     async def _run(ch: Any) -> int:
-        rows = await chunk_terms.postings(
-            args.org, args.namespace or None, model=get_embedder().model_name, ch=ch
-        )
+        # The served model's label, not its embedder: the command embeds nothing.
+        model = served_model_label(settings.embedding_model)
+        rows = await chunk_terms.postings(args.org, args.namespace or None, model=model, ch=ch)
         for row in rows:
             print(_postings_line(args.org, row))
         if not rows:
@@ -775,17 +777,18 @@ def _cmd_lexical_postings_reset(args: argparse.Namespace) -> int:
     rank from chunk text: the same results, at the cost of reading its text. The parser
     requires `--namespace`, and the command refuses a namespace that holds no chunk and
     no postings, which the request would otherwise leave a row for."""
-    from server.embedding import get_embedder
+    from server.embedding.embedder import served_model_label
     from server.knowledge.domain.chunk_terms import RESET_HOLD_SECONDS
     from server.knowledge.store import chunk_terms
     from server.memory.domain.provenance import cli_actor
+    from server.settings import settings
 
     scope = f"{args.org}/{args.namespace}"
 
     async def _run(ch: Any) -> int:
-        held = await chunk_terms.postings(
-            args.org, args.namespace, model=get_embedder().model_name, ch=ch
-        )
+        # The served model's label, not its embedder: the command embeds nothing.
+        model = served_model_label(settings.embedding_model)
+        held = await chunk_terms.postings(args.org, args.namespace, model=model, ch=ch)
         if not held:
             print(
                 f"error: {scope} holds no document chunk and no postings: nothing to reset",

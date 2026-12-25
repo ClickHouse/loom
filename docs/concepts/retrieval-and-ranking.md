@@ -72,6 +72,20 @@ tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)).
 threshold `LOOM_MEMORY_SEARCH_KEY_AXIS_AUTO_REUSE_SHARE`): reading two vector columns
 costs roughly twice the bytes, and it only helps where keys carry meaning.
 
+**Rows a pack never ranks.** The search `context.pack` runs for its memories reads only
+rows with no `repo:` tag or with one of the request's repositories (`X-Loom-Repo-Ids`):
+the condition is in each leg's statement, beside the hard tag filter, so another
+repository's row, or a chunk of it, takes no candidate's place. An undecided row is dropped
+after the cut, once its tags, pin and approval are read, so the search is asked for a few
+hits more. It counts neither for the confidence nor for the abstain verdict, and no other
+row is dropped for repeating it. A digest or a count rests only on memories the pack would
+serve (a session digest that repeats any other is withheld), and the legs of the date
+difference, the current-state observation and the entity summaries do not run. A chunk of a
+session's raw turns is judged by its memory's repository alone, so the turns an undecided or
+scoped memory came from can still be printed; a chunk that belongs to no memory stays.
+`memory.search` itself ranks both, [lower than the others](#what-is-settled-here-ranks-first)
+([what the automatic surfaces leave out](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person)).
+
 **Planning and budgets.** `retrieval_budget` (`fast`, `standard`, `deep`) decides which
 expensive legs run. Under `standard`, cheap recall runs first and the LLM legs
 (HyDE, query decomposition, the iterative retry) spend only when the first pass is
@@ -95,7 +109,7 @@ and stored claims are phrased; `hyde=false` forces the raw query.
 
 | Mode          | Ordering                                                                               |
 | ------------- | -------------------------------------------------------------------------------------- |
-| `semantic`    | Cosine similarity plus the rank terms below.                                           |
+| `semantic`    | Cosine similarity and the demotions below: no preference, prior or reinforcement term. |
 | `rrf`         | Reciprocal rank fusion of the lexical and semantic orders, `1/(k + rank)` with k = 60. |
 | `hybrid`      | `alpha × lexical + (1 − alpha) × cosine`, plus the rank terms.                         |
 | `bm25_hybrid` | IDF-weighted BM25 fused with cosine.                                                   |
@@ -125,16 +139,26 @@ reorder near-ties but are bounded so they cannot outrank relevance
 | Entity boost              | Up to 0.5 × the share of `entity_filter` entities the row carries; entity-vector matches from the query.                                                                                             | `entity_filter`                                                                                           |
 | Recency, chronology, date | A lift on a recency-intent ("latest", "current") or ordering question, and for rows anchored near the asked date.                                                                                    | the query's own cues; the pool-level variant `LOOM_MEMORY_SEARCH_RECENCY_POOL_WEIGHT` defaults to 0 (off) |
 | Prior group               | Stored `confidence` × `confidence_weight`, soft tag and category boosts, the preference boost; capped together.                                                                                      | `confidence_weight`, `tags_soft`, `prior_cap` (`LOOM_MEMORY_PRIOR_CAP`)                                   |
-| Reinforcement             | Recalls and positive outcomes, decaying with a half-life; a `harm` event takes earned boost back.                                                                                                    | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` (0.15), `…_HALF_LIFE_DAYS` (90)                                 |
+| Reinforcement             | Reported use, citations and positive outcomes, decaying with a half-life; a `harm` event takes earned boost back.                                                                                    | `LOOM_MEMORY_SEARCH_REINFORCEMENT_WEIGHT` (0.15), `…_HALF_LIFE_DAYS` (90)                                 |
 | Trust                     | `+0.5` asserted or observed, `−0.25` imported, `−1` external, `+1` when attested; times the weight.                                                                                                  | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT` (default 0 = off)                                                       |
 | Demotions                 | `demote_tags` sinks a row to the bottom without dropping it; rows labelled `sensitivity:medium` or `:high` are lowered, except when the query asks for a contact detail or a bank account (an IBAN). | `demote_tags`, `LOOM_MEMORY_SEARCH_SENSITIVITY_DEMOTE` (0.1)                                              |
 
+**Being shown is not a rank term.** A row that ranks because it was shown is shown again,
+so a recall adds nothing to reinforcement, whatever its count. The same count orders
+`memory.list` with `sort_by: "score"`, the most used rows of `memory.stack` and the rules of
+`memory.instructions_plan` ([usage
+counters](../features/observability/cost-and-usage.md#memory-usage-counters)).
+
 **Pinned is not a rank term.** A pin protects a row from being overwritten
 ([how a write is judged](memory.md#how-a-write-is-judged)); it does not make it rank
-higher. A fact is returned because it answers the question.
+higher. A pinned row takes no reinforcement, and its use moves no other row. A row under a
+lock, or attested at its current text, keeps its reinforcement at any age. A fact is
+returned because it answers the question.
 
 `personalization="none"` drops every user-derived term (preference, the prior group,
-reinforcement) and keeps relevance, so the two rankings can be compared on one server.
+reinforcement) and keeps relevance, so the two rankings can be compared on one server: its
+order is the same for every history of use, the rows `include_top_n_unmatched` adds
+included. So is the order of `semantic` mode.
 `LOOM_MEMORY_SEARCH_SOURCE_CLASS_BOOST_ELIGIBLE` limits which provenance classes may
 earn those terms at all: leaving out `extracted` keeps an inference from outranking a
 statement on its priors.
@@ -195,7 +219,45 @@ no date is cut by rank alone. `kinds_first` serves the first
 page's rows of the named kinds (their `kind:<name>` tag) ahead of the rest, after every
 step that reads rank order, so the window and the abstain and confidence gates are those
 of the search without it. A row placed by something other than its rank, or by the
-stale-code move, keeps its position. A later page is served in rank order.
+changed-code move, keeps its position. A later page is served in rank order.
+
+### What is settled here ranks first
+
+`memory.search` and `search.query` (the `loom_search` tool) rank three kinds of memory a few
+places below the others:
+
+- one nobody decided (`stage=undecided`,
+  [stage and speaker](../features/memory/extraction.md#stage-and-speaker));
+- one that applies only to another session, branch or person than the request's
+  ([scoped memories](../features/memory/search-and-ask.md#memories-kept-for-one-session-branch-or-person));
+- one tagged only with other repositories than the request's.
+
+Such a memory moves as one whose
+[linked code changed](memory.md#memories-linked-to-code) does: below the next
+`LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES` (3) rows that no mark moves, never below a row
+served only as filler. It keeps its label, and `score_components.not_here_places` counts the
+places. The confidence and abstain checks have read the rows in relevance order before that.
+
+The request's session is its `X-Loom-Lineage`, else the `session_id` of the search, else the
+conversation its client declares (`X-Loom-Conversation-Id`). Its repositories are
+`X-Loom-Repo-Ids`, else `X-Loom-Repo`; a request that names none moves no memory for its
+repository ([headers](../reference/http-api.md#headers)).
+
+With a small `top_k` the memory that should rise can stand just past the results. So when the
+results hold a memory of these kinds, the search ranks the next 3 settled rows of its pool
+with them, each at or above the similarity floor and the abstain threshold, and cuts the
+results back to their length. The rows it cuts come first on the next page.
+
+A search that asks for such memories ranks them as any other:
+
+| The search sends                                                                                | Not ranked lower                              |
+| ----------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| the tag `decision:proposed` in `tags`                                                           | undecided memories                            |
+| a `scope:`, `lineage:`, `branch:` or `person:` tag in `tags`; `include_scoped` (`search.query`) | memories of another session, branch or person |
+| a `repo:` tag in `tags`                                                                         | memories of other repositories                |
+
+A search whose answer is a date order moves none. The searches that `context.pack`,
+`memory.ask`, `memory.apply` and the other operations make keep their order.
 
 ## Abstain
 
@@ -254,7 +316,8 @@ ranking signals, the RRF score and weight when that mode ran, and after a rerank
 row's move (`rerank_from`, `rerank_pos`, `rerank_delta`) and, when the reranker changed
 the order, its own fused score (`rank_score_pre_rerank`). A memory whose linked code
 changed and that moved down carries how many places (`code_changed_places`; when it
-moves is in [memories linked to code](memory.md#memories-linked-to-code)). A key's newest
+moves is in [memories linked to code](memory.md#memories-linked-to-code)), and one that is
+undecided or applies elsewhere carries `not_here_places`. A key's newest
 row served in the place of a better-ranked row of that key carries `newest_of_key`, and
 `newest_of_key_lift` is how far the place's score is above its own.
 `memory.search_trace` takes the same request and scores the vector leg alone (no fusion, assembly or reranker):

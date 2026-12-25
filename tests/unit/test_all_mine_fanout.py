@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from server.core.vectors.private_first import private_first_passes
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search
 from server.knowledge.app.search import ChunkHit
+from server.knowledge.app.source_ranking import RankedHit
 from server.operations.base import Role
 from server.settings import settings
 from server.transport import mcp_call, mcp_tools
@@ -81,6 +83,50 @@ def test_auth_on_without_a_token_reads_no_ones_grants(
     monkeypatch.setattr(settings, "identity_provider", "gateway")
     grants["you"] = ["local", "work"]
     assert _fanout().namespaces == ()
+
+
+def test_a_collection_whose_default_label_the_caller_does_not_hold_is_not_fanned_out(
+    grants: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member's namespaces, and so its all_mine fan-out, leave out a collection the gate
+    reads as missing for its default label, as a read of it alone would; once the caller
+    reads the label's namespace, the collection is in."""
+    from server.auth import authz, namespace_labels, sharing
+    from server.core import grant_cache
+
+    held: set[str] = set()
+
+    async def tree(org: str) -> sharing.Tree:
+        return sharing.Tree(parent={"col-hr": "", "col-q3": ""})
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"col-hr": 1, "col-q3": 1} if subject == "alice" else {})
+
+    async def no_groups(org: str, principal: str) -> list[str]:
+        return []
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "col-hr", "default_label": ["k"]}])
+
+    async def claims_reach(auth: Any, org: str, namespace: str, *_: Any) -> bool:
+        return namespace in held
+
+    monkeypatch.setattr(sharing, "tree", tree)
+    monkeypatch.setattr(sharing, "groups_of", no_groups)
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    grant_cache.clear()
+    try:
+        ctx.set_current_auth(_flat("notes"))
+        assert asyncio.run(ctx.resolve_my_namespaces(ORG)) == ["notes", "col-q3"]
+        assert _fanout().namespaces == ("notes", "col-q3")
+        held.add("k")
+        ctx.set_current_auth(_flat("notes"))  # a new request: nothing kept from the last
+        assert asyncio.run(ctx.resolve_my_namespaces(ORG)) == ["notes", "col-hr", "col-q3"]
+        assert _fanout().namespaces == ("notes", "col-hr", "col-q3")
+    finally:
+        grant_cache.clear()
 
 
 def test_the_cap_keeps_private_namespaces_and_names_the_rest(
@@ -213,6 +259,39 @@ def test_knowledge_reads_an_addressed_public_namespace_in_the_first_pass(
     search = KnowledgeSearchInput(org=ORG, namespace="team", query="q", namespace_scope="all_mine")
     asyncio.run(knowledge_search._search_private_first(search, ["team", "home", "wiki"], _search))
     assert read == [["team", "home"]], "one statement for the first pass; the public one not needed"
+
+
+@pytest.mark.parametrize(
+    ("distance", "read"), [(0.2, ["team", "home"]), (0.9, ["team", "wiki", "home"])]
+)
+async def test_a_search_of_mirrored_copies_lists_the_namespaces_of_the_passes_it_serves(
+    monkeypatch: pytest.MonkeyPatch, distance: float, read: list[str]
+) -> None:
+    """It reads every pass, but a close hit of the first leaves the public ones' hits out:
+    fails when a namespace whose hits were left out is listed as one that held none."""
+
+    async def _visibility(org: str, namespaces: list[str]) -> dict[str, str]:
+        return {"home": "private", "team": "public", "wiki": "public"}
+
+    async def _search(namespaces: list[str]) -> list[tuple[str, list[ChunkHit]]]:
+        return []
+
+    def hit(ns: str, distance: float) -> list[RankedHit]:
+        return [RankedHit(ChunkHit(ns, f"{ns}.md", 0, "", [], distance=distance))]
+
+    async def finish() -> list[list[RankedHit]]:
+        return passes
+
+    monkeypatch.setattr(nv, "visibility_map", _visibility)
+    passes = [hit("team", distance), hit("wiki", 0.3)]
+    checked: Any = SimpleNamespace(
+        finish=finish, ordinary=lambda: passes, restrict_proofs=lambda _: None
+    )
+    asked = KnowledgeSearchInput(org=ORG, namespace="team", query="q", namespace_scope="all_mine")
+    final, ordinary, _ = await knowledge_search._search_marked(
+        asked, ["team", "home", "wiki"], _search, checked, knowledge_search._Dropped()
+    )
+    assert [ns for ns, _ in final] == [ns for ns, _ in ordinary] == read
 
 
 def test_the_loom_search_text_names_the_unread_namespaces() -> None:

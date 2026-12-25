@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- holds a Slack channel's documents back from decision mining until an admin confirms a
+-- notice that names mining in it (`SLACK_MINING_NOTICE_MIGRATION` in
+-- server/knowledge/domain/sources.py). knowledge.source.update turns a source's mining on
+-- only once every live process runs this version (`machines.fleet_at`): an older build's
+-- mining leg would mine every read channel at once, whatever its notice said.

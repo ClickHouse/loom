@@ -296,6 +296,21 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
     assert.deepEqual(failed("sed -i s/1/2/ src/app.py", mode), [], mode);
   }
   assert.deepEqual(waitedScripts("PostToolUseFailure", { tool_name: "Edit" }, { LOOM_MODE: "both" }), []);
+  // The error recall, off unless it is set, is loaded for a failed shell command that may
+  // have done something, where the memory plane runs.
+  const recalled = (tool_name, command, mode = "both", more = {}) =>
+    waitedScripts(
+      "PostToolUseFailure",
+      { tool_name, tool_input: { command }, ...more },
+      { LOOM_MODE: mode, LOOM_ERROR_RECALL: "on" },
+    );
+  assert.deepEqual(recalled("Bash", "make up"), ["loom-error-recall"]);
+  assert.deepEqual(recalled("PowerShell", "make up", "memory"), ["loom-error-recall"]);
+  assert.deepEqual(recalled("Bash", "pytest -q"), ["loom-test-report", "loom-error-recall"]);
+  assert.deepEqual(recalled("Bash", "make up", "code"), []);
+  assert.deepEqual(recalled("Edit", "make up"), []);
+  assert.deepEqual(recalled("Bash", "rg -n up Makefile"), []);
+  assert.deepEqual(recalled("Bash", "make up", "both", { is_interrupt: true }), []);
   // A `gh pr create` or `gh pr edit` that ran loads the PR offer in every mode (the
   // ledger's), and the launcher waits for it past the offer's own budget.
   for (const mode of ["both", "memory", "code"]) {
@@ -312,13 +327,17 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
   assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);
   assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
+  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "both"), [
+    "loom-mentor-hint",
+    "loom-code-note",
+  ]);
   assert.deepEqual(after("mcp__other__tool", "both"), []);
   assert.deepEqual(after("Glob", "both"), []);
   // A mode loads its own plane's scripts alone.
   assert.deepEqual(after("Bash", "code"), ["loom-test-gate"]);
   assert.deepEqual(after("Read", "code"), []);
   assert.deepEqual(after("Edit", "code"), ["loom-blast-radius"]);
-  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "code"), []);
+  assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_code_grep", "code"), ["loom-code-note"]);
   assert.deepEqual(after("Bash", "memory"), ["loom-file-context"]);
   assert.deepEqual(after("Edit", "memory"), []);
   const at = (event, mode, env = {}) => waitedScripts(event, {}, { LOOM_MODE: mode, ...env });

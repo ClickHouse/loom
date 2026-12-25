@@ -173,6 +173,7 @@ EXTRACTION_PROTOCOL_FIELDS = frozenset(
         "count_user_corrections",
         "source_class",
         "include_per_item",
+        "audience",
     }
 )
 

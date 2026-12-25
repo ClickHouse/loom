@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
+from _toolset_fake import LISTING, REPLY, loaded_toolset
 from agents import FunctionTool
 from agents.tool_context import ToolContext
 from loom import Agent
@@ -49,6 +50,16 @@ def test_every_verb_is_a_function_tool_with_looms_schema() -> None:
         assert tool.description == spec["description"]
         assert tool.params_json_schema == spec["parameters"]
         assert tool.strict_json_schema is False  # optional parameters stay optional
+
+
+def test_a_loaded_toolset_helper_serves_its_listed_tools() -> None:
+    agent, helper, calls = loaded_toolset()
+    tools = loom_tools(agent, tools=helper)
+    assert [t.name for t in tools] == [t["name"] for t in LISTING]
+    assert tools[0].params_json_schema == LISTING[0]["inputSchema"]
+    assert _invoke(tools[0], {"query": "q"}) == REPLY
+    # A search names no namespace: the server reads the caller's home and own namespaces.
+    assert calls == [{"name": "loom_search", "arguments": {"query": "q"}}]
 
 
 def test_only_keeps_a_subset() -> None:

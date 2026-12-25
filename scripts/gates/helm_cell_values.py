@@ -34,9 +34,9 @@ from scripts.gates.helm_metadata_egress import (
     CHART,
     EVERYTHING,
     LOOM_PODS,
-    REQUIRED,
     loom_pods,
     render,
+    required,
     sets,
 )
 
@@ -361,7 +361,15 @@ def check_no_web_sizing(overlays: tuple[str, ...], what: str) -> None:
 
 
 def refused(want: str, *args: str, overlays: tuple[str, ...] = CELL) -> None:
-    cmd = ["helm", "template", "loom", str(CHART), *overlays, *sets(*REQUIRED, bucket_set())]
+    cmd = [
+        "helm",
+        "template",
+        "loom",
+        str(CHART),
+        *overlays,
+        *required(*overlays),
+        *sets(bucket_set()),
+    ]
     done = subprocess.run([*cmd, *args], capture_output=True, text=True)
     assert done.returncode != 0, f"the chart accepted {args}"
     assert want in done.stderr, f"unexpected refusal for {args}: {done.stderr}"

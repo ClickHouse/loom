@@ -10,6 +10,14 @@ import type { LoomClient } from "./client.js";
 import { OP_BY_NAME, type OpCapability } from "./generated/ops.js";
 import { roleOn, roleSatisfies, type TokenClaims } from "./token.js";
 
+/** `enforced` once every replica stores a write under the label of what it was derived from. */
+export type WriteLabels = "pending" | "enforced";
+
+/** `write_labels` of an `ops.capabilities` answer; no such key, or another value, reads as `pending`. */
+export function writeLabelsOf(caps: { write_labels?: unknown }): WriteLabels {
+  return caps.write_labels === "enforced" ? "enforced" : "pending";
+}
+
 export interface ProbeResult {
   ok: boolean;
   buildCommit: string;
@@ -60,14 +68,28 @@ export async function probe(
  */
 export class Capabilities {
   readonly ops: ReadonlyMap<string, OpCapability>;
+  readonly buildCommit: string;
+  readonly schemaVersion: string;
+  readonly claims: TokenClaims | undefined;
+  readonly fetchedAt: number;
+  /** `enforced` once every replica labels the writes it stores (`writeLabelsOf`). */
+  readonly writeLabels: WriteLabels;
+  // Fields written out, not parameter properties: the transport imports this module, and
+  // the sign-in modules that import the transport load under Node's type stripping.
   constructor(
     ops: Iterable<OpCapability>,
-    readonly buildCommit: string,
-    readonly schemaVersion: string,
-    readonly claims: TokenClaims | undefined,
-    readonly fetchedAt: number = Date.now(),
+    buildCommit: string,
+    schemaVersion: string,
+    claims: TokenClaims | undefined,
+    fetchedAt: number = Date.now(),
+    writeLabels: WriteLabels = "pending",
   ) {
     this.ops = new Map(Array.from(ops, (o) => [o.name, o]));
+    this.buildCommit = buildCommit;
+    this.schemaVersion = schemaVersion;
+    this.claims = claims;
+    this.fetchedAt = fetchedAt;
+    this.writeLabels = writeLabels;
   }
 
   /** The deployment serves this op. */
@@ -107,5 +129,7 @@ export async function capabilities(client: LoomClient): Promise<Capabilities> {
     caps.build_commit ?? "",
     caps.schema_version ?? "",
     client.transport.tokenClaims(),
+    Date.now(),
+    writeLabelsOf(caps),
   );
 }

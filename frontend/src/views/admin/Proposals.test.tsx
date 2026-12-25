@@ -11,6 +11,7 @@ import { ApiError } from "../../lib/errors";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
+import { badgeState } from "../../test/badgeState";
 import { opNames, repositoryText } from "../../test/opNames";
 import { ProposalsPanel } from "./Proposals";
 import { getSuiteAt, readSuiteResults, type SuiteResults } from "../../api/suiteResults";
@@ -911,7 +912,7 @@ describe("ProposalsPanel", () => {
   it("an answer without the field keeps the old sentence", async () => {
     await show([{ ...P, graded_passes: 4, graded_fails: 1 }]);
     const runs = fact(await open(), "Graded runs");
-    expect(runs).toHaveTextContent("Graded runs relied on this key, not on this exact text.");
+    expect(runs).toHaveTextContent("Graded runs used this key, not this exact text.");
     expect(runs).not.toHaveTextContent("this text was written");
     expect(runs).not.toHaveTextContent("set aside");
   });
@@ -2890,12 +2891,6 @@ describe("the Suite checks column", () => {
     return within(row).getAllByRole("cell")[at];
   }
 
-  /** The state Click UI's class names the badge that draws `text` with. */
-  function badgeState(text: string): string {
-    const badge = screen.getByText(text).closest("[class*='typestate']");
-    return /typestate_[a-z]+-([a-z]+)/.exec(badge?.className ?? "")?.[1] ?? "";
-  }
-
   /** A row under `key` with `state`, or with no checks. */
   const row = (key: string, state: SuiteChecks | null): MemoryProposal => ({
     ...P,
@@ -2922,7 +2917,7 @@ describe("the Suite checks column", () => {
   ])("draws %s", async (_name, state, text, badge) => {
     await show([row("billing/plans/pro", state)]);
     expect(cell("billing/plans/pro", "Suite checks")).toHaveTextContent(new RegExp(`^Suite checks${text}$`));
-    expect(badgeState(text)).toBe(badge);
+    expect(badgeState(document.body, text)).toBe(badge);
   });
 
   it("says which checks a suite requires", async () => {
