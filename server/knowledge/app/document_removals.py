@@ -82,6 +82,7 @@ __all__ = [
     "record_candidates",
     "record_purged",
     "record_retiring",
+    "refuse_unpublished",
     "removal_of",
     "removals_where",
     "removed_records_of",
@@ -232,7 +233,7 @@ def _reusable(prior: Removal | None, head: HeadFacts | None) -> Removal | None:
     return None
 
 
-async def _refuse_unpublished(
+async def refuse_unpublished(
     org: str, namespace: str, wanted: Sequence[str], heads: Mapping[str, HeadFacts]
 ) -> None:
     """HeadMoved (409) while an address of `wanted` has a head, live or deleted, above
@@ -280,18 +281,23 @@ async def privacy_remove(
     transcript takes its live summary with it (`_summaries_of`). Writes the
     `knowledge.document.removed` and `.deferred` audit rows. Under the Postgres authority
     the call is refused whole (`HeadMoved`, 409) before any record while an address of
-    the call, a summary taken with a transcript included, has a head above the row the
-    facts read answered, or a head and no row there (`_refuse_unpublished`)."""
+    the call, the summary's address of a transcript it was given included, has a head
+    above the row the facts read answered, or a head and no row there
+    (`refuse_unpublished`). A summary's address with no live copy is asked about and
+    never removed."""
     if cause not in PRIVACY_CAUSES:
         raise ValueError(f"not a privacy cause: {cause!r}")
     wanted = _unique(uris, MAX_ADDRESSES, "privacy_remove")
+    others: list[str] = []  # summary addresses with no live copy: asked about, not removed
     if source is not None and source.kind == "recording":
-        wanted += await _summaries_of(org, namespace, source, wanted)
+        taken, others = await _summaries_of(org, namespace, source, wanted)
+        wanted += taken
     result = RemoveResult()
     if not wanted:
         return result
-    heads = await document_state.head_facts(org, namespace, wanted)
-    await _refuse_unpublished(org, namespace, wanted, heads)
+    asked = [*wanted, *others]
+    heads = await document_state.head_facts(org, namespace, asked)
+    await refuse_unpublished(org, namespace, asked, heads)
     if expected is not None:
         result.moved = [
             u
@@ -381,17 +387,19 @@ async def privacy_remove(
 
 async def _summaries_of(
     org: str, namespace: str, source: KnowledgeSource, uris: Sequence[str]
-) -> list[str]:
-    """The live summary copies (`recording_copies.summary_address`) of the recording
-    transcripts at `uris` that `uris` does not name: one read of the source's copies, a
-    decision statement, since its answer is removed."""
+) -> tuple[list[str], list[str]]:
+    """The summary addresses (`recording_copies.summary_address`) of the recording
+    transcripts at `uris` that `uris` does not name, in two lists: those that hold a
+    live summary copy, which the removal takes, and the others, which it asks about and
+    leaves. One read of the source's copies, a decision statement, since its answer is
+    removed."""
     named = set(uris)
     summaries = {a for u in uris if (a := summary_address(u)) is not None and a not in named}
     if not summaries:
-        return []
+        return [], []
     with decision_reads():
         live = await source_store.copies_at(org, namespace, home(source)[1], sorted(summaries))
-    return sorted(live)
+    return sorted(live), sorted(summaries.difference(live))
 
 
 async def _tombstone(org: str, namespace: str, uris: Sequence[str], actor: str) -> list[str]:
