@@ -37,6 +37,10 @@ _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
 # (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
+# The steps this process runs after an answer (`after_write.schedule`) that have not ended,
+# each by its task with its step's name and when it was queued (monotonic seconds); a step
+# that falls behind shows as a growing age.
+_steps_running: dict[object, tuple[str, float]] = {}
 # The age of the oldest privacy removal not yet purged and when it was read (Unix
 # seconds), set at each pass of `knowledge_document_purge`
 # (`server/knowledge/workers/document_purge.py`).
@@ -1500,6 +1504,15 @@ def _register_worker_gauges(meter: Any) -> None:
     )
 
     meter.create_observable_gauge(
+        name="loom.after_write.oldest_step_seconds",
+        callbacks=[_oldest_steps],
+        description="Seconds since the oldest step this process runs after an answer "
+        "(after_write.schedule) and has not ended was queued, by step; no point for a step "
+        "with none running.",
+        unit="s",
+    )
+
+    meter.create_observable_gauge(
         name="loom.repair.walk_age_seconds",
         callbacks=[_repair_walk_ages],
         description="Seconds since the current walk of a repair scan over loom.memory "
@@ -2434,6 +2447,24 @@ def set_repair_walk_started(worker: str, started: float) -> None:
         pass
 
 
+def note_step_queued(task: object, step: str) -> None:
+    """Publish that `task`, a step run after an answer, was queued now. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _steps_running[task] = (_short_label(step), time.monotonic())
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def note_step_ended(task: object) -> None:
+    """Publish that `task` ended. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _steps_running.pop(task, None)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_purge_lag(lag_s: float) -> None:
     """Publish the age of the oldest privacy removal still to purge. Never raises."""
     try:
@@ -2793,6 +2824,18 @@ def _live_probe_failing_reading(_options: Any) -> Any:
             return []
         failing = _live_probe_failing
     return [Observation(failing)]
+
+
+def _oldest_steps(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        running = list(_steps_running.values())
+    oldest: dict[str, float] = {}
+    for step, queued in running:
+        oldest[step] = min(queued, oldest.get(step, queued))
+    now = time.monotonic()
+    return [Observation(now - queued, attributes={"step": s}) for s, queued in oldest.items()]
 
 
 def _repair_walk_ages(_options: Any) -> Any:

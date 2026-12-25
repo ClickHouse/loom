@@ -230,6 +230,33 @@ every 15 minutes with the counts. A shared bucket table that cannot be opened or
 `ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
 to stop admitting unmetered calls while it is fixed.
 
+## LoomAfterWriteStepBehind
+
+A process has a task of the alert's `step` that a write queued after its answer
+(`after_write.schedule`) more than five minutes ago and that has not ended, for 10 minutes
+(`loom.after_write.oldest_step_seconds`). The write was answered and is stored; what the
+step builds, such as a memory's search document, its near-duplicate verdict or its entity
+graph rows, is late, and a search may not find or rank the write until it lands. The steps
+run in the process beside its requests and wait on what their statements and model calls
+wait on: the process's ClickHouse pool, the service's inserts, a provider.
+
+First step: the step's rows in `loom.write_trace` over the last hour. A step has its row
+once it ends, so a stuck one has none yet, but the steps that ended around it show where the
+time went: a `provider_ms` near `latency_ms` points at the model provider, and `span_ms`
+names the span that grew ([where a write's time
+went](../guides/debugging.md#where-a-writes-time-went)). Then the process's ClickHouse pool
+([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)) and its statements still
+running in `system.processes`.
+
+```sql
+SELECT toStartOfFiveMinutes(ts) AS t, count() AS steps,
+       quantile(0.99)(lag_ms) AS lag_p99_ms, quantile(0.99)(latency_ms) AS run_p99_ms,
+       quantile(0.99)(provider_ms) AS provider_p99_ms
+FROM loom.write_trace
+WHERE step = 'loom-set-verdict' AND ts > now() - INTERVAL 1 HOUR
+GROUP BY t ORDER BY t
+```
+
 ## LoomLatencyBudgetFastBurn
 
 Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `ok` requests

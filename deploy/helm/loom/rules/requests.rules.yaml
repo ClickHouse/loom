@@ -177,3 +177,15 @@ groups:
           summary: "Loom request rollup is behind or missing"
           description: "The storage probe runs but has no SLI mark within ten minutes. Check the refresh before reading recent SLO history."
           runbook_url: __RUNBOOK_URL__#loomslirollupstalled
+      # A step a request runs after its answer (after_write.schedule) queued over five
+      # minutes ago and not ended, read per process: each reports its own tasks.
+      - alert: LoomAfterWriteStepBehind
+        expr: max by (instance, step) (loom_after_write_oldest_step_seconds{job="__JOB__"}) > 300
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A {{ $labels.step }} step on {{ $labels.instance }} has not ended five minutes after its answer"
+          description: "A step a request runs after its answer has been queued for more than five minutes, for 10 minutes: what it builds (a vector, a search document, a verdict, a graph row) is late, and a search may not find the write until it lands."
+          runbook_url: __RUNBOOK_URL__#loomafterwritestepbehind

@@ -71,6 +71,9 @@ CLOSED = {
     # The search leg CPU gauges' leg (`leg_work.SEARCH_LEGS`) and exported quantile.
     "leg",
     "quantile",
+    # The after-answer step gauge's step: the fixed name each `after_write.schedule` call
+    # gives, an op's name at most.
+    "step",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another

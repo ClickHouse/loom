@@ -16,7 +16,8 @@ in the same process (`settle`); the other processes see a graph projection in fl
 `server/memory/app/graph_write_marks.py`. A task that keeps the request's context runs as a
 step of its own (`write_trace.timed_step`): its spans stay out of the request's trace row,
 and when the request reached its durable write, loom.write_trace records the step's run and
-lag.
+lag. The age of each step's oldest unfinished task, from its queueing, is the gauge
+`loom.after_write.oldest_step_seconds`, which `LoomAfterWriteStepBehind` reads.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from typing import Any
 
 from server.core import lease_writes, pg
 from server.core.background import register_deferred_task
-from server.observability import write_trace
+from server.observability import metrics_gauges, write_trace
 
 log = logging.getLogger("server.memory.app.after_write")
 
@@ -69,6 +70,7 @@ def schedule(
         _TASKS.discard(stale)
         _CANCELLED_AT_DRAIN.discard(stale)
         _SCOPES.pop(stale, None)
+        metrics_gauges.note_step_ended(stale)
     if detached:
         task = loop.create_task(coro, name=name, context=contextvars.Context())
     else:
@@ -80,6 +82,8 @@ def schedule(
     register_deferred_task(task)
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
+    metrics_gauges.note_step_queued(task, name)
+    task.add_done_callback(metrics_gauges.note_step_ended)
     if cancel_at_drain:
         _CANCELLED_AT_DRAIN.add(task)
         task.add_done_callback(_CANCELLED_AT_DRAIN.discard)
