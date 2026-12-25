@@ -4933,24 +4933,26 @@ ship it Friday" from "If the load test passes, I'll ship it Friday." commits no 
 sentence ends at a closing mark, a blank line, a list item's line or the dot after a
 lettered option ("plan B."); one line break continues it, as a wrapped line does, and the
 dot of an initial or a common abbreviation ("J. Smith", "etc.", "Dr.") ends none. A list
-item is also read with the sentence that introduces its list: under "If staging is
-green:", the item "- I'll run the migration" commits no one. People joined as a group
-("Dana and Sam decided", "Dana and I will", "assigned to Dana, Sam and Lee") name no one
-person:
+item is also read with the sentence that introduces its list, the last one before its
+first item unless that one asks a question: under "If staging is green:" or "If staging
+is green, here is the plan.", the item "- I'll run the migration" commits no one. People
+joined as a group ("Dana and Sam decided", "Dana and I will", "assigned to Dana, Sam and
+Lee") name no one person:
 
 - **Decision maker**: "P decided", "P made the call", "P signed off", "P approved", "we
   agreed with P's call", or "I decided" said by P. Whoever announced, summarised or
   proposed the decision is not its maker. A questioned sentence names no one, nor does
   one hedged, conditional or negated before its verb ("Maybe P decided", "I think P
   approved it", "we did not agree with P's call", "Nobody agreed with P's call", "I
-  don't think P approved it"). What was decided may itself be hedged or negated: "P
-  decided we should not ship" names P.
+  don't think P approved it"), while a "nobody" of another clause does not ("Nobody
+  objected, so we went with P's call" names P). What was decided may itself be hedged or
+  negated: "P decided we should not ship" names P.
 - **Owner**: "I will" or "I'll" said by P, "P will", "P owns" or "assigned to P". A
   hedged, negated, conditional or questioned sentence ("maybe", "should", "I'd", "I
-  guess", "someone", "I will not", "is not assigned to P", "P will no longer own it",
-  "Will Dana take it?") commits no one, nor does a group ("we", "the team"). The whole
-  sentence counts, each of its clauses: "If the load test passes, I'll ship it" commits
-  no one.
+  guess", "someone", "assuming", "as long as", "in case", "I will not", "is not assigned
+  to P", "P will no longer own it", "Will Dana take it?") commits no one, nor does a
+  group ("we", "the team"). The whole sentence counts, each of its clauses: "If the load
+  test passes, I'll ship it" commits no one.
 - **Due date**: the date the owner committed to, so only beside an owner a quote states,
   only from a quote said in the same turn as the owner's (a date another speaker asks for
   is no one's commitment), and only in a sentence that ties it to the owner's commitment:
@@ -4965,8 +4967,9 @@ person:
   `end of month`, read on the day the quote was said in `LOOM_DEPLOYMENT_TIME_ZONE`
   (default UTC). Other wording ("by the end of next week", "Friday after next", "next
   Friday", "on Fridays", "Friday the 13th", "Friday, March 20") sets no due date, even
-  where the quote holds only its "next week" or "Friday"; the turn's words for the date
-  are kept in `due_text`.
+  where the quote holds only its "next week" or "Friday", while words after the date
+  that place it against no other day leave it as it is ("by Friday, before the freeze"
+  is Friday); the turn's words for the date are kept in `due_text`.
 
 Each is stored with basis `stated`, the person by the name the quote gives, less any
 capitalised words before the name the model proposed ("Ultimately Dana decided" stores

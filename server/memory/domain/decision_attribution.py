@@ -6,7 +6,8 @@ counts. A sentence ends at a closing mark, a blank line, a list item's line or t
 after a lettered option ("plan B."); one line break alone continues it, as a wrapped line
 does, and the dot of an initial or of a common abbreviation ("J.", "e.g.", "etc.") ends
 none. A list item is also read with the sentence that introduces its list ("If staging is
-green:"). A statement in the first person names its speaker. Pure: no I/O.
+green:"), unless that sentence asks a question. A statement in the first person names its
+speaker. Pure: no I/O.
 
 A decision maker is the subject of an attribution: "<P> decided", "<P> made the call",
 "<P> signed off", "<P> approved", "we agreed with <P>'s call", or "I decided" said by P.
@@ -37,12 +38,13 @@ from server.memory.domain.decision_people import MONTHS
 NAME_WORDS: Final = 3
 # A line break before a blank line, read as "\n"; a line break with the list item's
 # marker after it ("- ", "* ", "1. "), read as "\n-", "\n1." and the like; a common
-# abbreviation with its dot ("etc.", "Dr."), or one of single letters each with its dot
-# ("J.R.", "e.g.", an initial's "J."), whose dots end no sentence; a word, with
-# apostrophes, dots and hyphens inside it ("O'Neil", "I'll"); or one mark.
+# abbreviation with its dot ("etc.", an honorific's "Dr." only capitalised, so "40 ms."
+# ends its sentence), or one of single letters each with its dot ("J.R.", "e.g.", an
+# initial's "J."), whose dots end no sentence; a word, with apostrophes, dots and hyphens
+# inside it ("O'Neil", "I'll"); or one mark.
 _TOKEN: Final = re.compile(
     r"\n(?=[^\S\n]*\n)|\n[^\S\n]*(?:[-*+•]|\d+[.)])(?=[^\S\n])"
-    r"|\b(?i:etc|vs|approx|incl|mrs?|ms|dr|st|jr|sr)\."
+    r"|\b(?:(?i:etc|vs|approx|incl)|Mrs?|Ms|Dr|St|Jr|Sr)\."
     r"|\b(?:[^\W\d_]\.)+(?!\w)|[^\W_](?:[\w'’.-]*[^\W_])?|[^\w\s]"
 )
 # The first character of a word that ends a sentence: a closing mark, or a line break
@@ -84,17 +86,21 @@ _JOINERS: Final = frozenset({"and", "&", "or", "nor", "plus"})
 _PERSON_WORDS: Final = frozenset(
     {"i", "me", "you", "he", "him", "she", "her", "we", "us", "they", "them"}
 )
-# Words that make a sentence no statement of what was decided or committed to.
+# Words that make a sentence no statement of what was decided or committed to, beside
+# the conditions "as long as", "so long as" and "in case" (`_hedged`).
 _HEDGES: Final = frozenset(
     {
-        *("if", "unless", "whether", "maybe", "perhaps", "probably", "possibly", "might"),
-        *("should", "could", "would", "someone", "somebody", "anyone", "try", "trying"),
-        *("hopefully", "hope", "likely", "i'd", "i’d"),
+        *("if", "unless", "whether", "assuming", "provided", "providing", "maybe"),
+        *("perhaps", "probably", "possibly", "might", "should", "could", "would"),
+        *("someone", "somebody", "anyone", "try", "trying", "hopefully", "hope", "likely"),
+        *("i'd", "i’d"),
         # A belief or a guess about what happened or will: "I think Dana approved it".
         *("think", "thinks", "thought", "guess", "guessed", "suppose", "supposed"),
         *("believe", "believes", "believed", "assume", "assumed", "expect", "expected"),
     }
 )
+# The word pairs that mark those conditions.
+_CONDITIONS: Final = frozenset({("long", "as"), ("in", "case")})
 # Words that negate a clause, beside "no longer" and any "n't" contraction (`_negated`).
 _NEGATIONS: Final = frozenset({"not", "never", "cannot"})
 # The verbs that take up another person's call: "we agreed with <P>'s call".
@@ -102,6 +108,9 @@ _AGREEING: Final = frozenset({"agreed", "agree", "went", "go", "going"})
 # Words that say no one took up a call ("Nobody agreed with <P>'s call", "Neither of us
 # went with it"), beside "no one" (`_no_one`).
 _NO_ONE: Final = frozenset({"nobody", "none", "neither"})
+# Words and marks after which a clause of its own starts: "Nobody objected, so we went
+# with <P>'s call" says who went with it in its last clause.
+_CLAUSE_BREAKS: Final = frozenset({",", ";", "so", "but", "and"})
 # The attribution verbs, each a run of words.
 _MAKER_VERBS: Final = (
     ("decided",),
@@ -179,8 +188,10 @@ def _sentence(words: Sequence[str], at: int) -> tuple[int, int]:
 def _lead_in(words: Sequence[str], start: int) -> Sequence[str]:
     """The words that introduce the list whose item holds the sentence starting at word
     `start`: the last sentence before the list's first item, blank lines between items
-    aside ("If staging is green:" of "If staging is green:\\n- I'll run it\\n- Sam will
-    test it"); none for a sentence in no list item."""
+    aside, less its closing mark ("If staging is green:" of "If staging is green:\\n- I'll
+    run it\\n- Sam will test it", "If staging is green, here is the plan" of "If staging
+    is green, here is the plan.\\n- I'll run it"); none for a question, which leads into
+    its answers, nor for a sentence in no list item."""
     at, listed = start, False
     while True:
         brk = at - 1
@@ -192,6 +203,8 @@ def _lead_in(words: Sequence[str], start: int) -> Sequence[str]:
         at, listed = brk, True
     if not listed:
         return ()
+    if at > 0 and words[at - 1] in (".", "!"):
+        at -= 1
     lead = at
     while lead > 0 and not _ends(words[lead - 1]):
         lead -= 1
@@ -213,13 +226,20 @@ def _no_one(words: Sequence[str]) -> bool:
     return not _NO_ONE.isdisjoint(folded) or ("no", "one") in pairwise(folded)
 
 
+def _hedged(words: Sequence[str]) -> bool:
+    """Whether `words` hold a hedge or a condition: a word of `_HEDGES`, "as long as", "so
+    long as" or "in case"."""
+    folded = [w.casefold() for w in words]
+    return not _HEDGES.isdisjoint(folded) or not _CONDITIONS.isdisjoint(pairwise(folded))
+
+
 def _plain(words: Sequence[str], at: int, *, whole: bool = False) -> bool:
     """Whether the sentence holding word `at` states what it says: no hedge, condition or
     negation before word `at` (in any of its clauses, when `whole`) or in the sentence that
     introduces its list (`_lead_in`), and no question."""
     start, end = _sentence(words, at)
     read = [*_lead_in(words, start), *words[start : end if whole else at]]
-    if any(w.casefold() in _HEDGES for w in read) or _negated(read):
+    if _hedged(read) or _negated(read):
         return False
     return end == len(words) or words[end] != "?"
 
@@ -293,8 +313,10 @@ def _possessor(word: str) -> str:
 
 def _call_at(words: Sequence[str], at: int) -> str:
     """The person of "<agreed|went|go> with <P>'s call" or "... with <P>'s final call", its
-    "call" word `at`; '' for none, and where its sentence says no one agreed before the
-    verb ("Nobody agreed with <P>'s call", "Neither of us went with <P>'s call")."""
+    "call" word `at`; '' for none, and where the clause of its agreeing verb says no one
+    agreed ("Nobody agreed with <P>'s call", "Neither of us went with <P>'s call"): its
+    words after the last comma, semicolon or clause joiner before the verb, else, for an
+    aside that ends just before it, the sentence's words before it."""
     p = at - 2 if at >= 2 and words[at - 1].casefold() == "final" else at - 1
     owner = _possessor(words[p]) if p >= 0 else ""
     if not owner:
@@ -304,7 +326,13 @@ def _call_at(words: Sequence[str], at: int) -> str:
         i -= 1
     if i < 1 or words[i - 1].casefold() not in _AGREEING or words[i].casefold() != "with":
         return ""
-    if _no_one(words[_sentence(words, i)[0] : i - 1]):
+    start, clause = _sentence(words, i)[0], i - 1
+    while clause > start and words[clause - 1].casefold() not in _CLAUSE_BREAKS:
+        clause -= 1
+    if clause == i - 1:
+        # An aside just before the verb: "None of us, in the end, went with <P>'s call".
+        clause = start
+    if _no_one(words[clause : i - 1]):
         return ""
     return _name([*words[i + 1 : p], owner])
 
@@ -457,16 +485,20 @@ def resolve_due(text: str, said_at: datetime | None, tz: tzinfo) -> date | None:
     return _RELATIVE[phrase](said.astimezone(tz).date())
 
 
-# The words a date's wording runs over, beside a number ("Friday the 13th", "by
-# 2026-12-01"): a day or a period, and the words that place a day against another
-# ("Friday after next", "the end of next week", "a week from Friday", "early next week").
-_DATE_WORDS: Final = frozenset(
+# The names of a day: a weekday or a month.
+_DAY_NAMES: Final = frozenset({*_WEEKDAYS, *MONTHS, *(m[:3] for m in MONTHS), "sept"})
+# The periods and relative days a date's wording may also end at: "next" and "last" end
+# "Friday after next" and "Friday before last".
+_PERIODS: Final = frozenset(
+    {"today", "tomorrow", "week", "weeks", "month", "months", "next", "last"}
+)
+# The numbers that name a day of their own: an ISO date or an ordinal ("the 13th").
+_DAY_NUMBER: Final = re.compile(r"\d{4}-\d{2}-\d{2}|\d+(?:st|nd|rd|th)")
+# Words that place a day against another, before it ("early next week", "the end of the
+# month", "every Friday") or between two ("a week from Friday").
+_PLACERS: Final = frozenset(
     {
-        *_WEEKDAYS,
-        *MONTHS,
-        *(m[:3] for m in MONTHS),
-        *("sept", "today", "tomorrow", "end", "week", "weeks", "month", "months", "next"),
-        *("following", "after", "before", "from", "until", "till", "every", "last"),
+        *("end", "following", "after", "before", "from", "until", "till", "every"),
         *("coming", "early", "mid", "late"),
     }
 )
@@ -476,32 +508,54 @@ _DATE_WORDS: Final = frozenset(
 _DATE_GLUE: Final = frozenset(
     {"by", "on", "the", "this", "of", "and", "or", "to", "through", "&", "/", ",", "(", ")"}
 )
+# The marks among them, crossed only to an anchor (`_anchor`): "by Friday, before the
+# freeze" and "early, by Friday" read as "Friday".
+_DATE_MARKS: Final = frozenset(",()")
 
 
-def _date_word(word: str) -> bool:
-    return word in _DATE_WORDS or word[:1].isdigit()
+def _anchor(words: Sequence[str], i: int) -> bool:
+    """Whether folded word `i` names a day or a period that a date's wording may end at: a
+    day's name or a period (`_PERIODS`), a day's number (`_DAY_NUMBER`) or a number beside
+    a day's name ("March 20", "20 March", "Friday 13"), never a count ("Friday, 3 days
+    before the freeze")."""
+    word = words[i]
+    if not word[:1].isdigit():
+        return word in _DAY_NAMES or word in _PERIODS
+    beside = (words[j] for j in (i - 1, i + 1) if 0 <= j < len(words))
+    return _DAY_NUMBER.fullmatch(word) is not None or not _DAY_NAMES.isdisjoint(beside)
 
 
 def _widen(words: Sequence[str], at: int, step: int) -> int:
-    """The farthest date word from word `at`, `step` by `step`: `_DATE_GLUE` words are
-    crossed only on the way to another date word."""
+    """The farthest word of the date wording from folded word `at`, `step` by `step`: a
+    word of `_DATE_GLUE` is crossed only on the way to an anchor (`_anchor`) or a placer
+    (`_PLACERS`), a mark only to an anchor. Behind `at` a placer joins the wording, since
+    it places the day after it ("next Friday", "early next week"); ahead of `at` only on
+    the way to an anchor ("Friday after next", "Friday of the following week"), so "by
+    Friday before the freeze" reads as "Friday"."""
     i = at + step
     while 0 <= i < len(words):
+        marked = False
         while 0 <= i < len(words) and words[i] in _DATE_GLUE:
+            marked = marked or words[i] in _DATE_MARKS
             i += step
-        if not (0 <= i < len(words) and _date_word(words[i])):
+        if not 0 <= i < len(words):
             break
-        at = i
+        if _anchor(words, i):
+            at = i
+        elif marked or words[i] not in _PLACERS:
+            break
+        elif step < 0:
+            at = i
         i += step
     return at
 
 
 def due_wording(text: str, found: tuple[int, int]) -> tuple[int, int]:
     """[start, end) in `text` of the whole date wording around its character range
-    `found`: the words the range touches, widened over the date words on each side, so a
-    model's cut of a longer wording reads as that wording ("Friday" of "Friday after next"
-    or of "on Fridays", "next week" of "by the end of next week"), which `resolve_due`
-    reads as no date. `found` as it is when it touches no word."""
+    `found`: the words the range touches, widened to the farthest date word on each side
+    (`_widen`), so a model's cut of a longer wording reads as that wording ("Friday" of
+    "Friday after next" or of "on Fridays", "next week" of "by the end of next week"),
+    which `resolve_due` reads as no date. `found` as it is when it touches no word."""
     words, starts = _scan(text)
     # The word the range starts in, else the first after it; the last that starts in it.
     first = bisect_right(starts, found[0]) - 1
@@ -510,7 +564,8 @@ def due_wording(text: str, found: tuple[int, int]) -> tuple[int, int]:
     last = bisect_left(starts, found[1]) - 1
     if first > last:
         return found
-    folded = [w.casefold() for w in words]
+    # Folded, less the verb "may", which is no month: "I'll ship it Friday and may need help".
+    folded = ["" if w == "may" else w.casefold() for w in words]
     first, last = _widen(folded, first, -1), _widen(folded, last, 1)
     return starts[first], starts[last] + len(words[last])
 

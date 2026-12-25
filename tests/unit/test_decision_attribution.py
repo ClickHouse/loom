@@ -47,6 +47,9 @@ from server.memory.domain.decision_attribution import (
         ("Maybe we wait\n\nDana decided to ship", "Ben", "Dana"),
         ("Notes:\n- maybe later\n- Dana decided to ship", "Ben", "Dana"),
         ("Maybe we try plan B. Dana decided to ship", "Ben", "Dana"),
+        # A no-one word in another clause says nothing of who took up the call.
+        ("Nobody objected, so we went with Dana's call", "Ben", "Dana"),
+        ("Since none of the options were clean, we went with Dana's call", "Ben", "Dana"),
     ],
 )
 def test_an_attribution_names_its_subject(quote: str, speaker: str, maker: str) -> None:
@@ -90,6 +93,9 @@ def test_i_is_the_speaker(quote: str) -> None:
         "No one went with Dana's call",
         "Neither of us agreed with Dana's call",
         "None of us went with Dana's final call",
+        "No one on the team went with Dana's call",
+        "Neither Sam nor I agreed with Dana's call",
+        "None of us, in the end, went with Dana's call",
         # A group or a pronoun is no one person.
         "We decided to ship on Monday",
         "The team decided to ship on Monday",
@@ -144,6 +150,9 @@ def test_no_attribution(quote: str) -> None:
         ("Maybe we try plan B. Dana will own the rollout.", "Quinn", "Dana"),
         # A list's question is no part of its items' statements.
         ("Who takes the cutover?\n- I'll take it", "Quinn", "Quinn"),
+        ("Here is the plan.\n- I'll take the cutover", "Quinn", "Quinn"),
+        # A unit's lower-case "ms." ends its sentence, as an honorific's "Ms." does not.
+        ("p99 could drop to 40 ms. I'll ship it Friday.", "Quinn", "Quinn"),
     ],
 )
 def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> None:
@@ -162,6 +171,10 @@ def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> N
         "If the load test passes, I'll ship it Friday.",
         "Unless Lee objects, Dana owns the rollout.",
         "I'll, if needed, take the cutover.",
+        "Assuming the load test passes, I'll ship it Friday.",
+        "Provided the soak is clean, Dana owns the rollout.",
+        "I'll take the cutover as long as staging is green",
+        "I'll take the cutover in case Sam is out",
         "Dana will, however, not take it.",
         "Will Dana take the cutover?",
         "I will not take the cutover",
@@ -191,6 +204,7 @@ def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> N
         "If it holds, e.g. after the soak, Dana will ship it",
         "If the dashboards, alerts etc. are green, I'll take the cutover.",
         "If Dr. Lee agrees, I'll take the cutover",
+        "If Ms. Lee agrees, I'll take the cutover",
         # One line break continues the sentence, as a wrapped line does.
         "If the load test passes on\nstaging, I'll take the cutover",
         # A list item is read with the sentence that introduces its list, each of its
@@ -200,6 +214,7 @@ def test_a_commitment_names_its_owner(quote: str, speaker: str, owner: str) -> N
         "If staging is green on Thursday:\n1. run the checks\n2. I'll run the migration",
         "If staging is green:\n- run the checks. I'll run the migration",
         "Unless legal objects, the plan:\n\n- I'll run the migration Friday",
+        "If staging is green on Thursday, here is the plan.\n- I'll run the migration Friday",
     ],
 )
 def test_no_commitment(quote: str) -> None:
@@ -348,6 +363,16 @@ def test_other_wording_names_no_date(text: str) -> None:
         ("I'll ship it Friday at noon", "Friday", "Friday"),
         ("I'll ship it Friday and Sam will test it", "Friday", "Friday"),
         ("I'll ship it by the end of this month.", "end of this month", "end of this month"),
+        # A word that places a day joins the wording ahead of the date only on the way to
+        # another day, a mark only to a day, and "may" is the verb, never the month.
+        ("I'll ship it by Friday, before the freeze", "Friday", "Friday"),
+        ("I'll ship it by Friday, after QA signs off", "Friday", "Friday"),
+        ("I'll ship it by Friday, 3 days before the freeze", "Friday", "Friday"),
+        ("I'll ship it Friday and may need help", "Friday", "Friday"),
+        ("I'll ship it early, by Friday", "Friday", "Friday"),
+        ("I'll ship it Friday before last", "Friday", "Friday before last"),
+        ("I'll ship it Friday, 20 March", "Friday", "Friday, 20 March"),
+        ("I'll ship it early next week", "next week", "early next week"),
     ],
 )
 def test_a_due_date_is_its_whole_wording(text: str, cut: str, wording: str) -> None:
@@ -384,6 +409,8 @@ def test_no_wording_leaves_the_range_as_it_is() -> None:
         ("We should have it by Friday", ""),
         ("I will ship the form by Friday?", ""),
         ("If staging is green:\n- I'll ship the form Friday", ""),
+        ("If staging is green, here is the plan.\n- I'll ship the form Friday", ""),
+        ("Assuming the load test passes, I'll ship it Friday", ""),
     ],
 )
 def test_a_due_date_is_tied_to_the_commitment_of_its_sentence(text: str, committer: str) -> None:
