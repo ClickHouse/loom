@@ -2,7 +2,7 @@
 // OpenAI's chat request and its streamed chunks. Loom stores no conversation, so each turn
 // sends every earlier message. A refusal before the stream starts is the request's ApiError;
 // one after it starts is an error event, thrown here as an ApiError too.
-import { request } from "../api";
+import { post, request } from "../api";
 import { ApiError } from "../lib/errors";
 import { isRecord } from "../lib/guards";
 import { observe } from "../lib/sessionProtection";
@@ -206,4 +206,18 @@ export async function streamAssistantChat(
   }
   // The server always ends with [DONE]: a stream that stops short lost its connection.
   throw streamEnded(requestId);
+}
+
+/** A label an answer's run can hold; a submit also takes `retracted`, which withdraws the
+ *  caller's label. */
+export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure";
+
+/** POST /v1/assistant.feedback.submit (viewer): label one answer's run, or withdraw your
+ *  label with `retracted`. The label is stored under the person the session stands for and
+ *  replaces their earlier one; a run the caller cannot read answers as missing. */
+export async function submitAnswerFeedback(
+  body: { org: string; run_id: string; label: AnswerLabel | "retracted"; note?: string },
+  signal?: AbortSignal,
+): Promise<{ run_id: string; label: AnswerLabel | "retracted"; labeler_kind: string; recorded_at: string }> {
+  return post("/v1/assistant.feedback.submit", body, signal);
 }

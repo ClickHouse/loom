@@ -92,6 +92,8 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one answer reads, the home namespace included; more is refused (VALIDATION_FAILED, reason namespaces_over_limit), never cut. |
 | `LOOM_ASSISTANT_ANSWER_CEILING_USD` | `float` | `0.1` |  | USD reservation ceiling per answer. Unknown usage retains the reserved cost as an estimate; real unpriced models are refused before a send. Zero refuses calls. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
+| `LOOM_ANSWER_FEEDBACK_NOTE_CHARS` | `int` | `2000` | live | Characters one answer-feedback note may hold; a longer note is refused (422), never cut, and 0 refuses every note. |
+| `LOOM_ANSWER_FEEDBACK_RETENTION_DAYS` | `int` | `365` | live | Days an answer's record and its labels are kept: stamped on each row when written, and reads also drop rows older than the current value. |
 
 ## Auth
 

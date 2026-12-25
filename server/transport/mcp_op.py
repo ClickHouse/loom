@@ -435,6 +435,11 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation and the link's state, from the person's own "
         "sign-in",
     ),
+    "assistant.feedback.submit": person_decision(
+        "over HTTP or an SDK, where the person who read an answer labels its run with "
+        "their own credential",
+        "the CLI's `loom call` with this operation, the answer's run id and the label",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),

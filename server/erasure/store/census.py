@@ -43,6 +43,8 @@ from server.erasure.store.predicates import (
     DOCUMENT_PERSON,
     DRAFT_PERSON,
     EDGE_NS_EQ,
+    FEEDBACK_NS_EQ,
+    FEEDBACK_PERSON_UP_TO,
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
     LABEL_ACTOR,
@@ -574,6 +576,19 @@ _CENSUS: tuple[Substrate, ...] = (
         "read_receipts.delete",
         "read_receipts.delete",
         speaker_step="speaker.receipts",
+    ),
+    # An answer's record names its asker and audience, and every namespace it read with the
+    # items it cited there; a label holds its labeler's words. The namespace scope counts
+    # the rows of answers asked in or reading the namespace (FEEDBACK_NS_EQ). The user
+    # scope counts up to the second the erasure was recorded in, as receipts do: a person
+    # who is still labelling keeps adding rows.
+    Substrate(
+        "loom.answer_feedback",
+        FEEDBACK_PERSON_UP_TO,
+        "answer_feedback.delete",
+        "answer_feedback.delete",
+        ns_pred=FEEDBACK_NS_EQ,
+        sequential=True,
     ),
     # A run's record of the namespaces it read names the reader in `subjects`: a
     # namespace erasure deletes the reads of the namespace, a user's the reads the user
@@ -1944,8 +1959,9 @@ async def table_residue(
         params["label_actors"] = label_actors(spellings)
         # The user's person entity as link ends name it, and their person asserters.
         params |= person_ends(org, spellings)
-        # Where the count of the user's read receipts and code calls stops
-        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`).
+        # Where the count of the user's read receipts, code calls and answer feedback stops
+        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`,
+        # `FEEDBACK_PERSON_UP_TO`).
         params["recorded_at"] = recorded_at()
     # The rows a legal hold keeps are not residue: the document steps skipped them.
     await steps_held.bind_held(params, org, scope_type, scope_value, ch=ch)

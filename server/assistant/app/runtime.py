@@ -22,12 +22,20 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
 from server.assistant.api.models import AssistantCitation
-from server.assistant.app import agent, citation_rows, citations, evidence, outcomes, service
+from server.assistant.app import (
+    agent,
+    answer_record,
+    citation_rows,
+    citations,
+    evidence,
+    outcomes,
+    service,
+)
 from server.assistant.app import answer_set as answer_set_app
 from server.assistant.domain.answer_set import AnswerSet, HomeLeftOut, assemble
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
@@ -42,7 +50,8 @@ from server.auth.directory import directory
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work, shielded, tenant_slots
-from server.core.ch import set_query_tag
+from server.core.ch import query_tag, set_query_tag
+from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
 from server.core.errors import (
     AssistantSelfCallError,
@@ -62,12 +71,16 @@ from server.identity.domain.read_scope import request_read_narrowed
 from server.knowledge.app import source_access
 from server.llm.customer import ModelCallsDisabled, switched_off
 from server.memory.app import run_reads
+from server.observability import metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.assistant.app.feedback import Labeler
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +90,8 @@ ASSISTANT_OP = "assistant.ask"
 _MAX_MESSAGES = MAX_HISTORY + 1
 # A refused share check (the cap is spent) is retried after this: the cap is a rolling day.
 _CAP_RETRY_S = 3600  # not a setting: a hint; the cap's own window is the setting
+# How long an answer's last event waits for its record (`_record`).
+ANSWER_RECORD_TIMEOUT_S: Final = 2.0  # not a setting: bounds the wait before the last event
 
 # The answers this web process runs per (org, namespace), by slot id: a replica with
 # several web workers runs that many times LOOM_ASSISTANT_CONCURRENT_ANSWERS.
@@ -105,6 +120,9 @@ class Ticket:
     answer_set: AnswerSet | None = None
     # The request's reach, its audience included; None outside a bound request.
     answer_reach: reach.Reach | None = None
+    # Who asked, folded once when the answer opened, for its record; None for a mirrored
+    # answer, which is never recorded, and for an asker the directory could not fold.
+    asker_labeler: Labeler | None = field(default=None, repr=False)
 
     @property
     def members(self) -> tuple[str, ...]:
@@ -136,6 +154,10 @@ class Answer:
     answer_set: AnswerSet | None = None
     # The audience it was read for, as the request sent it; None for the caller alone.
     audience: str | None = None
+    # Whether its record was stored, so its run takes a label, and the note bound then
+    # (`_record`); False and 0 until then and for an answer left unrecorded.
+    feedback_recorded: bool = False
+    feedback_note_chars: int = 0
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
@@ -152,6 +174,15 @@ def read_echo(answer: Answer) -> dict[str, Any]:
     if answer.audience is not None:
         echo["audience"] = answer.audience
     return echo
+
+
+def feedback_echo(answer: Answer) -> dict[str, Any]:
+    """What a chat answer says of its record: whether its run takes a label, and the
+    characters a note may hold then."""
+    return {
+        "feedback_recorded": answer.feedback_recorded,
+        "feedback_note_chars": answer.feedback_note_chars,
+    }
 
 
 def admitted_messages(messages: Any) -> list[dict[str, str]]:
@@ -488,9 +519,12 @@ async def open_answer(
     """After `authorize` and the caller's rate-limit buckets: the audience's fleet gate,
     the answer set over `declared` under the request's bound reach `answer_reach`, the
     org's vector-scan admission, the cost refusals, the answer's slot, its token and its
-    asker line, run before anything streams, so a refused request is an HTTP error and
-    pays for no line. The stream gives the slot back; so does `Ticket.release` on a
-    refusal after this."""
+    asker line and its folded asker, run before anything streams, so a refused request is
+    an HTTP error and pays for no line. The stream gives the slot back; so does
+    `Ticket.release` on a refusal after this."""
+    # Lazy: the feedback handlers import this module.
+    from server.assistant.app import feedback
+
     await answer_set_app.admit_audience(answer_reach)
     candidates = answer_set_app.candidates(auth, org, namespace, declared)
     # The single user's names are gated as its answer token is, as `authorize` gates home.
@@ -518,11 +552,15 @@ async def open_answer(
                 answer_reach=answer_reach,
             )
             asker = await asker_line(auth, org, namespace)
+            # A mirrored answer is never recorded, so its asker is not folded.
+            labeler = None if mirrored else await feedback.asker_of(auth, org)
         except BaseException:
             _give_back(org, namespace, slot)
             raise
     log.debug("assistant answer set: %d read, %d left out", len(sets.namespaces), sets.unread_count)
-    return Ticket(org, namespace, token, slot, asker, mirrored, reads_mirrors, sets, answer_reach)
+    return Ticket(
+        org, namespace, token, slot, asker, mirrored, reads_mirrors, sets, answer_reach, labeler
+    )
 
 
 async def _mirror_admission(org: str, namespaces: Sequence[str]) -> bool:
@@ -692,7 +730,9 @@ async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerato
 
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support and accumulated tool steps. Release the slot after these checks. A verified
+    support, accumulated tool steps and whether the answer's run takes a label. Release
+    the slot after these checks, then write the answer's record (`_record`), so a client
+    that labels the run once this event arrives finds it. A verified
     citation carries the display fields of the item it matched, completed from its
     document's live row (`citation_rows.fill`). A citation whose source this answer did
     not read, or whose provider span quotes text its result does not hold, is marked with
@@ -712,6 +752,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         steps = {"steps": _steps(answer)}
     finally:
         ticket.release()
+    await _record(ticket, answer)
     return _event(
         "loom.citations",
         answer.run_id,
@@ -719,8 +760,37 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
         support=answer.support,
         unknown_names=answer.unknown_names,
         **read_echo(answer),
+        **feedback_echo(answer),
         **steps,
     )
+
+
+async def _record(ticket: Ticket, answer: Answer) -> None:
+    """Write the record of an answer that streamed whole, so its run takes a label, and
+    note on `answer` whether it was written, with the note bound then. A mirrored answer
+    is private to its session and never recorded. A record lost to an unfolded asker, a
+    live replica below the table's migration, the time bound or a failed write is logged
+    and counted, and never fails the answer."""
+    if answer.mirrored:
+        return
+    recorded = False
+    if ticket.asker_labeler is None:
+        metrics.record_answer_record_failure()  # the asker could not be folded
+    else:
+        try:
+            with query_tag("assistant.answer_record"):
+                async with asyncio.timeout(ANSWER_RECORD_TIMEOUT_S):
+                    event = answer_record.finished_answer(ticket, answer)
+                    recorded = await answer_record.record_answer(
+                        event, asker=ticket.asker_labeler, answered_at=naive_utc_now_ms()
+                    )
+            if not recorded:
+                metrics.record_answer_record_failure()
+        except Exception as e:  # noqa: BLE001 — a lost answer record must not fail the answer
+            log.warning("answer record not written: %s", type(e).__name__)
+            metrics.record_answer_record_failure()
+    answer.feedback_recorded = recorded
+    answer.feedback_note_chars = settings.answer_feedback_note_chars if recorded else 0
 
 
 def error_event(e: LoomServerError) -> bytes:
@@ -771,6 +841,7 @@ __all__ = [
     "answer_token",
     "ask",
     "error_event",
+    "feedback_echo",
     "open_answer",
     "read_echo",
     "stream",

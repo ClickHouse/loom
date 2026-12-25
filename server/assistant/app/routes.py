@@ -549,6 +549,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "support": answer.support,
             "unknown_names": answer.unknown_names,
             **runtime.read_echo(answer),
+            **runtime.feedback_echo(answer),
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,

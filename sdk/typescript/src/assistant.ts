@@ -12,6 +12,9 @@
  *       if (event.type === "text") process.stdout.write(event.text);
  *       else console.log(event.answer.citations.filter((c) => c.verified));
  *     }
+ *
+ * `feedback` labels an answer's run (`answer.runId`) once the answer says it takes one
+ * (`feedbackRecorded`).
  */
 
 import {
@@ -27,6 +30,7 @@ import { type SessionCapture, SessionProtectionUnavailable } from "./session-pro
 import type { Transport } from "./transport.js";
 
 export const ASSISTANT_ROUTE = "/v1/assistant/chat/completions";
+const FEEDBACK_OP = "assistant.feedback.submit";
 /** How long one read of an answer waits by default: the answer is silent while one tool
  * call runs, and Node's fetch cuts a body read that waits longer than this anyway. */
 export const DEFAULT_READ_TIMEOUT_MS = 300_000;
@@ -118,6 +122,23 @@ export interface AssistantAnswer {
   namespacesUnreadCount: number;
   /** The audience it was written for, as sent; '' for none. */
   audience: string;
+  /** Whether its run takes a label (`feedback`); absent from a server that does not say,
+   *  which predates answer feedback. */
+  feedbackRecorded?: boolean;
+  /** The characters a label's note may hold then; absent with `feedbackRecorded`. */
+  feedbackNoteChars?: number;
+}
+
+/** A label on an answer's run; `retracted` withdraws the caller's label. */
+export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure" | "retracted";
+
+/** What `feedback` answers: the label stored, whether a person or automation gave it, and
+ *  when. */
+export interface AnswerFeedback {
+  run_id: string;
+  label: AnswerLabel;
+  labeler_kind: string;
+  recorded_at: string;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -152,6 +173,10 @@ export interface AskInput {
 export interface AssistantChat {
   /** Each piece of the answer's text as it is written, then the answer. A refusal, or a failure after the answer began, throws its typed error. */
   stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined>;
+  /** Label one answer by its run id. The label is stored under the person the token stands
+   *  for (or acts for), replaces the caller's earlier label on the run, and a run the caller
+   *  cannot read answers 404. `org` defaults to the token's. */
+  feedback(runId: string, label: AnswerLabel, opts?: { note?: string; org?: string }): Promise<AnswerFeedback>;
 }
 
 export function assistantChat(transport: Transport): AssistantChat {
@@ -260,7 +285,21 @@ export function assistantChat(transport: Transport): AssistantChat {
     }
   }
 
-  return { stream };
+  async function feedback(
+    runId: string,
+    label: AnswerLabel,
+    opts: { note?: string; org?: string } = {},
+  ): Promise<AnswerFeedback> {
+    const body: Record<string, unknown> = {
+      org: opts.org ?? transport.tokenClaims()?.org ?? "",
+      run_id: runId,
+      label,
+    };
+    if (opts.note) body.note = opts.note;
+    return transport.post<AnswerFeedback>(FEEDBACK_OP, body);
+  }
+
+  return { stream, feedback };
 }
 
 /** Each server-sent event's `data`, as the body arrives. */
@@ -405,6 +444,10 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
     answer.namespacesRead = (Array.isArray(event.namespaces_read) ? event.namespaces_read : []).map(String);
     answer.namespacesUnreadCount = count(event.namespaces_unread_count);
     answer.audience = String(event.audience ?? "");
+    if (typeof event.feedback_recorded === "boolean") {
+      answer.feedbackRecorded = event.feedback_recorded;
+      answer.feedbackNoteChars = count(event.feedback_note_chars);
+    }
     return "";
   }
   // The steps so far, while the answer streams: the answer carries them once it ends.

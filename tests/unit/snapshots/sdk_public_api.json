@@ -167,6 +167,11 @@
           "audience",
           "read_timeout_s"
         ],
+        "feedback": [
+          "run_id",
+          "label",
+          "note"
+        ],
         "stream": [
           "question",
           "history",
@@ -286,6 +291,10 @@
           "class": "AssistantOps",
           "methods": {
             "ask": [
+              "body",
+              "options"
+            ],
+            "feedback_submit": [
               "body",
               "options"
             ]

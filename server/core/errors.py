@@ -87,7 +87,10 @@ class ValidationError(LoomServerError):
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters, and `namespaces_over_limit` (with `count` and
     `limit`) for a request naming more namespaces, the home namespace included, than
-    `assistant_max_namespaces`. `delegation.grant` answers it with `reason`
+    `assistant_max_namespaces`. `assistant.feedback.submit` answers it with `reason`
+    `note_too_long` (with `limit`) for a note longer than `answer_feedback_note_chars`,
+    and `note_on_retracted` for a note sent with the label `retracted`; nothing was
+    written. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot reads no namespace the person can read, and nothing
     was written; `delegation.consent_link` with `field` `return_url` and `reason`
     `link_too_long` for a `platform_user_hint`, return URL and client state that make a
@@ -542,8 +545,9 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
     caller acts for is refused (revoked, deprovisioned, or an `sa:` subject naming no
-    active bot). The assistant answers it with `reason`: `org_wide` for an org-wide token,
-    `narrowed` for a token whose reads are narrower than its namespace,
+    active bot), and `assistant.feedback.submit` with it when the directory ties the
+    token's person to two accounts. The assistant answers it with `reason`: `org_wide` for
+    an org-wide token, `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.
     `grants.create` of `public` answers it with `reason: public_grant_admin` to an admin of
@@ -1560,7 +1564,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30) or while another open of the same inputs by the same opener holds
     their claim, and a checkpoint, a close or a cancel of a correction likewise; a service
     account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
-    (`retry_after_s` 30), or while another run of the rule is writing; a retention
+    (`retry_after_s` 30), or while another run of the rule is writing;
+    `assistant.feedback.submit` while a live replica lacks the answer feedback table
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30); a retention
     lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the

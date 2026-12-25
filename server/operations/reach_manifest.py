@@ -17,8 +17,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "assistant.ask": ("sdk_method",),
+    "assistant.feedback.submit": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
     "audit.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "blacklist.add": (
@@ -273,6 +279,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "collection.create": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "collection.delete": (

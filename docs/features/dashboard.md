@@ -3905,6 +3905,17 @@ serve the suite operations, as a replica of the
 earlier build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows one
 line saying regression suites are not available, with no action.
 
+## Where to use it
+
+Where a person reaches each operation of this page that is not served the same way
+everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `assistant.feedback.submit` ([reference](../reference/operations/assistant.md#assistantfeedbacksubmit)):
+  the dashboard's Ask AI client can send a label, and no control under an answer calls it
+  yet; `loom call assistant.feedback.submit`. Not served over MCP: only a person labels an
+  answer ([answer feedback](../architecture/assistant.md#answer-feedback)).
+
 ## Operations the dashboard uses
 
 The dashboard calls public operations (`memory.*`, `conflicts.*`, `task.*`, `namespace.*`, …) with the person's own

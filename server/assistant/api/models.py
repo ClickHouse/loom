@@ -1,12 +1,20 @@
-"""Wire models of `assistant.ask`: one question to the Loom assistant, answered whole."""
+"""Wire models of `assistant.ask`, one question to the Loom assistant answered whole, and
+of `assistant.feedback.submit`, a label on an answer's run."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, Field
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
+from server.assistant.domain.feedback import (
+    MAX_NOTE_CHARS,
+    RUN_ID_PATTERN,
+    AnswerLabel,
+    LabelerKind,
+)
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
@@ -166,3 +174,42 @@ class AssistantAskOutput(AudienceEcho):
     # The requested namespaces left out: unknown, unreadable, outside the audience or not
     # delegable, counted together and never named.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
+    # True when this answer's record was stored, so assistant.feedback.submit can label
+    # its run.
+    feedback_recorded: bool = False
+    # Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the
+    # answer takes no feedback or the server takes no note.
+    feedback_note_chars: int = Field(default=0, ge=0)
+
+
+class AssistantFeedbackSubmitInput(BaseModel):
+    org: str
+    run_id: str = Field(
+        ...,
+        pattern=RUN_ID_PATTERN,
+        description="The answer's run id: `run_id` on assistant.ask, `id` on the chat stream.",
+    )
+    label: AnswerLabel = Field(
+        ...,
+        description=(
+            "correct, partly_correct, wrong, unsure, or retracted to withdraw your label."
+        ),
+    )
+    note: str = Field(
+        "",
+        max_length=MAX_NOTE_CHARS,
+        description=(
+            "What the answer should have said, in your words; empty by default. At most "
+            "answer_feedback_note_chars characters (2,000 by default). Shown only to admins "
+            "of the answer's namespace who read every namespace the answer read."
+        ),
+    )
+
+
+class AssistantFeedbackSubmitOutput(BaseModel):
+    run_id: str
+    label: AnswerLabel
+    # person or automation, from the credential.
+    labeler_kind: LabelerKind
+    # When the server stored the label.
+    recorded_at: datetime

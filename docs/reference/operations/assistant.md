@@ -35,5 +35,27 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `unknown_names` | `list[str]` | Op names the answer writes in backticks, and LOOM_* names anywhere in it, that this build neither serves nor documents: names it may have invented. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The requested namespaces left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
+| `feedback_recorded` | `bool` | True when this answer's record was stored, so assistant.feedback.submit can label its run. |
+| `feedback_note_chars` | `int` | Characters a feedback note may hold now (answer_feedback_note_chars); 0 when the answer takes no feedback or the server takes no note. |
+
+## `assistant.feedback.submit`
+
+Store the caller's label on the run, in place of their earlier one.
+
+`POST /v1/assistant.feedback.submit` · not served over MCP · role `viewer` · idempotent · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `run_id` | `str` | required | The answer's run id: `run_id` on assistant.ask, `id` on the chat stream. |
+| `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` | required | correct, partly_correct, wrong, unsure, or retracted to withdraw your label. |
+| `note` | `str` | `''` | What the answer should have said, in your words; empty by default. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `run_id` | `str` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` |  |
+| `labeler_kind` | `Literal['person', 'automation']` | person or automation, from the credential. |
+| `recorded_at` | `datetime` | When the server stored the label. |
 
 <!-- prettier-ignore-end -->

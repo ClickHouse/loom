@@ -25,7 +25,7 @@ from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.hashing import sha256_text
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.held_scope import DocFilter, Kind
-from server.erasure.store.predicates import NS_EQ, NS_IN
+from server.erasure.store.predicates import NS_EQ, NS_IN, READ_NS_HAS, READ_NS_HAS_ANY
 from server.erasure.store.rows import MutationRow
 from server.settings import settings
 
@@ -508,6 +508,9 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.document_facet_items",
         "loom.item_derivations",
         "loom.link_audit_labels",
+        # Answer records and labels: one user's rows sit in every monthly part, and the
+        # table has no projection.
+        "loom.answer_feedback",
     }
 )
 
@@ -654,8 +657,9 @@ async def wait_for_mutation(
 
 def ns_list_predicate(where: str) -> str:
     """`namespace = {ns:String}` → `namespace IN {ns:Array(String)}`, inside a longer
-    column name too (`memory_namespace`)."""
-    return where.replace(NS_EQ, NS_IN)
+    column name too (`memory_namespace`), and `has(namespaces_read, {ns:String})` →
+    `hasAny(namespaces_read, {ns:Array(String)})`."""
+    return where.replace(NS_EQ, NS_IN).replace(READ_NS_HAS, READ_NS_HAS_ANY)
 
 
 def namespaces_of(namespace: str | Sequence[str]) -> list[str]:
