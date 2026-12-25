@@ -893,7 +893,7 @@ def main(argv=None):
         command.add_argument(
             "--attempt-budget-usd",
             type=budget,
-            help="End each coding session once Claude Code reports this spend",
+            help="End each coding session once Claude Code's reported spend passes this amount",
         )
     args = parser.parse_args(argv)
     if args.command == "plan":

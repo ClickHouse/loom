@@ -123,6 +123,7 @@ def summarize(trial):
     output = {
         "metrics": summary,
         "calls": [],
+        "budget_stopped": None,
         "source_sha256": None,
         "scope": (
             "Main CLI stream only; native Harbor trajectory remains authoritative "
@@ -175,7 +176,9 @@ def summarize(trial):
     # Claude Code can stop before it runs a tool its last response asked for. After a
     # budget stop, a request with no result stays in the calls and request events but
     # is not counted as a call.
-    unrun = set(calls) - set(replies) if (final or {}).get("subtype") == BUDGET_STOP else set()
+    if final is not None:
+        output["budget_stopped"] = final.get("subtype") == BUDGET_STOP
+    unrun = set(calls) - set(replies) if output["budget_stopped"] else set()
     summary.update(dict.fromkeys(COUNTERS, 0))
     summary["model_turns_main"] = len(responses)
     groups, seen, fresh_events, source_events = Counter(), set(), [], []
@@ -205,6 +208,7 @@ def summarize(trial):
         observed = {
             **call,
             "result_observed": reply is not None,
+            "call_counted": identifier not in unrun,
             "result_event": result_event,
             "is_error": bool(reply.get("is_error", False)) if reply else None,
             "result_chars": chars,

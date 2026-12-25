@@ -24,7 +24,7 @@ from examples.software_factory.harbor.native_trace import summarize
 
 ROOT = Path(__file__).resolve().parents[4]
 # The result event the pinned Claude Code printed when `--max-budget-usd` stopped it.
-BUDGET_STOP = Path(__file__).parent / "fixtures/claude-code-budget-stop/result.jsonl"
+STOP_RESULT = Path(__file__).parent / "fixtures/claude-code-budget-stop/result.jsonl"
 OWNER = "a" * 32
 # The controller phases before `plan` in a primary run without a pilot selection.
 EARLIER = (
@@ -113,7 +113,7 @@ class AttemptBudget(TestCase):
             self.assertIn("--max-budget-usd 0.6", agent.build_cli_flags())
             error = agent._classify_exec_error(
                 "claude --verbose --output-format=stream-json --print",
-                ExecResult(stdout=BUDGET_STOP.read_text(), stderr="", return_code=1),
+                ExecResult(stdout=STOP_RESULT.read_text(), stderr="", return_code=1),
             )
         self.assertIs(type(error), NonZeroAgentExitCodeError)
         policy = policy_for(type(error).__name__)
@@ -158,7 +158,7 @@ class AttemptBudget(TestCase):
         with tempfile.TemporaryDirectory() as directory:
             trial = Path(directory)
             (trial / "agent").mkdir()
-            (trial / "agent/claude-code.txt").write_text(BUDGET_STOP.read_text())
+            (trial / "agent/claude-code.txt").write_text(STOP_RESULT.read_text())
             row = measurements({}, trial)
         self.assertIs(row["budget_stopped"], True)
         self.assertIsNone(row["solver_token_source"])
@@ -208,7 +208,7 @@ class AttemptBudget(TestCase):
         events = "\n".join(json.dumps(event) for event in (requests, reply))
         finished = json.dumps({"type": "result", "subtype": "success", "usage": {}})
         # Without a stop, the unanswered call counts and leaves the content totals unknown.
-        for result, calls, match_chars in ((BUDGET_STOP.read_text(), 1, 4), (finished, 2, None)):
+        for result, calls, match_chars in ((STOP_RESULT.read_text(), 1, 4), (finished, 2, None)):
             with tempfile.TemporaryDirectory() as directory:
                 trial = Path(directory)
                 (trial / "agent").mkdir()

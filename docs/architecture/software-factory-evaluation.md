@@ -20,7 +20,7 @@ records exact owned resources for cleanup. Provider credentials and raw sessions
 stay outside public result bundles.
 
 `run --attempt-budget-usd <usd>` ends each coding session once Claude Code's
-reported spend passes that amount, so a session can spend more than it;
+reported spend passes that amount, so a session can spend more than the amount;
 `plan --attempt-budget-usd <usd>` shows the value among the solver options. The
 stopped attempt is still graded and kept as an agent error with `budget_stopped`
 set. Its token counts stay unknown because Claude Code's result for it has zero

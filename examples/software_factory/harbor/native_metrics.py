@@ -11,7 +11,7 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
-from .native_trace import BUDGET_STOP
+from .native_trace import BUDGET_STOP, summarize
 from .runtime import write
 
 LOOM_TOOL_PREFIXES = (
@@ -127,11 +127,10 @@ def cache_usage(extra):
 
 
 def reported_usage(trial: Path):
-    """Read the provider counters recorded by Claude Code before Harbor normalizes them,
-    and whether `--max-budget-usd` stopped the session (None without a result event)."""
+    """Read the provider counters recorded by Claude Code before Harbor normalizes them."""
     path = trial / "agent/claude-code.txt"
     totals, first = {}, {}
-    first_id = stopped = None
+    first_id = None
     if path.is_file():
         for line in path.read_text().splitlines():
             try:
@@ -159,7 +158,7 @@ def reported_usage(trial: Path):
                 usage = message.get("usage")
                 if first_id is not None and identifier == first_id and isinstance(usage, dict):
                     first.update(usage)
-    return totals, first, stopped
+    return totals, first
 
 
 def reported_input(usage, cache):
@@ -211,21 +210,15 @@ def capture_turn_usage(trial: Path, target: Path) -> None:
 
 def measurements(raw: dict, trial: Path) -> dict:
     """Harbor's Claude Code trajectory includes normalized subagent tool calls."""
-    from .native_trace import summarize
-
     path = trial / "agent/trajectory.json"
     trajectory = json.loads(path.read_text()) if path.exists() else None
     if trajectory is not None and trajectory.get("agent", {}).get("name") != "claude-code":
         raise ValueError("Expected the native Harbor Claude Code trajectory")
     metrics = (trajectory or {}).get("final_metrics") or {}
     trace = summarize(trial)
-    provider, first_provider, budget_stopped = reported_usage(trial)
-    # After a budget stop, a request the main stream shows no result for is not a call.
-    unrun = {
-        call["tool_call_id"]
-        for call in trace["calls"]
-        if budget_stopped and not call["result_observed"]
-    }
+    provider, first_provider = reported_usage(trial)
+    # The trajectory counts skip the requests the main stream did not count as calls.
+    unrun = {call["tool_call_id"] for call in trace["calls"] if not call["call_counted"]}
     calls = None
     if trajectory is not None:
         calls = {}
@@ -270,7 +263,7 @@ def measurements(raw: dict, trial: Path) -> dict:
         "generation_cost_usd": cost,
         "generation_cost_source": cost_source,
         "solver_token_source": "anthropic-reported" if provider else None,
-        "budget_stopped": budget_stopped,
+        "budget_stopped": trace["budget_stopped"],
         "model_input_tokens": incoming,
         "model_output_tokens": outgoing,
         "model_total_tokens": incoming + outgoing
