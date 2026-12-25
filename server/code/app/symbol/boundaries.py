@@ -6,7 +6,9 @@ import asyncio
 from itertools import islice
 
 from server.code.app.spans import code_span
+from server.code.app.symbol.edit_reads import _revision
 from server.code.app.symbol.flow import _Read, _snapshot
+from server.code.app.symbol.resolve import _extent
 from server.code.domain.extract import bounded_parse
 from server.code.domain.flow import MAX_SITES, Row
 from server.code.store.index import CodeRepo
@@ -29,11 +31,23 @@ async def _sites(read: _Read, seeds: list[Row], frontier: dict[str, str]) -> Row
     await read.load(
         [sid for group in groups for sid in group] + list(frontier), intermediate=bool(frontier)
     )
-    owners = [
-        sid
-        for row, group in zip(seeds, groups, strict=True)
-        for sid in read.endpoint_ids(group, row)
-    ]
+    # The selection predates this snapshot. An ID can survive a move, and a
+    # joined compiler row carries the extent of the parser definition.
+    owners = []
+    for seed, group in zip(seeds, groups, strict=True):
+        revision = _revision(seed)
+        tier = "treesitter" if seed.get("tier_ids") else seed["tier"]
+        for sid in read.endpoint_ids(group, seed):
+            current = read.nodes[sid]
+            if (
+                current["tier"] != tier
+                or _extent(current) != _extent(seed)
+                or (revision and _revision(current) != revision)
+            ):
+                return {}
+            owners.append(sid)
+    if not owners:
+        return {}
     for sid, name in frontier.items():
         row = read.nodes.get(sid)
         if row and row["qualified_name"] == name:

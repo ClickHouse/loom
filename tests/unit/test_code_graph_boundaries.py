@@ -177,3 +177,37 @@ async def test_verify_direct_miss_retains_the_claim_verdict_and_does_not_guess_t
     assert out.reason == "no_edge_subject_unqualified" and not out.evidence
     [site] = out.boundaries
     assert site["key"] == "" and site["form"] == "keyed_dispatch" and site["line"] == 11
+
+
+@pytest.mark.parametrize("compiler", [None, "pay", "compiler_pay"])
+@pytest.mark.parametrize("change", ["moved", "revision", "unchanged"])
+async def test_location_hints_stay_with_the_selected_extent(source, compiler, change):
+    current = source.rows.pop()
+    first = 100 if change == "moved" else 10
+    selected = dict(
+        current,
+        start_line=first,
+        end_line=first + 8,
+        indexed_commit="b" * 40 if change == "revision" else SHA,
+    )
+
+    def definitions(row):
+        if compiler is None:
+            return [row]
+        return [row, dict(row, tier="scip", symbol_id=compiler, end_line=row["start_line"])]
+
+    source.rows.extend(definitions(selected))
+
+    async def edges(*args, **kwargs):
+        # The graph lookup and the optional body read can straddle an index update.
+        source.rows[:] = definitions(current)
+        return []
+
+    source.edges_for_symbols = edges
+    ask = CodeVerifyInput(kind="unused", subject=f"src/pay.py:{first + 1}")
+    out = await verify.handle_code_verify(ask)
+    assert out.reason == "no_caller_edges"
+    if change == "unchanged":
+        check_sites(out)
+    else:
+        assert "boundaries" not in out.model_dump() and not source.bodies
