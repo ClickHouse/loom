@@ -1191,10 +1191,15 @@ after. A bot whose labelled writes must wait builds its client with
 `require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert` and the
 working-memory writes until it reads `enforced`; every other write of content, such as
 `knowledge.add` or `memory.bulk_set`, is stored unlabelled whatever the option
-([headless bots](../guides/headless-bots.md#reads-that-label-writes)). Do not roll back
-below migration 406 once a working-memory block is stored in a shadow: a build below it
-keeps only its own text when it appends to that block, so the block's earlier text is
-lost ([labels](../architecture/labels.md#rolling-upgrades)); `loom doctor --rollback-to`
+([headless bots](../guides/headless-bots.md#reads-that-label-writes)). A replica at
+migration 394 and below 406 answers `enforced` once every live replica runs 394, and the
+client keeps that answer: during an upgrade from such a release, finish the upgrade
+before relying on the option for working-memory writes, or send a label field, which
+such a replica names in `ignored_args`, so the client raises its not-applied error with
+the block stored. Do not roll back below migration 406 once a working-memory block is
+stored in a shadow: a build below it keeps only its own text when it appends to that
+block, so the block's earlier text is lost
+([labels](../architecture/labels.md#rolling-upgrades)); `loom doctor --rollback-to`
 names those blocks ([rolling back below the label
 releases](#rolling-back-below-the-label-releases)). A previous build's instance export reads no shadow: it leaves a labelled row
 behind without refusing, so run `loom instance export` or `instance.export` once every

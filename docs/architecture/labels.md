@@ -953,12 +953,15 @@ tombstoned one included.
 
 ## Working memory
 
-`working_memory.set`, `working_memory.append` and `working_memory.replace` take every label
-field except `derived_from`, and compute the block's label once, before the block's lease
-(`labels.label_for_write`); its label set is stored only once the write passes the
-refusals below. A block whose label names a namespace is stored in the target's shadow,
-so a hook's note written after a restricted read reaches only readers of that read,
-`context.pack` included. A block has one head across the two names:
+`working_memory.set`, `working_memory.append` and `working_memory.replace` take every
+label field except `derived_from`, and compute the block's label once, before the block's
+lease (`labels.label_for_write`). Its label set is stored once the write passes the
+`person_entry_user` refusal (below) and the rollout gate
+([rolling upgrades](#rolling-upgrades)); a refusal after that, of the label's width, of
+an `append` or `replace` past the block's limit, or of a missing block or substring,
+leaves the set stored with no row. A block whose label names a namespace is stored in
+the target's shadow, so a hook's note written after a restricted read reaches only
+readers of that read, `context.pack` included. A block has one head across the two names:
 
 - **Read.** A get reads the block's newest row under each name (`_block_rows`, the pair
   read that does not take the label condition) and serves the newest one the request's
@@ -1098,8 +1101,14 @@ every other write of content, such as `knowledge.add`, `memory.bulk_set`, `memor
 and `memory.update_by_id`, is stored unlabelled whatever the option. A build at the
 label-write migration (`label_scope.WRITE_LABELS_MIGRATION`) labels the other writes, but
 names the label fields of a working-memory write in `ignored_args` and stores the block
-unlabelled, a block sent with no label field included, so while such a build serves the
-capability reads `"pending"`.
+unlabelled, a block sent with no label field included, so while such a build serves this
+build answers `"pending"`. That build answers `"enforced"` itself once every live build
+runs the label-write migration, and an SDK keeps `enforced` for the client's life: during
+an upgrade from that build, a client whose first read reaches one of its replicas sends
+working-memory writes from then on, and one that lands on such a replica is stored
+unlabelled. Finish the upgrade before relying on `require_write_labels` for
+working-memory writes, or send a label field, which such a replica names in
+`ignored_args`, so the SDK raises its not-applied error with the block stored.
 
 An op that is not read-only refuses an unknown `dry_run` or `preview_sha256` argument with
 422 `UNKNOWN_ARGUMENT`, naming the keys in `ignored_args`, and changes nothing

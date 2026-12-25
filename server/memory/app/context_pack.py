@@ -13,7 +13,6 @@ import copy
 import json
 import logging
 import math
-import os
 import string
 import sys
 from collections.abc import Awaitable, Callable
@@ -112,7 +111,6 @@ from server.memory.domain.context_layout import (
     _section_budget,
     _stable_prefix,
     _tokens_estimate,
-    _trim,
     added_chars,
     author_label,
     disputed,
@@ -125,6 +123,7 @@ from server.memory.domain.context_layout import (
     place_dispute_items,
     served_item_counts,
     served_rows,
+    trim_kept,
 )
 from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
@@ -284,7 +283,7 @@ def _has_words(input: ContextPackInput, name: str) -> bool:
 
 
 async def _advisory_health(
-    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
+    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., object]
 ) -> None:
     """The store tells the agent when its namespace is being used as something other than a
     memory, at session start, without being asked. Cached per (org, namespace); nothing
@@ -347,7 +346,7 @@ async def _pack_namespace_guide(st: _PackState) -> None:
 
 
 async def _advisory_mentor(
-    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., None]
+    input: ContextPackInput, wanted: Callable[[str], bool], put: Callable[..., object]
 ) -> None:
     """The store names the plane this agent is not using, from its own ledger profile, at
     session start. Cached per (org, namespace, agent) and calling token; nothing rendered
@@ -512,7 +511,7 @@ class _PackState:
         discussion: list[DiscussionHit | None] | None = None,
         extra_chars: int = 0,
         copied: bool = False,
-    ) -> None:
+    ) -> int:
         """`receipts` names what a read receipt records for each item line, in line
         order: a row of `rows` at the version its line was printed from, or the document
         passage a line holds. A section that passes none names its rows by key, for the
@@ -523,11 +522,13 @@ class _PackState:
         budget with them, and the pack to its own (`_added_budget`). `copied` says the
         section holds text copied from outside Loom or read live (`UNTRUSTED_CLASSES`): its
         body is escaped, cut to leave its fence the room it takes (`fence_room`), and marked
-        `copied` in its meta, so the rendered pack fences it (`_render_pack`)."""
+        `copied` in its meta, so the rendered pack fences it (`_render_pack`). Answers how
+        many leading characters of `body`, escaped where the section escapes it, the
+        section keeps after its cut (`trim_kept`)."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
-            return
+            return 0
         self.item_rows[name] = list(rows or [])
         self.item_receipts[name] = (
             [Item(MEMORY, *row) if row else None for row in self.item_rows[name]]
@@ -563,7 +564,8 @@ class _PackState:
             _section_budget(input, name, default_section_tokens.get(name, 300)) + extra_chars
         )
         room = fence_room(name) if copied else 0
-        trimmed, was_truncated = _trim(body, _budget_chars - room)
+        trimmed, kept = trim_kept(body, _budget_chars - room)
+        was_truncated = kept < len(body)
         self.sections[name] = trimmed
         self.truncated = self.truncated or was_truncated
         self.extra_chars[name] = extra_chars
@@ -582,6 +584,7 @@ class _PackState:
         if extra_meta:
             meta.update(extra_meta)
         self.section_meta[name] = meta
+        return kept
 
     def wanted(self, name: str) -> bool:
         return not self.input.only_sections or name in self.input.only_sections
@@ -719,17 +722,14 @@ async def _pack_working_memory(st: _PackState) -> None:
     blocks, lines = await _working_memory_layers(input)
     if not blocks:
         return
-    rendered = "\n".join(lines)
-    st.put(
+    kept = st.put(
         "working_memory",
-        rendered,
+        "\n".join(lines),
         citations=[f"working_memory:{b.block_key}" for b in blocks],
         source_count=len(blocks),
     )
-    # The run's record takes the blocks the section carries after its trim, in part or
-    # whole. The trim keeps a prefix of `rendered`: a block is carried when its line starts
-    # before the first character where the two texts differ.
-    kept = len(os.path.commonprefix([rendered, st.sections["working_memory"]]))
+    # A block the section's cut leaves out reached no reader, so its label stays out of
+    # the run's record and off the run's later writes.
     note_served_blocks(b._row for b in carried(blocks, lines, kept, sep="\n"))
 
 

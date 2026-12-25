@@ -476,25 +476,57 @@ def _stored(namespace: str, key: str, version: int, content: str, **columns: Any
     return f"INSERT INTO loom.working_memory ({', '.join(row)}) VALUES ({values})"
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-@pytest.mark.parametrize("admitted", [False, True], ids=["teammate", "writer"])
-async def test_the_run_scratchpad_serves_a_labelled_block_to_its_readers_alone(
-    monkeypatch: pytest.MonkeyPatch, served: list[tuple[str, int]], admitted: bool
-) -> None:
-    """The run's read as real SQL, on the table as schema.sql has it. `notes` was set
-    from r1's reads over a plain block, `plan` set plainly over a labelled block: per block
-    the newest row the reader's scope admits serves, a live row before the other name's
-    tombstone of its version, and a tombstone drops the block. Fails when a teammate who
-    holds `c` and not `r1` is served the labelled text, or its writer is not."""
+def _moved_blocks() -> LocalCH:
+    """run-1's blocks on the table as schema.sql has it: `notes` set from r1's reads over a
+    plain block, `plan` set plainly over a labelled block, each write's row stored with a
+    tombstone of the other name's row at its version."""
     tombstone = {"tombstoned_at": "2026-01-09 00:00:00"}
     labelled = {"input_namespaces": list(R1), "label_set_id": R1_SET}
-    local = LocalCH(
+    return LocalCH(
         ddl("working_memory"),
         _stored("c", "notes", 7, "plain", **tombstone),
         _stored(SHADOW, "notes", 7, "secret", **labelled),
         _stored("c", "plan", 6, "ship friday"),
         _stored(SHADOW, "plan", 6, "old secret", **labelled, **tombstone),
     )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("admitted", [False, True], ids=["teammate", "writer"])
+async def test_a_render_serves_a_labelled_block_to_its_readers_alone(
+    monkeypatch: pytest.MonkeyPatch, served: list[tuple[str, int]], admitted: bool
+) -> None:
+    """working_memory.render as real SQL (`_moved_blocks`): per key the newest row the
+    reader's scope admits serves, a live row before the other name's tombstone of its
+    version, and a tombstone drops the key. Fails when a teammate who holds `c` and not
+    `r1` is served the labelled text or the stale plain one, or its writer is not served
+    the labelled text."""
+    local = _moved_blocks()
+    _env(monkeypatch, _CH([]), admitted=admitted)
+    monkeypatch.setattr(wm, "get_client", lambda: local)
+
+    out = await wm.handle_working_memory_render_op(
+        WorkingMemoryRenderInput(**{k: v for k, v in IDENTITY.items() if k != "block_key"})
+    )
+
+    plan = '<working-memory block="plan">ship friday</working-memory>'
+    if admitted:
+        assert out.rendered == f'<working-memory block="notes">secret</working-memory>\n{plan}'
+        assert served == [(SHADOW, R1_SET), ("c", 0)]
+    else:
+        assert out.rendered == plan and served == [("c", 0)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("admitted", [False, True], ids=["teammate", "writer"])
+async def test_the_run_scratchpad_serves_a_labelled_block_to_its_readers_alone(
+    monkeypatch: pytest.MonkeyPatch, served: list[tuple[str, int]], admitted: bool
+) -> None:
+    """The run's read as real SQL, on the rows of `_moved_blocks`: per block the newest row
+    the reader's scope admits serves, a live row before the other name's tombstone of its
+    version, and a tombstone drops the block. Fails when a teammate who holds `c` and not
+    `r1` is served the labelled text, or its writer is not."""
+    local = _moved_blocks()
     _env(monkeypatch, _CH([]), admitted=admitted)
     monkeypatch.setattr(scratchpad, "request_scope", lambda: WHOLE_NAMESPACE)
 

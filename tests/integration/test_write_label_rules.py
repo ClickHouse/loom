@@ -585,7 +585,7 @@ async def test_a_personal_agent_that_declares_nothing_is_refused_where_people_ar
         "derivation_required",
         "label_person_writes",
         [],
-        labels.PERSONAL_AGENT_TEXT,
+        labels.PERSONAL_AGENT_TEXT.format(fields="derived_from, derived_from_run"),
     )
     assert await w.rows("loom.memory", "memory_key", "standup_moved") == []
     # A declaration says what it read: stored, labelled from it.

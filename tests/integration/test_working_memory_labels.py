@@ -391,7 +391,7 @@ async def test_a_block_for_a_person_is_stored_under_their_handle_and_erased_with
 
 # --- Under the Postgres authority ---------------------------------------------------------
 
-ORG = "acme"
+ORG = unique_org("wm-labels-pg")
 IDENTITY = {"org": ORG, "namespace": C, "agent": "a"}
 FROM_R1 = LabelSet(("r1#0",), (), "person", "personal_agent")
 

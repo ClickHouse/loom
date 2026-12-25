@@ -18563,11 +18563,15 @@ in ClickHouse as before.
      reads a block under both names. An N-1 at the write-labels gate reads and writes a
      block under its target alone and names the label fields of the three ops in
      `ignored_args`, so its append over a block in the shadow would keep only its own
-     text, and it stores a block unlabelled even when the call sends no label field: the
-     capability reads `pending` until every live process runs this marker too. Rolled
-     back below it, a build does not read a block stored in the shadow, and its next write
-     to the block drops the block's earlier text; `loom doctor --rollback-to` names those
-     blocks (`rollback_labelled_blocks`). The mixed-version gate checks N-1's
+     text, and it stores a block unlabelled even when the call sends no label field: N's
+     capability reads `pending` until every live process runs this marker too. N-1
+     answers `enforced`, as every live process runs the write-labels gate, and an SDK
+     keeps that answer, so a `require_write_labels` client whose first read reaches N-1
+     sends working-memory writes N-1 stores unlabelled; one that sends a label field
+     sees N-1's `ignored_args` as its not-applied error. Rolled back below the marker, a
+     build does not read a block stored in the shadow, and its next write to the block
+     drops the block's earlier text; `loom doctor --rollback-to` names those blocks
+     (`rollback_labelled_blocks`). The mixed-version gate checks N-1's
      `ignored_args` and its block under the target, N's refusal and `pending` while N-1
      serves, N's block in the shadow once N-1 stops, and N-1's read of the key after it
      (`labelled_blocks_wait_for_the_fleet`).
