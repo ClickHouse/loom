@@ -1127,9 +1127,23 @@ class Sweep:
 SCAN: Final = "brute_force"  # a documents namespace's scan, codes first where coded
 
 
+def whole_scope(status: Mapping[str, Any]) -> dict[str, Any]:
+    """The documents class's whole-namespace scope of a `knowledge.vector_search_status`
+    (or `knowledge.vector_search_set`) answer: its method, the one it serves and its
+    phase; {} when the answer lists none."""
+    for c in status.get("classes") or []:
+        if c.get("vector_class") == "documents":
+            for s in c.get("scopes") or []:
+                if s.get("scope") == "":
+                    return dict(s)
+    return {}
+
+
 def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
-    """Set the documents namespace's method after its dry run, and wait until it serves
-    (at once for the scan); NotBuilt when the server refuses it."""
+    """Set the documents namespace's method after its dry run, and wait until its
+    whole-namespace scope serves it ready (at once for the scan): that scope
+    (`whole_scope`). NotBuilt when the server refuses it, its build fails, or it is not
+    served within `index_wait_s`."""
     scope = {"org": ds.ORG, "namespace": namespace}
     with run.http() as http:
         dry = http.post(
@@ -1142,16 +1156,20 @@ def set_method(run: ClassRun, namespace: str, method: str) -> dict[str, Any]:
         if r.status_code != 200:
             raise NotBuilt(f"{method} on {namespace} answered {r.status_code}: {_server_says(r)}")
         if method == SCAN:
-            return dict(r.json())
+            return whole_scope(r.json())
         waited = 0.0
         while True:
-            status = http.post("/v1/knowledge.vector_search_status", json=scope).json()
-            if status.get("serving") and status.get("state") == "ready":
-                return dict(status)
-            if waited >= run.index_wait_s or status.get("state") == "failed":
+            status = http.post(
+                "/v1/knowledge.vector_search_status", json={**scope, "vector_class": "documents"}
+            ).json()
+            now = whole_scope(status)
+            if now.get("serving") == method and now.get("phase") == "ready":
+                return now
+            if waited >= run.index_wait_s or now.get("phase") == "failed":
                 raise NotBuilt(
                     f"{namespace}'s {method} did not serve within {waited:,.0f} s "
-                    f"(state {status.get('state')}, reason {status.get('reason') or '-'})"
+                    f"(serving {now.get('serving') or '-'}, phase {now.get('phase') or '-'}, "
+                    f"reason {now.get('reason') or '-'})"
                 )
             time.sleep(POLL_S)
             waited += POLL_S

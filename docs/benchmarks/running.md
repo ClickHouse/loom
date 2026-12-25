@@ -1588,9 +1588,12 @@ of that table; the plan reports it and nothing writes it.
 Three legs of the class run run only when `--leg` names them, after every other leg and
 in this order, each beside the load mix with one row under `legs.<leg>.leg` of the class
 report. A leg is `withheld` when a precondition refuses it or the server lacks an op or
-field it needs, `unresolved` when the mix beside one of its parts did not keep its rate,
-and `fail` on any miss; an error part-way is one more miss on the leg's own row, beside
-the misses it already recorded:
+field it needs, `unresolved` when the mix beside one of its parts was withheld (a missed
+rate, the spend cap, an unread spend or an entry that is not built, each named) or could
+not bound a knowledge read against its target, and `fail` on any miss; an error part-way
+is one more miss on the leg's own row, beside the misses it already recorded. A part
+that a precondition alone refuses is withheld while the others run, and the leg then
+cannot pass:
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
@@ -1602,7 +1605,8 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class
 Add `--dry-run` to the same command to check it first: it sends no request, prints the
 legs in the order they run, the corpus admission and each precondition it can read
 offline (the tokens file, the server URL, the shape file, the earlier report and its
-rates, the ops each extra leg needs), and exits 0 when each holds, else 3.
+rates, the ops each extra leg needs), and exits 0 when each holds, else 3: a governance
+leg without `--plan-rates`, or with a report that holds no rates, exits 3.
 
 `failover` needs `--shape-file`, a JSON file that names the deployment's Loom servers,
 source workers, ClickHouse replicas and Keeper nodes by zone, and the argv that stops and
@@ -1647,21 +1651,27 @@ and a zone while probe reads inside a run and probe writes run. The run and its 
 under a writer bot the leg mints on namespace `a` (a read-only bot's reads join no run),
 each read naming the run in its `X-Loom-Run-Id` header, and the writes go under the load
 test's `sync` token. The source-worker stop is judged by the sync watermark of a source
-of the bench org assigned to a worker subject that has synced once; with none, that
-stop is `unresolved`. On the asynchronous shapes the leg races a token revocation and a
-confirmed grant to `public` on a fresh collection against a zone loss three times,
-reading the stored grant and its journal record where the deployment's memory authority
-keeps them; this needs `grants.create` with `dry_run` and `preview_sha256`. It then sets
+of the bench org assigned to a worker subject that has synced once, read once each such
+source has synced again or `knowledge_source_sync_interval_seconds` and five minutes have
+passed since the worker came back; with none, that stop is `unresolved`. On the
+asynchronous shapes the leg races a token revocation and a confirmed grant to `public`
+on a fresh collection against a zone loss three times, reading the stored grant and its
+journal record where the deployment's memory authority keeps them; these trials need
+`grants.create` with `dry_run` and `preview_sha256`, and without them they alone are
+withheld. It then sets
 `audit_reads_required` to `all` with a replica stopped, and on two replicas makes a
 revocation, a legal hold and a memory deletion and waits for their governance journal
 records. A class is admitted on both memory authorities, so run the leg once against a
 deployment of each.
 
 `labelled` writes the bench org's derived shadows straight into ClickHouse, copies of
-each target's own rows at 10% and then 50% of target and shadow, so it needs the label
-sets table and free disk for 1.2 times the corpus. It then grants everyone on an input
-namespace, has a bot write behind the grant, revokes it with the targets on a graph and
-again on the compressed scan while searches for the public audience read a fresh
+each target's own rows at 10% and then 50% of target and shadow, and their label sets
+where the server reads them (Postgres under its memory authority, which `/v1/health`
+names), so it needs the label sets table and free disk for 1.2 times the corpus. It then
+grants everyone on an input namespace, has a bot write behind the grant, revokes it with
+the 100 largest targets on a graph and again on the compressed scan, and puts each
+target's documents method back as it found it, while searches for the public audience
+read a fresh
 collection granted to `public`, and reads `system.query_log` for the holder's statements
 on every replica of the Loom cluster (the connected server alone when there is none).
 Beside each part the mix's bot, answer app and peak readers read under tokens minted
@@ -1679,8 +1689,12 @@ is withheld when the chain has sealed a window, when `compliance_export_max_byte
 not its default, or when the bench org holds fewer namespaces than the class. It runs
 last because it erases the largest collection, which the next run loads again. Its
 identifier search runs the shell script `loom erasure speaker preview` prints, so the
-host needs `sh` and `jq`. It spends on top of the load mix's `assistant.ask` answers:
-seeding the person uploads 13,020 meetings and makes about 40,000 embedded derived-row
+host needs `sh` and `jq`. It also seeds five namespaces of the person's meetings and
+derived rows that a person granted admin there then restricts: the requester, the bench's
+admin token, names none of them and holds no grant there, so its org-wide view leaves
+them out, and the receipts must count their rows in `derived_outside_scope` and
+`decisions_outside_scope`. It spends on top of the load mix's `assistant.ask` answers:
+seeding the person uploads 13,045 meetings and makes about 40,000 embedded derived-row
 writes (the extractor's decisions among them) and 20,000 links, about 8 million
 embedding tokens at about 200 tokens a row, besides the extractor's model calls over the
 seeded meetings; the report holds the spend against `--spend-cap-usd`. Every row it

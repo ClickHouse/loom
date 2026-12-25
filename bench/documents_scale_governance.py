@@ -20,18 +20,20 @@ report reads.
   moves and no write fails.
 - `governance` (`--plan-rates`; runs last, since it erases the largest collection):
   92 days of audit and receipt history at the planned rates, a user, a person with items
-  in hundreds of namespaces and derived rows of every kind, then a user erasure, the
-  person's erasure (identifier search, org-wide previews under the shipped caps, changes
-  between preview and confirmation, exports), a second person's erasure past a refused
-  confirmation, and the largest collection's export and erasure; every one reaches
-  residue 0 within `ERASURE_DEADLINE_S`. Then a user export, the compliance pack, the
-  audit verifier's lag and the chain verification.
+  in hundreds of namespaces and derived rows of every kind, some in restricted
+  namespaces the requester cannot read, then a user erasure, the person's erasure
+  (identifier search, org-wide previews under the shipped caps, changes between preview
+  and confirmation, exports), a second person's erasure past a refused confirmation, and
+  the largest collection's export and erasure; every one reaches residue 0 within
+  `ERASURE_DEADLINE_S`. Then a user export, the compliance pack, the audit verifier's lag
+  and the chain verification.
 
 Verdicts. A leg is `withheld` when a precondition or its shape file refuses it,
-`unresolved` when the load mix beside one of its parts did not keep its rate, `fail` on
-any miss and `pass` otherwise (`leg_verdict`). A changed setting is put back in a
-`finally` with `expected`, so a crashed leg leaves at most one stale override, which the
-next run's `expected` refuses.
+`unresolved` when the load mix beside one of its parts was withheld or could not bound a
+knowledge read, `fail` on any miss and `pass` otherwise (`leg_verdict`); a part a
+precondition alone refuses keeps the leg from passing (`Leg.parts_withheld`). A changed
+setting is put back in a `finally` with `expected`, so a crashed leg leaves at most one
+stale override, which the next run's `expected` refuses.
 
 Requests send `X-Request-Id: class-<leg>-<step>-<n>`, so a statement's `query_id` is the
 request id, a colon and more, and every direct statement sets `log_comment`
@@ -43,6 +45,7 @@ that fails fails the leg rather than leaving a replica down.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import json
@@ -55,6 +58,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -84,12 +88,15 @@ from bench.scale_load import (
 )
 from server.core import governance_journal_store as journal_store
 from server.core.naming import shadow_of
-from server.core.set_ids import set_id
+from server.core.replicas import CLUSTER_SQL
+from server.core.set_ids import pg_int64, set_id
 from server.erasure.app.speaker_preview import MAX_DECISIONS_LISTED
 from server.erasure.domain.speaker_match import QUOTE_RUN
+from server.knowledge.domain.discussion import TURN_MAPPED_DOC_SQL
 from server.knowledge.domain.legal_holds import parse_hold_label
 from server.memory.domain.labels import run_key
 from server.observability.audit import audit_row
+from server.observability.otel_probes import AUDIT_CHECKPOINT_LAG_SQL, AUDIT_VERIFY_OPEN_SINCE_SQL
 
 RECOVERY_S: Final = 300  # reads are back within the knowledge targets 5 minutes after a stop
 JOURNAL_LAND_S: Final = 60  # a restrictive change's journal record lands within a minute
@@ -113,6 +120,8 @@ DERIVED_ONE_KIND_ONE_NS: Final = 1_000  # past the listing cap, counted in deriv
 DOCS_LISTED_CAP: Final = 1_000  # the shipped caps the previews run under
 DERIVED_LISTED_CAP: Final = MAX_DECISIONS_LISTED  # imported, so the bench follows the cap
 ADDED_ROWS_ONE_NS: Final = 1_000  # memories naming the person that only the search finds
+RESTRICTED_NAMESPACES: Final = 5  # restricted, so the requester reads none of their rows
+RESTRICTED_ROWS: Final = 100  # derived memories and as many documents across them
 PREVIEW_DEADLINE_S: Final = 3_600  # a passing earlier run's lower time is the bound instead
 SEARCH_DEADLINE_S: Final = 3_600
 EDITED_DESCRIPTIONS: Final = 20  # the second person's items a bot edits between the calls
@@ -127,6 +136,9 @@ CATCH_UP_S: Final = 900.0
 LEAD_S: Final = 60.0  # probes before a stop
 DOWN_S: Final = 120.0  # how long a stopped component stays down
 RECOVERY_WINDOW_S: Final = 30.0
+SYNC_SETTING: Final = "knowledge_source_sync_interval_seconds"
+SYNC_SLACK_S: Final = 300.0  # a sync pass's own time, past the interval that starts it
+SYNC_POLL_S: Final = 30.0
 KNOWLEDGE_P95_MS: Final = 1_500.0  # the knowledge leg's read targets
 KNOWLEDGE_P99_MS: Final = 3_000.0
 PROBE_RATE: Final = 2.0  # probe searches and writes a second beside a stop
@@ -152,13 +164,14 @@ STATUS_POLL_S: Final = 60.0
 VERIFY_OPEN_S: Final = 14_400  # the alert on a verification left open
 VERIFY_OPEN_FOR_S: Final = 1_800
 AUDIT_TEMPLATES: Final = 1_000
-AUDIT_BATCH: Final = 100_000
+INSERT_BATCH: Final = 100_000  # rows one direct insert sends
 SEED_RATE: Final = 100.0  # the user export's ledger calls a second
 SECTION_LIMIT: Final = 10_000  # erasure.export's default `section_limit`
 UNAVAILABLE: Final = "read_receipts_unavailable"
 REPLICA_REFUSALS: Final = ("TOO_FEW_LIVE_REPLICAS", "Code: 285")
 RUN_HEADER: Final = "X-Loom-Run-Id"  # the one way a read joins a run
 ROOT: Final = Path(__file__).resolve().parents[1]
+DATABASE: Final = "loom"  # the database every statement here names its tables in
 # The ops and request fields a leg needs beyond what every build serves: it is withheld,
 # naming them, on a server without them.
 PUBLIC_GRANT: Final = {"grants.create": ("dry_run", "preview_sha256")}
@@ -204,6 +217,9 @@ class Leg:
     misses: list[str] = field(default_factory=list)
     unresolved: list[str] = field(default_factory=list)
     measured: dict[str, Any] = field(default_factory=dict)
+    # Parts a precondition refused while the others ran: the leg cannot pass, and with no
+    # miss it is withheld naming them.
+    parts_withheld: list[str] = field(default_factory=list)
 
     def miss(self, what: str) -> None:
         self.misses.append(what)
@@ -223,18 +239,17 @@ class Leg:
         self.save()
 
     def row(self) -> Row:
-        verdict = leg_verdict(self.withheld, self.unresolved, self.misses)
+        withheld = self.withheld or ("" if self.misses else "; ".join(self.parts_withheld))
+        verdict = leg_verdict(withheld, self.unresolved, self.misses)
         reason = (
-            self.withheld
-            or "; ".join(self.unresolved)
-            or "; ".join(self.misses)
-            or "every check holds"
+            withheld or "; ".join(self.unresolved) or "; ".join(self.misses) or "every check holds"
         )
         return {
             "verdict": verdict,
             "reason": reason,
             "misses": list(self.misses),
-            "withheld": self.withheld or None,
+            "withheld": withheld or None,
+            "parts_withheld": list(self.parts_withheld),
             "unresolved": list(self.unresolved),
             "measured": self.measured,
         }
@@ -492,7 +507,7 @@ def replica_query(
     settings: Mapping[str, Any] | None = None,
 ) -> list[list[Any]]:
     """`sql` on `replica` alone, through its own URL: its rows."""
-    query = {"database": "loom", "default_format": "JSONCompact", **replica_params(params or {})}
+    query = {"database": DATABASE, "default_format": "JSONCompact", **replica_params(params or {})}
     query.update({k: str(v) for k, v in (settings or {}).items()})
     r = httpx.post(replica.http, params=query, content=sql.encode(), timeout=120)
     r.raise_for_status()
@@ -623,8 +638,11 @@ def need_load(run: dsc.ClassRun) -> dsl.LoadRun:
     return run.load
 
 
-def mint_token(subject: str, namespaces: Sequence[str], role: str = "viewer") -> str:
-    """A token for a fresh subject of the bench org, minted with the deployment's key."""
+def mint_token(
+    subject: str, namespaces: Sequence[str], role: str = "viewer", *, person: bool = False
+) -> str:
+    """A token for a fresh subject of the bench org, minted with the deployment's key: a
+    person's with `person`, else a bot's."""
     return (
         subprocess.check_output(
             [
@@ -642,6 +660,7 @@ def mint_token(subject: str, namespaces: Sequence[str], role: str = "viewer") ->
                 role,
                 "--ttl-days",
                 "1",
+                *(["--user-token"] if person else []),
             ],
             text=True,
             timeout=ACTION_TIMEOUT_S,
@@ -679,6 +698,16 @@ def server_version(base_url: str) -> str:
         return ""
 
 
+def storage_authority(base_url: str) -> Authority:
+    """The memory authority the server runs, as its `/v1/health` names it."""
+    named = (
+        httpx.get(f"{base_url.rstrip('/')}/v1/health", timeout=30).json().get("storage_authority")
+    )
+    if named not in get_args(Authority):
+        raise Halt(f"/v1/health names no memory authority (it says {named!r})")
+    return named  # type: ignore[no-any-return]
+
+
 def search_body(namespace: str, query: str, **extra: Any) -> dict[str, Any]:
     return {"org": ds.ORG, "namespace": namespace, "query": query, "top_k": 10, **extra}
 
@@ -687,46 +716,78 @@ def hits(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return list(answer.get("results") or answer.get("hits") or [])
 
 
+def register_body(namespace: str, **extra: Any) -> dict[str, Any]:
+    """A `namespace.register` body for a namespace the bench makes, which has no owner."""
+    return {"org": ds.ORG, "namespace": namespace, "owner_email": "", **extra}
+
+
+def register(api: Api, namespace: str, **extra: Any) -> None:
+    """`namespace` registered, or registered already; Halt on any other answer, so no leg
+    measures a namespace that was never made."""
+    r = api.post("namespace.register", register_body(namespace, **extra))
+    if r.status_code not in (200, 409):
+        raise Halt(f"namespace.register {namespace} answered {r.status_code}: {r.text[:200]}")
+
+
 # --- the load mix beside a part -----------------------------------------------------------
 
 
 @dataclass
 class Window:
-    """The load mix over one part: its report, why it is no evidence ('' when it is),
-    and the knowledge reads that missed their targets."""
+    """The load mix over one part: its report, why it is no evidence ('' when it is), and
+    the knowledge reads that missed their targets or could not be judged against them."""
 
     name: str
     report: dict[str, Any]
 
     @property
     def invalid(self) -> str:
+        """Why the mix is no evidence, in its own words: a withheld mix names a missed
+        rate, the spend cap, an unread spend or an entry that is not built."""
         verdict = self.report.get("verdict") or {}
         if verdict.get("verdict") != "withheld":
             return ""
-        reasons = "; ".join(verdict.get("reasons") or [])
-        return f"{self.name}: the mix did not keep its rate ({reasons})"
+        reasons = verdict.get("reasons") or withheld_rows(self.report)
+        return f"{self.name}: the load mix was withheld ({'; '.join(reasons)})"
 
     @property
     def knowledge_misses(self) -> list[str]:
-        return knowledge_leg_misses(self.report)
+        return knowledge_entries(self.report, "fail")
+
+    @property
+    def knowledge_unresolved(self) -> list[str]:
+        return knowledge_entries(self.report, "unresolved")
 
     def record(self) -> dict[str, Any]:
         return {
             "verdict": (self.report.get("verdict") or {}).get("verdict"),
             "invalid": self.invalid,
             "knowledge_misses": self.knowledge_misses,
+            "knowledge_unresolved": self.knowledge_unresolved,
             "rows": {k: v.get("verdict") for k, v in (self.report.get("rows") or {}).items()},
         }
 
 
-def knowledge_leg_misses(report: Mapping[str, Any]) -> list[str]:
-    """The mix's knowledge reads that failed their latency or error targets."""
+def knowledge_entries(report: Mapping[str, Any], verdict: str) -> list[str]:
+    """The mix's knowledge reads whose verdict is `verdict`, each with its reason: `fail`
+    for a read past its latency or error target, `unresolved` for one whose quantile's
+    interval straddles its bar."""
     out = []
     for name, entry in (report.get("entries") or {}).items():
         mixed = dsl.MIX_BY_NAME.get(name)
-        if mixed is not None and mixed.group == "search" and entry.get("verdict") == "fail":
+        if mixed is not None and mixed.group == "search" and entry.get("verdict") == verdict:
             out.append(f"{name}: {entry.get('reason')}")
     return out
+
+
+def withheld_rows(report: Mapping[str, Any]) -> list[str]:
+    """Each withheld row of the mix with its reason, for a withheld mix that names no
+    reason of its own (an entry with no call, an answer with no tokens)."""
+    return [
+        f"{name}: {row.get('reason')}"
+        for name, row in (report.get("rows") or {}).items()
+        if row.get("verdict") == "withheld"
+    ]
 
 
 def beside_mix[T](
@@ -747,11 +808,15 @@ def beside_mix[T](
 
 
 def judge_window(leg: Leg, window: Window, *, knowledge: bool = True) -> None:
+    """The mix beside a part: no evidence (the leg unresolved) when it was withheld, else,
+    with `knowledge`, its knowledge reads judged: a miss for each that failed its target,
+    unresolved for each the window could not bound."""
     leg.keep(f"windows.{window.name}", window.record())
     if window.invalid:
         leg.unresolved.append(window.invalid)
     elif knowledge:
         leg.check(window.name, window.knowledge_misses)
+        leg.unresolved += [f"{window.name}: {e}" for e in window.knowledge_unresolved]
 
 
 # --- probes beside a stop -----------------------------------------------------------------
@@ -812,6 +877,16 @@ def lost_writes(acknowledged: Sequence[str], read_back: Mapping[str, bool]) -> l
     return [m for m in acknowledged if not read_back.get(m)]
 
 
+def synced_again(
+    before: Mapping[str, Mapping[str, str]], after: Mapping[str, Mapping[str, str]]
+) -> bool:
+    """Whether every source of `before` (`worker_sources`) has ended a sync pass since."""
+    return all(
+        after.get(sid, {}).get("last_synced_at") not in ("", None, state.get("last_synced_at"))
+        for sid, state in before.items()
+    )
+
+
 def sync_miss(before: Mapping[str, str], after: Mapping[str, str]) -> str:
     """'' when sync resumed from its watermark: progress moved, no full pass ran."""
     if after.get("last_full_at") != before.get("last_full_at"):
@@ -835,6 +910,7 @@ class Stream:
     probes: list[Probe] = field(default_factory=list)
     acknowledged: list[str] = field(default_factory=list)
     stop_at: float = 0.0
+    start_at: float = 0.0
 
 
 def probe_calls(
@@ -885,7 +961,7 @@ async def probe_and_stop(
             try:
                 await asyncio.sleep(DOWN_S)
             finally:
-                await asyncio.to_thread(act, shape, key, "start")
+                got.start_at = await asyncio.to_thread(act, shape, key, "start")
 
         await asyncio.gather(open_loop_at(times, dsc.MAX_IN_FLIGHT, one, span_s=span), stop_later())
     return got
@@ -992,6 +1068,19 @@ def source_states(api: Api) -> dict[str, dict[str, str]]:
     return out
 
 
+def wait_synced(
+    api: Api, before: Mapping[str, Mapping[str, str]], until: float
+) -> dict[str, dict[str, str]]:
+    """The worker sources' states once each of `before` has synced again, or at `until`
+    (seconds since the epoch): the worker came back no later than a sync interval before
+    it, so a source still unsynced then did not resume."""
+    while True:
+        after = source_states(api)
+        if synced_again(before, after) or time.time() >= until:
+            return after
+        time.sleep(SYNC_POLL_S)
+
+
 def kill_misses(
     got: Stream,
     read_back: Mapping[str, bool],
@@ -1054,7 +1143,8 @@ def stops(leg: Leg, shape: Shape) -> None:
                 got, read_back, receipts, run_read_rows(run, shape.authority, run_id)
             )
             if component in workers:
-                after = source_states(api)
+                interval = float(run.setting(SYNC_SETTING))
+                after = wait_synced(api, before, got.start_at + interval + SYNC_SLACK_S)
                 if not before:
                     leg.unresolved.append(
                         f"{step}: no source of the bench org is synced by a source worker"
@@ -1254,8 +1344,19 @@ def zone_trial(leg: Leg, shape: Shape, n: int) -> dict[str, Any]:
 
 
 def zone_loss(leg: Leg, shape: Shape) -> None:
+    """The zone-loss trials of an asynchronous shape. They alone need the grant preview
+    fields: on a server without them the trials are withheld and the other parts run."""
     if shape.kind not in ASYNC_SHAPES:
         return
+    api = admin_api(leg.run)
+    try:
+        need_ops(api, PUBLIC_GRANT)
+    except dsc.NotBuilt as e:
+        leg.parts_withheld.append(f"zone-loss trials: {e}")
+        leg.keep("zone_loss", {"withheld": str(e)})
+        return
+    finally:
+        api.close()
     for n in range(TRIALS):
         trial = zone_trial(leg, shape, n)
         leg.keep(f"zone_loss.{n}", trial)
@@ -1470,7 +1571,7 @@ def restrictive_changes(leg: Leg, shape: Shape) -> None:
     api = admin_api(run)
     part: dict[str, Any] = {}
     try:
-        api.ok("namespace.register", {"org": ds.ORG, "namespace": namespace})
+        register(api, namespace)
         doc = {
             "org": ds.ORG,
             "namespace": namespace,
@@ -1608,12 +1709,6 @@ def failover(run: dsc.ClassRun, put: dsc.Put) -> None:
     leg.keep("shape", {"name": shape.name, "kind": shape.kind, "authority": shape.authority})
     leg.keep("servers", {s.name: server_version(s.url) for s in shape.servers})
     with recorded(leg):
-        if shape.kind in ASYNC_SHAPES:
-            api = admin_api(run)
-            try:
-                need_ops(api, PUBLIC_GRANT)
-            finally:
-                api.close()
         leg.keep("catch_up_s", wait_caught_up(shape))
         for part in (stops, zone_loss, required_receipts, restrictive_changes):
             part(leg, shape)
@@ -1689,14 +1784,29 @@ def incarnations(run: dsc.ClassRun, names: Sequence[str]) -> dict[str, int]:
     return {n: dict((str(a), int(b)) for a, b in rows).get(n, 0) for n in names}
 
 
-def labelled_withheld(run: dsc.ClassRun, targets: Mapping[str, int]) -> str:
+def has_label_sets(run: dsc.ClassRun, authority: Authority) -> bool:
+    """Whether the store that keeps the label sets under `authority` has their table:
+    Postgres under its memory authority, ClickHouse otherwise."""
+    if authority == "postgres":
+
+        async def read(pg: Any) -> bool:
+            return bool(await pg.fetchval("SELECT to_regclass('loom.label_sets') IS NOT NULL"))
+
+        return _pg_run(run.env, read)
+    return bool(
+        run.ch.query(
+            "SELECT count() FROM system.tables WHERE database = {db:String} "
+            "AND name = 'label_sets'",
+            parameters={"db": DATABASE},
+            settings=comment("labelled", "preconditions"),
+        ).result_rows[0][0]
+    )
+
+
+def labelled_withheld(run: dsc.ClassRun, targets: Mapping[str, int], authority: Authority) -> str:
     """Why the leg cannot run: no label sets table, or too little disk for phase 2."""
-    held = run.ch.query(
-        "SELECT count() FROM system.tables WHERE database = 'loom' AND name = 'label_sets'",
-        settings=comment("labelled", "preconditions"),
-    ).result_rows[0][0]
-    if not held:
-        return "the store has no label sets table"
+    if not has_label_sets(run, authority):
+        return f"the {authority} store has no label sets table"
     corpus = sum(targets.values())
     if not corpus:
         return "the bench org holds no documents"
@@ -1716,9 +1826,7 @@ def ensure_inputs(run: dsc.ClassRun, api: Api) -> list[str]:
     """The input namespaces registered once, as label entries `<name>#<incarnation>`."""
     names = [LAB_INPUT.format(i) for i in range(LABEL_INPUTS)]
     for name in [*names, LAB_REVOKE]:
-        r = api.post("namespace.register", {"org": ds.ORG, "namespace": name})
-        if r.status_code not in (200, 409):
-            raise Halt(f"namespace.register {name} answered {r.status_code}: {r.text[:200]}")
+        register(api, name)
     held = incarnations(run, names)
     return [f"{n}#{held[n]}" for n in names]
 
@@ -1754,14 +1862,41 @@ def label_set_rows(
     ]
 
 
+# A shadow's label set, live, under the Postgres memory authority, where the sets are
+# read from; `label_set_id` is the unsigned id as the bigint of the same 64 bits.
+LABEL_SETS_PG: Final = (
+    "INSERT INTO loom.label_sets (org, namespace, label_set_id, input_namespaces, actor, "
+    "removed) VALUES ($1, $2, $3, $4, $5, $6) "
+    "ON CONFLICT (org, namespace, label_set_id) DO UPDATE SET removed = false"
+)
+
+
 def write_label_sets(
-    run: dsc.ClassRun, targets: Iterable[str], sets: Sequence[tuple[int, tuple[str, ...]]]
+    run: dsc.ClassRun,
+    authority: Authority,
+    targets: Iterable[str],
+    sets: Sequence[tuple[int, tuple[str, ...]]],
 ) -> None:
+    """The shadows' label sets, written to the store the server reads them from under
+    `authority`: Postgres under its memory authority, ClickHouse otherwise."""
     rows = label_set_rows(targets, sets)
-    for i in range(0, len(rows), AUDIT_BATCH):
+    if authority == "postgres":
+
+        async def write(pg: Any) -> None:
+            await pg.executemany(
+                LABEL_SETS_PG,
+                [
+                    (o, ns, pg_int64(sid), keys, actor, bool(gone))
+                    for o, ns, sid, keys, actor, gone in rows
+                ],
+            )
+
+        _pg_run(run.env, write)
+        return
+    for i in range(0, len(rows), INSERT_BATCH):
         run.ch.insert(
             "label_sets",
-            rows[i : i + AUDIT_BATCH],
+            rows[i : i + INSERT_BATCH],
             column_names=[
                 "org",
                 "namespace",
@@ -1770,7 +1905,7 @@ def write_label_sets(
                 "actor",
                 "removed",
             ],
-            database="loom",
+            database=DATABASE,
             settings=comment("labelled", "label-sets"),
         )
 
@@ -1998,26 +2133,20 @@ def filtered_counts(rows: Iterable[Sequence[Any]], holder: Mapping[str, str]) ->
     return out
 
 
-# Whether the Loom database is Replicated, and how many servers `LOOM_CH_CLUSTER` lists.
-CLUSTER_SQL: Final = (
-    "SELECT engine = 'Replicated', "
-    "(SELECT count() FROM system.clusters WHERE cluster = {c:String}) "
-    "FROM system.databases WHERE name = 'loom'"
-)
-
-
 def log_cluster(run: dsc.ClassRun) -> str:
     """The cluster whose replicas the query-log readings ask, as
-    `server.core.replicas.cluster` finds it: the Loom database's own name when it is
-    Replicated, else `LOOM_CH_CLUSTER` when it lists more than one server; '' for the
-    connected server alone."""
+    `server.core.replicas.cluster` finds it with its own statement: the Loom database's
+    own name when it is Replicated, else `LOOM_CH_CLUSTER` when it lists more than one
+    server; '' for the connected server alone."""
     name = run.env.get("LOOM_CH_CLUSTER") or "default"
     rows = run.ch.query(
-        CLUSTER_SQL, parameters={"c": name}, settings=comment("labelled", "cluster")
+        CLUSTER_SQL,
+        parameters={"db": DATABASE, "c": name},
+        settings=comment("labelled", "cluster"),
     ).result_rows
     replicated, servers = rows[0] if rows else (False, 0)
     if replicated:
-        return "loom"
+        return DATABASE
     return name if int(servers) > 1 else ""
 
 
@@ -2222,15 +2351,59 @@ def sample_writes(
     return int(got[0][0]), [str(e) for e in got[0][1]]
 
 
+def method_to_restore(scope: Mapping[str, Any]) -> str:
+    """The method that puts a documents scope back as it was (`dsc.whole_scope`): its own
+    override, or `default`, which clears the override a leg set, where it followed the
+    class default."""
+    configured = scope.get("configured")
+    if not configured or scope.get("source") in (None, "default"):
+        return "default"
+    return str(configured)
+
+
+@contextmanager
+def methods_kept(api: Api, namespaces: Sequence[str]) -> Iterator[None]:
+    """The documents method of each of `namespaces` put back as it was when the block
+    ends (`method_to_restore`); one the server will not take back is named."""
+    before = {
+        ns: method_to_restore(
+            dsc.whole_scope(
+                api.ok(
+                    "knowledge.vector_search_status",
+                    {"org": ds.ORG, "namespace": ns, "vector_class": "documents"},
+                )
+            )
+        )
+        for ns in namespaces
+    }
+    try:
+        yield
+    finally:
+        for ns, method in before.items():
+            body = {"org": ds.ORG, "namespace": ns, "method": method}
+            try:
+                status = api.post("knowledge.vector_search_set", body).status_code
+            except httpx.HTTPError:
+                status = 0
+            if status != 200:
+                print(
+                    f"labelled: {ns} keeps its changed method: set it to {method} by hand",
+                    flush=True,
+                )
+
+
 def revoke_part(
-    leg: Leg, targets: Mapping[str, int], method: str, readers: Mapping[str, dict[str, str]]
+    leg: Leg,
+    targets: Mapping[str, int],
+    chosen: Sequence[str],
+    method: str,
+    readers: Mapping[str, dict[str, str]],
 ) -> None:
-    """The grant to everyone behind the revoke targets' rows revoked with each target on
-    `method`, beside the mix (its readers under `readers`): reads keep their targets, the
-    holder's statements carry no removal condition, no row moves and no write fails."""
+    """The grant to everyone behind the `chosen` targets' rows revoked with each of them
+    on `method`, beside the mix (its readers under `readers`): reads keep their targets,
+    the holder's statements carry no removal condition, no row moves and no write fails."""
     run = leg.run
     step = f"labelled-revoke-{method}"
-    chosen = sorted(targets, key=lambda t: -targets[t])[:REVOKE_TARGETS]
     api = admin_api(run)
     try:
         for ns in chosen:
@@ -2312,23 +2485,31 @@ def labelled_steps(leg: Leg, run: dsc.ClassRun) -> None:
     api = admin_api(run)
     try:
         need_ops(api, {**VECTOR_REPORT, **PUBLIC_GRANT})
+        authority = storage_authority(run.base_url)
+        leg.keep("authority", authority)
         targets = targets_of(run)
-        if why := labelled_withheld(run, targets):
+        if why := labelled_withheld(run, targets, authority):
             leg.withheld = why
             return
         sets = label_sets(ensure_inputs(run, api))
     finally:
         api.close()
     readers = label_readers(run)
-    write_label_sets(run, targets, sets)
+    write_label_sets(run, authority, targets, sets)
     ids = [sid for sid, _keys in sets]
     sample = sorted(targets, key=lambda t: -targets[t])[:REPORT_SAMPLE]
     for share, fraction in (("10", 0.1), ("50", 0.5)):
         want = {ns: shadow_rows(rows, fraction) for ns, rows in targets.items()}
         seed_shadows(run, targets, want, ids, step=f"labelled-{share}")
         labelled_phase(leg, targets, share, sample, readers)
-    for method in ("hnsw", "codes_first"):
-        revoke_part(leg, targets, method, readers)
+    chosen = sorted(targets, key=lambda t: -targets[t])[:REVOKE_TARGETS]
+    api = admin_api(run)
+    try:
+        with methods_kept(api, chosen):
+            for method in ("hnsw", "codes_first"):
+                revoke_part(leg, targets, chosen, method, readers)
+    finally:
+        api.close()
 
 
 # --- the governance leg: pure checks ------------------------------------------------------
@@ -2348,7 +2529,11 @@ DERIVED_NS: Final = "gov-derived-{}"
 ADDED_NS: Final = "gov-added"
 SECOND_NS: Final = "gov-second"
 IDLE_NS: Final = "gov-idle-{}"
+# Fresh each run: a restricted namespace stays so, and the bench's admin token cannot
+# write it again.
+RESTRICTED_NS: Final = "gov-restricted-{}-{}"
 REQUESTER: Final = "bench-governance@example.com"
+RESTRICTOR: Final = "bench-restrictor@example.com"  # the person granted admin to restrict
 WORD = re.compile(r"[a-z0-9]+")
 
 
@@ -2638,6 +2823,21 @@ def receipt_misses(
     return misses
 
 
+def outside_misses(total: Mapping[str, Any], seeded: Mapping[str, int]) -> list[str]:
+    """The receipts must count every row seeded where the requester cannot read, left in
+    place: the derived rows in `derived_outside_scope` and the decisions quoting the
+    person in `decisions_outside_scope`."""
+    misses = []
+    for name, kind in (
+        ("derived_outside_scope", "derived"),
+        ("decisions_outside_scope", "decisions"),
+    ):
+        got, want = int(total.get(name) or 0), int(seeded.get(kind) or 0)
+        if got < want:
+            misses.append(f"{name} {got}, under the {want} {kind} rows outside the view")
+    return misses
+
+
 def history_misses(histories: Mapping[str, Any], canary: str) -> list[str]:
     """A kept, scrubbed row whose history still holds the person's words."""
     return [
@@ -2736,6 +2936,13 @@ def verifier_misses(samples: Sequence[VerifierSample], failed: int, interval_s: 
     return misses
 
 
+def idle_missing(idle: Sequence[str], listed: Iterable[str]) -> list[str]:
+    """The idle namespaces the org's listing lacks: the second pack proves nothing about
+    idle namespaces that were never made."""
+    held = set(listed)
+    return [ns for ns in idle if ns not in held]
+
+
 def pack_misses(
     files: Sequence[Mapping[str, Any]], again: Sequence[Mapping[str, Any]], cap: int
 ) -> list[str]:
@@ -2787,9 +2994,19 @@ class Gov:
     api: Api
     plan: dict[str, Any]
     tmp: Path
+    authority: Authority = "clickhouse"  # where live memory is kept
     canary: str = field(default_factory=lambda: f"cy{uuid.uuid4().hex[:12]}")
     canary2: str = field(default_factory=lambda: f"cz{uuid.uuid4().hex[:12]}")
     canary_user: str = field(default_factory=lambda: f"cu{uuid.uuid4().hex[:12]}")
+    # The words of the rows outside the requester's view, which the erasures leave: their
+    # own canary, so the residue scans do not count them.
+    canary_outside: str = field(default_factory=lambda: f"co{uuid.uuid4().hex[:12]}")
+    restricted: list[str] = field(
+        default_factory=lambda: [
+            RESTRICTED_NS.format(uuid.uuid4().hex[:6], i) for i in range(RESTRICTED_NAMESPACES)
+        ]
+    )
+    outside: dict[str, int] = field(default_factory=dict)  # rows seeded outside the view
     items: dict[str, list[str]] = field(default_factory=dict)  # namespace -> item uris
     shared: set[str] = field(default_factory=set)  # items with another author
     added: list[str] = field(default_factory=list)  # <namespace>/<memory id>
@@ -2846,13 +3063,20 @@ class Gov:
         )
 
 
+def plan_withheld(plan: Mapping[str, Any]) -> str:
+    """Why the earlier report cannot seed the history: none given, or no rates in it."""
+    if not plan:
+        return "no --plan-rates report"
+    if not planned_rates(plan):
+        return "the --plan-rates report holds no audit and receipt rates"
+    return ""
+
+
 def gov_withheld(g: Gov) -> str:
     """Why the governance leg cannot run, '' when it can."""
     run = g.run
-    if not g.plan:
-        return "no --plan-rates report"
-    if not planned_rates(g.plan):
-        return "the --plan-rates report holds no audit and receipt rates"
+    if why := plan_withheld(g.plan):
+        return why
     held = g.scalar(
         "SELECT uniqExact(namespace) FROM loom.chunks WHERE org = {org:String}",
         {"org": ds.ORG},
@@ -2894,7 +3118,7 @@ def seed_history(g: Gov) -> dict[str, Any]:
     written = 0
     while written < total:
         batch = []
-        for i in range(written, min(total, written + AUDIT_BATCH)):
+        for i in range(written, min(total, written + INSERT_BATCH)):
             event, ns, actor, subject = templates[i % len(templates)]
             ts = now - timedelta(seconds=3_600 + span * (total - i) / total)
             batch.append(
@@ -2913,7 +3137,7 @@ def seed_history(g: Gov) -> dict[str, Any]:
             "audit_log",
             [list(r.values()) for r in batch],
             column_names=list(batch[0]),
-            database="loom",
+            database=DATABASE,
             settings=comment("governance", "history"),
         )
         written += len(batch)
@@ -2967,7 +3191,7 @@ def seed_user(g: Gov) -> str:
     run = g.run
     for i in range(3):
         ns = f"gov-user-{i}"
-        g.api.post("namespace.register", {"org": ds.ORG, "namespace": ns})
+        register(g.api, ns)
         erasure_compliance.plant(
             run.base_url, token_of(run.admin), ds.ORG, ns, dsc.AGENT, GOV_USER, g.canary_user
         )
@@ -3174,8 +3398,8 @@ def seed_person(g: Gov) -> dict[str, Any]:
     run = g.run
     names = [PERSON_MAIN_NS, *(PERSON_NS.format(i) for i in range(PERSON_NAMESPACES))]
     derived_ns = [DERIVED_NS.format(i) for i in range(DERIVED_NAMESPACES)]
-    for ns in [*names, *derived_ns, ADDED_NS, SECOND_NS]:
-        g.api.post("namespace.register", {"org": ds.ORG, "namespace": ns})
+    for ns in [*names, *derived_ns, ADDED_NS, SECOND_NS, *g.restricted]:
+        register(g.api, ns)
     files: list[tuple[str, str, dict[str, Any]]] = []
     n = 0
     for ns in names:
@@ -3194,6 +3418,12 @@ def seed_person(g: Gov) -> dict[str, Any]:
             g.items.setdefault(ns, []).append(uri)
             if shared:
                 g.shared.add(f"{ns}/{uri}")
+            n += 1
+    for ns in g.restricted:
+        for _j in range(PERSON_ITEMS_EACH_NS):
+            person = (PERSON_NAME, PERSON_EMAIL)
+            meeting = transcript(n, f"Item {n} review", person, g.canary_outside, shared=False)
+            files.append((ns, f"meetings/item-{n}", meeting))
             n += 1
     for k in range(EDITED_DESCRIPTIONS):
         uri = f"changes/request-{k}"
@@ -3309,6 +3539,7 @@ def seed_person(g: Gov) -> dict[str, Any]:
     asyncio.run(write_all(run, token_of(run.admin), links, "derived-links"))
     asyncio.run(write_all(run, token_of(run.admin), docs, "derived-documents"))
     shadows = seed_shadow_rows(g, bot, plan, flat)
+    outside_rows = seed_outside(g, flat)
     added = [
         (
             "memory.set",
@@ -3329,6 +3560,15 @@ def seed_person(g: Gov) -> dict[str, Any]:
         lambda: decision_rows(g, [u for _ns, u, _i in flat]), PERSON_DERIVED_ROWS, DECISIONS_STALL_S
     )
     g.removed = [(ns, uri, person_turn(idx, g.canary, "b")) for ns, uri, idx in removed_items]
+    g.outside = {"derived": outside_rows, "decisions": outside_decisions(g)}
+    if why := restrict(g):
+        g.leg.parts_withheld.append(f"rows outside the requester's view: {why}")
+        g.restricted, g.outside = [], {}
+    elif not g.outside["decisions"]:
+        g.leg.parts_withheld.append(
+            "decisions outside the requester's view: the extractor wrote none in the "
+            "restricted namespaces"
+        )
     return {
         "items": len(flat),
         "namespaces": len(names),
@@ -3338,7 +3578,98 @@ def seed_person(g: Gov) -> dict[str, Any]:
         "decisions": decisions,
         "added": len(g.added),
         "refused_ingests": refused,
+        "outside": {"namespaces": len(g.restricted), **g.outside},
     }
+
+
+def seed_outside(g: Gov, flat: Sequence[tuple[str, str, int]]) -> int:
+    """`RESTRICTED_ROWS` derived memories naming the person and as many derived documents,
+    spread over the namespaces `restrict` then closes, each built from one of the person's
+    items the requester reads: the derived rows the erasure cannot reach. The rows stored."""
+    memories, links, docs = [], [], []
+    for i in range(RESTRICTED_ROWS):
+        ns = g.restricted[i % len(g.restricted)]
+        src_ns, src_uri, idx = flat[i % len(flat)]
+        key = f"derived/outside-{i}"
+        text = derived_text(i, idx, g.canary_outside, "names")
+        memories.append(
+            (
+                "memory.set",
+                {
+                    "org": ds.ORG,
+                    "namespace": ns,
+                    "agent": dsc.AGENT,
+                    "memory_key": key,
+                    "value": text,
+                },
+            )
+        )
+        links.append(
+            (
+                "memory.link",
+                {
+                    "org": ds.ORG,
+                    "namespace": ns,
+                    "agent": dsc.AGENT,
+                    "from_key": key,
+                    "to_key": src_uri,
+                    "relation": "derived_from",
+                },
+            )
+        )
+        docs.append(
+            (
+                "knowledge.add",
+                {
+                    "org": ds.ORG,
+                    "namespace": ns,
+                    "source_uri": f"derived/outside-doc-{i}",
+                    "title": f"Derived note {i}",
+                    "content": text,
+                    "derived_from": [{"namespace": src_ns, "source_uri": src_uri, "revision": 1}],
+                },
+            )
+        )
+    admin = token_of(g.run.admin)
+    stored = asyncio.run(write_all(g.run, admin, memories, "outside-memories"))
+    asyncio.run(write_all(g.run, admin, links, "outside-links"))
+    stored += asyncio.run(write_all(g.run, admin, docs, "outside-documents"))
+    return sum(1 for answer in stored if answer)
+
+
+def outside_decisions(g: Gov) -> int:
+    """The extractor's decisions in the namespaces `restrict` closes, from the person's
+    meetings there."""
+    return int(
+        g.scalar(
+            "SELECT uniqExact(namespace, memory_key) FROM loom.decision_sources FINAL "
+            "WHERE org = {org:String} AND state IN ('live', 'kept') "
+            "AND namespace IN {ns:Array(String)}",
+            {"org": ds.ORG, "ns": g.restricted},
+            step="decisions",
+        )
+    )
+
+
+def restrict(g: Gov) -> str:
+    """The seeded namespaces of `g.restricted` made restricted by a person granted admin
+    in them, as only a person may restrict one: the requester, the bench's admin token,
+    names none of them and holds no grant there, so its org-wide view leaves them out, as
+    an org admin's does. '' once done, else why not."""
+    for ns in g.restricted:
+        body = {"org": ds.ORG, "namespace": ns, "subject": RESTRICTOR, "role": "admin"}
+        r = g.api.post("grants.create", body)
+        if r.status_code != 200:
+            return f"grants.create on {ns} answered {r.status_code}: {r.text[:200]}"
+    person = Api(g.run.base_url, mint_token(RESTRICTOR, g.restricted, "admin", person=True))
+    try:
+        for ns in g.restricted:
+            r = person.post("namespace.register", register_body(ns, classification="restricted"))
+            if r.status_code != 200:
+                return f"restricting {ns} answered {r.status_code}: {r.text[:200]}"
+    finally:
+        person.close()
+    return ""
 
 
 def seed_shadow_rows(
@@ -3386,6 +3717,25 @@ def seed_shadow_rows(
             )
         )
     asyncio.run(write_all(g.run, bot, calls, "derived-shadows"))
+    return shadow_memories(g)
+
+
+def shadow_memories(g: Gov) -> int:
+    """The seeded derived memories stored in a derived shadow, read from the store that
+    keeps live memory: Postgres under its memory authority, ClickHouse otherwise."""
+    if g.authority == "postgres":
+
+        async def count(pg: Any) -> int:
+            return int(
+                await pg.fetchval(
+                    "SELECT count(*) FROM loom.memory_current WHERE org = $1 "
+                    "AND namespace ~ $2 AND starts_with(memory_key, 'derived/shadow-')",
+                    ds.ORG,
+                    SHADOW_RE,
+                )
+            )
+
+        return _pg_run(g.run.env, count)
     return int(
         g.scalar(
             "SELECT count() FROM loom.memory FINAL WHERE org = {org:String} "
@@ -3535,9 +3885,8 @@ def org_namespaces(g: Gov) -> list[str]:
 
 
 def discussion_namespaces(g: Gov) -> set[str]:
-    """The namespaces whose documents an org-wide preview searches."""
-    from server.knowledge.domain.discussion import TURN_MAPPED_DOC_SQL
-
+    """The namespaces whose documents an org-wide preview searches, where the requester
+    reads them."""
     return {
         str(r[0])
         for r in g.sql(
@@ -3620,7 +3969,8 @@ def previews(g: Gov) -> list[Path]:
         before, flags = unchecked, ["--unchecked-from", path.name]
     preview_s = time.time() - t0
     answers = [json.loads(p.read_text(encoding="utf-8"))["answer"] for p in saved]
-    g.leg.check("previews", coverage_misses(answers, discussion_namespaces(g)))
+    in_view = discussion_namespaces(g) - set(g.restricted)
+    g.leg.check("previews", coverage_misses(answers, in_view))
     g.leg.check("previews", cap_misses(answers))
     g.leg.check("previews", added_misses(answers, g.added))
     if why := preview_time_miss(preview_s, bound):
@@ -3831,6 +4181,8 @@ def confirm_previews(g: Gov, saved: Sequence[Path], expected: Mapping[str, str])
         for ns, key, _quoted in g.cleared
     }
     g.leg.check("person receipts", history_misses(histories, g.canary))
+    if g.outside:
+        g.leg.check("person receipts", outside_misses(total, g.outside))
     scanned = canary_residue(g, g.canary, ids)
     if scanned["residue"] or scanned["census_gaps"]:
         g.leg.miss(f"person: the canary scan finds {scanned['residue']} rows")
@@ -4036,8 +4388,6 @@ def pack(g: Gov) -> dict[str, Any]:
         done = g.cli("compliance", "export", *window, "--out", name, "--json")
         if done.returncode != 0:
             raise Halt(f"compliance export: exit {done.returncode}: {done.stderr[-300:]}")
-        import zipfile
-
         with zipfile.ZipFile(g.tmp / name) as z:
             return list(json.loads(z.read("manifest.json")).get("files") or [])
 
@@ -4045,8 +4395,11 @@ def pack(g: Gov) -> dict[str, Any]:
     verified = g.cli("compliance", "verify", "pack.zip").returncode
     if verified != 0:
         g.leg.miss(f"the pack does not verify (exit {verified})")
-    for i in range(IDLE_NAMESPACES):
-        g.api.post("namespace.register", {"org": ds.ORG, "namespace": IDLE_NS.format(i)})
+    idle = [IDLE_NS.format(i) for i in range(IDLE_NAMESPACES)]
+    for ns in idle:
+        register(g.api, ns)
+    if missing := idle_missing(idle, org_namespaces(g)):
+        raise Halt(f"pack: {len(missing)} idle namespaces are not listed, first {missing[0]}")
     again = export("pack-again.zip")
     cap = int(g.run.setting(EXPORT_CAP_SETTING))
     misses = pack_misses(files, again, cap)
@@ -4058,23 +4411,13 @@ def pack(g: Gov) -> dict[str, Any]:
     }
 
 
-# The verifier's two readings of the state gauges (`otel_probes._probe_state`): the
-# one-hour windows the checkpoint chain has yet to seal, and the start of the oldest
-# window the verifier has yet to verify (0 for none).
-VERIFIER_SQL: Final = """
-SELECT
-    (SELECT if(count() = 0, 0, greatest(dateDiff('hour', max(window_end), now()), 0))
-     FROM loom.audit_checkpoints),
-    (SELECT arrayMin(arrayFilter(x -> x > 0, [JSONExtractInt(subject, 'through'),
-                                             JSONExtractInt(subject, 'pending', 1),
-                                             JSONExtractInt(subject, 'span', 1)]))
-     FROM (SELECT subject FROM loom.audit_log
-           WHERE org = '-' AND namespace = '-' AND event_type = 'audit.verify_progress'
-           ORDER BY ts DESC LIMIT 1))
-"""
+# The verifier's two readings, the state gauges' own (`otel_probes`): the one-hour windows
+# the checkpoint chain has yet to seal, and the start of the oldest window the verifier has
+# yet to verify (0 for none).
+VERIFIER_SQL: Final = f"SELECT {AUDIT_CHECKPOINT_LAG_SQL}, {AUDIT_VERIFY_OPEN_SINCE_SQL}"
 
 
-def sample_verifier(g: Gov, stop: Any) -> None:
+def sample_verifier(g: Gov, stop: threading.Event) -> None:
     """The audit verifier's state every `STATUS_POLL_S` until `stop` is set, read from the
     deployment under test: its workers' status and the run's own ClickHouse, through the
     client that statements share from threads. A sample that fails is counted."""
@@ -4163,7 +4506,9 @@ def read_plan(path: Path | None) -> dict[str, Any]:
 def governance(run: dsc.ClassRun, put: dsc.Put) -> None:
     leg = Leg("governance", run)
     with recorded(leg), tempfile.TemporaryDirectory(prefix="class-governance-") as tmp:
-        g = Gov(leg, admin_api(run), read_plan(run.plan_rates), Path(tmp))
+        plan, authority = read_plan(run.plan_rates), storage_authority(run.base_url)
+        leg.keep("authority", authority)
+        g = Gov(leg, admin_api(run), plan, Path(tmp), authority)
         stop = threading.Event()
         sampler = threading.Thread(target=sample_verifier, args=(g, stop), daemon=True)
         try:
@@ -4264,7 +4609,8 @@ def offline_checks(
         else:
             out.append(Precondition("failover", f"shape {shape_summary(shape)}"))
             if shape.kind in ASYNC_SHAPES:
-                out.append(Precondition("failover", needs_text(PUBLIC_GRANT)))
+                needs = needs_text(PUBLIC_GRANT)
+                out.append(Precondition("failover", f"zone-loss trials: {needs}, else withheld"))
             out.append(
                 Precondition(
                     "failover",
@@ -4280,14 +4626,13 @@ def offline_checks(
         except (OSError, ValueError) as e:
             out.append(Precondition("governance", "the earlier report", str(e)))
         else:
-            rates = planned_rates(plan)
+            if why := plan_withheld(plan):
+                out.append(Precondition("governance", "the earlier report", why))
+            else:
+                rates = planned_rates(plan)
+                planned = f"audit {rates['audit']:.2f}/s, receipts {rates['receipts']:.2f}/s"
+                out.append(Precondition("governance", f"planned rates: {planned}"))
             bound, source = preview_bound(plan, cls)
-            planned = (
-                f"audit {rates['audit']:.2f}/s, receipts {rates['receipts']:.2f}/s"
-                if rates
-                else "none, so the rates are not checked"
-            )
-            out.append(Precondition("governance", f"planned rates: {planned}"))
             out.append(Precondition("governance", f"preview bound {bound:.0f} s ({source})"))
     return out
 
@@ -4295,8 +4640,6 @@ def offline_checks(
 def main(argv: Sequence[str] | None = None) -> int:
     """Check a shape file offline, before a run: exit 0 and its summary, or 2 and the
     field it refuses."""
-    import argparse
-
     p = argparse.ArgumentParser(description="Check the failover leg's shape file offline.")
     p.add_argument("shape_file", type=Path)
     args = p.parse_args(argv)

@@ -23,6 +23,11 @@ from bench import documents_scale_class as dsc
 from bench import documents_scale_corpus as cf
 from server.core.vectors.index.classes import VECTOR_CLASSES, VECTOR_COLUMNS, Excluded, columns_of
 from server.core.vectors.search_settings import shortlist_multiplier
+from server.knowledge.api.models_vector_search import (
+    ClassStatus,
+    ScopeStatus,
+    VectorSearchStatusOutput,
+)
 from server.settings import Settings, settings
 from server.settings._file import read_settings_file
 from server.settings._live import is_live
@@ -202,6 +207,58 @@ def test_a_leg_the_server_lacks_is_withheld_naming_what_is_missing() -> None:
 def test_every_leg_has_a_runner() -> None:
     assert tuple(dsc.RUNNERS) == dsc.ALL_LEGS == (*dsc.LEGS, *dsc.EXTRA_LEGS)
     assert dsc.MIXED <= set(dsc.ALL_LEGS)
+
+
+def _vector_status(**over: Any) -> dict[str, Any]:
+    """A `knowledge.vector_search_status` answer whose documents whole-namespace scope
+    serves `hnsw` ready, with `over` changed: the method and phase live on the scope, not
+    at the top of the answer."""
+    scope = ScopeStatus(
+        scope="", configured="hnsw", serving="hnsw", phase="ready", source="override"
+    )
+    documents = ClassStatus(
+        vector_class="documents",
+        default="codes_first",
+        embedding_model="acme-embed",
+        embedding_dim=8,
+        scopes=[scope.model_copy(update=over)],
+    )
+    return VectorSearchStatusOutput(classes=[documents]).model_dump(mode="json")
+
+
+def _vector_server(statuses: list[dict[str, Any]]) -> tuple[Any, list[dict[str, Any]]]:
+    """A server answering the set op and then `statuses` in turn: a client per call, and
+    the status bodies it was sent."""
+    asked: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/knowledge.vector_search_status":
+            asked.append(json.loads(request.content))
+            return httpx.Response(200, json=statuses.pop(0))
+        return httpx.Response(200, json={})
+
+    return lambda: httpx.Client(
+        base_url="http://bench", transport=httpx.MockTransport(handle)
+    ), asked
+
+
+def test_a_method_is_set_once_the_whole_namespace_scope_serves_it_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run()
+    building = _vector_status(serving="codes_first", phase="building")
+    client, asked = _vector_server([building, _vector_status()])
+    monkeypatch.setattr(run, "http", client)
+    monkeypatch.setattr(dsc.time, "sleep", lambda _s: None)
+    scope = dsc.set_method(run, "acme-notes", "hnsw")
+    assert (scope["serving"], scope["phase"]) == ("hnsw", "ready")
+    assert asked == [{"org": ds.ORG, "namespace": "acme-notes", "vector_class": "documents"}] * 2
+    failed = _vector_status(serving="codes_first", phase="failed", reason="build_failed")
+    client, _asked = _vector_server([failed])
+    monkeypatch.setattr(run, "http", client)
+    with pytest.raises(dsc.NotBuilt, match="phase failed, reason build_failed"):
+        dsc.set_method(run, "acme-notes", "hnsw")
+    assert dsc.whole_scope({"serving": "hnsw", "state": "ready"}) == {}
 
 
 # --- the codes grid -----------------------------------------------------------------------

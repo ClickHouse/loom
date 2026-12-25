@@ -6,6 +6,8 @@ run against fakes."""
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import itertools
 import json
 import subprocess
@@ -18,26 +20,102 @@ import pytest
 
 from bench import documents_scale_class as dsc
 from bench import documents_scale_governance as gov
+from server.core import replicas, set_ids
 from server.core.label_scope import AdmitContext, entry_parts, set_admitted
 from server.core.set_ids import set_id
 from server.erasure.app.speaker_preview import MAX_DECISIONS_LISTED
 from server.erasure.domain.speaker_match import QUOTE_RUN
+from server.knowledge.api.models_vector_search import (
+    ClassStatus,
+    ScopeStatus,
+    VectorSearchStatusOutput,
+)
+from server.observability import otel_probes
+from server.operations.arguments import CARRIED_KEYS
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _served(op: str, body: dict[str, Any]) -> dict[str, Any]:
-    """`body`, checked against the op's input model as the server reads it: every required
-    field present and no field it does not take, but the grant preview fields the legs
-    check the server for before sending them (`PUBLIC_GRANT`)."""
+def _served(op: str, body: dict[str, Any], *, whole: bool = True) -> dict[str, Any]:
+    """`body`, checked against the op's input model as the server reads it: no field it
+    does not take, but the keys every call may carry (`CARRIED_KEYS`) and the grant
+    preview fields the legs check the server for before sending them (`PUBLIC_GRANT`),
+    and, for a `whole` body, every required field present."""
     model = OPERATIONS_BY_NAME[op].input_model
     later = set(gov.PUBLIC_GRANT.get(op, ()))
-    assert not set(body) - set(model.model_fields) - later, f"{op} takes no {set(body)}"
+    unknown = set(body) - set(model.model_fields) - later - CARRIED_KEYS
+    assert not unknown, f"{op} takes no {unknown}"
     required = {n for n, f in model.model_fields.items() if f.is_required()}
-    assert required <= set(body), f"{op} needs {required - set(body)}"
+    assert not whole or required <= set(body), f"{op} needs {required - set(body)}"
     return body
+
+
+def _written_bodies() -> dict[tuple[int, str], ast.Dict]:
+    """Every request body the legs write out as a dict literal beside its op's name, by
+    (line, op): an argument naming an op followed by its body (`api.ok(op, body)`, an
+    `(op, body)` of a list of writes), or the `json=` of a post to `/v1/<op>`. A name
+    bound to a dict literal in the same function reads as that literal."""
+    tree = ast.parse(Path(gov.__file__).read_text(encoding="utf-8"))
+    out: dict[tuple[int, str], ast.Dict] = {}
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        bound: dict[str, list[ast.Dict]] = {}
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Assign | ast.AnnAssign) and isinstance(node.value, ast.Dict):
+                for t in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                    if isinstance(t, ast.Name):
+                        bound.setdefault(t.id, []).append(node.value)
+        for node in ast.walk(fn):
+            pairs: list[tuple[ast.expr, ast.expr]] = []
+            if isinstance(node, ast.Call):
+                pairs += zip(node.args, node.args[1:], strict=False)
+                path = node.args[0] if node.args else None
+                if isinstance(path, ast.Constant) and str(path.value).startswith("/v1/"):
+                    op = ast.Constant(str(path.value).removeprefix("/v1/"))
+                    pairs += [(op, kw.value) for kw in node.keywords if kw.arg == "json"]
+            elif isinstance(node, ast.Tuple):
+                pairs += zip(node.elts, node.elts[1:], strict=False)
+            for op_node, body in pairs:
+                if not (isinstance(op_node, ast.Constant) and op_node.value in OPERATIONS_BY_NAME):
+                    continue
+                if isinstance(body, ast.Dict):
+                    out[(body.lineno, op_node.value)] = body
+                elif isinstance(body, ast.Name):
+                    for d in bound.get(body.id, []):
+                        out[(d.lineno, op_node.value)] = d
+    return out
+
+
+def test_every_body_the_legs_write_out_is_one_its_op_takes() -> None:
+    bodies = _written_bodies()
+    sent = {op for _line, op in bodies}
+    assert {
+        "knowledge.legal_hold.place",
+        "memory.delete",
+        "knowledge.delete",
+        "memory.link",
+        "erasure.export",
+        "knowledge.ingest",
+        "knowledge.add",
+        "grants.create",
+        "erasure.status",
+    } <= sent
+    for (line, op), d in bodies.items():
+        keys = [k.value for k in d.keys if isinstance(k, ast.Constant)]
+        spread = any(k is None for k in d.keys)
+        assert all(isinstance(k, str) for k in keys), f"line {line}"
+        _served(op, dict.fromkeys(keys), whole=not spread)
+
+
+def test_the_bodies_the_legs_build_are_ones_their_ops_take() -> None:
+    _served("namespace.register", gov.register_body("acme-notes"))
+    restrict = _served("namespace.register", gov.register_body("x", classification="restricted"))
+    assert restrict["owner_email"] == "" and restrict["classification"] == "restricted"
+    for op in ("knowledge.search", "search.query"):
+        _served(op, gov.search_body("acme-notes", "status", audience="public"))
 
 
 # --- the shape file -----------------------------------------------------------------------
@@ -204,6 +282,50 @@ def test_a_legs_error_is_kept_on_its_row_beside_its_misses() -> None:
         raise dsc.SpendCapReached()
 
 
+def test_a_part_withheld_keeps_the_leg_from_passing_without_hiding_a_miss() -> None:
+    leg = _leg()
+    leg.parts_withheld.append("zone-loss trials: the server lacks grants.create.dry_run")
+    row = leg.row()
+    assert row["verdict"] == "withheld"
+    assert row["withheld"] == "zone-loss trials: the server lacks grants.create.dry_run"
+    leg.miss("a write was lost")
+    assert leg.row()["verdict"] == "fail"
+    assert leg.row()["parts_withheld"] == leg.parts_withheld
+
+
+def _mix(verdict: str, reasons: list[str], **entries: str) -> dict[str, Any]:
+    return {
+        "verdict": {"verdict": verdict, "reasons": reasons},
+        "entries": {name: {"verdict": v, "reason": f"{name} {v}"} for name, v in entries.items()},
+        "rows": {"rate": {"verdict": "pass", "reason": "on schedule"}},
+    }
+
+
+def test_a_knowledge_read_the_window_cannot_bound_leaves_the_leg_unresolved() -> None:
+    leg = _leg()
+    report = _mix("unresolved", [], **{"search.plain": "unresolved", "search.date": "fail"})
+    gov.judge_window(leg, gov.Window("erase-0", report))
+    assert leg.unresolved == ["erase-0: search.plain: search.plain unresolved"]
+    assert leg.misses == ["erase-0: search.date: search.date fail"]
+    assert leg.row()["verdict"] == "unresolved"
+    record = leg.measured["windows"]["erase-0"]
+    assert record["knowledge_unresolved"] == ["search.plain: search.plain unresolved"]
+
+
+def test_a_mix_withheld_for_an_entry_not_built_says_so_and_not_that_it_missed_its_rate() -> None:
+    leg = _leg()
+    unbuilt = _mix("withheld", ["not built: search.permissioned"], **{"search.plain": "fail"})
+    gov.judge_window(leg, gov.Window("stop-a", unbuilt))
+    assert leg.unresolved == ["stop-a: the load mix was withheld (not built: search.permissioned)"]
+    assert leg.misses == []
+    quiet = _mix("withheld", [])
+    quiet["rows"]["answers"] = {"verdict": "withheld", "reason": "no replayed answer"}
+    assert gov.Window("w", quiet).invalid == (
+        "w: the load mix was withheld (answers: no replayed answer)"
+    )
+    assert gov.Window("w", _mix("pass", [])).invalid == ""
+
+
 def test_a_server_lacking_an_op_or_a_field_is_named() -> None:
     served = {"grants.create": ["org", "namespace", "dry_run"], "search.query": ["org"]}
     wants = {**gov.PUBLIC_GRANT, **gov.VECTOR_REPORT}
@@ -316,6 +438,25 @@ def test_a_grant_not_applied_fails_the_trial_before_the_zone_stops(
     assert confirm["preview_sha256"] == "ab12" and "dry_run" not in confirm
     created = [b for op, b in api.sent if op == "collection.create"]
     assert created and created[0]["namespace"].startswith("col-")
+
+
+def test_a_server_without_grant_previews_withholds_the_zone_loss_trials_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def lacking(_api: Any, wants: Any) -> None:
+        raise dsc.NotBuilt(f"the server lacks {', '.join(wants)}")
+
+    monkeypatch.setattr(gov, "admin_api", lambda run, url="": _FakeApi())
+    monkeypatch.setattr(gov, "need_ops", lacking)
+    monkeypatch.setattr(gov, "zone_trial", lambda *a: pytest.fail("no trial runs"))
+    leg = _leg()
+    gov.zone_loss(leg, gov.parse_shape(_shape("two_replica")))
+    assert leg.parts_withheld == ["zone-loss trials: the server lacks grants.create"]
+    assert leg.measured["zone_loss"] == {"withheld": "the server lacks grants.create"}
+    assert leg.misses == [] and leg.row()["verdict"] == "withheld"
+    shared = _leg()
+    gov.zone_loss(shared, gov.parse_shape(_shape("shared")))
+    assert shared.parts_withheld == []
 
 
 def test_a_trial_misses_a_revoked_token_that_still_reads_or_a_public_search_that_fails() -> None:
@@ -470,6 +611,27 @@ def test_sync_must_resume_from_its_watermark() -> None:
     assert "did not resume" in gov.sync_miss(before, before)
 
 
+def test_a_source_is_judged_once_it_synced_again_or_its_interval_passed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = {"a/wiki": {"last_synced_at": "t1", "last_full_at": "f1"}}
+    assert not gov.synced_again(before, before)
+    assert not gov.synced_again(before, {})
+    assert gov.synced_again(before, {"a/wiki": {"last_synced_at": "t2", "last_full_at": "f1"}})
+    assert gov.synced_again({}, {})
+    clock = ManualClock(t=1_000.0)
+    states = iter([before, before, {"a/wiki": {"last_synced_at": "t2", "last_full_at": "f1"}}])
+    monkeypatch.setattr(gov.time, "time", clock.time)
+    monkeypatch.setattr(gov.time, "sleep", clock.sleep)
+    monkeypatch.setattr(gov, "source_states", lambda _api: next(states))
+    after = gov.wait_synced(None, before, until=2_000.0)  # type: ignore[arg-type]
+    assert after["a/wiki"]["last_synced_at"] == "t2"
+    assert clock.sleeps == [gov.SYNC_POLL_S] * 2
+    monkeypatch.setattr(gov, "source_states", lambda _api: before)
+    assert gov.wait_synced(None, before, until=1_100.0) == before  # type: ignore[arg-type]
+    assert 1_100.0 <= clock.t < 1_100.0 + gov.SYNC_POLL_S
+
+
 # --- the labelled leg ---------------------------------------------------------------------
 
 
@@ -491,6 +653,125 @@ def test_the_label_sets_keep_their_entries_as_a_reader_is_admitted_to_them() -> 
     assert set_admitted(stored, AdmitContext(allowed=frozenset(entries)))
     bare = frozenset(entry_parts(e)[0] for e in entries)
     assert not set_admitted(stored, AdmitContext(allowed=bare))
+
+
+class _Pg:
+    """A Postgres connection that records its statements and answers `value`."""
+
+    def __init__(self, value: Any = 0) -> None:
+        self.value = value
+        self.sent: list[tuple[str, Any]] = []
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        self.sent.append((sql, args))
+        return self.value
+
+    async def executemany(self, sql: str, rows: list[tuple[Any, ...]]) -> None:
+        self.sent.append((sql, rows))
+
+
+class _Ch:
+    """A ClickHouse client that records its inserts and queries and answers `rows`."""
+
+    def __init__(self, rows: list[tuple[Any, ...]] | None = None) -> None:
+        self.rows = rows or [(1,)]
+        self.inserted: list[tuple[str, list[Any], dict[str, Any]]] = []
+        self.queried: list[tuple[str, dict[str, Any]]] = []
+
+    def insert(self, table: str, rows: list[Any], **kw: Any) -> None:
+        self.inserted.append((table, rows, kw))
+
+    def query(self, sql: str, **kw: Any) -> Any:
+        self.queried.append((sql, kw))
+        return type("Result", (), {"result_rows": self.rows})()
+
+
+def _on_pg(monkeypatch: pytest.MonkeyPatch, pg: _Pg) -> None:
+    monkeypatch.setattr(gov, "_pg_run", lambda _env, fn: asyncio.run(fn(pg)))
+
+
+def test_the_label_sets_go_where_the_memory_authority_reads_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sets = [(2**63 + 5, ("lab-in-0#0", "lab-in-1#0")), (7, ("lab-in-0#0", "lab-in-2#0"))]
+    pg, ch = _Pg(True), _Ch()
+    _on_pg(monkeypatch, pg)
+    run = type("Run", (), {"env": {}, "ch": ch})()
+    gov.write_label_sets(run, "postgres", ["a"], sets)  # type: ignore[arg-type]
+    assert ch.inserted == []
+    sql, rows = pg.sent[0]
+    assert sql == gov.LABEL_SETS_PG and "INSERT INTO loom.label_sets" in sql
+    assert [r[2] for r in rows] == [-(2**63) + 5, 7]
+    assert set_ids.u64(rows[0][2]) == 2**63 + 5
+    assert rows[0][:2] == (gov.ds.ORG, "a~derived")
+    assert rows[0][3] == ["lab-in-0#0", "lab-in-1#0"] and rows[0][5] is False
+    assert gov.has_label_sets(run, "postgres")  # type: ignore[arg-type]
+    assert "to_regclass('loom.label_sets')" in pg.sent[-1][0]
+    gov.write_label_sets(run, "clickhouse", ["a"], sets)  # type: ignore[arg-type]
+    table, written, kw = ch.inserted[0]
+    assert table == "label_sets" and kw["database"] == gov.DATABASE
+    assert [r[2] for r in written] == [2**63 + 5, 7]
+    assert gov.has_label_sets(run, "clickhouse")  # type: ignore[arg-type]
+    assert "system.tables" in ch.queried[-1][0]
+
+
+def test_shadow_memories_are_counted_where_live_memory_is_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pg, ch = _Pg(12), _Ch([(34,)])
+    _on_pg(monkeypatch, pg)
+    run = type("Run", (), {"env": {}, "ch": ch, "result": {}, "out": ""})()
+    leg = gov.Leg("governance", run)  # type: ignore[arg-type]
+    assert gov.shadow_memories(gov.Gov(leg, None, {}, Path("."), "postgres")) == 12  # type: ignore[arg-type]
+    assert "FROM loom.memory_current" in pg.sent[0][0]
+    assert pg.sent[0][1] == (gov.ds.ORG, gov.SHADOW_RE)
+    assert gov.shadow_memories(gov.Gov(leg, None, {}, Path("."))) == 34  # type: ignore[arg-type]
+    assert "FROM loom.memory FINAL" in ch.queried[0][0]
+
+
+def test_the_storage_authority_is_read_from_health(monkeypatch: pytest.MonkeyPatch) -> None:
+    said: dict[str, Any] = {"storage_authority": "postgres"}
+    answer = type("R", (), {"json": lambda self: said})()
+    monkeypatch.setattr(gov.httpx, "get", lambda url, **kw: answer)
+    assert gov.storage_authority("https://loom.example.com") == "postgres"
+    said["storage_authority"] = None
+    with pytest.raises(gov.Halt, match="no memory authority"):
+        gov.storage_authority("https://loom.example.com")
+
+
+def _status(**over: Any) -> dict[str, Any]:
+    """A `knowledge.vector_search_status` answer whose documents whole-namespace scope
+    serves `hnsw` ready on its own override, with `over` changed."""
+    scope = ScopeStatus(
+        scope="", configured="hnsw", serving="hnsw", phase="ready", source="override"
+    )
+    documents = ClassStatus(
+        vector_class="documents",
+        default="codes_first",
+        embedding_model="acme-embed",
+        embedding_dim=8,
+        scopes=[scope.model_copy(update=over)],
+    )
+    return VectorSearchStatusOutput(classes=[documents]).model_dump(mode="json")
+
+
+def test_each_revoke_target_gets_back_the_method_it_had() -> None:
+    assert gov.method_to_restore(dsc.whole_scope(_status())) == "hnsw"
+    followed = _status(source="default", configured="codes_first")
+    assert gov.method_to_restore(dsc.whole_scope(followed)) == "default"
+    assert gov.method_to_restore({}) == "default"
+    answers = {"a": _status(), "b": followed}
+
+    class Api(_FakeApi):
+        def ok(self, op: str, body: dict[str, Any], rid: str = "") -> dict[str, Any]:
+            self.sent.append((op, _served(op, body)))
+            return answers[body["namespace"]]
+
+    api = Api()
+    with pytest.raises(RuntimeError), gov.methods_kept(api, ["a", "b"]):  # type: ignore[arg-type]
+        raise RuntimeError("the revoke part failed")
+    put_back = [(b["namespace"], b["method"]) for op, b in api.sent if op.endswith("_set")]
+    assert put_back == [("a", "hnsw"), ("b", "default")]
 
 
 def test_shadow_rows_make_the_share_of_target_and_shadow() -> None:
@@ -538,6 +819,19 @@ def test_the_condition_count_keeps_to_the_given_request_ids() -> None:
         assert "reach_removed" in sql and "label_set_id" in sql
     assert "clusterAllReplicas({c:String}, system.query_log)" in gov.holder_statements_sql("loom")
     assert "FROM system.query_log" in gov.holder_statements_sql("")
+
+
+def test_the_query_log_cluster_is_found_with_the_servers_own_statement() -> None:
+    ch = _Ch([(True, 3)])
+    run = type("Run", (), {"env": {"LOOM_CH_CLUSTER": "acme"}, "ch": ch})()
+    assert gov.log_cluster(run) == gov.DATABASE  # type: ignore[arg-type]
+    sql, kw = ch.queried[0]
+    assert sql == replicas.CLUSTER_SQL
+    assert kw["parameters"] == {"db": gov.DATABASE, "c": "acme"}
+    ch.rows = [(False, 3)]
+    assert gov.log_cluster(run) == "acme"  # type: ignore[arg-type]
+    ch.rows = [(False, 1)]
+    assert gov.log_cluster(run) == ""  # type: ignore[arg-type]
 
 
 def test_filtered_statements_must_follow_the_holders_searches() -> None:
@@ -776,6 +1070,44 @@ def test_the_receipt_counts_each_derived_and_added_row() -> None:
     assert gov.receipt_misses(wrong, **expect) == ["already_removed 41, expected 40"]
 
 
+def test_the_receipts_must_count_the_rows_outside_the_requesters_view() -> None:
+    seeded = {"derived": 200, "decisions": 7}
+    counted = {"derived_outside_scope": 200, "decisions_outside_scope": 9}
+    assert gov.outside_misses(counted, seeded) == []
+    short = {"derived_outside_scope": 150, "decisions_outside_scope": None}
+    assert gov.outside_misses(short, seeded) == [
+        "derived_outside_scope 150, under the 200 derived rows outside the view",
+        "decisions_outside_scope 0, under the 7 decisions rows outside the view",
+    ]
+
+
+def test_the_restricted_namespaces_are_closed_by_a_person_granted_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    minted: list[tuple[Any, ...]] = []
+    people: list[_FakeApi] = []
+
+    def person_api(_url: str, token: str) -> _FakeApi:
+        people.append(_FakeApi())
+        return people[-1]
+
+    monkeypatch.setattr(gov, "Api", person_api)
+    monkeypatch.setattr(gov, "mint_token", lambda *a, **k: minted.append((*a, k)) or "tok")
+    run = type("Run", (), {"base_url": "https://loom.example.com", "result": {}, "out": ""})()
+    leg = gov.Leg("governance", run)  # type: ignore[arg-type]
+    g = gov.Gov(leg, _FakeApi(), {}, Path("."))  # type: ignore[arg-type]
+    assert len(g.restricted) == gov.RESTRICTED_NAMESPACES
+    assert gov.restrict(g) == ""
+    grants = [b for op, b in g.api.sent if op == "grants.create"]
+    assert [b["namespace"] for b in grants] == g.restricted
+    assert {(b["subject"], b["role"]) for b in grants} == {(gov.RESTRICTOR, "admin")}
+    assert minted == [(gov.RESTRICTOR, g.restricted, "admin", {"person": True})]
+    closed = [b for op, b in people[0].sent if op == "namespace.register"]
+    assert [b["namespace"] for b in closed] == g.restricted
+    assert {b["classification"] for b in closed} == {"restricted"}
+    assert g.canary_outside not in (g.canary, g.canary2, g.canary_user)
+
+
 def test_a_scrubbed_row_with_a_version_holding_the_words_misses() -> None:
     clean = {"gov-derived-1/derived/memory-1": [{"value": "a planning note"}]}
     assert gov.history_misses(clean, "cyABC") == []
@@ -896,6 +1228,24 @@ def test_the_verifier_must_keep_up() -> None:
     assert gov.verifier_misses(brief, 0, 300) == []
 
 
+def test_a_namespace_the_server_will_not_register_halts_the_part() -> None:
+    class Api(_FakeApi):
+        def __init__(self, status: int) -> None:
+            super().__init__()
+            self.status = status
+
+        def post(self, op: str, body: dict[str, Any], rid: str = "") -> Any:
+            self.sent.append((op, _served(op, body)))
+            return type("R", (), {"status_code": self.status, "text": "refused"})()
+
+    gov.register(Api(200), "acme-notes")  # type: ignore[arg-type]
+    gov.register(Api(409), "acme-notes")  # type: ignore[arg-type]
+    with pytest.raises(gov.Halt, match="namespace.register acme-notes answered 422"):
+        gov.register(Api(422), "acme-notes")  # type: ignore[arg-type]
+    assert gov.idle_missing(["i-0", "i-1"], ["a", "i-1"]) == ["i-0"]
+    assert gov.idle_missing(["i-0"], ["i-0"]) == []
+
+
 def test_the_pack_stays_under_the_cap_and_idle_namespaces_change_no_digest() -> None:
     files = [{"name": "audit.jsonl", "bytes": 10, "sha256": "a"}]
     assert gov.pack_misses(files, files, 100) == []
@@ -920,6 +1270,9 @@ def test_the_person_items_carry_the_canary_and_shared_ones_another_author() -> N
 
 def test_the_constants_follow_the_server() -> None:
     assert gov.QUOTE_RUN == QUOTE_RUN
+    assert gov.VERIFIER_SQL == (
+        f"SELECT {otel_probes.AUDIT_CHECKPOINT_LAG_SQL}, {otel_probes.AUDIT_VERIFY_OPEN_SINCE_SQL}"
+    )
     assert gov.RECOVERY_S == 300 and gov.JOURNAL_LAND_S == 60 and gov.TRIALS == 3
     assert gov.SECTION_LIMIT == 10_000
 
@@ -956,6 +1309,13 @@ def test_the_offline_checks_read_the_shape_file_and_the_earlier_report(tmp_path:
     assert [(c.leg, c.refusal) for c in refused if c.refusal] == [
         ("failover", "no shape file"),
         ("governance", f"{plan}: not a JSON object"),
+    ]
+    absent = gov.offline_checks(["governance"], None, None, "10m")
+    assert [c.refusal for c in absent if c.refusal] == ["no --plan-rates report"]
+    plan.write_text(json.dumps({"class": "10m"}))
+    rateless = gov.offline_checks(["governance"], None, plan, "10m")
+    assert [c.refusal for c in rateless if c.refusal] == [
+        "the --plan-rates report holds no audit and receipt rates"
     ]
 
 
@@ -1010,6 +1370,11 @@ def test_the_dry_run_prints_the_legs_and_their_preconditions_sending_nothing(
     err = capsys.readouterr().err
     assert "not ready: no server" in err
     assert "not ready: failover: no shape file" in err
+    unplanned = _class_args(
+        tmp_path, "--base-url", "https://loom.example.com", "--leg", "governance"
+    )
+    assert dsc.main(unplanned) == 3
+    assert "not ready: governance: no --plan-rates report" in capsys.readouterr().err
 
 
 def test_the_class_run_help_names_the_legs_and_their_flags() -> None:

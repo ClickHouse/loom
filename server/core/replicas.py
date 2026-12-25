@@ -28,9 +28,10 @@ REPLICA_SKEW_S: Final = 5  # not a setting: a bound on clock skew between replic
 # A submitted mutation can take this long to show in system.mutations.
 FIRST_SEEN_S: Final = 15  # not a setting: how late ClickHouse lists a new mutation
 
-# Whether the Loom database is Replicated, and how many servers system.clusters lists for
-# LOOM_CH_CLUSTER.
-_CLUSTER_SQL: Final = """
+# Whether the Loom database (bound as `db`) is Replicated, and how many servers
+# system.clusters lists for LOOM_CH_CLUSTER (bound as `c`); the class run's query-log
+# readings find their cluster with it too.
+CLUSTER_SQL: Final = """
 SELECT engine = 'Replicated' AS replicated,
        (SELECT count() FROM system.clusters WHERE cluster = {c:String}) AS n
 FROM system.databases WHERE name = {db:String}
@@ -45,7 +46,7 @@ async def cluster(ch: Any) -> str:
     server for it. chDB: no statement."""
     if settings.storage == "chdb":
         return ""
-    row = await ch.query_one(_CLUSTER_SQL, {"db": database(), "c": settings.ch_cluster}) or {}
+    row = await ch.query_one(CLUSTER_SQL, {"db": database(), "c": settings.ch_cluster}) or {}
     if row.get("replicated"):
         return database()
     return settings.ch_cluster if int(row.get("n") or 0) > 1 else ""

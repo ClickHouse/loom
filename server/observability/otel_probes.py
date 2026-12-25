@@ -12,7 +12,7 @@ import logging
 import time
 from collections.abc import Callable
 from datetime import UTC
-from typing import Any
+from typing import Any, Final
 
 from server.core import pg
 from server.core.ch_errors import error_code
@@ -31,6 +31,24 @@ from server.workers import leader as _leader
 
 log = logging.getLogger(__name__)
 
+# One-hour windows the audit checkpoint chain has yet to seal, as one scalar subquery: a
+# stalled sealer reads as a rising line, a backfill as a falling one; 0 when nothing has
+# ever been sealed. The sealer itself cannot report this when it is down. The class run's
+# verifier sampling reads it as the gauge does.
+AUDIT_CHECKPOINT_LAG_SQL: Final = """(
+    SELECT if(count() = 0, 0, greatest(dateDiff('hour', max(window_end), now()), 0))
+    FROM loom.audit_checkpoints)"""
+# The start (epoch seconds) of the oldest audit window the verifier has yet to verify, as
+# one scalar subquery over its newest progress row: the least of its watermark, its first
+# pending window and its span in progress. 0 with no progress row.
+AUDIT_VERIFY_OPEN_SINCE_SQL: Final = """(
+    SELECT arrayMin(arrayFilter(x -> x > 0, [JSONExtractInt(subject, 'through'),
+                                             JSONExtractInt(subject, 'pending', 1),
+                                             JSONExtractInt(subject, 'span', 1)]))
+    FROM (SELECT subject FROM loom.audit_log
+          WHERE org = '-' AND namespace = '-' AND event_type = 'audit.verify_progress'
+          ORDER BY ts DESC LIMIT 1))"""
+
 
 def _probe_state() -> dict[str, Any]:
     """One cheap ClickHouse round-trip for every state gauge.
@@ -45,12 +63,12 @@ def _probe_state() -> dict[str, Any]:
     """
     client = _probe_client()
     row = client.query(
-        """
+        f"""
         SELECT
             -- The vector table's rows as a scan reads them, unmerged versions and
             -- tombstoned rows included, from the parts' metadata: no table row is read.
             (SELECT sumIf(rows, NOT startsWith(name, 'patch')) FROM system.parts
-             WHERE database = {loom_db:String} AND table = 'memory_embeddings' AND active)
+             WHERE database = {{loom_db:String}} AND table = 'memory_embeddings' AND active)
                 AS vectors_stored_rows,
             -- Active patch parts on the vector table. One is enough to
             -- switch the fact leg's codes-first lazy read off (upstream
@@ -58,23 +76,10 @@ def _probe_state() -> dict[str, Any]:
             -- count, so a non-zero line here is a writer that UPDATEs the
             -- table again or a rebuild not yet run.
             (SELECT countIf(startsWith(name, 'patch')) FROM system.parts
-             WHERE database = {loom_db:String} AND table = 'memory_embeddings' AND active)
+             WHERE database = {{loom_db:String}} AND table = 'memory_embeddings' AND active)
                 AS memory_embeddings_patch_parts,
-            -- One-hour windows the audit checkpoint chain has yet to seal. A stalled sealer
-            -- reads as a rising line, a backfill as a falling one; 0 when nothing has ever
-            -- been sealed. The sealer itself cannot report this when it is down.
-            (SELECT if(count() = 0, 0,
-                       greatest(dateDiff('hour', max(window_end), now()), 0))
-             FROM loom.audit_checkpoints) AS audit_checkpoint_lag_windows,
-            -- The start (epoch seconds) of the oldest audit window the verifier has yet
-            -- to verify, from its newest progress row: the least of its watermark, its
-            -- first pending window and its span in progress. 0 with no progress row.
-            (SELECT arrayMin(arrayFilter(x -> x > 0, [JSONExtractInt(subject, 'through'),
-                                                     JSONExtractInt(subject, 'pending', 1),
-                                                     JSONExtractInt(subject, 'span', 1)]))
-             FROM (SELECT subject FROM loom.audit_log
-                   WHERE org = '-' AND namespace = '-' AND event_type = 'audit.verify_progress'
-                   ORDER BY ts DESC LIMIT 1)) AS audit_verify_open_since,
+            {AUDIT_CHECKPOINT_LAG_SQL} AS audit_checkpoint_lag_windows,
+            {AUDIT_VERIFY_OPEN_SINCE_SQL} AS audit_verify_open_since,
             -- The HNSW index, as seen by usearch on THIS replica.
             -- `system.events` is per server, so the two counters are
             -- one replica's cumulative totals; a flat searches line beside a
@@ -97,8 +102,8 @@ def _probe_state() -> dict[str, Any]:
              WHERE event_time > now() - INTERVAL 30 MINUTE
                AND type = 'QueryFinish'
                AND query_kind = 'Select'
-               AND has(tables, concat({loom_db:String}, '.memory_embeddings'))
-               AND has(columns, concat({loom_db:String}, '.memory_embeddings.embedding')))
+               AND has(tables, concat({{loom_db:String}}, '.memory_embeddings'))
+               AND has(columns, concat({{loom_db:String}}, '.memory_embeddings.embedding')))
                AS vector_reads_indexed_ratio
         """
     ).result_rows
