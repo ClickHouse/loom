@@ -10291,16 +10291,20 @@ type GrantsRevokeInput struct {
 	Org       string `json:"org"`
 	Namespace string `json:"namespace"`
 	Subject   string `json:"subject"`
+	DryRun    *bool  `json:"dry_run,omitempty"`
 }
 
 // GrantsRevokeOutput is the response from grants.revoke.
 type GrantsRevokeOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Revoked     bool               `json:"revoked"`
-	RevokedAt   Optional[string]   `json:"revoked_at,omitempty"`
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Revoked           bool               `json:"revoked"`
+	RevokedAt         Optional[string]   `json:"revoked_at,omitempty"`
+	DryRun            *bool              `json:"dry_run,omitempty"`
+	Withheld          *[]WithheldTarget  `json:"withheld,omitempty"`
+	WithheldTruncated *bool              `json:"withheld_truncated,omitempty"`
 }
 
 // GrantsShareAgentInput is the request to grants.share_agent.
@@ -30813,6 +30817,13 @@ type WhyPr struct {
 	URL         *string `json:"url,omitempty"`
 	LinesBlamed *int64  `json:"lines_blamed,omitempty"`
 	MergeSHA    *string `json:"merge_sha,omitempty"`
+}
+
+// WithheldTarget is a model used by Loom operations.
+type WithheldTarget struct {
+	Namespace string `json:"namespace"`
+	Rows      int64  `json:"rows"`
+	Counted   *bool  `json:"counted,omitempty"`
 }
 
 // WordView is a model used by Loom operations.

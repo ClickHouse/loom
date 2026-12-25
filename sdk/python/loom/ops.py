@@ -8774,6 +8774,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "erasure.list": {"person_email": "", "reply_offset": ""},
     "facts.traverse": {"closure": "", "reply_offset": "", "audience": "audience"},
     "grants.create": {"field_classes": ""},
+    "grants.revoke": {"dry_run": "dry_run"},
     "insights.query": {"doc_sets": "doc_sets", "audience": "audience"},
     "namespace.register": {
         "archived_down_rank_factor": "",
@@ -21232,17 +21233,28 @@ class GrantsRevokeInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeOutput(TypedDict, total=False):
     revoked: Required[bool]
     revoked_at: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    withheld: NotRequired[list["WithheldTarget"]]
+    withheld_truncated: NotRequired[bool]
+
+
+class WithheldTarget(TypedDict, total=False):
+    namespace: Required[str]
+    rows: Required[int]
+    counted: NotRequired[bool]
 
 
 class GrantsShareAgentInput(TypedDict, total=False):

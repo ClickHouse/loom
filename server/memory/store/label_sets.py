@@ -11,13 +11,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from server.core import ch
 from server.core.datetimes import naive_utc_now_ms
+from server.core.label_scope import SUMMARY_COLUMNS, RemovalRule, SummaryEntry
 
 SETS: Final = "loom.label_sets"
 REMOVALS: Final = "loom.label_removals"
+# Every column of a summary row a write sets; `version` is its insert time.
+REMOVAL_COLUMNS: Final = ("org", *SUMMARY_COLUMNS)
 # A waited insert: a majority of the replicas hold it before the row that needs it is written.
 _WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
 # One removal entry of a target: (removed namespace, its incarnation, the rule).
@@ -110,6 +113,22 @@ async def removal_entries(
     }
 
 
+def removal_row(org: str, entry: SummaryEntry) -> dict[str, Any]:
+    """The summary row of `entry`, every column of `REMOVAL_COLUMNS`: the one row every
+    writer of the summary builds, a labelled write's and the recount's."""
+    return {
+        "org": org,
+        "namespace": entry.target,
+        "removed_namespace": entry.namespace,
+        "incarnation": entry.incarnation,
+        "rule": entry.rule,
+        "est_rows": entry.est_rows,
+        "counted_at": entry.counted_at,
+        "cleared": int(entry.cleared),
+        "actor": entry.actor,
+    }
+
+
 async def insert_removals(
     org: str, target: str, entries: Sequence[tuple[RemovalKey, HeldRemoval | None]], *, actor: str
 ) -> None:
@@ -117,18 +136,19 @@ async def insert_removals(
     An entry made live again keeps the estimate, count time and actor of the row it
     replaces, as the Postgres authority keeps them; a new one has no estimate yet."""
     now = naive_utc_now_ms()
-    rows: list[dict[str, Any]] = [
-        {
-            "org": org,
-            "namespace": target,
-            "removed_namespace": namespace,
-            "incarnation": incarnation,
-            "rule": rule,
-            "est_rows": held.est_rows if held else 0,
-            "counted_at": held.counted_at if held else now,
-            "cleared": 0,
-            "actor": held.actor if held else actor,
-        }
+    rows = [
+        removal_row(
+            org,
+            SummaryEntry(
+                target,
+                namespace,
+                incarnation,
+                cast("RemovalRule", rule),
+                held.est_rows if held else 0,
+                counted_at=held.counted_at if held else now,
+                actor=held.actor if held else actor,
+            ),
+        )
         for (namespace, incarnation, rule), held in entries
     ]
     if rows:

@@ -512,16 +512,16 @@ def test_taking_a_namespace_out_of_the_label_counts_the_rows_it_withholds(
 
 
 @pytest.mark.slow
-def test_nothing_is_copied_out_of_a_labelled_namespace_and_a_citation_carries_its_label(
+def test_a_copy_out_of_a_labelled_namespace_carries_its_label_and_a_move_is_refused(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    """A copy is a plain row of its destination and carries no label, and a moved document
-    keeps its own, which never names `t`: `memory.copy_to` and `knowledge.move` out of `t`
-    refuse a writer that holds `t`, `k` and `u` and store nothing, while a copy that stays
-    in `t` is made. A copy rule from `t` stands restricted, so its schedule is refused,
-    and its run and preview are refused. A write into `u` that cites `t`'s memory is
-    labelled with `t` and `k` and stored in `u`'s shadow: a reader of `t` and `u` without
-    `k` misses it, and one with `k` is served it."""
+    """A copy computes its own label, so a copy out of `t` carries `t`'s default label `k`:
+    `memory.copy_to` into `u` stores a copy that a reader of `u` alone misses and one of
+    `t`, `k` and `u` is served, and a copy rule from `t` previews `t`'s memory. A moved
+    document keeps its own label, which never names `t`, so `knowledge.move` out of `t`
+    refuses a writer that holds `t`, `k` and `u` and moves nothing. A write into `u` that
+    cites `t`'s memory is labelled with `t` and `k` and stored in `u`'s shadow: a reader of
+    `t` and `u` without `k` misses it, and one with `k` is served it."""
     w = _world(control_plane_url, mint_test_token, "label-copies")
     u = f"dest-{uuid.uuid4().hex[:6]}"
     _post(w.url, w.boss, "namespace.register", {"org": w.org, "namespace": u, "owner_email": OWNER})
@@ -538,12 +538,10 @@ def test_nothing_is_copied_out_of_a_labelled_namespace_and_a_citation_carries_it
     writer = w.token([w.t, w.k, u], "writer")
 
     copy = {"from_org": w.org, "from_namespace": w.t, "memory_key": "note", "to_namespace": u}
-    r = _call(w.url, writer, "memory.copy_to", copy)
-    assert r.status_code == 422 and _detail(r)["reason"] == "source_labelled", r.text[:300]
+    _post(w.url, writer, "memory.copy_to", copy)
     copied = {"org": w.org, "namespace": u, "agent": "-", "memory_key": "note"}
-    assert _post(w.url, writer, "memory.get", copied)["found"] is False
-    inside = {**copy, "to_namespace": w.t, "target_key": "note-copy"}
-    assert _post(w.url, writer, "memory.copy_to", inside)["target_namespace"] == w.t
+    assert _post(w.url, w.token([u], "viewer"), "memory.get", copied)["found"] is False
+    assert _post(w.url, w.token([w.t, w.k, u], "viewer"), "memory.get", copied)["found"] is True
 
     move = {"org": w.org, "namespace": w.t, "to_namespace": u, "source_uris": [doc["source_uri"]]}
     r = _call(w.url, writer, "knowledge.move", move)
@@ -561,13 +559,9 @@ def test_nothing_is_copied_out_of_a_labelled_namespace_and_a_citation_carries_it
         "enabled": True,
     }
     _post(w.url, writer, "memory.copy_rule.set", rule)
-    consent = {**rule, "schedule_hours": 24, "schedule_revision": 1}
-    r = _call(w.url, writer, "memory.copy_rule.set", consent)
-    assert r.status_code == 422 and _detail(r)["reason"] == "restricted", r.text[:300]
-    for run in ({"dry_run": True}, {"dry_run": False, "revision": 1}):
-        body = {"org": w.org, "namespace": u, "rule_id": "notes", **run}
-        r = _call(w.url, writer, "memory.copy_rule.run", body)
-        assert r.status_code == 422 and _detail(r)["reason"] == "source_labelled", r.text[:300]
+    preview = {"org": w.org, "namespace": u, "rule_id": "notes", "dry_run": True}
+    rows = _post(w.url, writer, "memory.copy_rule.run", preview)["rows"]
+    assert [r["memory_key"] for r in rows] == ["note"], rows
 
     cites = {
         "org": w.org,

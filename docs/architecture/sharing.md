@@ -833,6 +833,20 @@ A collection's name, not a lookup, decides that it is one, so a namespace that a
 used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
 active ones at boot.
 
+A revoke of `everyone` or `public`, and a move out from under a parent granted to everyone,
+also narrow what other places serve: rows written into them from this collection carry a
+removal of it, which lapses with the grant, and from then on those rows reach only readers
+of the collection, within the same poll interval and with no row rewritten
+([lapsed removals](labels.md#lapsed-removals)). `grants.revoke` with `dry_run: true`
+reports them first and changes nothing: it refuses wherever the revoke would, then lists
+each place the caller reads whose rows the revoke would withhold, with their estimated
+count (`withheld`, at most 200 places, `withheld_truncated` past them). The count is the
+removal summary's estimate of head rows, each with its chunks, embeddings and fields, over
+the place and its derived shadow, so it can include shadow rows the caller cannot read; a
+place with an entry not counted yet is listed with `counted: false`, its count a lower
+bound. A place the caller does not read is left out with no trace. Another subject's dry
+run answers an empty list.
+
 ## Read cost
 
 `namespace` follows `org` in every knowledge sort key, so a search over the collections

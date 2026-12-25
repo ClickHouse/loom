@@ -622,8 +622,7 @@ async def _evidence(
     if any(r.truncated for r in (own, tok, cit)):
         raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
     rows, (read, unread) = items.result(), reached.result()
-    carried = {str(e) for row in rows for e in row["input_namespaces"]}
-    carried |= {label_scope.removal_holder(str(e)) for row in rows for e in row["reach_removed"]}
+    carried = {e for row in rows for e in evidence_of(row)}
     targets = sorted({naming.target_of(str(row["namespace"])) for row in rows})
     known = await run_reads.label_state(ctx.org, [*read, *targets], also=unread)
     # A declared namespace the writer does not read adds its own entry alone.
@@ -757,6 +756,14 @@ async def _item_rows(ctx: WriteContext, refs: Sequence[EvidenceRef]) -> list[Map
     return [row for rows in read for row in rows]
 
 
+def evidence_of(row: Any) -> tuple[str, ...]:
+    """What a stored row (a mapping or an object with the label columns) passes on to a
+    write built from it, beside its namespace's own entries: every entry of its label and
+    the holder (`<namespace>#<incarnation>`) of every removal it carries, lapsed or not."""
+    entries, removed = rules.row_label(row)
+    return tuple(sorted({*entries, *map(label_scope.removal_holder, removed)}))
+
+
 async def _items(
     org: str, kind: str, namespace: str, keys: list[str]
 ) -> Sequence[Mapping[str, Any]]:
@@ -800,25 +807,91 @@ async def _reaches(org: str, namespace: str) -> bool:
 async def target_facts(
     ctx: WriteContext, names: Collection[str], *, person_reads: bool = False
 ) -> TargetFacts:
-    """What holds now for the write's target over the namespaces its evidence names: its
-    default label, from the org's cached settings; those of `names` granted to everyone in
-    the org, with the removal rule each takes; the access mirrors among them; a person
-    writer's own personal collection; and whether the target labels people's writes
-    (`person_reads`, as the caller read it). The public reaches no target, and no name is
-    granted to the public (`namespace_labels.everyone_granted`)."""
+    """What holds now for the write's target over the namespaces its evidence names: what
+    the grants and label settings hold (`_grant_target_facts`), a person writer's own
+    personal collection, and whether the target labels people's writes (`person_reads`,
+    as the caller read it)."""
     if not names:
         return TargetFacts(ctx.target, label_person_writes=person_reads)
-    everyone, org_readable = await namespace_labels.everyone_granted(ctx.org, names)
-    granted: dict[str, RemovalRule] = {n: "everyone" for n in everyone}
-    granted.update(dict.fromkeys(org_readable, "org_readable"))
-    return TargetFacts(
-        namespace=ctx.target,
-        default_label=await namespace_labels.default_label(ctx.org, ctx.target),
-        granted_everyone=granted,
-        mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
+    return dataclasses.replace(
+        await _grant_target_facts(ctx.org, ctx.target, names),
         personal_collection=await _personal_collection(ctx, names),
         label_person_writes=person_reads,
     )
+
+
+async def _grant_target_facts(org: str, target: str, names: Collection[str]) -> TargetFacts:
+    """What the grants and label settings hold now for `target` over `names`: its default
+    label, whether the public reaches it, those of `names` granted to the public and to
+    everyone in the org (with the removal rule each takes), and the access mirrors among
+    them."""
+    gf = await namespace_labels.grant_facts(org, target, names)
+    everyone: dict[str, RemovalRule] = {n: "everyone" for n in gf.granted_everyone}
+    everyone.update(dict.fromkeys(gf.org_readable, "org_readable"))
+    return TargetFacts(
+        namespace=target,
+        default_label=gf.default_label,
+        public_reachable=gf.public_reachable,
+        granted_public=gf.granted_public,
+        granted_everyone=everyone,
+        mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
+    )
+
+
+async def label_for_copy(
+    org: str, src: Any, target: str, *, shared_by: WriteContext | None = None
+) -> LabelSet:
+    """The label of a copy of the stored row `src` into `target`, under the removal rules
+    that hold for `target` now: a removal `src` carries, lapsed or not, stays in the
+    copy's label or in its removals.
+
+    A copy rule's copy (no `shared_by`) is labelled as a workload's write citing `src`:
+    from the entries of `src`'s namespace with its default label's, and everything `src`
+    carries (`evidence_of`). A copy a caller asked for (`memory.copy_to`,
+    `memory.cross_promote`) is labelled as that caller's write into `target` citing `src`
+    alone (`shared_by`), under its writer rules and the target's facts as its `memory.set`
+    reads them. A person's own reach stands in for what it reads where the target does not
+    label people's writes, so the source namespace itself stays out of a person's copy
+    there; every other copy passes it on as a read of it does (`run_reads.served_entries`).
+    What a reader of the row needs beside it always travels: the source's default label
+    and everything `src` carries. Raises 422 `label_too_wide` or `derived_from_mirror` for a
+    label that cannot be stored, 503 `derivation_pending` when the label state cannot be
+    read, and 503 `rollout_incomplete` until every build stores what the label needs. The
+    writer rule and kind go on the call's ledger row, as `label_for_write` puts them."""
+    p = shared_by.principal if shared_by is not None else None
+    by_person = p is not None and p.rule == "person"
+    source = naming.target_of(str(src.namespace))
+    try:
+        person_reads = by_person and await namespace_labels.label_person_writes(org, target)
+        shares = by_person and not person_reads
+        known = await run_reads.label_state(org, [source])
+        served = run_reads.served_entries(known, [source], bot=run_reads.working_bot(p))
+        passed = {entry_text(e) for e in served if not (shares and e.namespace == source)}
+        items = tuple(sorted({*evidence_of(src), *passed}))
+        names = {entry_namespace(e) for e in items if not is_person_entry(e)}
+        if shared_by is None:
+            facts = await _grant_target_facts(org, target, names)
+        else:
+            facts = await target_facts(shared_by, names, person_reads=person_reads)
+    except LabelStateUnavailable as e:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    limit = int(settings.write_label_max_namespaces)
+    out = rules.compute(
+        Evidence(derived_from=items, derived_from_given=True),
+        facts,
+        "bot" if p is None else p.rule,
+        "workload" if p is None else p.kind,
+        max_namespaces=limit,
+        family="" if p is None else p.family,
+    )
+    if isinstance(out, Refusal):
+        raise _refused(out, limit)
+    if (out.entries and not await namespace_labels.label_writes_ready()) or (
+        out.reach_removed and not await namespace_labels.removals_ready()
+    ):
+        raise machines.rollout_refusal()
+    request_work.note_writer(out.writer_rule, out.writer_kind)
+    return out
 
 
 async def _personal_collection(ctx: WriteContext, names: Collection[str]) -> str:
@@ -919,6 +992,11 @@ async def record_pair(
     )
     current = await label_scope.scope(org, [naming.target_of(namespace)])
     return rules.pair_of(rows, current)
+
+
+# The source_trace of the tombstone a keyed write or a copy leaves on its key's version
+# under the other name (`handlers.tombstone_unannounced`).
+SUPERSEDED_TRACE: Final = "superseded:label"
 
 
 # The label sets and removal entries this process stored or found live, so a later write

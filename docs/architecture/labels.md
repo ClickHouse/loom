@@ -56,9 +56,8 @@ a document read through it, among others. `tests/unit/test_label_table_census.py
 for a content table in none of the three, and for a labelled table whose columns
 `schemas/schema.sql` lacks.
 
-`memory.copy_to`, `memory.cross_promote`, `memory.promote`, a copy rule's run and
-`memory.move_to_team` copy no labelled row out of its namespace. The copy would be stored
-in the destination itself, whose reads check no label set, so every reader there would be
+`memory.promote` and `memory.move_to_team` copy no labelled row out of its namespace, which
+they would store as it is. The copy would be stored in the destination itself, whose reads check no label set, so every reader there would be
 served it. A removal the row carries was judged for the readers of the row's namespace, and
 can be wrong for the destination from its first read: an `everyone` removal says that every
 reader of the row's namespace reads the removed one, which the readers of a public
@@ -74,17 +73,16 @@ instance export that selects it would refuse from then on. Moving a private note
 carries its team's removal into that team therefore answers 422. `memory.promote` copies
 into `loom.shared`, which has no label column and so keeps no removal: it refuses every
 one, its own namespace's included (`refuse_labelled_copy` with no destination namespace).
+`memory.copy_to`, `memory.cross_promote` and a copy rule's run copy a labelled row: they
+compute a label of their own for the copy ([lapsed removals](#lapsed-removals)).
 
-A copy rule's evaluation reports such a row `refused`, reason `labelled`, before the bound of
-undecided proposals counts the new matches, so labelled rows take none of its slots. Its
-candidates are the source's own rows, read in the call's label scope: a row whose removal
-lapsed for the caller is no candidate, as for a missing row, so a preview never names it. A
-row of the source's shadow is never one, since a rule never copies it, so an owner's run and
-the worker's scheduled run, which has no caller and reads no shadow, count the same rows
-toward the bound of 1,000 candidates. A run's write reads its source again and refuses it as the other paths do,
-so a row found labelled only then is `refused`, reason `labelled_copy_refused`; a read that
-finds another row under the key than the one evaluated, such as a newer row of the shadow at
-the same identity, is `refused`, reason `changed`.
+A copy rule's candidates are the source's own rows, read in the call's label scope: a row
+whose removal lapsed for the caller is no candidate, as for a missing row, so a preview never
+names it. A row of the source's shadow is never one, since a rule never copies it, so an
+owner's run and the worker's scheduled run, which has no caller and reads no shadow, count
+the same rows toward the bound of 1,000 candidates. A run's write reads its source again: a
+read that finds another row under the key than the one evaluated, such as a newer row of the
+shadow at the same identity, is `refused`, reason `changed`.
 `memory.move_to_team` refuses a note stored in the home's derived shadow that the caller is
 served, where its read of the home alone would answer it as missing; one the caller is not
 served answers as missing. A row whose only label column is `derived_from_run` is copied
@@ -211,8 +209,10 @@ Its `label_preview` counts:
   person judged for a change that adds one is a read of what they reach, so at most 200
   are (`persons_judged`): the caller first, then by role, admins first. Past them more
   people may lose reach, and each granted group is still judged whole;
-- the rows a namespace taken out of the label withholds (`rows_withheld`), the estimated
-  rows of the `default_label` removal entries that lapse;
+- the rows the change withholds (`rows_withheld`), the estimated rows of every removal
+  entry of the namespace it lapses: those of a namespace taken out of the label, and the
+  `everyone` and `org_readable` ones once the change lets the public reach the namespace
+  as a working one ([lapsed removals](#lapsed-removals));
 - the namespace's admins among the people losing reach, at most 20 by subject, with their
   total, who lose its administration too;
 - whether the caller keeps reach (`caller_keeps`): false when the caller holds a grant
@@ -309,14 +309,15 @@ answered as if no namespace had a label. A label set that names a labelled names
 held only with that namespace's label (`_admission`). With auth off every namespace is
 read, so the step admits each one and reads no label state.
 
-A copy or a fork is stored as a plain row of its destination and carries no label, and a
-moved document keeps its own label, which never names the namespace it leaves. So nothing
-is copied, forked or moved out of a namespace with a default label into another one
-(`namespace_labels.refuse_labelled_source`): `memory.copy_to`, `memory.cross_promote`,
-`procedure.fork`, `skill.fork`, `knowledge.move` and a copy rule's run and preview refuse
-such a source with 422 `VALIDATION_FAILED`, reason `source_labelled`, and a copy rule from
-one stands `restricted`, so a schedule is neither consented to nor run
-([copy rules](copy-rules.md#the-owners-standing)). A copy that stays in the namespace stays
+A fork is stored as a plain row of its destination and carries no label, and a moved
+document keeps its own label, which never names the namespace it leaves. So nothing is
+forked or moved out of a namespace with a default label into another one
+(`namespace_labels.refuse_labelled_source`): `procedure.fork`, `skill.fork` and
+`knowledge.move` refuse such a source with 422 `VALIDATION_FAILED`, reason
+`source_labelled`. A copy computes its own label, which carries the source's default label
+([lapsed removals](#lapsed-removals)): `memory.copy_to`, `memory.cross_promote` and a copy
+rule copy out of such a namespace, and a copy rule from one stands as any other
+([copy rules](copy-rules.md#the-owners-standing)). One that stays in the namespace stays
 behind its label and is made. With auth off nothing is refused.
 
 `authz.claims_reach`, which decides an authority Loom keeps for an owner rather than a
@@ -646,6 +647,101 @@ reason, for a converted read that keeps a namespace term of its own, and for a f
 that takes `label_scope.every_row` without its reason in `PLAIN_SCOPE` or builds a `LabelScope`
 by hand.
 
+### Lapsed removals
+
+A grant or setting change hides rows in place: no row is rewritten, moved or embedded
+again. The lapse rule reads the org's primitives (`namespace_labels.primitives`): each
+namespace's incarnation and default label, the working namespaces, the collection tree,
+the collections granted to everyone and to the public, and the org-readable code
+namespaces. Each comes from its own cache and moves with its own watermark, so every
+replica applies a change within `acl_watermark_poll_seconds`, or `grant_cache_ttl_seconds`
+where no watermark is written. A collection is granted to everyone when it or an ancestor
+holds the grant (`label_scope.grant_facts`), walked up the tree as the gate walks it
+(`collection_tree.lineage`), while a public grant reaches only the collection it names.
+An entry lapses when:
+
+| Change                                                                                    | Entries that lapse                                                               |
+| ----------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `everyone` revoked on a collection, or on one above it                                    | `everyone` entries of it and of each one below it that holds no grant of its own |
+| a collection moved out from under a parent granted to everyone                            | its `everyone` entries                                                           |
+| `public` revoked on a collection                                                          | its `public` entries                                                             |
+| a code namespace no longer org-readable                                                   | its `org_readable` entries                                                       |
+| `public` granted on the target, or on every namespace of a working target's default label | the target's `everyone` and `org_readable` entries                               |
+| the target's default label narrowed                                                       | its `default_label` entries for the names it left out                            |
+| the target made a working namespace whose whole default label the public reaches          | the target's `everyone` and `org_readable` entries                               |
+| the removed namespace erased                                                              | every entry of the earlier incarnation                                           |
+
+The same rule over the primitives before and after a change (`label_scope.with_change`,
+`newly_lapsed`) names the entries the change would lapse. A dry run reads it
+(`namespace_labels.lapse_preview`): `grants.revoke` with `dry_run` for `everyone` or
+`public`, and the default label's dry run. A preview reads the summary entries that name
+the namespaces the change reaches, or those of the targets it changes, at most
+`ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
+that meets the bound logs the org and refuses 503 rather than undercount; only an org
+past `label_removals_max`, whose rows with an entry every read already hides, meets it.
+The preview lists each target with the rows its newly lapsed entries hold by estimate.
+The estimate is the summary's, over the target and its derived shadow, so it can count
+shadow rows the caller cannot read; an entry no count has estimated yet adds nothing, and
+its target is listed as not counted (`counted: false`), its rows a lower bound. A target
+is listed only when it holds rows, or entries not yet counted, and the caller reads it
+(`authz.row_reach` answers yes): a target the caller does not read, or whose reach cannot
+be verified, leaves no name, count or absence in the reply. The list is cut at
+`LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter. The default label's dry run applies
+both settings it changes, the default label and `working_for`, before it counts.
+
+A copy carries no label column as stored: it computes its own from what the source row
+passes on (`labels.label_for_copy`), so a removal the source carries, lapsed or not, stays
+in the copy's label or in its removals. A copy rule's copy is labelled as a workload's
+write citing the source: the source namespace's entries, its default label's, every entry
+of its label and the holder of every removal it carries. `memory.copy_to` and
+`memory.cross_promote` label their copy the same way as the caller's write into the
+destination, under its writer rules and the destination's facts as its `memory.set` reads
+them. A person's own reach stands in for what it reads where the destination does not
+label people's writes, so a person's copy there leaves the source namespace itself out;
+every other copy, a bot's among them, names it. A copy whose label holds a person's entry
+is that person's row, filed under the person as any such write is. A labelled copy is
+stored in the destination's shadow after its label set and removal entries are written,
+and supersedes the key's live version under the other name; a copy whose label cannot be
+stored is refused with the label rule's reason (`label_too_wide`, `derived_from_mirror`),
+the copy rule's refused item for a run.
+
+### The removal summary
+
+`label_removals` holds, per entry, `est_rows`, a planning estimate of the head rows that
+carry it, and `cleared`, set once a verifying count found no row carrying it. A head's
+chunks, embeddings and fields go with it, so the estimate counts them only for an entry no
+head carries. Neither decides a read: the predicate applies every lapsed entry, cleared or
+not. A dry run reports the estimates.
+
+The `label_upkeep` worker keeps the estimates. Each pass reads, per org, the entries due a
+count, the oldest count first and at most `RECOUNT_ENTRIES_PER_PASS` (500): those no count
+has estimated yet and those last counted a day ago or more, cleared ones included. For
+each target one statement counts the rows of the target and its shadow that carry each
+entry, over every table that carries `reach_removed`, head rows apart from dependent ones,
+with `FINAL` on a `ReplacingMergeTree` table and `max_execution_time` 120
+(`COUNT_SECONDS`) for the whole count; memory heads and working-memory blocks are counted
+in Postgres under its memory authority. A target is started only with room left in the
+pass for its count and its daily read. Each counted entry is written back whole by a
+waited insert: cleared with no row, live with its count otherwise. A cleared entry rows
+carry again is re-opened, and once a day per target the entries its rows carry and the
+summary lacks are added with their counts; each is counted in
+`loom.labels.summary_repaired`. An added entry moves the org's removal watermark, as a
+write's new entry does, since no process holds it yet. A count that fails or times out, or
+a read of what a target's rows carry that meets `CARRIED_MAX` (10,000) entries, leaves the
+target's entries as they were, and an org whose due entries cannot be read is left for the
+next pass; the pass goes on with the next target or org. Before it writes, the recount
+asks the erasure ledger for an erasure unfinished since it read the entries that may reach
+the target, and leaves such a target as it was: the erasure deletes its entries, and the
+write would bring them back. A target left as it was rests for an hour in the worker's
+process: the due read leaves its entries out, so they take no other entry's place and no
+pass time. A pass starts at the org the last one did not finish (the pass's resume
+cursor), so an org whose counts outlast a pass keeps no later org from its count. The
+recount moves `counted_at` at every count, so an erasure replay does not date the
+summary's writes by it: each entry is written with the rows that carry it, which date the
+write. `label_upkeep.rebuild_target` recounts every entry of one target and every one its
+rows carry; a read at its bound, the summary's or the rows', refuses rather than recount a
+part.
+
 ## Computing a write's label
 
 `memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes compute each
@@ -959,8 +1055,9 @@ account of its label:
   (`tests/integration/label_store_cases.py`). An ingest op that names a source declares
   each item through `labels.source_entry_declaration`. The copies (`memory.copy_to`,
   `memory.cross_promote`, `memory.copy_rule.run`) take no content and write a row read
-  from another namespace: they are listed with the ops that store no computed label, and
-  each refuses a source with a [default label](#reading-a-labelled-namespace).
+  from another namespace: they are listed in `DERIVES` as carrying the labels of the row
+  they copy (`labels.label_for_copy`), a source's [default label](#reading-a-labelled-namespace)
+  included.
 - **Workers.** Each row of the worker registry has one row in
   `server/workers/derivation_census.py`: it writes no content row (`no_content`), carries
   the label columns of what it rewrites (`carries`), reads no shadow so writes no
@@ -1281,8 +1378,8 @@ tombstoned one included.
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read.
 - **Promote.** `memory.promote` refuses a labelled source row with 422
-  `LABELLED_COPY_REFUSED`, as every copy out of its namespace does: `loom.shared` carries no
-  label column, so the copy would reach readers the label excludes.
+  `LABELLED_COPY_REFUSED`, as a move to a team does: `loom.shared` carries no label column,
+  so the copy would reach readers the label excludes.
 
 ## Working memory
 

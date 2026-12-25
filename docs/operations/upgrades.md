@@ -1267,6 +1267,45 @@ follow from builds that predate them:
   a label set that holds the user's entry in a bot's form, and its census does not count
   that set.
 
+## Removals that lapse on a grant to the public
+
+A release decides whether a removal lapsed from the grants to the public too ([lapsed
+removals](../architecture/labels.md#lapsed-removals)): once the public reaches a target (a
+`public` grant on it, or on every namespace of a working namespace's default label), its
+rows' `everyone` and `org_readable` removals lapse, and a `public` removal holds while its
+namespace keeps the grant. A replica of the previous build reads no grant to the public:
+it serves those rows as before the grant, and hides every row that carries a `public`
+removal from a reader who cannot read the collection the removal names. During a rolling
+upgrade the two builds answer such a row differently until every replica runs the new one;
+the lapses both builds share (`everyone` revoked, a move, a narrowed default label, an
+erased namespace) apply on every replica. `grants.revoke` with `dry_run` is refused by a
+replica of the previous build, which names the field it does not know, so a dry run never
+revokes.
+
+The same facts change what a labelled write stores on the new build. A write that read a
+collection granted to the public stores a `public` removal of it in place of a label
+entry, and a write into a target the public reaches keeps a collection granted to everyone
+as a label entry in place of an `everyone` removal. Until every replica runs the new
+build, a replica of the previous one hides a row carrying such a `public` removal from
+every reader of the target who cannot read the collection the removal names.
+
+The new build labels every copy ([the copy's
+label](../architecture/copy-rules.md#the-copys-label)) and stores a copy whose label names
+a namespace in the destination's derived shadow. A copy rule's run on a replica of the
+previous build reads the destination under its own name only. It does not see a copy in
+the shadow, and proposes the same source a second time, in the destination itself with no
+label. Like every copy a rule makes, that proposal is served to no reader until a review
+accepts it, and runs of the new build leave it as it is. A source a rule proposes twice
+during the upgrade has one proposal of each kind: accepting the one in the destination
+itself serves the source's content to every reader of the destination.
+
+A replica of the previous build still refuses what the new one copies with a label: a
+source row that carries a label or a removal (422 `LABELLED_COPY_REFUSED`, a rule's
+`labelled`), and a source namespace with a default label (422 `VALIDATION_FAILED`, reason
+`source_labelled`, and a rule out of one stands `restricted`). A copy that replica refused
+during the upgrade writes nothing, and is asked again once every replica runs the new
+build.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor
@@ -3701,7 +3740,8 @@ Follow its lines:
   It reads the newest 100 writers of each of the request ledger and the audit rows of the
   window, waiting up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds) for
   each read; a count past what it read says "at least". Stop the named bots' writing jobs,
-  wait, and run the check again.
+  wait, and run the check again. A copy rule's copy is labelled as a workload's write, so
+  the line also names whoever ran a copy rule: save its rules with `enabled: false` too.
 - `rollback_registered_writers` warns with every registered bot that can write (a
   platform admin, or a bot with `writer` or `admin` on a namespace that is neither
   read-only nor grants-only), read from Postgres under the Postgres authority, and both
@@ -3730,10 +3770,10 @@ Follow its lines:
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
 
-Ledger rows for private namespaces may be absent; the audit rows of `memory.set` and
-`knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
-could still write. On a build at or above the reading release, labelled rows stay hidden
-from every read until the roll-forward.
+Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
+`knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
+the registered-bot warning lists every bot that could still write. On a build at or above
+the reading release, labelled rows stay hidden from every read until the roll-forward.
 
 ### Downgrading an installer install
 

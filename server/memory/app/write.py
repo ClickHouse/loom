@@ -128,11 +128,6 @@ _WRITE_OUTCOME_BY_ERROR_CODE: dict[str, str] = {
 _WRITE_OUTCOME_UNMAPPED = "error"
 
 
-# The source_trace of the tombstone a keyed write leaves on its key's version under the
-# other name (`_supersede_other_name`).
-SUPERSEDED_TRACE = "superseded:label"
-
-
 async def _supersede_other_name(w: _SetWrite) -> None:
     """Tombstone the key's live versions under the other name than the row `w` stored,
     with their vectors and chunks (`handlers.tombstone_unannounced`, `source_trace`
@@ -156,7 +151,7 @@ async def _supersede_other_name(w: _SetWrite) -> None:
     try:
         await tombstone_unannounced(
             others,
-            trace=SUPERSEDED_TRACE,
+            trace=labels.SUPERSEDED_TRACE,
             op="memory.set",
             superseded=True,
         )

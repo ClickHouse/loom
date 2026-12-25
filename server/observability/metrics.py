@@ -89,6 +89,7 @@ _link_target_checks: Any = None
 _extractor_matches: Any = None
 _entity_resolutions: Any = None
 _entity_suggestions: Any = None
+_label_summary_repaired: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -290,6 +291,7 @@ def init_domain_metrics(meter: Any) -> None:
     try:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
+        _init_label_instruments(meter)
         _init_link_check_instruments(meter)
         _init_finding_instruments(meter)
         _init_document_instruments(meter)
@@ -637,6 +639,18 @@ def _init_memory_instruments(meter: Any) -> None:
         )
         for event in ("made", "accepted", "rejected", "expired", "dropped")
     }
+
+
+def _init_label_instruments(meter: Any) -> None:
+    """The instrument of the label removal summary's recount."""
+    global _label_summary_repaired
+    # Label removal entries a verifying count found rows for after the summary had
+    # cleared or missed them: the summary's estimate was wrong, never the read predicate.
+    _label_summary_repaired = meter.create_counter(
+        name="loom.labels.summary_repaired",
+        description="Label removal entries a recount re-opened or added to the summary",
+        unit="1",
+    )
 
 
 def _init_link_check_instruments(meter: Any) -> None:
@@ -3249,6 +3263,17 @@ def set_links_unresolved_ratio(by_relation: Mapping[str, Sequence[int]]) -> None
         for label, (unresolved, checked) in shares.items():
             if checked:
                 _links_unresolved.set(unresolved / checked, attributes={"relation": label})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_label_summary_repaired(n: int) -> None:
+    """Count `n` label removal entries a recount re-opened or added. Never raises."""
+    if _label_summary_repaired is None or n <= 0:
+        return
+    try:
+        _label_summary_repaired.add(int(n))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

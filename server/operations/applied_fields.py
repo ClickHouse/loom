@@ -115,6 +115,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `field_classes` in `ignored_args`, so a caller never believes a grant lists classes
     # an older replica dropped.
     "grants.create": {"field_classes": ""},
+    # A server a release behind refuses `dry_run` (`arg_check.DRY_RUN_KEYS`) and revokes
+    # nothing. Only a server without that guard would revoke the grant; its answer then
+    # carries no `dry_run`, which the SDKs report as not applied.
+    "grants.revoke": {"dry_run": "dry_run"},
     # A server a release behind runs the statement without the document sets, so a
     # statement that reads one fails, and names `doc_sets` in `ignored_args`; a current
     # one answers `doc_sets`.
