@@ -523,6 +523,11 @@ fn memory_clean_up() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.clean_up:audience"
+    );
+    assert_eq!(
         encoded["groups"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.clean_up:groups"
@@ -3375,6 +3380,11 @@ fn memory_changes() {
     let value: clickhouse_loom::MemoryChangesOutput = serde_json::from_str("{\"since\":\"sample\",\"until\":\"sample\",\"changes\":[],\"counts\":{},\"coverage\":{\"complete\":false,\"summary\":\"sample\"}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.changes:audience"
+    );
     assert_eq!(
         encoded["truncated"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
@@ -12368,6 +12378,11 @@ fn memory_demonstrate() {
         "memory.demonstrate:few_shot_block"
     );
     assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.demonstrate:source_class"
+    );
+    assert_eq!(
         encoded["examined"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.demonstrate:examined"
@@ -12835,6 +12850,11 @@ fn namespace_get() {
         encoded["facet_person_grouping"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:facet_person_grouping"
+    );
+    assert_eq!(
+        encoded["label_person_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:label_person_writes"
     );
     assert_eq!(
         encoded["created_at"],
@@ -14301,6 +14321,11 @@ fn collection_settings_set() {
         encoded["attribution_preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:attribution_preview"
+    );
+    assert_eq!(
+        encoded["label_person_writes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:label_person_writes"
     );
 }
 #[test]

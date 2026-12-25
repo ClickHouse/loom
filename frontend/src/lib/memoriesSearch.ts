@@ -22,8 +22,12 @@ export const KEYWORD_PAGE = 100;
 /** Whether a row carries a stored writer tuple: a server that predates the fields, the `*`
  *  wildcard and a chunk without them do not. Even a namespace-wide or shared row
  *  and its search hit share one identity (`rowIdOf`). */
-export function hasWriterTuple(r: { agent?: string; user_id?: string; session_id?: string }): boolean {
-  return Boolean(r.agent && r.agent !== "*" && r.user_id && r.session_id);
+export function hasWriterTuple(r: {
+  agent?: string;
+  user_id?: string;
+  session_id?: string;
+}): r is { agent: string; user_id: string; session_id: string } {
+  return Boolean(typeof r.agent === "string" && r.agent !== "*" && r.user_id && r.session_id);
 }
 
 /** A row under agent `-` may still belong to a particular user or session.
@@ -122,7 +126,7 @@ export async function resolveSearchWriter(
           (row) =>
             row.memory_key === hit.memory_key &&
             row.version_text === hit.version_text &&
-            (!row.agent || row.agent === agent) &&
+            (row.agent === undefined || row.agent === agent) &&
             (!user_id || !row.user_id || row.user_id === user_id) &&
             (!session_id || !row.session_id || row.session_id === session_id),
         ),

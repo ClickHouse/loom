@@ -8759,6 +8759,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "attribution_opt_out_remove": "",
         "dry_run": "",
         "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
     },
     "conversation.search": {"page": "", "audience": "audience"},
     "cost.summary": {"measures": "", "reply_offset": ""},
@@ -9239,8 +9240,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.bulk_set": {"audience": "audience"},
     "memory.chain": {"audience": "audience"},
     "memory.change_requests": {"reply_offset": "", "audience": "audience"},
-    "memory.changes": {"reply_offset": ""},
-    "memory.clean_up": {"reply_offset": ""},
+    "memory.changes": {"reply_offset": "", "audience": "audience"},
+    "memory.clean_up": {"reply_offset": "", "audience": "audience"},
     "memory.consolidate": {"audience": "audience"},
     "memory.copy_rule.list": {"reply_offset": ""},
     "memory.definitions.disputes": {"reply_offset": "", "audience": "audience"},
@@ -16174,6 +16175,7 @@ class CollectionEntry(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class OptOutEntryOut(TypedDict, total=False):
@@ -16218,6 +16220,7 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
@@ -16233,6 +16236,7 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -16242,6 +16246,7 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_person_writes: NotRequired[Optional[bool]]
 
 
 class AttributionPreview(TypedDict, total=False):
@@ -33578,6 +33583,7 @@ class ChangeSuggestion(TypedDict, total=False):
 class MemoryChangesInput(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times and how each"
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33598,6 +33604,7 @@ class MemoryChangesInput(TypedDict, total=False):
 class MemoryChangesBody(TypedDict, total=False):
     "List the keys of a namespace that changed between two record times and how each"
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33616,6 +33623,7 @@ class MemoryChangesBody(TypedDict, total=False):
 
 
 class MemoryChangesOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     since: Required[str]  # date-time as ISO-8601 text
     until: Required[str]  # date-time as ISO-8601 text
     changes: Required[list["MemoryChange"]]
@@ -33650,6 +33658,7 @@ class MemoryChange(TypedDict, total=False):
 class MemoryCleanUpInput(TypedDict, total=False):
     "The memories of a namespace to consider removing, and why; it changes nothing."
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33659,11 +33668,13 @@ class MemoryCleanUpInput(TypedDict, total=False):
     group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryCleanUpBody(TypedDict, total=False):
     "The memories of a namespace to consider removing, and why; it changes nothing."
 
+    audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     reply_offset: NotRequired[Optional[int]]
     reply_item_offset: NotRequired[Optional[int]]
@@ -33673,9 +33684,11 @@ class MemoryCleanUpBody(TypedDict, total=False):
     group: NotRequired[Optional[Literal["misleading", "unused", "not_served"]]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class MemoryCleanUpOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
     groups: NotRequired[list["CleanUpGroup"]]
     rows: NotRequired[list["CleanUpRow"]]
     next_cursor: NotRequired[Optional[str]]
@@ -33703,6 +33716,7 @@ class CleanUpRow(TypedDict, total=False):
     served_days: NotRequired[int]
     last_served_on: NotRequired[str]
     source_ref: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryClearInput(TypedDict, total=False):
@@ -34494,6 +34508,7 @@ class MemoryDemonstrateOutput(TypedDict, total=False):
     abstain: NotRequired[bool]
     abstain_reason: NotRequired[str]
     few_shot_block: NotRequired[str]
+    source_class: NotRequired[str]
     examined: NotRequired[int]
     labelled: NotRequired[int]
 
@@ -34503,6 +34518,7 @@ class DemonstrationRow(TypedDict, total=False):
     text: Required[str]
     label: Required[str]
     similarity: Required[float]
+    source_class: NotRequired[str]
 
 
 class MemoryDemoteInput(TypedDict, total=False):
@@ -38690,6 +38706,7 @@ class Suggestion(TypedDict, total=False):
     target_set_aside: NotRequired[str]
     reason: Required[str]
     quote: NotRequired[str]
+    source_class: NotRequired[str]
     said_by: Required[Literal["user", "assistant", "mixed"]]
     said_by_person: NotRequired[str]
     said_by_you: NotRequired[bool]
@@ -39167,6 +39184,7 @@ class UserCorrectionEvent(TypedDict, total=False):
     msg_id: NotRequired[str]
     dismissed: NotRequired[bool]
     offer_id: Required[str]
+    source_class: NotRequired[str]
 
 
 class UserCorrectionOffer(TypedDict, total=False):
@@ -39180,6 +39198,7 @@ class UserCorrectionOffer(TypedDict, total=False):
     stated_key: NotRequired[str]
     sessions: NotRequired[list["UserCorrectionSession"]]
     reopened_at: NotRequired[Optional[str]]
+    source_class: NotRequired[str]
 
 
 class UserCorrectionSession(TypedDict, total=False):
@@ -39858,6 +39877,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
+    label_person_writes: NotRequired[Optional[bool]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 

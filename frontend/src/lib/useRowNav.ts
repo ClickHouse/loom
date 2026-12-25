@@ -15,6 +15,8 @@ const OUT = "data-rove-out";
 export interface RowNavOptions {
   /** Off while a drawer or dialog over the list owns the keys, or the list is empty. */
   enabled?: boolean;
+  /** In a dialog, listen only while focus is in this list. */
+  local?: boolean;
   /** A detail panel that takes focus on selection. Its own controls keep their keys. */
   detail?: RefObject<HTMLElement>;
 }
@@ -36,7 +38,7 @@ export interface RowNavOptions {
  * (a click) makes its row the current one. The checkboxes are never tab stops: `Space`
  * reaches them.
  */
-export function useRowNav({ enabled = true, detail }: RowNavOptions = {}): (el: HTMLElement | null) => void {
+export function useRowNav({ enabled = true, detail, local }: RowNavOptions = {}): (el: HTMLElement | null) => void {
   const [list, setList] = useState<HTMLElement | null>(null);
   const stop = useRef<HTMLElement | null>(null);
 
@@ -133,7 +135,7 @@ export function useRowNav({ enabled = true, detail }: RowNavOptions = {}): (el: 
       End: () => !owned() && !!here() && focus(rows().at(-1)),
     };
   }, [detail, list, rows]);
-  useKeyboard(bindings, enabled && !!list);
+  useKeyboard(bindings, enabled && !!list, local ? list : null);
 
   return setList;
 }

@@ -4570,6 +4570,7 @@ export interface CollectionEntry {
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
+  label_person_writes?: boolean | null;
 }
 
 export interface OptOutEntryOut {
@@ -4619,6 +4620,8 @@ export interface CollectionSettingsSetInput {
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
+  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off). */
+  label_person_writes?: boolean | null;
 }
 
 export interface AttributionPreview {
@@ -4648,6 +4651,8 @@ export interface CollectionSettingsSetOutput {
   archived_down_rank_factor?: number | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
+  /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
+  label_person_writes?: boolean | null;
 }
 
 export interface ComplianceExportInput {
@@ -13675,7 +13680,7 @@ export interface KnowledgeSourceRevocation {
   purged?: number;
   /** Copies a legal hold keeps, each purged once its holds are released, once the purge is done; 0 before, and for a source whose copies are in a mirror to anyone bu */
   deferred?: number;
-  /** The legal holds that defer copies ("H-7"), to an admin of the namespace; null for anyone else. */
+  /** The legal holds that defer copies ("H-7"), to an admin of the namespace whose read is not narrowed to an audience; null for anyone else. */
   hold_ids?: string[] | null;
 }
 
@@ -18203,6 +18208,8 @@ export interface MemoryChangeRequestsOutput {
 }
 
 export interface MemoryChangesInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   reply_chars?: number | null;
   reply_offset?: number | null;
   reply_item_offset?: number | null;
@@ -18241,6 +18248,7 @@ export interface MemoryChange {
 }
 
 export interface MemoryChangesOutput {
+  audience?: string | null;
   since: string; // date-time
   until: string; // date-time
   changes: MemoryChange[];
@@ -18251,6 +18259,8 @@ export interface MemoryChangesOutput {
 }
 
 export interface MemoryCleanUpInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   reply_chars?: number | null;
   reply_offset?: number | null;
   reply_item_offset?: number | null;
@@ -18260,6 +18270,7 @@ export interface MemoryCleanUpInput {
   group?: "misleading" | "unused" | "not_served" | null;
   limit?: number;
   cursor?: string | null;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface CleanUpGroup {
@@ -18280,9 +18291,11 @@ export interface CleanUpRow {
   served_days?: number;
   last_served_on?: string;
   source_ref?: string;
+  source_class?: string;
 }
 
 export interface MemoryCleanUpOutput {
+  audience?: string | null;
   groups?: CleanUpGroup[];
   rows?: CleanUpRow[];
   next_cursor?: string | null;
@@ -18829,6 +18842,7 @@ export interface DemonstrationRow {
   text: string;
   label: string;
   similarity: number;
+  source_class?: string;
 }
 
 export interface MemoryDemonstrateOutput {
@@ -18841,6 +18855,7 @@ export interface MemoryDemonstrateOutput {
   abstain?: boolean;
   abstain_reason?: string;
   few_shot_block?: string;
+  source_class?: string;
   examined?: number;
   labelled?: number;
 }
@@ -21627,6 +21642,7 @@ export interface Suggestion {
   target_set_aside?: string;
   reason: string;
   quote?: string;
+  source_class?: string;
   said_by: "user" | "assistant" | "mixed";
   said_by_person?: string;
   said_by_you?: boolean;
@@ -21918,6 +21934,7 @@ export interface UserCorrectionEvent {
   msg_id?: string;
   dismissed?: boolean;
   offer_id: string;
+  source_class?: string;
 }
 
 export interface UserCorrectionOffer {
@@ -21929,6 +21946,7 @@ export interface UserCorrectionOffer {
   stated_key?: string;
   sessions?: UserCorrectionSession[];
   reopened_at?: string | null;
+  source_class?: string;
 }
 
 export interface UserCorrectionSession {
@@ -22460,6 +22478,7 @@ export interface NamespaceGetOutput {
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
   facet_person_grouping?: "allow" | "deny" | null;
+  label_person_writes?: boolean | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -23027,7 +23046,7 @@ export interface NamespaceRegisterInput {
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
-  /** Label people's writes in this namespace from their run's reads too. Default unchanged (off). */
+  /** Label people's writes in this namespace or collection from their runs' reads too. Default unchanged (off). */
   label_person_writes?: boolean | null;
 }
 
@@ -29914,7 +29933,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": "", "facet_person_grouping": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes"} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -30153,8 +30172,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.chain", group: "memory", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.change_request_decide", group: "memory", method: "changeRequestDecide", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "memory.change_requests", group: "memory", method: "changeRequests", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "memory.changes", group: "memory", method: "changes", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
+  { name: "memory.clean_up", group: "memory", method: "cleanUp", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.clear", group: "memory", method: "clear", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 600, audit: true, readOnly: false },
   { name: "memory.consolidate", group: "memory", method: "consolidate", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 15000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.consolidate_apply", group: "memory", method: "consolidateApply", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 35000, audit: true, readOnly: false },

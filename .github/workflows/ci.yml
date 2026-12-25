@@ -1933,6 +1933,7 @@ jobs:
           tests/integration/test_person_indexes_pg.py
           tests/integration/test_person_aliases.py
           tests/integration/test_namespace_register_owner.py
+          tests/integration/test_collection_settings_census.py::test_a_registration_postgres_refuses_leaves_label_person_writes_off
           tests/integration/test_org_identity_ch.py::test_under_the_postgres_authority_a_turn_and_a_removal_run_on_its_rows
           tests/integration/test_org_identity_ch.py::test_under_postgres_a_retirement_leaves_an_alias_rewritten_since_its_pick
           tests/integration/test_grant_cache_spellings.py
@@ -2067,6 +2068,7 @@ jobs:
           tests/integration/test_names_replaced.py
           tests/integration/test_names_replaced_reads.py
           tests/integration/test_search_heads_pg.py
+          tests/integration/test_past_time_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py

@@ -1896,6 +1896,7 @@ type CleanUpRow struct {
 	ServedDays   *int64  `json:"served_days,omitempty"`
 	LastServedOn *string `json:"last_served_on,omitempty"`
 	SourceRef    *string `json:"source_ref,omitempty"`
+	SourceClass  *string `json:"source_class,omitempty"`
 }
 
 // ClockView is a model used by Loom operations.
@@ -5380,6 +5381,7 @@ type CollectionEntry struct {
 	ArchivedDownRankFactor Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOut      Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping    Optional[string]           `json:"facet_person_grouping,omitempty"`
+	LabelPersonWrites      Optional[bool]             `json:"label_person_writes,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -5437,6 +5439,7 @@ type CollectionSettingsSetInput struct {
 	FacetPersonGrouping     Optional[string]   `json:"facet_person_grouping,omitempty"`
 	DryRun                  *bool              `json:"dry_run,omitempty"`
 	PreviewSHA256           Optional[string]   `json:"preview_sha256,omitempty"`
+	LabelPersonWrites       Optional[bool]     `json:"label_person_writes,omitempty"`
 }
 
 // CollectionSettingsSetOutput is the response from collection.settings_set.
@@ -5451,6 +5454,7 @@ type CollectionSettingsSetOutput struct {
 	PreferredNamespaces    *[]string                    `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor Optional[float64]            `json:"archived_down_rank_factor,omitempty"`
 	AttributionPreview     Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
+	LabelPersonWrites      Optional[bool]               `json:"label_person_writes,omitempty"`
 }
 
 // CommitIn is a model used by Loom operations.
@@ -8396,10 +8400,11 @@ type DelegationRow struct {
 
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow struct {
-	MemoryKey  string  `json:"memory_key"`
-	Text       string  `json:"text"`
-	Label      string  `json:"label"`
-	Similarity float64 `json:"similarity"`
+	MemoryKey   string  `json:"memory_key"`
+	Text        string  `json:"text"`
+	Label       string  `json:"label"`
+	Similarity  float64 `json:"similarity"`
+	SourceClass *string `json:"source_class,omitempty"`
 }
 
 // DependencyChange is a model used by Loom operations.
@@ -16983,6 +16988,7 @@ type MemoryChangeRequestsOutput = ChangeRequestsOutput
 
 // MemoryChangesInput is the request to memory.changes.
 type MemoryChangesInput struct {
+	Audience        Optional[string] `json:"audience,omitempty"`
 	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
 	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
@@ -17006,6 +17012,7 @@ type MemoryChangesOutput struct {
 	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
+	Audience    Optional[string]   `json:"audience,omitempty"`
 	Since       string             `json:"since"`
 	Until       string             `json:"until"`
 	Changes     []MemoryChange     `json:"changes"`
@@ -17017,6 +17024,7 @@ type MemoryChangesOutput struct {
 
 // MemoryCleanUpInput is the request to memory.clean_up.
 type MemoryCleanUpInput struct {
+	Audience        Optional[string] `json:"audience,omitempty"`
 	ReplyChars      Optional[int64]  `json:"reply_chars,omitempty"`
 	ReplyOffset     Optional[int64]  `json:"reply_offset,omitempty"`
 	ReplyItemOffset Optional[int64]  `json:"reply_item_offset,omitempty"`
@@ -17026,6 +17034,7 @@ type MemoryCleanUpInput struct {
 	Group           Optional[string] `json:"group,omitempty"`
 	Limit           *int64           `json:"limit,omitempty"`
 	Cursor          Optional[string] `json:"cursor,omitempty"`
+	IncludePerItem  json.RawMessage  `json:"include_per_item,omitempty"`
 }
 
 // MemoryCleanUpOutput is the response from memory.clean_up.
@@ -17034,6 +17043,7 @@ type MemoryCleanUpOutput struct {
 	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
 	Mirrored      *bool              `json:"mirrored,omitempty"`
 	Degraded      *[]string          `json:"degraded,omitempty"`
+	Audience      Optional[string]   `json:"audience,omitempty"`
 	Groups        *[]CleanUpGroup    `json:"groups,omitempty"`
 	Rows          *[]CleanUpRow      `json:"rows,omitempty"`
 	NextCursor    Optional[string]   `json:"next_cursor,omitempty"`
@@ -17481,6 +17491,7 @@ type MemoryDemonstrateOutput struct {
 	Abstain        *bool               `json:"abstain,omitempty"`
 	AbstainReason  *string             `json:"abstain_reason,omitempty"`
 	FewShotBlock   *string             `json:"few_shot_block,omitempty"`
+	SourceClass    *string             `json:"source_class,omitempty"`
 	Examined       *int64              `json:"examined,omitempty"`
 	Labelled       *int64              `json:"labelled,omitempty"`
 }
@@ -21072,6 +21083,7 @@ type NamespaceGetOutput struct {
 	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
 	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
 	FacetPersonGrouping                 Optional[string]                       `json:"facet_person_grouping,omitempty"`
+	LabelPersonWrites                   Optional[bool]                         `json:"label_person_writes,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`
 }
@@ -28323,6 +28335,7 @@ type Suggestion struct {
 	TargetSetAside  *string          `json:"target_set_aside,omitempty"`
 	Reason          string           `json:"reason"`
 	Quote           *string          `json:"quote,omitempty"`
+	SourceClass     *string          `json:"source_class,omitempty"`
 	SaidBy          string           `json:"said_by"`
 	SaidByPerson    *string          `json:"said_by_person,omitempty"`
 	SaidByYou       *bool            `json:"said_by_you,omitempty"`
@@ -30168,6 +30181,7 @@ type UserCorrectionEvent struct {
 	MsgID       *string `json:"msg_id,omitempty"`
 	Dismissed   *bool   `json:"dismissed,omitempty"`
 	OfferID     string  `json:"offer_id"`
+	SourceClass *string `json:"source_class,omitempty"`
 }
 
 // UserCorrectionOffer is a model used by Loom operations.
@@ -30180,6 +30194,7 @@ type UserCorrectionOffer struct {
 	StatedKey   *string                  `json:"stated_key,omitempty"`
 	Sessions    *[]UserCorrectionSession `json:"sessions,omitempty"`
 	ReopenedAt  Optional[string]         `json:"reopened_at,omitempty"`
+	SourceClass *string                  `json:"source_class,omitempty"`
 }
 
 // UserCorrectionRate is a model used by Loom operations.
