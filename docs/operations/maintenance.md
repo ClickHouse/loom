@@ -126,10 +126,18 @@ before ClickHouse applies it; watch `system.mutations`.
   `set_from_messages` transcripts through a running server's current extractor into
   another namespace (`--token` is a writer token for `DST`, else `$LOOM_API_KEY`, else
   `~/.loom/token`). The source is only read, so you can compare the two namespaces before
-  switching readers. The replay declares no `source_class`: a transcript whose request
-  declared `imported` or `external` is replayed as an undeclared one, and the target
-  serves its text unfenced ([provenance](../features/provenance.md)). `--dry-run` lists
-  the sessions; `--limit-sessions N` replays a sample. After its report it prints, on
+  switching readers. Each session replays with the class its turns were stored with
+  ([provenance](../features/provenance.md)): turns stored `derived`, `external` or
+  `imported` replay declaring it, and turns stored with no class, which an older build
+  wrote, declare `imported`, the class every read names them. The server takes a declared
+  class only with `memory_extract_declared_source_class` on, and `imported` only into a
+  namespace that records conversations; otherwise it refuses the session, and the report
+  names it. A session whose turns hold more than one class replays one request per class
+  and counts once per class. A session whose turns hold a class no request can declare is
+  not replayed: the report counts it as skipped and names it. The report counts the
+  sessions that declare each class, and the command exits 1 when it replays no session.
+  `--dry-run` lists the sessions with the class each one declares; `--limit-sessions N`
+  replays a sample. After its report it prints, on
   standard error, one line for each distinct list of fields the server did not apply and
   one for each part an answer could not read, with the number of calls that carried it:
   `not applied by the server: <field>, ... (in <n> calls)` or

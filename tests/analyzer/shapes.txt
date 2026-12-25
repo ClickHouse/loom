@@ -947,6 +947,7 @@
 2649e82c8c69	SELECT record_id, namespace, label_set_id, reach_removed, input_namespaces, parent_memory_key, cited_memory_id, identity_agent, user_id, session_id, schema_name, record_json, field_text, lexical_score
 2651f961f116	SELECT namespace, state_key, state_value, detail FROM loom.code_index_state FINAL WHERE org = {org:String} AND (namespace, state_key) IN {keys:Array(Tuple(String, String))} LIMIT {limit:UInt32}
 26546d6f7005	DELETE FROM loom.chunk_ivf WHERE ((org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String} AND namespace IN {erased_ns:Array(String)}) AND (cityHash64(namespace, source_uri
+265dec26b3a7	SELECT session_id, agent, user_id, role, content, observed_at, source_class, toInt32OrNull(JSONExtractString(metadata, ?)) AS idx FROM loom.memory_evidence WHERE org = {org:String} AND namespace = {ns
 266acb9aaa5a	SELECT count() AS n FROM loom.memory_user_corrections FINAL WHERE org = {org:String} AND user_id = {uid:String}
 266be1fb3f0e	SELECT toString(memory_id) AS id, superseded_by FROM loom.memory FINAL PREWHERE org = {org:String} AND namespace = {ns:String} AND (agent, user_id, session_id, memory_key) IN {keys:Array(Tuple(String,
 2673cc1976de	SELECT namespace, row_key, any(kind) AS row_kind, if(countIf(basis = ?) > ?, ?, ?) AS row_basis, arraySort(groupUniqArray(label_set_id)) AS label_set_ids FROM loom.speaker_outside_rows FINAL WHERE org

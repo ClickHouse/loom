@@ -8,15 +8,15 @@ a TARGET namespace. The source namespace is never written. The target is a
 fresh store built by the current extractor — a new writer model, a sweep
 revision, a prompt fix — that `bench/k_curve.py --reuse` can compare with the
 source before an operator swaps them. Raw histories are the only source such a
-rebuild can start from. The replay declares no `source_class`: a transcript whose
-request declared `imported` or `external` is replayed as an undeclared one, and the
-target serves its text unfenced.
+rebuild can start from. Each turn is replayed with the class it was stored with
+(`Session.replay_class`), so copied text is never replayed as Loom's own.
 """
 
 from __future__ import annotations
 
 import asyncio
 import sys
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -24,6 +24,7 @@ from typing import Any
 
 from server.clients._http import new_client
 from server.core.http_redirects import REDIRECTS, drop_location
+from server.memory.domain.provenance import fenced_class, is_declarable
 
 # What the report says of a call answered with a redirect, after its status.
 _REDIRECT_NOT_FOLLOWED = (
@@ -32,7 +33,7 @@ _REDIRECT_NOT_FOLLOWED = (
 )
 
 _EVIDENCE_SQL = """
-    SELECT session_id, agent, user_id, role, content, observed_at,
+    SELECT session_id, agent, user_id, role, content, observed_at, source_class,
            toInt32OrNull(JSONExtractString(metadata, 'index')) AS idx
     FROM loom.memory_evidence
     WHERE org = {org:String} AND namespace = {ns:String}
@@ -44,11 +45,29 @@ _EVIDENCE_SQL = """
 
 @dataclass
 class Session:
+    """The turns of one session stored with one class: a request declares one class for
+    all its turns, so turns of different classes came from different requests."""
+
     session_id: str
     agent: str
     user_id: str
+    stored_class: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
     observed: list[datetime] = field(default_factory=list)
+
+    @property
+    def replay_class(self) -> str:
+        """The class the replay stores the turns with: the one they were stored with, and
+        `imported` for turns stored with none (an older build wrote them), as every read
+        names them (`fenced_class`)."""
+        return fenced_class(self.stored_class)
+
+    @property
+    def replayable(self) -> bool:
+        """Whether a request can store the turns with `replay_class`: `extracted` is what
+        a request that declares no class stores, and a request may declare only a
+        downgrade (`is_declarable`)."""
+        return self.replay_class == "extracted" or is_declarable(self.replay_class)
 
     @property
     def observation_date(self) -> str:
@@ -69,15 +88,18 @@ class Session:
 
 
 def sessions_from_rows(rows: list[dict[str, Any]]) -> list[Session]:
-    """Group evidence rows into sessions in turn order. A row without an index
-    keeps its query order. A turn's own timestamp is carried
+    """Group evidence rows into sessions in turn order, one per session and stored class.
+    A row without an index keeps its query order. A turn's own timestamp is carried
     when it is not the session-day midnight. Pure."""
-    by_id: dict[str, Session] = {}
+    by_id: dict[tuple[str, str], Session] = {}
     for r in rows:
         sid = str(r.get("session_id") or "-")
-        s = by_id.get(sid)
+        stored = str(r.get("source_class") or "")
+        s = by_id.get((sid, stored))
         if s is None:
-            s = by_id[sid] = Session(sid, str(r.get("agent") or "-"), str(r.get("user_id") or "-"))
+            s = by_id[(sid, stored)] = Session(
+                sid, str(r.get("agent") or "-"), str(r.get("user_id") or "-"), stored
+            )
         content = str(r.get("content") or "")
         if not content.strip():
             continue
@@ -95,7 +117,8 @@ def request_body(
     s: Session, *, org: str, into: str, dates: str = "auto", max_messages: int = 400
 ) -> list[dict[str, Any]]:
     """The `memory.set_from_messages` request(s) for one session, cut into
-    400-message calls (the op's ceiling). `dates="auto"` sends the session
+    400-message calls (the op's ceiling), each declaring the session's
+    `replay_class` unless it is `extracted`. `dates="auto"` sends the session
     day unless the rows are ingest-dated; `"none"` never sends one."""
     date = "" if dates == "none" or s.dated_by_ingest else s.observation_date
     # An ingest-minute stamp is not the turn's moment: undated sessions send
@@ -118,6 +141,8 @@ def request_body(
             body["user_id"] = s.user_id
         if date:
             body["observation_date"] = date
+        if s.replay_class != "extracted":
+            body["source_class"] = s.replay_class
         out.append(body)
     return out
 
@@ -129,6 +154,11 @@ class Report:
     calls: int = 0
     failed: int = 0
     undated: int = 0
+    # Sessions replayed per class they declare, and those of them stored with no class.
+    declared: Counter[str] = field(default_factory=Counter)
+    unclassed: int = 0
+    # Sessions not replayed: a request cannot store their turns' class.
+    skipped: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -168,29 +198,37 @@ async def replay(
     answered: Callable[[object], None] | None = None,
 ) -> Report:
     """POST every session's request to `base_url`. One failure fails that
-    session only (counted, named); the rest continue. A call answered with a status
-    outside 2xx failed: a redirect is not followed, nothing was written at the address
-    given, and its line holds nothing of the redirect but its status (`_failure`).
-    `answered` is called with the JSON body of each 2xx answer, for a caller that
-    reports what the answers carry; an answer's body is read only for it, and never
-    fails the session."""
+    session only (counted, named); the rest continue. A session no request can store
+    with its `replay_class` is not posted, and is named in `skipped`. A call answered
+    with a status outside 2xx failed: a redirect is not followed, nothing was written
+    at the address given, and its line holds nothing of the redirect but its status
+    (`_failure`). `answered` is called with the JSON body of each 2xx answer, for a
+    caller that reports what the answers carry; an answer's body is read only for it,
+    and never fails the session."""
     log = log or (lambda s: print(s, file=sys.stderr, flush=True))
     rep = Report()
     sem = asyncio.Semaphore(max(1, concurrency))
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
     async def one(cl: Any, s: Session) -> None:
+        if not s.replayable:
+            rep.skipped.append(f"{s.session_id}: stored {s.stored_class}")
+            return
         bodies = request_body(s, org=org, into=into, dates=dates)
         rep.sessions += 1
         rep.messages += len(s.messages)
         if not bodies or "observation_date" not in bodies[0]:
             rep.undated += 1
+        if s.replay_class != "extracted":
+            rep.declared[s.replay_class] += 1
+        if not s.stored_class:
+            rep.unclassed += 1
         for body in bodies:
             rep.calls += 1
             if dry_run:
                 log(
                     f"  dry-run {s.session_id}: {len(body['messages'])} messages, "
-                    f"date {body.get('observation_date') or '-'}"
+                    f"date {body.get('observation_date') or '-'}, class {s.replay_class}"
                 )
                 continue
             try:
@@ -225,12 +263,24 @@ def render_report(rep: Report, *, source: str, into: str, dry_run: bool) -> str:
     head = "would replay" if dry_run else "replayed"
     lines = [
         f"{head} {rep.sessions} session(s), {rep.messages} message(s), {rep.calls} call(s) "
-        f"from {source} into {into}; failed {rep.failed}; undated {rep.undated}"
+        f"from {source} into {into}; failed {rep.failed}; undated {rep.undated}; "
+        f"skipped {len(rep.skipped)}"
     ]
     if rep.undated:
         lines.append(
             "  undated sessions carry ingest-time evidence (rows written before session dating): "
             "their facts are extracted without a session date"
         )
+    if rep.declared:
+        counts = ", ".join(f"{c} {n}" for c, n in sorted(rep.declared.items()))
+        lines.append(f"  sessions declaring the class their turns were stored with: {counts}")
+    if rep.unclassed:
+        lines.append(
+            f"  {rep.unclassed} of them stored no class (an older build wrote their turns) "
+            "and declare imported, the class every read names them"
+        )
+    if rep.skipped:
+        lines.append("  skipped sessions hold turns of a class no request can declare:")
+        lines += [f"  - {k}" for k in rep.skipped[:20]]
     lines += [f"  ✗ {e}" for e in rep.errors[:20]]
     return "\n".join(lines)

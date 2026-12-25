@@ -489,6 +489,14 @@ async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
     await instance_export.refuse_labelled_shadows(ch, {ORG: [NS]})
 
 
+async def _reextract_sessions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom reextract`'s read of a namespace's stored transcripts, each turn with the
+    class it was stored with."""
+    from server.memory.app.reextract import load_sessions
+
+    await load_sessions(ch, org=ORG, namespace=NS)
+
+
 async def _offload_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Context offloads under the Postgres authority: the read of an offload's bytes from
     its row, the reconcile's check of the rows a restore kept, and the boot copy's page."""
@@ -1228,6 +1236,7 @@ def cases() -> list[Case]:
         ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
+        Case("cli.reextract_sessions", "server.memory.app.reextract", _reextract_sessions, {}),
         Case(
             "workers.conflict_resolver",
             "server.memory.store.conflict_resolver",

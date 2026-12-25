@@ -17,11 +17,19 @@ from server.memory.app.reextract import (
     sessions_from_rows,
 )
 from tests.unit.cli_notes import NOTED, run_notes_of
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.login_session import empty_home
 from tests.unit.sdk_signin_header import NOT_HEADER_TEXT, no_part
 
 
-def _row(sid: str, idx: int, content: str, at: datetime, role: str = "user") -> dict[str, Any]:
+def _row(
+    sid: str,
+    idx: int,
+    content: str,
+    at: datetime,
+    role: str = "user",
+    source_class: str = "extracted",
+) -> dict[str, Any]:
     return {
         "session_id": sid,
         "agent": "kcurve",
@@ -29,6 +37,7 @@ def _row(sid: str, idx: int, content: str, at: datetime, role: str = "user") -> 
         "role": role,
         "content": content,
         "observed_at": at,
+        "source_class": source_class,
         "idx": idx,
     }
 
@@ -427,3 +436,187 @@ def test_reextract_ends_with_the_notes_of_its_answers_after_the_report(
         noted = run(sessions, failing, NOTED)
         assert noted[:2] == plain[:2]
         assert len(noted[3]) == calls and noted[2] == run_notes_of(noted[3])
+
+
+def _replayed(rows: list[dict[str, Any]]) -> tuple[Any, list[dict[str, Any]]]:
+    """The report and the posted bodies of a replay of `rows` that every call answers 200."""
+    cl = _Client()
+    rep = asyncio.run(
+        replay(
+            sessions_from_rows(rows),
+            base_url="http://x",
+            token="tok",
+            org="o",
+            into="dst",
+            client=cl,
+            log=lambda s: None,
+        )
+    )
+    return rep, cl.posts
+
+
+def test_each_session_replays_declaring_the_class_its_turns_were_stored_with() -> None:
+    """Fails when a replay declares no class for turns stored `imported` or `external`,
+    which the target would store as Loom's own `extracted` text, declares one for turns
+    stored `extracted`, or replays turns stored with no class as anything but `imported`,
+    the class every read names them."""
+    day = datetime(2023, 5, 7)
+    rows = [
+        _row("imp", 0, "pasted from a wiki", day, source_class="imported"),
+        _row("imp", 1, "more of the wiki", day, source_class="imported"),
+        _row("ext", 0, "a tool's output", day, source_class="external"),
+        _row("own", 0, "we chose ClickHouse", day),
+        _row("old", 0, "an older build's turn", day, source_class=""),
+    ]
+    rep, posts = _replayed(rows)
+    declared = {p["session_id"]: p.get("source_class") for p in posts}
+    assert declared == {"imp": "imported", "ext": "external", "own": None, "old": "imported"}
+    assert rep.declared == {"imported": 2, "external": 1} and rep.unclassed == 1
+    assert rep.sessions == 4 and rep.failed == 0 and rep.skipped == []
+    out = render_report(rep, source="src", into="dst", dry_run=False)
+    assert "sessions declaring the class their turns were stored with: external 1, imported 2" in (
+        out
+    )
+    assert "1 of them stored no class" in out
+
+
+def test_a_session_of_two_classes_replays_each_class_as_its_own_request() -> None:
+    """Fails when the turns of one session stored with different classes, which different
+    requests sent, are replayed in one request: under one class, the other class's text
+    would be stored with a class it was not stored with."""
+    day = datetime(2023, 5, 7)
+    rows = [
+        _row("m", 0, "said by me", day),
+        _row("m", 1, "pasted text", day, source_class="imported"),
+        _row("m", 2, "said by me again", day),
+    ]
+    rep, posts = _replayed(rows)
+    sent = sorted(
+        ((p.get("source_class") or "", [m["content"] for m in p["messages"]]) for p in posts),
+        key=str,
+    )
+    assert sent == [("", ["said by me", "said by me again"]), ("imported", ["pasted text"])]
+    assert {p["session_id"] for p in posts} == {"m"}
+    assert rep.sessions == 2 and rep.declared == {"imported": 1} and rep.unclassed == 0
+
+
+def test_a_session_of_a_class_no_request_can_declare_is_skipped_and_named(
+    tmp_path, monkeypatch, stub_model_command, capsys
+) -> None:
+    """Fails when turns stored with a class a request may not declare are posted, with it
+    or with none, are not named in the report, or when a run that replays no session
+    ends with 0."""
+    import argparse
+
+    import server.cli.maintenance as m
+    import server.memory.app.reextract as rx
+
+    day = datetime(2023, 5, 7)
+    rows = [_row("a", 0, "x", day, source_class="asserted"), _row("b", 0, "y", day)]
+    rep, posts = _replayed(rows)
+    assert [p["session_id"] for p in posts] == ["b"] and "source_class" not in posts[0]
+    assert rep.sessions == 1 and rep.skipped == ["a: stored asserted"]
+    out = render_report(rep, source="src", into="dst", dry_run=False)
+    assert out.splitlines()[0].endswith("; skipped 1")
+    assert "  - a: stored asserted" in out.splitlines()
+
+    class _CH:
+        connected = False
+
+        async def connect(self): ...
+        async def disconnect(self): ...
+
+    async def _load(ch, *, org, namespace):
+        return sessions_from_rows(rows[:1])
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: _CH())
+    monkeypatch.setattr(rx, "load_sessions", _load)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    args = argparse.Namespace(
+        org="o",
+        namespace="a",
+        into="b",
+        base_url="http://x",
+        token="tok",
+        dates="auto",
+        concurrency=1,
+        limit_sessions=0,
+        dry_run=True,
+    )
+    assert m._cmd_reextract(args) == 1
+    assert "would replay 0 session(s)" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary (clickhouse-local)")
+async def test_a_replayed_session_is_stored_with_the_class_of_its_source_turns(
+    tmp_path, monkeypatch
+) -> None:
+    """Fails when a turn the target stores from a replay holds another class, role, text or
+    session than the source turn: the source turns are written by the evidence write of
+    `memory.set_from_messages` (and one with no class, as an older build wrote it), read by
+    `load_sessions`'s own statement, and each replayed body goes through the op's input
+    model and the same evidence write into the target."""
+    import server.memory.app.evidence as evidence
+    import server.memory.store.refusals as refusals
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+    from server.memory.app.evidence import EvidenceInput, write_evidence_rows
+    from server.memory.app.extract.evidence import _write_source_evidence
+    from server.memory.app.extract.handler import _message_dict
+    from server.memory.app.reextract import load_sessions
+
+    ch = KeptCH(tmp_path, ddl("memory_evidence"))
+
+    async def insert(ch: Any, table: str, rows: Any) -> None:
+        # The refusal fence is not what this test reads.
+        await ch.insert(table, [dict(r) for r in rows])
+
+    monkeypatch.setattr(evidence, "get_client", lambda: ch)
+    monkeypatch.setattr(refusals, "insert_content_rows", insert)
+
+    async def store(body: dict[str, Any]) -> None:
+        req = MemorySetFromMessagesInput.model_validate(body)
+        msgs = [_message_dict(m) for m in req.messages]
+        await _write_source_evidence(req, msgs, observation_date=req.observation_date or None)
+
+    scope = {"org": "o", "agent": "a", "observation_date": "2023-05-07"}
+    for sid, declared in (("imp", "imported"), ("ext", "external"), ("own", None)):
+        await store(
+            scope
+            | {"namespace": "src", "session_id": sid, "source_class": declared}
+            | {"messages": [{"role": "user", "content": f"{sid} said"}, {"content": "ok"}]}
+        )
+    await write_evidence_rows(
+        [
+            EvidenceInput(
+                org="o",
+                namespace="src",
+                agent="a",
+                session_id="old",
+                role="user",
+                content="an older build's turn",
+                observed_at=datetime(2023, 5, 7),
+                metadata={"operation": "memory.set_from_messages", "index": 0},
+            )
+        ]
+    )
+
+    class _Server:
+        async def post(self, url: str, json: dict[str, Any], **kw: Any) -> _Resp:
+            await store(json)
+            return _Resp(200)
+
+    source = await load_sessions(ch, org="o", namespace="src")
+    rep = await replay(
+        source, base_url="http://x", token="tok", org="o", into="dst", client=_Server()
+    )
+    assert rep.sessions == 4 and rep.failed == 0
+    target = await load_sessions(ch, org="o", namespace="dst")
+
+    def turns(sessions: list[Any]) -> dict[str, tuple[Any, ...]]:
+        return {
+            s.session_id: (s.agent, s.user_id, s.observation_date, s.messages) for s in sessions
+        }
+
+    assert turns(target) == turns(source)
+    stored = {s.session_id: s.stored_class for s in target}
+    assert stored == {"imp": "imported", "ext": "external", "own": "extracted", "old": "imported"}
