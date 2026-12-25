@@ -166,6 +166,9 @@ def world(monkeypatch):
     monkeypatch.setattr(ae, "current_auth", lambda: w.auth)
     monkeypatch.setattr(ae.settings, "knowledge_source_acl_stale_seconds", 3600)
     monkeypatch.setattr(ae.settings, "knowledge_source_worker_copies_enabled", False)
+    # A deployment that serves connected and crawl sources.
+    monkeypatch.setattr(ae.settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(type(ae.settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(ae.settings, "platform_admins", "")
     monkeypatch.setattr(ae.org_admins, "admins", w.admins)
     monkeypatch.setattr(ae, "directory", lambda: w.directory)
@@ -524,6 +527,54 @@ async def test_a_crawl_listing_of_an_earlier_generation_is_stale(world, monkeypa
     assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
         reads=True, codes=["namespace_grant", "anyone"]
     )
+
+
+@pytest.mark.parametrize("off", ["mirrored_sources", "sign_in"])
+async def test_a_connected_or_crawl_copy_is_withheld_while_the_deployment_stops_it(
+    world, monkeypatch, off: str
+):
+    """A read drops a connected or crawl source's copies while mirrored sources are off
+    (`source_access._eligible_sources`), and every mirrored copy while sign-in is off
+    (`source_access._reads_mirrors`), whatever their lists say; explain answers them as it
+    does, and a shared mirror's copy, which a read still serves with the setting off, by
+    its list."""
+    world.auth = PLATFORM_ADMIN
+    crawl = "33333333-3333-4333-8333-333333333333"
+    world.sources = [
+        _source(SHARED),
+        _source(PERSONAL, owner="lee", mode="connected"),
+        _source(crawl, mode="crawl"),
+    ]
+    registration = SimpleNamespace(source_id=crawl, access="mirrored", crawl_generation=3)
+    monkeypatch.setattr(ae.source_store, "latest_source", AsyncMock(return_value=registration))
+    read = world.listings_read.side_effect
+
+    async def listings(org, pairs):
+        crawled = {"namespace": MIRROR, "source_id": crawl, "started_at": NOW}
+        return [*await read(org, pairs), {**crawled, "crawl_generation": 3}]
+
+    world.listings_read.side_effect = listings
+    listed = AccessList(emails=("ana@example.com",))
+    world.copy(PERSONAL, listed)
+    world.copy(crawl, listed)
+    served = KnowledgeAccessExplainOutput(reads=True, codes=["namespace_grant", "listed_email"])
+    assert await explain("ana@example.com") == served
+
+    if off == "sign_in":
+        monkeypatch.setattr(type(ae.settings), "auth_actually_required", lambda self: False)
+    else:
+        monkeypatch.setattr(ae.settings, "knowledge_mirrored_sources_enabled", False)
+    withheld = KnowledgeAccessExplainOutput(reads=False, codes=["namespace_grant", "copy_withheld"])
+    assert await explain("ana@example.com") == withheld
+    world.copy(SHARED, listed)
+    shared = (
+        withheld
+        if off == "sign_in"
+        else KnowledgeAccessExplainOutput(
+            reads=True, codes=["namespace_grant", "copy_withheld", "listed_email"]
+        )
+    )
+    assert await explain("ana@example.com") == shared
 
 
 async def test_an_assigned_copy_is_judged_by_its_own_lists_read_time(world, monkeypatch):

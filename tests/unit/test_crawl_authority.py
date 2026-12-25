@@ -329,6 +329,23 @@ async def test_non_provider_wait_is_checked_before_result_delivery(crawl_world: 
     assert entered and not crawl_world.native_requests
 
 
+async def test_an_indexed_read_stops_while_mirrored_sources_are_off(
+    crawl_world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The switch is part of the crawl's shape, which every read of its copies checks
+    (`validate_indexed`) and every turn: turned off once the source exists, its copies
+    answer no read, and turned on again they do, with no provider call."""
+    source = crawl_world.source
+    assert source is not None
+    await crawl_authority.validate_indexed(source)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    with pytest.raises(CredentialRefused, match="^crawl source unavailable$"):
+        await crawl_authority.validate_indexed(source)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    await crawl_authority.validate_indexed(source)
+    assert crawl_world.provider_calls == []
+
+
 async def test_an_org_the_registry_refuses_makes_zero_provider_calls(
     crawl_world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

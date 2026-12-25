@@ -28,6 +28,7 @@ from server.core.background import TaskSet
 from server.core.ch import get_client
 from server.core.ch_writes import batched_insert_settings, unawaited_insert_settings
 from server.core.hashing import sha256_value
+from server.core.logging_config import request_id_var
 from server.core.repo_base import _CHClient
 from server.observability import pg_pipeline
 from server.observability.instance import stamp_row
@@ -122,11 +123,14 @@ async def emit(
     namespace: str,
     actor: str,
     subject: dict[str, Any] | list[Any] | str | None = None,
-    request_id: str = "",
+    request_id: str | None = None,
     ts: datetime | None = None,
     consumer: str | None = None,
 ) -> str:
     """Write one audit row. Returns the row_hash. Never raises (errors logged).
+
+    `request_id`: None reads the id of the request the row is written in
+    (`audit_row`).
 
     `consumer`: the client the request spoke for; None reads
     the request-scoped value the transport published, so every audit row a
@@ -156,7 +160,7 @@ async def emit_strict(
     namespace: str,
     actor: str,
     subject: dict[str, Any] | list[Any] | str | None = None,
-    request_id: str = "",
+    request_id: str | None = None,
     ts: datetime | None = None,
     consumer: str | None = None,
     ch: _CHClient | None = None,
@@ -186,7 +190,7 @@ async def emit_strict_each(
     namespaces: Iterable[str],
     actor: str,
     subject: dict[str, Any] | list[Any] | str | None = None,
-    request_id: str = "",
+    request_id: str | None = None,
 ) -> None:
     """`emit_strict` of one event in each of `namespaces`, at one time and in one insert, so
     its rows land together or none does: for a change that holds in all of them at once."""
@@ -214,7 +218,7 @@ async def emit_unawaited(
     namespace: str,
     actor: str,
     subject: dict[str, Any] | list[Any] | str | None = None,
-    request_id: str = "",
+    request_id: str | None = None,
 ) -> None:
     """`emit` for an op's audit row, which the call does not wait to land. A ClickHouse
     server answers once the row is in its async insert queue and writes it with the next
@@ -222,7 +226,8 @@ async def emit_unawaited(
     inserted in a task; with `_UNAWAITED_TASKS_MAX` tasks in flight the call waits for its
     row, so a stalled store grows no backlog. Never raises."""
     try:
-        # Built here, in the request, whose context gives the token and consumer stamps.
+        # Built here, in the request, whose context gives the token and consumer stamps
+        # and, when none is passed, the request's id.
         row = audit_row(event_type, org, namespace, actor, subject, request_id=request_id)
     except Exception as e:  # fail open: an audit write never fails the op it records
         count_dropped(event_type, 1)
@@ -259,7 +264,7 @@ async def emit_many(
     namespace: str,
     actor: str,
     subjects: list[dict[str, Any]],
-    request_id: str = "",
+    request_id: str | None = None,
     wait: bool = True,
 ) -> None:
     """`emit` for several subjects of one event, in one insert. Never raises. `wait=False`
@@ -568,13 +573,22 @@ def audit_row(
     actor: str,
     subject: dict[str, Any] | list[Any] | str | None,
     *,
-    request_id: str = "",
+    request_id: str | None = None,
     ts: datetime | None = None,
     consumer: str | None = None,
 ) -> dict[str, Any]:
     """One audit row, hashed over its time, event, scope, actor, subject and request; the
     build, consumer and token stamps sit outside the hash. A subject whose keys `sort_keys`
-    cannot order (mixed str and int) raises TypeError to the caller."""
+    cannot order (mixed str and int) raises TypeError to the caller.
+
+    `request_id`: None reads the id the transport bound for the request this row is
+    written in (`request_ids.bind_request`: an op call and the routes that bind one),
+    which a follow-up task of the request keeps, and '' where none is bound, as in a
+    worker's loop or a sign-in route. A value passed is kept as it is, '' included: a
+    caller that names another id, or none, says so."""
+    if request_id is None:
+        # Read before the canonical payload: the hash covers it.
+        request_id = request_id_var.get() or ""
     ts_norm = _normalize_ts(ts or datetime.now(UTC))
     subject_json = json.dumps(subject if subject is not None else {}, sort_keys=True, default=str)
     canonical = {

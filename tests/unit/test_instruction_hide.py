@@ -561,7 +561,11 @@ async def test_ask_pool_searches_name_no_repository(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(pipeline, "_served_pool", keep)
     _from()
     run = SimpleNamespace(
-        ranked=[], target_k=5, window=5, search_input=SimpleNamespace(namespace=NS)
+        ranked=[],
+        target_k=5,
+        window=5,
+        search_input=SimpleNamespace(namespace=NS),
+        settings=SimpleNamespace(memory_ask_exclude_unverified_external=True),
     )
     await pipeline._fill_pool(run, llm=None, llm_cheap=None, decompose=None)
     assert seen == ["", ""]

@@ -21656,6 +21656,7 @@ type NamespaceRegisterOntologyInput struct {
 	Attributes     Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
 	Aliases        Optional[[]string]              `json:"aliases,omitempty"`
 	Entity         Optional[EntitySpec]            `json:"entity,omitempty"`
+	ParentType     Optional[string]                `json:"parent_type,omitempty"`
 	Derived        Optional[DerivedIn]             `json:"derived,omitempty"`
 	IfMatchSHA256  Optional[string]                `json:"if_match_sha256,omitempty"`
 	IncludePerItem json.RawMessage                 `json:"include_per_item,omitempty"`
@@ -22295,6 +22296,7 @@ type OntologyEntry struct {
 	Rejected         *bool                         `json:"rejected,omitempty"`
 	Delivered        *bool                         `json:"delivered,omitempty"`
 	Entity           Optional[EntitySpec]          `json:"entity,omitempty"`
+	ParentType       *string                       `json:"parent_type,omitempty"`
 	Derived          Optional[OntologyDerivedRule] `json:"derived,omitempty"`
 	SHA256           *string                       `json:"sha256,omitempty"`
 	Reserved         *bool                         `json:"reserved,omitempty"`
@@ -30039,6 +30041,7 @@ type TryEntry struct {
 	ToTypes        Optional[[]string]              `json:"to_types,omitempty"`
 	Attributes     Optional[[]RelationAttributeIn] `json:"attributes,omitempty"`
 	Aliases        Optional[[]string]              `json:"aliases,omitempty"`
+	ParentType     Optional[string]                `json:"parent_type,omitempty"`
 }
 
 // TryPreview is a model used by Loom operations.
