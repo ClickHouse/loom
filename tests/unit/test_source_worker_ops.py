@@ -29,7 +29,12 @@ import pytest
 
 from server.auth import authz, machines, service_accounts
 from server.core import grant_cache, leases, ratelimit, shielded
-from server.core.errors import LoomServerError, ModelCallRefused, OverloadedError
+from server.core.errors import (
+    LoomServerError,
+    ModelCallRefused,
+    ModelEndpointInsecure,
+    OverloadedError,
+)
 from server.core.hashing import sha256_document_text
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -3830,3 +3835,24 @@ def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
     monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
     assert _put(claim).status == "stored"
     assert counted == [(PUT, "implicit")]
+
+
+def test_a_put_whose_embedding_call_was_not_sent_for_its_endpoint_raises_that_error(
+    world: _World, library: _Library
+) -> None:
+    """Fails when a put whose embedding call was not sent, for an endpoint the scope's
+    posture refuses, answers `over_budget`: a count that leaves the source `ok` and names
+    the gateway's budget, where the answer must name the endpoint's setting. The put
+    raises MODEL_ENDPOINT_INSECURE, writes nothing and leaves no audit row."""
+    src = world.assign()
+    claim = _claim().claim
+
+    def held() -> None:
+        raise ModelEndpointInsecure("the embedding endpoint is plain HTTP", hold_s=300.0)
+
+    library.embedder.during = held
+    refused = _refused(lambda: _put(claim), "MODEL_ENDPOINT_INSECURE")
+    assert isinstance(refused, ModelEndpointInsecure) and refused.status_code == 503
+    assert library.embedder.calls == 1  # the sentinel: the refusal is the embedding call's
+    assert library.writes == 0 and library.audits == []
+    assert library.copies(src.source_id) == []
