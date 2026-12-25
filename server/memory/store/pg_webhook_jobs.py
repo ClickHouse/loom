@@ -6,8 +6,9 @@ happened is the job's `created_at`.
 
 The event's type, ids and version are top-level payload keys, and the key, actor and
 request id are under `users[user_id]`, so a user's erasure finds the job. `memory.erased`
-names no user and acts in namespace '', its webhook's namespace a payload key, so it is
-no residue of that namespace and no later fence of it reaches it. The summary's
+and `source.erasure_notice` name no user and act in namespace '', their webhook's
+namespace a payload key, so they are no residue of that namespace and no later fence of
+it reaches them; a notice's source name is the payload's `memory_key`. The summary's
 `delivery` holds the POSTs counted against `memory_webhook_max_attempts` and the last HTTP
 status; `jobs.attempts` counts claims and is never shown.
 
@@ -23,9 +24,12 @@ from uuid import UUID
 
 from server.core import jobs, pg
 from server.core.datetimes import as_aware_utc
+from server.memory.domain.webhook_events import ERASURE_NOTICE
 
 KIND = "webhook"
 ERASED = "memory.erased"
+# The events an erasure sends, filed in namespace '' (above).
+APART = frozenset({ERASED, ERASURE_NOTICE})
 
 # A job's state as the event's status, and back.
 STATUS = {"ready": "pending", "running": "pending", "done": "delivered", "failed": "dead"}
@@ -79,7 +83,7 @@ def job_id(event_id: str) -> UUID | None:
 
 def new_job(row: Mapping[str, Any], *, summary: Mapping[str, Any] | None = None) -> jobs.NewJob:
     """An outbox row (`server.memory.store.webhooks.OUTBOX_COLS`) as its job."""
-    erased = row["event_type"] == ERASED
+    apart = row["event_type"] in APART
     user_id = str(row["user_id"])
     payload: dict[str, Any] = {
         "event_type": str(row["event_type"]),
@@ -89,8 +93,10 @@ def new_job(row: Mapping[str, Any], *, summary: Mapping[str, Any] | None = None)
         "erasure_id": str(row["erasure_id"]),
         "users": {},
     }
-    if erased:
+    if apart:
         payload["namespace"] = str(row["namespace"])
+        if row["memory_key"]:
+            payload["memory_key"] = str(row["memory_key"])
     else:
         payload["users"] = {
             user_id: {
@@ -104,7 +110,7 @@ def new_job(row: Mapping[str, Any], *, summary: Mapping[str, Any] | None = None)
         id=UUID(str(row["event_id"])),
         kind=KIND,
         payload=payload,
-        namespace="" if erased else str(row["namespace"]),
+        namespace="" if apart else str(row["namespace"]),
         agent=str(row["agent"]),
         user_id=user_id,
         session_id=str(row["session_id"]),
@@ -132,7 +138,7 @@ def _event(
         "event_type": payload["event_type"],
         "webhook_id": payload["webhook_id"],
         "namespace": payload.get("namespace", namespace),
-        "memory_key": who.get("memory_key", ""),
+        "memory_key": who.get("memory_key", payload.get("memory_key", "")),
         "memory_id": payload["memory_id"],
         "memory_version": int(payload["memory_version"]),
         "actor": who.get("actor", "-"),
@@ -188,6 +194,23 @@ async def give_up(
         args.append(float(older_than_s))
         older = _OLDER
     return int(await pg.fetchval(_GIVE_UP.format(older=older), *args) or 0)
+
+
+async def ended(events: Sequence[tuple[str, str]]) -> dict[str, tuple[str, str]]:
+    """{event id: (status, last_error)} of `events`, (org, event id), whose job is done or
+    failed, its status as webhook.deliveries says it; an open event, or one whose job is
+    gone, is absent. One statement on the jobs' key."""
+    keys = [(org, i) for org, e in events if (i := job_id(e)) is not None]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        "SELECT j.id, j.state, j.last_error FROM loom.jobs j "
+        "JOIN unnest($1::text[], $2::uuid[]) AS k(org, id) ON j.org = k.org AND j.id = k.id "
+        "WHERE j.kind = 'webhook' AND j.state IN ('done', 'failed')",
+        [org for org, _ in keys],
+        [i for _, i in keys],
+    )
+    return {r["id"].hex: (STATUS[r["state"]], str(r["last_error"])) for r in rows}
 
 
 async def deliveries(

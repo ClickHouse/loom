@@ -1272,6 +1272,7 @@ class Scenario:
         self.assignment_preview_unknown_to_base()
         self.qualification_across()
         self.declared_contract_across()
+        self.table_contract_across()
         self.access_probe_across()
         self.put_dates_across()
         self.link_pattern_across()
@@ -7095,6 +7096,144 @@ class Scenario:
             with contextlib.suppress(AssertionError):
                 self.call(
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-contract"}, admin
+                )
+
+    def table_contract_across(self) -> None:
+        """A worker turn N claimed puts a document's declared links and facets and reports
+        a table contract on its done commit. A base build that knows none of the three
+        stores the copy without them and answers the done commit `ok`, naming each in
+        `ignored_args`, so N shows the source no contract. The next turn, served by N,
+        stores the links and facets with the document's next revision, and its done
+        commit's contract, which list and inspect then answer. A base build that stores
+        the links and facets is not checked, nor is one that serves no worker turn."""
+        scope = {"org": self.org, "namespace": "mixed-table"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-tabler"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version table contract").hexdigest()
+        source = {**scope, "name": "gate-table"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim, commit = "knowledge.source.worker.claim", "knowledge.source.worker.commit"
+        contract = {
+            "contract": 1,
+            "kind": "table",
+            "access": "namespace",
+            "deletion_mode": "snapshot",
+            "kit": {"passed": True},
+        }
+        declared = {
+            "links": [{"relation": "references", "target": "https://wiki.example.com/a"}],
+            "facets": {"priority": ["high"]},
+        }
+
+        def put(build: str, claimed: str, revision: str, text: str) -> dict[str, Any]:
+            body = {
+                **source,
+                "claim": claimed,
+                "document_id": "page-1",
+                "revision": revision,
+                "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                "title": "Pump schedule",
+                "mime_type": "text/markdown",
+                "payload": text,
+                **declared,
+            }
+            return self.call(build, "knowledge.source.worker.put", body, worker)
+
+        def entries(uri: str) -> list[int]:
+            """Whether the live copy keeps declared links, and declared facets."""
+            row = sql(
+                self.ch_port,
+                "SELECT JSONHas(metadata, 'entry_links'), JSONHas(metadata, 'entry_facets') "
+                "FROM loom.documents FINAL WHERE org = {org:String} "
+                "AND namespace = {ns:String} AND source_uri = {uri:String} "
+                "AND superseded_at IS NULL FORMAT JSONCompactEachRow",
+                {"org": self.org, "ns": scope["namespace"], "uri": uri},
+            )
+            return list(json.loads(row)) if row else []
+
+        def shown() -> list[Any]:
+            listed = self.call("N", "knowledge.source.list", scope, admin).get("sources") or []
+            inspected = self.call("N", "knowledge.source.inspect", source, admin)
+            return [
+                *(s.get("table_contract") for s in listed if s.get("name") == source["name"]),
+                inspected.get("table_contract"),
+            ]
+
+        try:
+            if self.base_worker_features(poll, worker) is None:
+                print("  skip  table contract: N-1 serves no worker turn")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N", claim, poll, worker)
+            claimed = str(turn["claim"])
+            first = put("N-1", claimed, "r1", "The pump runs at dawn.")
+            ignored = set(first.get("ignored_args") or [])
+            if not {"links", "facets"} <= ignored:
+                print("  skip  table contract: N-1 stores declared links and facets")
+                return
+            uri = str(first.get("source_uri"))
+            self.check(
+                first.get("status") == "stored" and entries(uri) == [0, 0],
+                "N-1 stores a put declaring links and facets without them and names both "
+                "in ignored_args",
+            )
+            done = {**source, "seq": 1, "done": True, "table_contract": contract}
+            ended = self.call("N-1", commit, {**done, "claim": claimed}, worker)
+            self.check(
+                ended.get("status") == "ok"
+                and "table_contract" in (ended.get("ignored_args") or []),
+                "N-1 answers a done commit carrying a table contract ok and names it in "
+                "ignored_args",
+            )
+            before = shown()
+            self.check(
+                before == [None, None],
+                f"N shows no contract for a source whose report N-1 dropped ({before})",
+            )
+            self.call("N", "knowledge.source.sync_now", source, admin)
+            again = str(self.call("N", claim, poll, worker)["claim"])
+            second = put("N", again, "r2", "The pump runs at dawn and at dusk.")
+            self.check(
+                second.get("status") == "stored"
+                and (second.get("links_invalid"), second.get("facets_invalid")) == (0, 0)
+                and entries(uri) == [1, 1],
+                "N stores the declared links and facets with the document's next revision",
+            )
+            stored = self.call("N", commit, {**done, "claim": again}, worker)
+            self.check(
+                stored.get("status") == "ok"
+                and "table_contract" not in (stored.get("ignored_args") or []),
+                "N stores the table contract the next done commit reports",
+            )
+            after = shown()
+            self.check(
+                len(after) == 2
+                and all(
+                    isinstance(c, dict)
+                    and (c.get("contract"), c.get("kind"), c.get("kit_passed"))
+                    == (1, "table", True)
+                    for c in after
+                ),
+                f"N's list and inspect answer the stored contract ({after})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a put declaring links and a table contract")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-table"}, admin
                 )
 
     def access_probe_across(self) -> None:

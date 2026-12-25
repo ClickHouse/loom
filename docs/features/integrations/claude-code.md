@@ -2246,12 +2246,27 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   and the last 128 KiB of the session transcript, including the assistant turn
   that follows the result. A missing transcript, a cut result, a shell read
   or a request to check again keeps the lookup. Explicit tools still run.
+- **Overlap in compact searches.** With `LOOM_PROMPT_PLAN=compact`, set
+  `LOOM_PROMPT_OVERLAP=on` to prefer a range the session has seen less of.
+  A verified read lets the hook ask for two candidates without bodies and
+  show one. For each candidate, the hook reduces its score locally by up to
+  5%, in proportion to the lines already seen. Intersecting reads count each
+  line once. Only two independent locations in a complete hybrid answer for
+  the same commit can change places. Named targets and requests to check
+  again keep their order. The option never skips a lookup or a local read.
+  The hook uses the same private file and expiry checks as active files.
+  It keeps up to four read receipts per file for eight files and checks
+  the inline results on the completed conversation branch in the last
+  128 KiB of transcript. Each range must match the local file and the indexed
+  Git blob. Files over 256 KiB, truncated results and results saved elsewhere
+  do not qualify. The ranges stay local. Only `LOOM_PROMPT_FOCUS=on` sends
+  active paths to the index.
 - **Graph ranking in compact searches.** Set `LOOM_PROMPT_CONNECTIVITY` to
   `support`, `pagerank` or `weighted` with `LOOM_PROMPT_PLAN=compact` to try
   graph ranking on structural questions such as “Which functions connect
   checkout to order dispatch?” The server needs independent matches to start
   the walk. A partial search keeps its label. The result is a candidate to
-  inspect. Use the call path request above for a directed path. Both compact
+  inspect. Use the call path request above for a directed path. All three compact
   search options are off by default and work independently.
 - **The search starts no model call but the query's embedding and, for a bug report,
   the pick and its cause sentence.** The request names `llm_legs: "none"` and, for a

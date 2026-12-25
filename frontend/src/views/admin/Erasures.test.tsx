@@ -829,6 +829,64 @@ describe("ErasuresPanel", () => {
     expect(within(dialog).queryByText(/objects\.noncurrent_versions|loom\.knowledge_chunks/)).toBeNull();
   });
 
+  // Fails when the details leave out a source owner the erasure told, its channel, how far
+  // the notice got and why it failed, show a count a mirror receipt withholds, or leave
+  // out the sources past the notices one erasure sends.
+  it("lists each source owner the erasure told, and how far the notice got", async () => {
+    vi.mocked(api.listErasures).mockResolvedValueOnce({ rows: [ROW] });
+    vi.mocked(api.getErasureStatus).mockResolvedValueOnce({
+      found: true,
+      erasure_id: "e1",
+      scope_type: "namespace",
+      scope_value: "ns1",
+      requester: "alice",
+      status: "completed",
+      current_step: 3,
+      requested_at: "2000-01-01 00:00:00",
+      completed_at: "2000-01-01 00:00:09",
+      failure_reason: null,
+      residue_count: 0,
+      residue: {},
+      verified_at: "2000-01-01 00:00:09",
+      owner_notices: [
+        {
+          source: "pages",
+          namespace: "ns1",
+          channel: "webhook",
+          state: "delivered",
+          reason: "",
+          documents: 12,
+          raw_copy: "owner_managed",
+        },
+        {
+          source: "pushed",
+          namespace: "ns1",
+          channel: "none",
+          state: "failed",
+          reason: "no_channel",
+          documents: null,
+          raw_copy: "owner_managed",
+        },
+      ],
+      owner_notices_cut: 3,
+    });
+    render(<ErasuresPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: /Details of the erasure of namespace ns1/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Erasure details" });
+    expect(await within(dialog).findByText("Source owners told")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("3 more sources past the notices one erasure sends: owners not told"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText("ns1/pages · 12 copies · owner webhook · delivered · raw records kept by the owner"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "ns1/pushed · no channel · failed (no owner webhook or verified email) · raw records kept by the owner",
+      ),
+    ).toBeInTheDocument();
+  });
+
   // Fails when a scope shows its raw ledger value (`namespace_list={"namespaces": …}`,
   // `user_id=dana`), when a long list fills the row, or when the list's external flag is
   // not said in words; the details dialog names every namespace.

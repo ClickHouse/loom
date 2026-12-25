@@ -904,8 +904,27 @@ bytes and an email in a query value is most often encoded (`ada%40example.com`).
 contact rule is broad on purpose, so a path that pins a version after an `@`
 (`pkg@1.2.3`) is dropped as one. Neither writes a link end that holds a contact in
 clear, and both read the stored row only. A worker's copy, at an assigned source's copy
-address, derives with `link_edges` off: its source takes no profile, and its items are
-its worker's.
+address, derives with `link_edges` off while its source has no profile stored, since its
+items are its worker's; once a namespace admin applies one, under that profile alone,
+with no kind rule. Its row may declare its own links and facet values, which the put
+keeps in the copy's metadata (`entry_links`, `entry_facets`): the `entry_links`
+contributor states each link as a `declared` one from the copy, asserter `field:links`,
+under the trust origin `entry` with field `links`, holding back a target that holds a
+contact or, while `person_edges` is off, names a person, as for a field rule; the write
+checks the rest against the registry. The facets contributor reads a declared field by
+the facet rule whose id it names, through a `field` rule over the declared values, and
+counts a field no rule's id names `facet:undeclared`, a value at a time. A copy takes a
+profile change when it is next written: no backfill runs over an assigned source. The
+profile takes no strip rule and no extractor with a key output
+(`source_profile.validate_worker_rules`): the put stores the text and chunks it was
+sent, so neither would run. A put binds `item_links_write.counts_into` around its
+write, and its answer counts what the copy's derive did not store (held back, invalid,
+refused and capped links, dropped and undeclared facet values); the worker sums the
+answers into its turn's counts, which the source's sync block shows as a native source's
+turn shows its `LinkTally`, since the derives of one turn run in many requests and no
+process sees them all. The put and each batch also bind `source_profile.pass_profiles`
+to a memo the turn keeps for 30 seconds (`source_worker_turns.turn_profiles`), so the
+derives of a turn's copies read the source's profile once, not once a put.
 
 **Kind rules.** A source kind may ship default rules (`KindSpec.default_profile`), which
 a derive applies under the source's own (`source_profile.with_defaults`, never stored),
