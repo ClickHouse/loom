@@ -147,3 +147,26 @@ async def test_a_terminal_401_is_sent_once_and_renews_no_token(monkeypatch, how:
         assert vector["expect"]["consent_link"] not in str(refused.value)
     assert bearers == ["Bearer t1"]
     assert len(issued) == 1
+
+
+async def test_a_terminal_401_is_not_resent_by_a_policy_that_lists_401() -> None:
+    """Fails when a retry policy that lists 401 resends a call refused for a consent only
+    the person can give."""
+    import loom.transport as tmod
+
+    vector = _terminal()
+    sent: list[str] = []
+
+    def op(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.path)
+        return httpx.Response(vector["status"], json=vector["body"])
+
+    retry = {"max_attempts": 3, "backoff_s": 0.0, "statuses": {401}}
+    t = tmod.Transport("https://loom.example", api_key="k", retry=retry)
+    t._client._transport = httpx.MockTransport(op)
+    try:
+        with pytest.raises(DelegationRequired):
+            await t.post("/v1/memory.get", {"memory_key": "k"})
+    finally:
+        await t.close()
+    assert sent == ["/v1/memory.get"]

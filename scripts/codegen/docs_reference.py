@@ -686,6 +686,9 @@ def _in_scope[T](
     return imported | of(codes)
 
 
+_REFUSAL_TABLE = ROOT / "server" / "core" / "refusals.py"
+
+
 def _code_literals() -> dict[str, set[str]]:
     """Every code a module under server/ names, with the modules naming it: `"code": "X"`,
     `code="X"`, either of them with a name the module binds to "X" at its top level or
@@ -696,11 +699,12 @@ def _code_literals() -> dict[str, set[str]]:
     scopes, so a parameter or local that shares a module constant's name reads as the
     constant, and it does not follow a constant named through its module
     (`gates.ROLE_REFUSAL_CODE`). The operator CLI (server/cli) is left out: it prints
-    the codes of its own outcomes and answers no request."""
+    the codes of its own outcomes and answers no request. So is the refusal table
+    (`server.core.refusals`), which names the code of each reason and raises none."""
     scans = {
         _module_name(path): _module_codes(path)
         for path in sorted((ROOT / "server").rglob("*.py"))
-        if path.relative_to(ROOT).parts[1] != "cli"
+        if path.relative_to(ROOT).parts[1] != "cli" and path != _REFUSAL_TABLE
     }
     found: dict[str, set[str]] = defaultdict(set)
     for codes in scans.values():
@@ -946,17 +950,20 @@ def render_stable_routes() -> str:
 
 
 def render_refusals() -> str:
-    """Each refusal reason, from `REFUSALS`, in the table's order."""
-    from server.core.refusals import REFUSALS, RETRY_AFTER
+    """Each refusal reason, from `REFUSALS`, in the table's order. A reason the token route
+    answers names its OAuth `error` beside its code."""
+    from server.core.refusals import NO_STEP, REFUSALS, RETRY_AFTER
 
     def step(text: str) -> str:
         if text == RETRY_AFTER:
             return "Retry after `retry_after_s` seconds, or shortly when the body names none."
-        return _cell(text) or "None: the deployment's configuration refuses it."
+        return _cell(text) or NO_STEP
 
     rows = [
-        f"| `{row.reason}` | {row.status} | `{row.code}` | {'yes' if row.retryable else 'no'} "
-        f"| {step(row.next_step)} | {_code(row.sdk_class) or '-'} |"
+        f"| `{row.reason}` | {row.status} | `{row.code}`"
+        + (f"; the token route: 400 `{row.oauth}`" if row.oauth else "")
+        + f" | {'yes' if row.retryable else 'no'} | {step(row.next_step)} "
+        f"| {_code(row.sdk_class) or '-'} |"
         for row in REFUSALS
     ]
     return "\n".join(

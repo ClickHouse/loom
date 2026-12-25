@@ -176,7 +176,9 @@ A token exchange (`grant_type` `urn:ietf:params:oauth:grant-type:token-exchange`
 the token and the consent fields beside it, and the OAuth error body. An exchange the person
 the bot reads as must approve (again) is refused 400 `invalid_grant` with `reason`
 `delegation_required` and, when the server can sign one, `consent_link`, the page to show
-that person alone ([refusal reasons](./errors.md#refusal-reasons)).
+that person alone ([refusal reasons](./errors.md#refusal-reasons)). Its other refusals name
+their `reason` too, such as `invalid_target` with `audience_not_permitted` for an audience
+the person's consent does not bind.
 
 ### SCIM
 

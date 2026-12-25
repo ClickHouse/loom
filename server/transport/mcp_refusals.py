@@ -73,22 +73,33 @@ def server_failure(e: BaseException) -> dict[str, Any] | None:
     return _with_retry_after({**detail, "status": status}, headers)
 
 
-def refusal_text(body: dict[str, Any]) -> str:
-    """One line for the text block: code, reason, message, and the next step: the body's
-    `next_step`, else its reason's row (`server.core.refusals`), else a sentence or the
-    tool call a rendered `next` names."""
+def step_of(body: dict[str, Any]) -> str | dict[str, Any] | None:
+    """The next step a refusal names: the body's `next_step`, else its reason's row
+    (`server.core.refusals`), else the sentence or the tool call a rendered `next` or
+    `instead` names; None when it names none, so a caller adds a retry hint of its own."""
     from server.core.refusals import next_step_for
 
+    nxt = body.get("next_step") or next_step_for(body) or body.get("next") or body.get("instead")
+    if isinstance(nxt, str) and nxt:
+        return nxt
+    if isinstance(nxt, dict) and isinstance(nxt.get("tool"), str):
+        return nxt
+    return None
+
+
+def refusal_text(body: dict[str, Any]) -> str:
+    """One line for the text block: code, reason, message, and the next step
+    (`step_of`)."""
     reason = body.get("reason")
     head = (
         f"{body.get('code')} ({reason})" if isinstance(reason, str) and reason else body.get("code")
     )
     line = f"{head}: {body.get('message') or ''}".strip()
-    nxt = body.get("next_step") or next_step_for(body) or body.get("next") or body.get("instead")
-    if isinstance(nxt, str) and nxt and nxt not in line:
+    nxt = step_of(body)
+    if isinstance(nxt, dict):
+        line += f" Next: call {nxt['tool']} with {json.dumps(nxt.get('arguments') or {})}"
+    elif nxt and nxt not in line:
         line += f" Next: {nxt}"
-    elif isinstance(nxt, dict) and isinstance(tool := nxt.get("tool"), str):
-        line += f" Next: call {tool} with {json.dumps(nxt.get('arguments') or {})}"
     return line
 
 

@@ -2,10 +2,11 @@
 
 `sdk/testdata/refusal_vectors.json` holds one `http` vector per row of the refusal table
 (`server.core.refusals.REFUSALS`): the error answer a server sends for that reason, built
-through `errors.classified` as the server builds it, and what each SDK reads from it. Each
-row's carried keys are synthesized: a link on the reserved example domain, two namespaces,
-`"x"` for any other value. The `oauth` vector is the token route's form of
-`delegation_required`, read only by an SDK with a token-exchange helper.
+through `errors.classified` from the code and status as the server builds it, and what
+each SDK reads from it. Each row's carried keys are synthesized: a link on the reserved
+example domain, two namespaces, `"x"` for any other value. An `oauth` vector is the token
+route's OAuth error body of a row that names its OAuth `error` (`delegation_required`),
+read only by an SDK with a token-exchange helper.
 
     python scripts/codegen/refusal_vectors.py          # rewrite the file
     python scripts/codegen/refusal_vectors.py --check  # exit 1 when it is stale
@@ -52,56 +53,48 @@ def _carried(key: str) -> Any:
     return "x"
 
 
+def _expect(row: Refusal, code: str) -> dict[str, Any]:
+    return {
+        "class": reason_classes().get(row.reason, ""),
+        "reason": row.reason,
+        "code": code,
+        "consent_link": CONSENT_LINK if "consent_link" in row.carries else "",
+        "namespaces": NAMESPACES if "namespaces" in row.carries else [],
+        "terminal": row.reason == TERMINAL,
+    }
+
+
 def _http(row: Refusal) -> dict[str, Any]:
     detail: dict[str, Any] = {
         "code": row.code,
         "message": f"refused: {row.reason}",
         "reason": row.reason,
-        "retryable": row.retryable,
     }
     # A row whose body sets its own step keeps it; `classified` fills every other one.
     detail |= {k: _carried(k) for k in row.carries if k != "next_step"}
-    expect: dict[str, Any] = {
-        "class": reason_classes().get(row.reason, ""),
-        "reason": row.reason,
-        "code": row.code,
-        "consent_link": CONSENT_LINK if "consent_link" in row.carries else "",
-        "namespaces": NAMESPACES if "namespaces" in row.carries else [],
-        "terminal": row.reason == TERMINAL,
-    }
     return {
         "name": row.reason,
         "kind": "http",
         "status": row.status,
         "body": {"detail": classified(detail, row.status)},
-        "expect": expect,
+        "expect": _expect(row, row.code),
     }
 
 
-def _oauth() -> dict[str, Any]:
+def _oauth(row: Refusal) -> dict[str, Any]:
+    body = {"error": row.oauth, "error_description": f"refused: {row.reason}", "reason": row.reason}
+    body |= {k: _carried(k) for k in row.carries}
     return {
-        "name": f"{TERMINAL}_oauth",
+        "name": f"{row.reason}_oauth",
         "kind": "oauth",
         "status": 400,
-        "body": {
-            "error": "invalid_grant",
-            "error_description": "the person's consent for this bot is not live",
-            "reason": TERMINAL,
-            "consent_link": CONSENT_LINK,
-        },
-        "expect": {
-            "class": "DelegationRequired",
-            "reason": TERMINAL,
-            "code": "invalid_grant",
-            "consent_link": CONSENT_LINK,
-            "namespaces": [],
-            "terminal": True,
-        },
+        "body": body,
+        "expect": _expect(row, row.oauth),
     }
 
 
 def build() -> str:
-    vectors = [_http(row) for row in REFUSALS] + [_oauth()]
+    vectors = [_http(row) for row in REFUSALS] + [_oauth(row) for row in REFUSALS if row.oauth]
     return json.dumps({"description": DESCRIPTION, "vectors": vectors}, indent=2) + "\n"
 
 

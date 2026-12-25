@@ -1,6 +1,6 @@
-"""The refusal table (`server.core.refusals`): each row's code and status are those of the
-error class that raises its reason, every row is raised and mapped in every SDK, and the
-next step it names reaches every coded body that sets none."""
+"""The refusal table (`server.core.refusals`): each row's code, status and retry flag are
+those of the error class that raises its reason, every row is raised and mapped in every
+SDK, and the next step it names reaches every coded body that sets none."""
 
 from __future__ import annotations
 
@@ -8,18 +8,19 @@ import ast
 import re
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 
 from scripts.codegen.common import reason_classes
-from server.core import errors
+from server.auth.bearer import unavailable_reason
+from server.auth.jwt import BotFlagsPending
 from server.core.errors import (
     CLASS_BY_CODE,
     LoomServerError,
     ReplyBudgetTooSmallError,
-    ValidationError,
     classified,
+    error_class,
 )
 from server.core.refusals import (
     REFUSALS,
@@ -45,6 +46,17 @@ GENERATED = {
 }
 # The status family of each code a row may carry with no error class of its own.
 _FAMILY = {"AUTH_INVALID": 401, "AUTH_UNAVAILABLE": 503}
+
+
+class Site(NamedTuple):
+    """What one raise site of a reason answers. `retryable` is the site's own literal
+    `retryable=`, else that of its code and status (`errors.error_class`); None for a value
+    the site computes."""
+
+    status: int
+    code: str
+    cls: str
+    retryable: bool | None
 
 
 def _body(row: Refusal, **extra: Any) -> dict[str, Any]:
@@ -102,18 +114,25 @@ def _class_reasons() -> dict[str, str]:
     return out
 
 
-def raise_sites(
-    classes: dict[str, set[tuple[int, str, str]]],
-) -> dict[str, set[tuple[int, str, str]]]:
+def raise_sites(classes: dict[str, set[tuple[int, str, str]]]) -> dict[str, set[Site]]:
     """Each literal reason raised by an error class under `server/` outside the table, with
-    the (status, code, class) of each site: a call of the class with `reason="..."`, a
+    what each site answers: a call of the class with `reason="..."`, a
     `super().__init__(..., reason="...")` in the class's body, or a token error's
     class-level reason. A literal `code=` at the site overrides the class's code."""
-    sites: dict[str, set[tuple[int, str, str]]] = {}
+    sites: dict[str, set[Site]] = {}
 
-    def add(reason: str, name: str, code: str | None) -> None:
+    def add(reason: str, name: str, code: str | None, call: ast.Call | None = None) -> None:
+        said = (
+            next((k.value for k in call.keywords if k.arg == "retryable"), None) if call else None
+        )
         for status, own, cls in classes.get(name, ()):
-            sites.setdefault(reason, set()).add((status, code or own, cls))
+            answered = code or own
+            if said is None:
+                retryable: bool | None = error_class(answered, status)[1]
+            else:
+                value = said.value if isinstance(said, ast.Constant) else None
+                retryable = value if isinstance(value, bool) else None
+            sites.setdefault(reason, set()).add(Site(status, answered, cls, retryable))
 
     for reason_holder, reason in _class_reasons().items():
         add(reason, reason_holder, None)
@@ -132,49 +151,105 @@ def raise_sites(
                     and func.value.func.id == "super"
                     and (reason := _keyword(call, "reason"))
                 ):
-                    add(reason, cls.name, _keyword(call, "code"))
+                    add(reason, cls.name, _keyword(call, "code"), call)
         for call in [n for n in ast.walk(tree) if isinstance(n, ast.Call)]:
             func = call.func
             name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
             if name in classes and (reason := _keyword(call, "reason")):
-                add(reason, name, _keyword(call, "code"))
+                add(reason, name, _keyword(call, "code"), call)
     return sites
 
 
-def row_mismatches(
-    rows: tuple[Refusal, ...], sites: dict[str, set[tuple[int, str, str]]]
-) -> list[str]:
-    """The rows whose raise sites answer another status under the row's code, or that are
-    raised only under other codes."""
+def oauth_reasons() -> set[str]:
+    """Each reason a dict under `server/` names in a `"reason"` entry, the form of the fields
+    an OAuth error body carries (`OAuthError.extra`): a string, or a name its module binds
+    to one at its top level."""
+    out: set[str] = set()
+    for path in SERVER.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        bound = {
+            t.id: text
+            for stmt in tree.body
+            if isinstance(stmt, ast.Assign | ast.AnnAssign)
+            and (text := _literal(stmt.value)) is not None
+            for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
+            if isinstance(t, ast.Name)
+        }
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Dict):
+                continue
+            for key, value in zip(node.keys, node.values, strict=True):
+                if _literal(key) != "reason":
+                    continue
+                if (text := _literal(value)) is not None:
+                    out.add(text)
+                elif isinstance(value, ast.Name) and value.id in bound:
+                    out.add(bound[value.id])
+    return out
+
+
+def _answer(site: Site) -> tuple[int, str, str]:
+    return site.status, site.code, site.cls
+
+
+def row_mismatches(rows: tuple[Refusal, ...], sites: dict[str, set[Site]]) -> list[str]:
+    """The rows no error class raises, unless the token route answers them (`oauth`), and
+    the rows whose sites answer another status or retry flag under the row's code, or that
+    are raised only under other codes. A retry row needs a site that answers retryable; a
+    site may still say a resend cannot pass, and then names its own step."""
     out = []
     for row in rows:
         raised = sites.get(row.reason)
         if not raised:
+            if not row.oauth:
+                out.append(f"{row.reason}: row {row.status} {row.code}, raised by no error class")
             continue
-        same_code = sorted(s for s in raised if s[1] == row.code)
+        same_code = sorted((s for s in raised if s.code == row.code), key=_answer)
         if not same_code:
-            status, code, cls = sorted(raised)[0]
+            status, code, cls, _ = min(raised, key=_answer)
             out.append(
                 f"{row.reason}: row {row.status} {row.code}, raised {status} {code} by {cls}"
             )
+            continue
         out += [
-            f"{row.reason}: row {row.status} {row.code}, raised {status} {code} by {cls}"
-            for status, code, cls in same_code
-            if status != row.status
+            f"{row.reason}: row {row.status} {row.code}, raised {s.status} {s.code} by {s.cls}"
+            for s in same_code
+            if s.status != row.status
+        ]
+        if row.retryable and True not in {s.retryable for s in same_code}:
+            out.append(f"{row.reason}: row retryable, raised retryable by no site")
+        out += [
+            f"{row.reason}: row not retryable, raised retryable by {s.cls}"
+            for s in same_code
+            if not row.retryable and s.retryable
         ]
     return out
 
 
+def unmapped(rows: tuple[Refusal, ...]) -> list[str]:
+    """The rows whose code no SDK maps to a class: a code neither `CLASS_BY_CODE` nor the
+    errors reference names, or one Ruby's generated class table lacks (every SDK generates
+    its table from the same list of codes)."""
+    doc = ERRORS_DOC.read_text(encoding="utf-8")
+    ruby = GENERATED["ruby"].read_text(encoding="utf-8")
+    out = []
+    for row in rows:
+        if row.code not in CLASS_BY_CODE and f"`{row.code}`" not in doc:
+            out.append(f"{row.reason}: {row.code} is no known code")
+        if f'"{row.code}" =>' not in ruby:
+            out.append(f"{row.reason}: ruby maps no class to {row.code}")
+    return out
+
+
 @pytest.fixture(scope="module")
-def sites() -> dict[str, set[tuple[int, str, str]]]:
+def sites() -> dict[str, set[Site]]:
     return raise_sites(_error_classes())
 
 
 def test_every_row_has_a_known_code() -> None:
-    doc = ERRORS_DOC.read_text(encoding="utf-8")
+    assert unmapped(REFUSALS) == []
     classes = _error_classes()
     for row in REFUSALS:
-        assert row.code in CLASS_BY_CODE or f"`{row.code}`" in doc, row.reason
         statuses = {s for answers in classes.values() for s, c, _ in answers if c == row.code}
         family = statuses or {_FAMILY.get(row.code, row.status)}
         assert row.status in family, f"{row.reason}: {row.status} not in {sorted(family)}"
@@ -198,29 +273,33 @@ def test_every_row_maps_in_every_sdk() -> None:
             assert any(f'"{reason}"' in line and f'"{name}"' in line for line in lines), (
                 f"{sdk}: {reason} -> {name} is not in {path.name}"
             )
-    ruby = GENERATED["ruby"].read_text(encoding="utf-8")
-    for row in REFUSALS:
-        assert f'"{row.code}" =>' in ruby, f"ruby maps no class to {row.code}"
 
 
-def test_every_row_is_raised() -> None:
-    sources = "\n".join(p.read_text(encoding="utf-8") for p in SERVER.rglob("*.py") if p != TABLE)
-    for row in REFUSALS:
-        assert f'"{row.reason}"' in sources, f"{row.reason} is raised nowhere under server/"
+def test_a_reason_only_the_token_route_answers_is_in_an_oauth_error_body() -> None:
+    answered = oauth_reasons()
+    oauth = [row for row in REFUSALS if row.oauth]
+    assert [row.reason for row in oauth] == ["delegation_required"]
+    for row in oauth:
+        assert row.reason in answered, f"{row.reason} is in no OAuth error body under server/"
+    # The walk reads an entry's string (`audience_ambiguous`) and a module constant
+    # (`consent.DELEGATION_REQUIRED`, the only form `delegation_required` takes there).
+    assert "audience_ambiguous" in answered
 
 
-def test_row_status_is_its_raise_sites(sites: dict[str, set[tuple[int, str, str]]]) -> None:
+def test_row_status_is_its_raise_sites(sites: dict[str, set[Site]]) -> None:
     assert row_mismatches(REFUSALS, sites) == []
     # The walk sees each kind of site: a call, a class's own `super().__init__`, a token
-    # error's class-level reason.
-    assert (422, "VALIDATION_FAILED", "ValidationError") in sites["preview_mismatch"]
-    assert any(
-        cls == "OrderRecentNeedsAWordError" for *_, cls in sites["order_recent_needs_a_word"]
-    )
-    assert (503, "AUTH_UNAVAILABLE", "BotFlagsPending") in sites["bot_flags_pending"]
+    # error's class-level reason, and a site's own retry flag.
+    assert Site(422, "VALIDATION_FAILED", "ValidationError", False) in sites["preview_mismatch"]
+    assert any(s.cls == "OrderRecentNeedsAWordError" for s in sites["order_recent_needs_a_word"])
+    assert Site(503, "AUTH_UNAVAILABLE", "BotFlagsPending", True) in sites["bot_flags_pending"]
+    pending = {
+        s.retryable for s in sites["derivation_pending"] if s.cls == "DerivationPendingError"
+    }
+    assert pending == {True, False}
 
 
-def test_a_seeded_row_at_another_status_fails(sites: dict[str, set[tuple[int, str, str]]]) -> None:
+def test_a_seeded_row_at_another_status_or_retry_flag_fails(sites: dict[str, set[Site]]) -> None:
     seeded = replace(REFUSALS_BY_REASON["preview_mismatch"], status=400)
     assert row_mismatches((seeded,), sites) == [
         "preview_mismatch: row 400 VALIDATION_FAILED, raised 422 VALIDATION_FAILED by ValidationError"
@@ -229,14 +308,33 @@ def test_a_seeded_row_at_another_status_fails(sites: dict[str, set[tuple[int, st
     assert row_mismatches((seeded,), sites) == [
         "bot_flags_pending: row 503 SCHEMA_PENDING, raised 503 AUTH_UNAVAILABLE by BotFlagsPending"
     ]
+    seeded = replace(REFUSALS_BY_REASON["export_running"], retryable=True)
+    assert row_mismatches((seeded,), sites) == [
+        "export_running: row retryable, raised retryable by no site"
+    ]
+    seeded = replace(REFUSALS_BY_REASON["bot_flags_pending"], retryable=False)
+    assert row_mismatches((seeded,), sites) == [
+        "bot_flags_pending: row not retryable, raised retryable by BotFlagsPending"
+    ]
+
+
+def test_a_row_no_error_class_raises_fails(sites: dict[str, set[Site]]) -> None:
+    seeded = Refusal("seeded", 403, "AUTH_INSUFFICIENT", retryable=False, next_step="")
+    assert row_mismatches((seeded,), sites) == [
+        "seeded: row 403 AUTH_INSUFFICIENT, raised by no error class"
+    ]
+    assert row_mismatches((replace(seeded, oauth="invalid_target"),), sites) == []
 
 
 def test_an_unmapped_row_fails() -> None:
-    wrong = Refusal("seeded", 401, "AUTH_INVALID", False, "x.", "LabelRefused")
+    seeded = Refusal("seeded", 422, "NOPE", retryable=False, next_step="x.")
+    assert unmapped((seeded,)) == [
+        "seeded: NOPE is no known code",
+        "seeded: ruby maps no class to NOPE",
+    ]
+    wrong = replace(seeded, code="AUTH_INVALID", sdk_class="LabelRefused")
     with pytest.raises(ValueError, match="seeded: LabelRefused cannot carry code AUTH_INVALID"):
         reason_classes((wrong,))
-    doc = ERRORS_DOC.read_text(encoding="utf-8")
-    assert "NOPE" not in CLASS_BY_CODE and "`NOPE`" not in doc
 
 
 def test_classified_fills_next_step() -> None:
@@ -282,6 +380,17 @@ def test_retry_step_reads_the_wait() -> None:
         assert "next_step" not in classified(_body(row, retryable=False), row.status)
 
 
+def test_the_bot_flags_wait_is_in_the_body_and_its_step() -> None:
+    """Fails when a bot whose flags this server does not enforce is told to retry shortly
+    while `Retry-After` names the wait."""
+    error = BotFlagsPending(frozenset({"later"}))
+    body = classified(
+        {"code": "AUTH_UNAVAILABLE", "message": "m", **unavailable_reason(error)}, 503
+    )
+    assert body["retry_after_s"] == error.retry_after_s == 30
+    assert body["next_step"] == "Retry after 30 seconds."
+
+
 @pytest.mark.parametrize("bound_by", ["call", "connection", "transport_ceiling"])
 def test_reply_budget_next_step_per_bound_by(bound_by: str) -> None:
     err = ReplyBudgetTooSmallError(
@@ -306,6 +415,8 @@ def test_page_expired_has_no_row() -> None:
 def test_mcp_text_names_the_reason_and_its_step() -> None:
     row = REFUSALS_BY_REASON["unknown_field"]
     text = refusal_text(classified(_body(row, field="x"), row.status))
-    assert text.startswith("VALIDATION_FAILED (unknown_field)")
-    assert text.endswith(f"Next: {row.next_step}")
-    assert isinstance(errors.ValidationError("m", reason="unknown_field"), ValidationError)
+    assert text == f"VALIDATION_FAILED (unknown_field): m Next: {row.next_step}"
+    # A step the body sets wins over the row's, and a body with no reason heads with its code.
+    own = refusal_text(classified(_body(row, next_step="Do this."), row.status))
+    assert own == "VALIDATION_FAILED (unknown_field): m Next: Do this."
+    assert refusal_text({"code": "VALIDATION_FAILED", "message": "m"}) == "VALIDATION_FAILED: m"

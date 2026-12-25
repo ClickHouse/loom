@@ -4,8 +4,9 @@
 
 Each handler builds its answer as it always has and returns it through the model, so a key
 the model does not declare, or a value of another type, fails in the handler, before any
-client reads it. A field the handler leaves out stays out (`exclude_unset`), and the order
-of the fields is the order the handler writes them in.
+client reads it. A field the handler leaves out stays out (`exclude_unset`). The wire order
+of the fields is the model's declaration order, which matches the order the handler writes
+them in. A field whose values another module names takes that module's type.
 """
 
 from __future__ import annotations
@@ -13,6 +14,9 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from server.auth.bot_flags import ActingFor, MaxRole
+from server.auth.reach import Mode
 
 
 class _Answer(BaseModel):
@@ -35,8 +39,8 @@ class PrivateNotes(_Answer):
 class BotFlagsAnswer(_Answer):
     read_only: bool
     grants_only: bool
-    grants_only_max_role: Literal["viewer", "writer"]
-    acting_for: Literal["attribution", "strict"]
+    grants_only_max_role: MaxRole
+    acting_for: ActingFor
     require_audience: bool
     companion_writer: str
     declares_derivation: bool
@@ -72,12 +76,14 @@ class WhoamiAnswer(_Answer):
     delegated: bool = False
     reads_org: bool = False
     kid: str | None = None
-    exp: int | None = None
-    iat: int | None = None
+    # The token's claims as signed: a verified token's `exp` and `iat` are any JSON number.
+    exp: int | float | None = None
+    iat: int | float | None = None
     effective_subject: str = ""
     impersonated_by: str = ""
     act: str = ""
-    acting_for_mode: Literal["own", "delegated", "strict", "attribution"] = "own"
+    acting_for_mode: Mode = "own"
+    # `bot_flags.state()` and `namespace_labels.capability()`.
     bot_flags: Literal["pending", "enforced"] = "pending"
     sender_constrained: bool = False
     write_labels: Literal["pending", "enforced"] = "pending"

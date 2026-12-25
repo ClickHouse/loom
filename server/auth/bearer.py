@@ -251,10 +251,14 @@ def auth_unavailable(e: AuthUnavailable) -> HTTPException:
     )
 
 
-def unavailable_reason(e: AuthUnavailable) -> dict[str, str]:
-    """`{"reason": "bot_flags_pending"}` for a bot whose flags this server does not
-    enforce; none for any other wait (the revocation list, the keyring, provisioning)."""
-    return {"reason": e.reason} if isinstance(e, BotFlagsPending) else {}
+def unavailable_reason(e: AuthUnavailable) -> dict[str, str | int]:
+    """`{"reason": "bot_flags_pending", "retry_after_s": …}` for a bot whose flags this
+    server does not enforce, the wait `Retry-After` names in the body too, so the reason's
+    step says it (`server.core.refusals`); none for any other wait (the revocation list,
+    the keyring, provisioning)."""
+    if isinstance(e, BotFlagsPending):
+        return {"reason": e.reason, "retry_after_s": e.retry_after_s}
+    return {}
 
 
 async def verify_bearer(

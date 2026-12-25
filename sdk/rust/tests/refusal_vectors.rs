@@ -221,3 +221,24 @@ async fn a_terminal_401_is_sent_once_and_asks_for_no_fresh_token() {
     assert_eq!(provider.refreshed.load(Ordering::SeqCst), 0);
     assert_eq!(provider.invalidated.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn a_terminal_401_is_not_resent_by_a_policy_that_lists_401() {
+    let vector = vectors("http")
+        .into_iter()
+        .find(|v| v["expect"]["terminal"] == true)
+        .unwrap();
+    let server = Server::new(vector["status"].as_u64().unwrap() as u16, &vector["body"]);
+    let mut retry = RetryPolicy::disabled();
+    retry.max_attempts = 3;
+    retry.backoff = std::time::Duration::ZERO;
+    retry.statuses = [401].into();
+    let client = Client::builder("org", "ns", "bot")
+        .base_url(&server.url)
+        .retry(retry)
+        .api_key("k")
+        .build()
+        .unwrap();
+    assert_eq!(refused(&client).await.kind(), ErrorKind::DelegationRequired);
+    assert_eq!(server.seen(), ["Bearer k"]);
+}

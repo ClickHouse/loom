@@ -1,6 +1,9 @@
 """The refusal reasons a client acts on, one row each: the code and status the error
 class that raises it answers, whether resending can pass, the one sentence that says what
-to do next, and the SDK class it raises where it has one of its own.
+to do next, and the SDK class it raises where it has one of its own. A reason the token
+route answers in its OAuth error body names that OAuth `error` too (`Refusal.oauth`):
+only the token route answers `delegation_required`, and its coded row is how every SDK
+reads the reason from any error body.
 
 A reason is matched with its code (`next_step_for`): a reason raised under another code is
 another refusal. Every coded error body passes through `errors.classified`, which fills
@@ -17,7 +20,6 @@ from typing import Any, Final, Literal
 
 # The SDK class a row raises; '' maps through the code to the class the SDK already has.
 SdkClass = Literal["", "DelegationRequired", "LabelRefused"]
-SDK_CLASSES: Final[tuple[SdkClass, ...]] = ("DelegationRequired", "LabelRefused")
 # The code each SDK class extends, so a reason raises a subclass of its code's class.
 SDK_CLASS_CODES: Final[Mapping[str, str]] = {
     "DelegationRequired": "AUTH_INVALID",
@@ -26,6 +28,8 @@ SDK_CLASS_CODES: Final[Mapping[str, str]] = {
 # The step of a retryable row: `{n}` is the body's `retry_after_s`.
 RETRY_AFTER: Final = "Retry after {n} seconds."
 RETRY_SHORTLY: Final = "Retry shortly."
+# What the reference says of a row with no step.
+NO_STEP: Final = "None: the deployment's configuration refuses it, and no call repairs it."
 
 
 @dataclass(frozen=True)
@@ -33,281 +37,302 @@ class Refusal:
     reason: str
     status: int
     code: str
+    # Whether resending the call unchanged can pass. A raise site that knows a resend
+    # cannot says so in its body (`retryable` false) and names its own step.
     retryable: bool
-    # What the caller does next, one sentence; '' for a fault in the caller's
-    # configuration that no call of theirs repairs.
+    # What the caller does next, one sentence; '' when the deployment's configuration
+    # refuses it and no call of the caller's repairs it (`NO_STEP`).
     next_step: str
     sdk_class: SdkClass = ""
     # The detail keys every body of this reason holds.
     carries: tuple[str, ...] = ()
+    # The OAuth `error` the token route answers this reason under, in its OAuth error body
+    # (`server.auth.route_models.OAuthErrorBody`); '' for a reason only a coded body names.
+    oauth: str = ""
 
 
 def _rows(
-    reasons: tuple[str, ...], status: int, code: str, retryable: bool, next_step: str
+    *reasons: str,
+    status: int,
+    code: str,
+    next_step: str,
+    retryable: bool = False,
+    sdk_class: SdkClass = "",
+    carries: tuple[str, ...] = (),
+    oauth: str = "",
 ) -> tuple[Refusal, ...]:
-    return tuple(Refusal(r, status, code, retryable, next_step) for r in reasons)
+    """A row for each of `reasons`, every one with the same fields."""
+    return tuple(
+        Refusal(r, status, code, retryable, next_step, sdk_class, carries, oauth) for r in reasons
+    )
 
-
-_LABEL: Final[SdkClass] = "LabelRefused"
-_VALIDATION = "VALIDATION_FAILED"
-_PRECONDITION = "PRECONDITION_FAILED"
 
 REFUSALS: Final[tuple[Refusal, ...]] = (
-    Refusal(
+    *_rows(
         "delegation_required",
-        401,
-        "AUTH_INVALID",
-        False,
-        "Show `consent_link` to the person the call acts for, and only to that person, "
-        "then retry after they consent.",
-        "DelegationRequired",
-        ("consent_link",),
+        status=401,
+        code="AUTH_INVALID",
+        next_step="Show `consent_link` to the person the call acts for, and only to that "
+        "person, then retry after they consent.",
+        sdk_class="DelegationRequired",
+        carries=("consent_link",),
+        oauth="invalid_grant",
     ),
-    Refusal(
+    *_rows(
         "delegation_inactive",
-        401,
-        "AUTH_INVALID",
-        False,
-        "The delegation ended; the person grants it again.",
-    ),
-    Refusal("authorized_party", 401, "AUTH_INVALID", False, "Use a token minted for this client."),
-    *_rows(
-        ("audience_not_permitted", "group_not_registered", "grants_only"),
-        403,
-        "AUTH_INSUFFICIENT",
-        False,
-        "",
+        status=401,
+        code="AUTH_INVALID",
+        next_step="The delegation ended; the person grants it again.",
     ),
     *_rows(
-        ("audience_required", "audience_conflict"),
-        400,
-        _VALIDATION,
-        False,
-        "Send one `audience` as a field, header or token claim.",
+        "authorized_party",
+        status=401,
+        code="AUTH_INVALID",
+        next_step="Use a token minted for this client.",
     ),
-    Refusal("audience_unresolved", 422, _VALIDATION, False, "Post nothing under this audience."),
-    Refusal(
+    *_rows(
+        "group_not_registered", "grants_only", status=403, code="AUTH_INSUFFICIENT", next_step=""
+    ),
+    *_rows(
+        "audience_required",
+        "audience_conflict",
+        status=400,
+        code="VALIDATION_FAILED",
+        next_step="Send one `audience` as a field, header or token claim.",
+    ),
+    *_rows(
+        "audience_unresolved",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Post nothing under this audience.",
+    ),
+    *_rows(
         "derivation_required",
-        422,
-        _VALIDATION,
-        False,
-        "Send `derived_from`, `derived_from_run` or `labels`.",
-        _LABEL,
-        ("namespaces",),
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Send `derived_from`, `derived_from_run` or `labels`.",
+        sdk_class="LabelRefused",
+        carries=("namespaces",),
     ),
-    Refusal(
+    *_rows(
         "derivation_unknown",
-        422,
-        _VALIDATION,
-        False,
-        "Cite a run that exists, holds a read, is within its retention and belongs to the "
-        "writer or its registered bot.",
-        _LABEL,
-        ("namespaces",),
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Cite a run that exists, holds a read, is within its retention and belongs "
+        "to the writer or its registered bot.",
+        sdk_class="LabelRefused",
+        carries=("namespaces",),
     ),
-    Refusal(
+    *_rows(
         "derived_from_mirror",
-        422,
-        _VALIDATION,
-        False,
-        "Do not store text derived from a mirror copy.",
-        _LABEL,
-        ("namespaces",),
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Do not store text derived from a mirror copy.",
+        sdk_class="LabelRefused",
+        carries=("namespaces",),
     ),
-    Refusal(
+    *_rows(
         "label_too_wide",
-        422,
-        _VALIDATION,
-        False,
-        "Narrow the inputs, or ask a holder of the declassify role.",
-        _LABEL,
-        ("namespaces",),
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Narrow the inputs, or ask a holder of the declassify role.",
+        sdk_class="LabelRefused",
+        carries=("namespaces",),
     ),
-    Refusal(
+    *_rows(
         "preview_required",
-        409,
-        _PRECONDITION,
-        False,
-        "Run the dry run and confirm with its `preview_sha256`.",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Run the dry run and confirm with its `preview_sha256`.",
     ),
-    Refusal(
+    *_rows(
         "preview_changed",
-        409,
-        _PRECONDITION,
-        False,
-        "Repeat the dry run and confirm the new hash.",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Repeat the dry run and confirm the new hash.",
     ),
-    Refusal(
+    *_rows(
         "preview_mismatch",
-        422,
-        _VALIDATION,
-        False,
-        "Build the request from the preview, or preview again.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Build the request from the preview, or preview again.",
     ),
-    Refusal(
-        "preview_stale", 409, _PRECONDITION, False, "Preview again and confirm the new preview."
+    *_rows(
+        "preview_stale",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Preview again and confirm the new preview.",
     ),
-    Refusal(
+    *_rows(
         "suppressions_full",
-        409,
-        _PRECONDITION,
-        False,
-        "A namespace admin removes entries, or a platform admin raises the setting.",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="A namespace admin removes entries, or a platform admin raises the setting.",
     ),
-    Refusal(
+    *_rows(
         "preview_org_too_large",
-        422,
-        _VALIDATION,
-        False,
-        "Name the namespaces, at most 500 a preview, or a platform admin raises the setting.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Name the namespaces, at most 500 a preview, or a platform admin raises the "
+        "setting.",
     ),
-    Refusal(
+    *_rows(
         "description_lint",
-        422,
-        _VALIDATION,
-        False,
-        "Remove the named text or link, then save again.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Remove the named text or link, then save again.",
         carries=("finding",),
     ),
-    Refusal(
+    *_rows(
         "audience_grants_entry_owned",
-        409,
-        _PRECONDITION,
-        False,
-        "Change the value in the operator entry.",
-    ),
-    Refusal(
-        "public_grant_restricted",
-        422,
-        _VALIDATION,
-        False,
-        "Grant `public` only on content cleared for readers outside the org.",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Change the value in the operator entry.",
     ),
     *_rows(
-        (
-            "run_label_unavailable",
-            "derivation_pending",
-            "rate_limiter_unavailable",
-            "evidence_unavailable",
-        ),
-        503,
-        "BACKEND_UNAVAILABLE",
-        True,
-        RETRY_AFTER,
+        "public_grant_restricted",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Grant `public` only on content cleared for readers outside the org.",
     ),
-    Refusal("rollout_incomplete", 503, "OVERLOADED", True, RETRY_AFTER),
-    Refusal(
+    *_rows(
+        "run_label_unavailable",
+        "derivation_pending",
+        "rate_limiter_unavailable",
+        "evidence_unavailable",
+        status=503,
+        code="BACKEND_UNAVAILABLE",
+        next_step=RETRY_AFTER,
+        retryable=True,
+    ),
+    *_rows(
+        "rollout_incomplete",
+        status=503,
+        code="OVERLOADED",
+        next_step=RETRY_AFTER,
+        retryable=True,
+    ),
+    *_rows(
         "fleet_not_ready",
-        409,
-        _PRECONDITION,
-        False,
-        "Set the value once every replica runs this version.",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Set the value once every replica runs this version.",
         carries=("setting",),
     ),
-    Refusal("bot_flags_pending", 503, "AUTH_UNAVAILABLE", True, RETRY_AFTER),
-    Refusal(
+    *_rows(
+        "bot_flags_pending",
+        status=503,
+        code="AUTH_UNAVAILABLE",
+        next_step=RETRY_AFTER,
+        retryable=True,
+    ),
+    *_rows(
         "unknown_source",
-        422,
-        _VALIDATION,
-        False,
-        "Send one of the names the message lists, or leave `sources` out.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Send one of the names the message lists, or leave `sources` out.",
         carries=("field", "index", "nearest"),
     ),
-    Refusal(
+    *_rows(
         "sources_without_section",
-        422,
-        _VALIDATION,
-        False,
-        "Add `knowledge`, `catalog` or `live` to `sections`, or leave `sources` and `kinds` out.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Add `knowledge`, `catalog` or `live` to `sections`, or leave `sources` and "
+        "`kinds` out.",
         carries=("field",),
     ),
-    Refusal("person_grouping_denied", 422, _VALIDATION, False, "Drop the person grouping."),
     *_rows(
-        ("window_too_wide", "pack_too_large"),
-        422,
-        _VALIDATION,
-        False,
-        "Narrow the window or the sections.",
+        "person_grouping_denied",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Drop the person grouping.",
     ),
-    Refusal("export_running", 409, _PRECONDITION, True, "Wait for the running export."),
-    Refusal(
+    *_rows(
+        "window_too_wide",
+        "pack_too_large",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Narrow the window or the sections.",
+    ),
+    # The running export streams for as long as its pack takes: a resend does not wait.
+    *_rows(
+        "export_running",
+        status=409,
+        code="PRECONDITION_FAILED",
+        next_step="Wait for the running export.",
+    ),
+    *_rows(
         "reply_budget_too_small",
-        422,
-        _VALIDATION,
-        False,
-        "Narrow the call with the fields in `narrow`.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Narrow the call with the fields in `narrow`.",
         carries=("min_reply_chars", "bound_by", "narrow", "next_step"),
     ),
-    Refusal(
+    *_rows(
         "order_recent_needs_a_word",
-        422,
-        "ORDER_RECENT_NEEDS_A_WORD",
-        False,
-        "Add a word, `contains` or a filter, or list documents by date with `knowledge.list`.",
+        status=422,
+        code="ORDER_RECENT_NEEDS_A_WORD",
+        next_step="Add a word, `contains` or a filter, or list documents by date with "
+        "`knowledge.list`.",
     ),
-    Refusal("chars_with_lines", 422, _VALIDATION, False, "Send one of the two fields."),
-    Refusal(
+    *_rows(
+        "chars_with_lines",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Send one of the two fields.",
+    ),
+    *_rows(
         "items_with_source_uri",
-        422,
-        _VALIDATION,
-        False,
-        "Drop the single-document options from an items call, or read that document alone "
-        "with `source_uri`.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Drop the single-document options from an items call, or read that "
+        "document alone with `source_uri`.",
         carries=("fields",),
     ),
-    Refusal(
+    *_rows(
         "bad_chars",
-        422,
-        _VALIDATION,
-        False,
-        "Send `chars.end` at least `chars.start`, or leave `end` out to read to the end.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Send `chars.end` at least `chars.start`, or leave `end` out to read to the end.",
     ),
-    Refusal(
+    *_rows(
         "include_turns_with_chars",
-        422,
-        _VALIDATION,
-        False,
-        "Read turns without `chars`, or send `chars` without `include_turns`.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Read turns without `chars`, or send `chars` without `include_turns`.",
     ),
-    Refusal(
+    *_rows(
         "bad_resume",
-        422,
-        _VALIDATION,
-        False,
-        "Send the `cut.next` the last page returned, unchanged.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Send the `cut.next` the last page returned, unchanged.",
     ),
-    Refusal(
+    *_rows(
         "source_uri_required",
-        422,
-        _VALIDATION,
-        False,
-        "Send `source_uri` for one document, or `items` for several.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Send `source_uri` for one document, or `items` for several.",
     ),
-    *(
-        Refusal(
-            r,
-            422,
-            _VALIDATION,
-            False,
-            "Reference every set in the statement, and supply every set it names.",
-            carries=("name",),
-        )
-        for r in ("doc_set_unreferenced", "doc_set_unsupplied")
+    *_rows(
+        "doc_set_unreferenced",
+        "doc_set_unsupplied",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Reference every set in the statement, and supply every set it names.",
+        carries=("name",),
     ),
-    Refusal(
+    *_rows(
         "unknown_field",
-        422,
-        _VALIDATION,
-        False,
-        "Drop or correct the named field.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Drop or correct the named field.",
         carries=("field",),
     ),
-    Refusal(
+    *_rows(
         "limit_exceeded",
-        422,
-        _VALIDATION,
-        False,
-        "Send fewer, up to the named setting.",
+        status=422,
+        code="VALIDATION_FAILED",
+        next_step="Send fewer, up to the named setting.",
         carries=("setting",),
     ),
 )
@@ -334,11 +359,11 @@ def next_step_for(detail: Mapping[str, Any]) -> str | None:
 
 
 __all__ = [
+    "NO_STEP",
     "REFUSALS",
     "REFUSALS_BY_REASON",
     "RETRY_AFTER",
     "RETRY_SHORTLY",
-    "SDK_CLASSES",
     "SDK_CLASS_CODES",
     "Refusal",
     "SdkClass",

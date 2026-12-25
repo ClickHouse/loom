@@ -632,6 +632,8 @@ module ClickHouse
         status = response.code.to_i
         return wait_out_rate_limit(response, state) if status == 429
         return false unless policy.statuses.include?(status) && !NEVER_RETRIED.key?(error.code)
+        # A consent only the person gives: no resend passes it.
+        return false if error.is_a?(DelegationRequired)
         # Only the server's configuration class stops a resend; retryable false alone does
         # not (an INTERNAL_ERROR on an idempotent op is worth one).
         return false if error.detail["category"] == "configuration"

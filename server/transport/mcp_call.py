@@ -52,7 +52,6 @@ from server.core.logging_config import log_value
 from server.core.naming import named, present
 from server.core.nesting import MAX_NESTING, nests_past
 from server.core.read_envelope import Applied
-from server.core.refusals import next_step_for
 from server.core.request_ids import bind_request
 from server.core.ttl_cache import TtlCache
 from server.identity.app.caller_home import first_home, home_namespace, search_home
@@ -162,7 +161,12 @@ from server.transport.mcp_primer import (
     audience_refusal,
     profile_withheld,
 )
-from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
+from server.transport.mcp_refusals import (
+    refusal_result,
+    refusal_text,
+    server_failure,
+    step_of,
+)
 from server.transport.mcp_schemas import compact_shapes, resolve_schema_profile
 from server.transport.mcp_tools import (
     _emit_mcp_event,
@@ -763,8 +767,8 @@ def gate_unavailable(req_id: Any, op_name: str, error: LoomServerError) -> dict[
     failure = server_failure(error)
     assert failure is not None  # a 5xx that carries its code
     text = f"{op_name} did not run. {refusal_text(failure)}"
-    # A reason whose row names the wait says it in its step already.
-    if (wait := failure.get("retry_after_s")) and next_step_for(failure) is None:
+    # A failure that names its step, the wait among them, says it there already.
+    if (wait := failure.get("retry_after_s")) and step_of(failure) is None:
         text += f" (retry after {wait} s)"
     return _err(req_id, TOOL_EXEC_FAILED, text, data={**failure, "op": op_name})
 

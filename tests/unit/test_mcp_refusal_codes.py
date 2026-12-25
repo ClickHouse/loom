@@ -16,7 +16,12 @@ from typing import Any
 import pytest
 
 import server.transport.mcp_call as mcp_call
-from server.core.errors import LoomServerError, NotFoundError, RunLabelUnavailableError
+from server.core.errors import (
+    BackendUnavailableError,
+    LoomServerError,
+    NotFoundError,
+    RunLabelUnavailableError,
+)
 from server.core.refusals import REFUSALS, REFUSALS_BY_REASON, Refusal
 from server.settings import settings
 from server.transport.mcp_refusals import classify_tool_errors
@@ -211,3 +216,24 @@ def test_a_503_refusal_is_a_transport_error_with_its_reason_and_step(
     out = _mcp_answer(monkeypatch, _refusal(row))
     assert out["error"]["data"]["retryable"] is False
     assert "next_step" not in out["error"]["data"]
+
+
+@pytest.mark.parametrize(
+    ("said", "suffix"),
+    [
+        ({}, True),
+        ({"next_step": "Send it again."}, False),
+        ({"reason": "rate_limiter_unavailable"}, False),
+    ],
+    ids=["no step", "its own step", "its reason's step"],
+)
+def test_a_gate_failure_adds_the_wait_only_where_no_step_says_it(
+    said: dict[str, str], suffix: bool
+) -> None:
+    """Fails when a gate's 503 that names its step, its own or its reason's row, also adds
+    the retry hint after it, or when one that names none leaves the wait out."""
+    error = BackendUnavailableError("not read", retry_after_s=5)
+    error.extra.update(said)
+    message = mcp_call.gate_unavailable(1, "memory.set", error)["error"]["message"]
+    assert message.endswith(" (retry after 5 s)") is suffix
+    assert ("Next:" in message) is not suffix

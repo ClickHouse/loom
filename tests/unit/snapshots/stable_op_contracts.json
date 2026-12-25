@@ -26746,10 +26746,23 @@
      ]
     },
     "exp": {
+     "nullable": true,
      "required": false,
-     "type": [
+     "union": [
       "integer",
-      "null"
+      "number"
+     ]
+    },
+    "exp|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "exp|number": {
+     "required": true,
+     "type": [
+      "number"
      ]
     },
     "flags": {
@@ -26829,10 +26842,23 @@
      ]
     },
     "iat": {
+     "nullable": true,
      "required": false,
-     "type": [
+     "union": [
       "integer",
-      "null"
+      "number"
+     ]
+    },
+    "iat|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "iat|number": {
+     "required": true,
+     "type": [
+      "number"
      ]
     },
     "impersonated_by": {

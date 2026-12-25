@@ -404,7 +404,10 @@ impl ApiError {
     }
 
     pub(crate) fn forbids_retry(&self) -> bool {
-        self.category.as_deref() == Some("configuration") || never_retried(&self.code).is_some()
+        // A consent only the person gives: no resend passes it.
+        self.kind() == ErrorKind::DelegationRequired
+            || self.category.as_deref() == Some("configuration")
+            || never_retried(&self.code).is_some()
     }
 
     /// A detail field of one class only, so a value of another class is not read as its own.

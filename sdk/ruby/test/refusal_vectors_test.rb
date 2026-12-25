@@ -74,4 +74,15 @@ class RefusalVectorsTest < LoomTest
     assert_equal ["Bearer t1"], @server.requests.map { |r| r.headers["authorization"] }
     assert_equal [nil], provider.asked
   end
+
+  def test_a_terminal_401_is_not_resent_by_a_policy_that_lists_401
+    vector = vectors("http").find { |v| v.dig("expect", "terminal") }
+    respond_json(vector.fetch("status"), vector.fetch("body"))
+    respond_json(200, { found: false })
+    loom = client(api_key: "tok", retry_policy: { max_attempts: 3, backoff: 0.0, statuses: [401] },
+                  sleeper: ->(_) {})
+
+    assert_raises(Loom::DelegationRequired) { loom.get("k") }
+    assert_equal 1, @server.requests.length
+  end
 end
