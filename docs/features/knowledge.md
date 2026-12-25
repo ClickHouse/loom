@@ -1867,8 +1867,9 @@ or `absent`. Loom retires those copies before it records the commit, and the ans
 `retired` counts them. `absent` is accepted only from a full turn whose listing
 completed and listed at least one document, so a listing that failed or came back empty
 removes nothing. A turn that ends with `access_revoked` retires every copy of the
-source. `knowledge.source.list` shows how many copies the last turn retired as
-`sync.removed`.
+source once its last commit is recorded, the observed ones among them, so legal holds
+that cannot be read delay neither the commit nor its `revoked` status.
+`knowledge.source.list` shows how many copies the last turn retired as `sync.removed`.
 
 A full turn that would retire more than a share of the source holds the retirement. When
 the listing no longer names more than `LOOM_KNOWLEDGE_SOURCE_ABSENT_SHARE_MAX` of the
@@ -10273,10 +10274,11 @@ upload row keeps that neutral name whatever the query sends. The upload is refus
 `503 OVERLOADED` (reason `rollout_incomplete`, `Retry-After: 30`) before every live
 process takes originals, `503 BACKEND_UNAVAILABLE` (`Retry-After: 5`) for a mirrored
 source when the deployment's mirror latch, set before a mirror is written, cannot be set,
-and `413` past `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` (256 MiB by default). The file is stored where the source's copies live, the namespace or
-a mirrored source's mirror, and the answer names the request's namespace. A source
-worker's put in that same place that names the upload's `upload_id` reads it, and the id
-is answered to the uploader alone. The upload expires as any other.
+and `413` past `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` (256 MiB by default).
+The file is stored where the source's copies live, the namespace or a mirrored source's
+mirror, and the answer names the request's namespace. A source worker's put in that same
+place that names the upload's `upload_id` reads it, and the id is answered to the
+uploader alone. The upload expires as any other.
 
 `knowledge.source.worker.put` with `payload_kind` `original` names the file (`filename`,
 `media_type`, `content_sha256`, `size_bytes`). Without an `upload_id` it asks whether the
@@ -10300,16 +10302,17 @@ file or its row is fixed. The put's `labels` and `derived_from_run` label the co
 text put's: the probe that asks for the bytes refuses a declaration the put would refuse,
 and an audio or video file's copy is stored with the label computed when its put queued
 the transcription. Its `links` and `facets` are kept with the copy as a text put's are,
-and its answer counts what was left out the same way, once a document: the probe's
-`upload_required` counts none, nor does an answer that stores no copy, such as
-`no_extractor`, `extraction_failed` or `object_mismatch`, and the put that sends the bytes
-counts them; an audio or video file's copy is derived when its transcript is written, so
-its put counts only the declared values it left out. A source's
-open transcriptions count toward its `max_documents`, so a put past the cap answers
-`over_cap` before anything is transcribed. `payload_kind`
-`transcript` carries Loom's transcript JSON ([transcript uploads](#transcript-uploads)) in
-`payload`. A transcript's copy goes through the namespace's speaker suppression and
-attribution opt-out as a source's meeting does, and keeps no original
+and its answer counts what was left out the same way, once a document: only `stored`,
+`unchanged`, `queued`, `over_cap` and `over_budget` count them. `over_cap` and
+`over_budget` store no copy yet still count, and an original's `over_cap` is answered
+before extraction. The probe's `upload_required` counts none, and the put that sends the
+bytes counts them; an audio or video file's copy is derived when its transcript is
+written, so its `queued` put counts only the declared values it left out. A source's open
+transcriptions count toward its `max_documents`, so a put past the cap answers `over_cap`
+before anything is transcribed. `payload_kind` `transcript` carries Loom's transcript
+JSON ([transcript uploads](#transcript-uploads)) in `payload`. A transcript's copy goes
+through the namespace's speaker suppression and attribution opt-out as a source's meeting
+does, and keeps no original
 ([source worker boundary](../architecture/mcp-source-worker-boundary.md#the-sync-worker)).
 The transcription job of an audio or video original holds the copy's title, tags and
 metadata, its access list with the readers' email addresses, and the recording's

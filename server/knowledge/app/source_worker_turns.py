@@ -752,11 +752,7 @@ def _tier_held(src: KnowledgeSource, waiting: list[KnowledgeSourceWorkerAttentio
     the sources that wait for a namespace admin."""
     if not source_tiers.held(src):
         return False
-    waiting.append(
-        KnowledgeSourceWorkerAttention(
-            namespace=src.namespace, name=src.name, status=schedule.BLOCKED, reason=TIER_MISMATCH
-        )
-    )
+    waiting.append(_blocked(src, TIER_MISMATCH))
     return True
 
 
@@ -814,7 +810,8 @@ async def _under_lease(
     qualification it runs and the spec it binds, which the worker's `features` and the
     digests it `held` decide; None when that state is not `claimable`, for a source whose
     exclusion list or controls cannot be read, or whose stale access probe unread legal
-    holds keep back, which joins `waiting`, and once the claim no longer holds the lease.
+    holds or a hold placed since the read keep back, which joins `waiting`, and once the
+    claim no longer holds the lease.
     The qualification is judged at the lease's taking, the instant the turn's last commit
     records as its claim, so a request made since waits for the next turn there too. A
     qualification with an access probe or bound to a revision is recorded in the sync
@@ -856,8 +853,9 @@ async def _under_lease(
             try:
                 await _qualify_noted(src, claim, stale, qualify, digest, claimed_at=claimed_at)
             except HoldsUnreadableError:
-                # The stale probe stays named for a later claim; the holds of this
-                # source's home alone may be unread, so the other sources go on.
+                # The stale probe stays named for a later claim; only the holds of this
+                # source's home keep it back (unread, or one placed since the read), so
+                # the other sources go on.
                 log.warning("source %s: legal holds unread, stale access probe kept", src.source_id)
                 waiting.append(_blocked(src, HOLDS_UNREADABLE))
                 return None
@@ -964,10 +962,10 @@ async def _qualify_noted(
     place of the records an earlier turn left, whose access probe (`stale`) is retired
     first: the copy a last commit keeps named, or the probe of a claim that was lost or a
     turn that timed out. A retirement that fails raises before the write, so the probe
-    stays named for the next claim: HoldsUnreadableError when unread legal holds keep it
-    back, which skips the source (`_under_lease`). One write under the sources lease, on
-    the state read again there, which a commit writes under the same lease, so neither
-    loses the other's keys."""
+    stays named for the next claim: HoldsUnreadableError when unread legal holds or a hold
+    placed since the read keep it back, which skips the source (`_under_lease`). One
+    write under the sources lease, on the state read again there, which a commit writes
+    under the same lease, so neither loses the other's keys."""
     if stale_id := _canary_id(stale):
         turn = await current(src.org, src.namespace, src.name, claim)
         await _retire_uris(turn, [copy_uri(turn.src, stale_id)])
@@ -1080,7 +1078,9 @@ async def _write_identities(
 
 
 def _blocked(src: KnowledgeSource, reason: str) -> KnowledgeSourceWorkerAttention:
-    """A source no turn starts on until a person writes what could not be read."""
+    """A source no turn starts on, for `reason`, until a person acts: writes what could
+    not be read, or, for a tier hold, a namespace admin sets the source's tier or an
+    override for the pair."""
     return KnowledgeSourceWorkerAttention(
         namespace=src.namespace, name=src.name, status=schedule.BLOCKED, reason=reason
     )
@@ -1502,8 +1502,10 @@ async def _commit(
         answer.absent_held = absent.held
         # Before the checkpoint: a commit never moves the cursor past a removal it did
         # not apply, so a retirement that fails, or that unread holds keep back, fails
-        # the commit.
-        answer.retired = await _retire_observed(turn, input, absent_held=absent.held > 0)
+        # the commit. A revoked last commit leaves its observed copies to its queue entry.
+        answer.retired = await _retire_observed(
+            turn, input, absent_held=absent.held > 0, revoked=revoked
+        )
         qualified, probe = await _canary_probed(turn, input, turn.config.profile_digest)
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
@@ -2013,7 +2015,7 @@ def _absent_state(absent: _Absent, turn_id: str, *, clears: bool) -> dict[str, A
 
 
 async def _retire_observed(
-    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, absent_held: bool
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, absent_held: bool, revoked: bool
 ) -> int:
     """Retire the source's copies of the documents `input.observations` name, the rule
     for `absent` already passed, under the turn's lease, proved again first: the copies
@@ -2021,13 +2023,18 @@ async def _retire_observed(
     (`_retire_past_retention`), the rest by one bulk delete. With `absent_held` the
     `absent` ones are left out: over the share nothing a listing lacks is retired. A
     document the source holds no copy of is ignored. How many were retired. An open
-    media job of a retired address is asked to stop (`_cancel_media_jobs`)."""
+    media job of an observed address is asked to stop (`_cancel_media_jobs`).
+
+    A `revoked` last commit retires none here: its queue entry (`_queue_revoked`) retires
+    every copy of the source, these among them, keeps a held one with its deferral and
+    retries while the holds cannot be read, so unread holds delay neither the commit nor
+    its `revoked` status."""
     uris = [
         copy_uri(turn.src, seen.document_id)
         for seen in input.observations
         if not (absent_held and seen.kind == observations.ABSENT)
     ]
-    retired = await _retire_uris(turn, uris)
+    retired = 0 if revoked else await _retire_uris(turn, uris)
     await _cancel_media_jobs(turn, uris)
     return retired
 
@@ -2379,12 +2386,15 @@ def upload_counts(
 
 
 # The answers of a put, and the results of a put_batch entry, that count the declared links
-# and facet values of their upload (`upload_counts`): a copy stored, kept, or refused once
-# its text was read, and an audio or video original queued, whose copy is derived when its
-# transcript is written. Any other counts none: one that stores no copy for them, such as
-# `too_large`, `no_extractor`, `extraction_failed` or `object_mismatch`; one answered before
-# the upload is checked, such as `access_missing`; and one sent again, which counts them
-# then: `failed`, `not_attempted`, `upload_required` and `extractor_unavailable`.
+# and facet values of their upload (`upload_counts`): what the copy's write answered
+# (CopyStatus), or queued, for an audio or video original whose copy is derived when its
+# transcript is written. Only stored, unchanged, queued, over_cap and over_budget count
+# them: over_cap and over_budget store no copy yet still count, and an original's over_cap
+# is answered before extraction. Any other counts none: one that stores no copy for them,
+# such as `too_large`, `no_extractor`, `extraction_failed` or `object_mismatch`; one
+# answered before the upload is checked, such as `access_missing`; and one sent again,
+# which counts them then: `failed`, `not_attempted`, `upload_required` and
+# `extractor_unavailable`.
 COUNTED_ANSWERS: Final = frozenset({"stored", "unchanged", "queued", "over_cap", "over_budget"})
 
 
@@ -2757,7 +2767,7 @@ async def _upload_permissions(
 
 
 async def with_mirror(turn: Turn, *, latched: bool = False) -> Turn:
-    """The turn its uploads with a list are stored under: for a mirrored source with no
+    """The turn a write into the source's home runs under: for a mirrored source with no
     mirror yet, its namespace's mirror made, under the turn proved again, and named the
     turn's home; for one whose mirror the turn already found, the mirror latch set before
     it is written (`mirrors.latch_before_write`), unless the call already set it
