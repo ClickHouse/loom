@@ -56,9 +56,10 @@ if TYPE_CHECKING:
 # origin (no capture token for that namespace wrote it). Its label columns are its own
 # (`copied_memory_row`'s `label`), never the source's as stored, and it cites no run: no
 # read checks `derived_from_run`, and the destination's snapshot refuses a namespace that
-# holds a row citing one (`labels_not_in_release`). Everything else — facets, validity
-# anchors, sensitivity, grounding (a `cited` source's excepted, see `copied_memory_row`),
-# attestation (bound to the content, which is the same) — is carried from the source.
+# holds a row citing one during an upgrade (`labels_not_in_release`). Everything else —
+# facets, validity anchors, sensitivity, grounding (a `cited` source's excepted, see
+# `copied_memory_row`), attestation (bound to the content, which is the same) — is carried
+# from the source.
 _COPY_RESETS: dict[str, Any] = {
     "user_id": "-",
     "session_id": "-",

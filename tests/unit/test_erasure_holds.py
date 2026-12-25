@@ -1553,6 +1553,33 @@ def test_an_org_admins_answer_does_not_tell_whether_a_hidden_namespace_holds_a_w
     ]
 
 
+@pytest.mark.parametrize(
+    "who", [{"org_admin": True}, {"org_admin": False, "namespaces": ("legal", "lbl")}]
+)
+def test_a_shadows_waiting_documents_count_under_its_namespace(
+    caller: Any, fields: dict[str, Any], who: dict[str, Any]
+) -> None:
+    """A derived shadow's documents are its namespace's own, kept by its namespace's holds,
+    and no token names the shadow: an erasure of another namespace that waits on them
+    counts them under the namespace, for an org admin and for the namespace's admin, and
+    for an admin of the erased namespace alone answers no hold field."""
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    fields["sets"]["legal~derived"] = HeldSet(sources={"planning": (1,)}, docs={})
+    fields["counts"] = [
+        _group(ERASURE, "legal", "waiting", "planning", [1], 1),
+        _group(ERASURE, "legal~derived", "waiting", "planning", [1], 2),
+    ]
+    caller(**who)
+    out = asyncio.run(hold_waits.hold_fields("o", [(ERASURE, "namespace", "lbl")]))[ERASURE]
+    assert (out.held_skipped, out.holds_partial) == (3, False)
+    assert out.waiting_on_holds == [
+        {"hold_id": "H-1", "namespace": "legal", "documents": 3, "turns": 0}
+    ]
+    caller(org_admin=False, namespaces=("lbl",))
+    assert asyncio.run(hold_waits.hold_fields("o", [(ERASURE, "namespace", "lbl")])) == {}
+
+
 # ---- a released document's residue ----
 
 

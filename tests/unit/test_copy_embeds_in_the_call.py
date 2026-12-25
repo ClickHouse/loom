@@ -248,20 +248,14 @@ async def test_an_unlabelled_copy_carries_no_label_column_of_its_source(
     writes: _Writes, copy: Any, label: dict[str, Any]
 ) -> None:
     """Fails when a copy whose own label names nothing is written with a label column of
-    its source's, which would make the destination refuse `namespace.snapshot`
-    (`labels_not_in_release`) and an instance export that selects it, for no reader's
-    benefit."""
-    from server.cli.instance_export import refuse_labelled
-    from server.memory.app.snapshot_rows import snapshot_fields
-
+    its source's, which would make the destination refuse `namespace.snapshot` during an
+    upgrade (`labels_not_in_release`), for no reader's benefit."""
     writes.source = _row("A").model_copy(update=label)
     await copy()
     ((row, document),) = writes.documented
     assert row["namespace"] == "b" and not label_scope.is_labelled(row)
     assert (row["derived_from_run"], row["label_set_id"], list(row["reach_removed"])) == ("", 0, [])
     assert (document["label_set_id"], list(document["reach_removed"])) == (0, [])
-    snapshot_fields(row, keep=set())
-    refuse_labelled(row, "o", "b", "memory")
 
 
 @pytest.mark.parametrize("copy", COPIES, ids=["copy_to", "cross_promote"])

@@ -20280,9 +20280,10 @@ in ClickHouse as before.
      narrows the read serves the hit of each operation the card lists, those the audience
      may call, with that call as its `next`. N-1 names no audience in either call and
      serves no operation hit under such an audience. While both builds serve, the same
-     search under an audience lists operation hits from N and none from N-1, and a call
-     taken from a card N-1 served reads for the caller alone. A page of such a search that
-     N parked with an operation hit is read on N-1 with that hit counted in
+     search under an audience lists operation hits from N and none from N-1, and a card
+     N-1 served names no audience in its calls, so a call sent from it with no audience by
+     header or token reads for the caller alone. A page of such a search that N parked
+     with an operation hit is read on N-1 with that hit counted in
      `withheld.changed_since_page`, as a card no longer shown. Nothing is stored in
      another form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
      `tests/unit/test_catalog_section.py` and `tests/unit/test_composite_cards.py` check
@@ -20425,6 +20426,91 @@ in ClickHouse as before.
      document source never reads through it on either build. `tests/unit/test_mcp_worker_route_config.py`
      and `tests/unit/test_mcp_worker_routes.py` check N's side, and the mixed-version
      gate does not check this rule.
+
+846. **Under an audience that narrows the read, a live source's card lists only the
+     operations the audience may call, an operation's catalogue hit reads its namespace's
+     label, and a catalogue page's `next` names the audience** (no migration; no wire
+     field added or removed; no stored form). Under such an audience, N lists no
+     operation of a `connected` or `obo` source, nor one in a namespace the live reach
+     refuses (a bot's working namespace in its delegated or strict run that the audience
+     does not read), on its card (`knowledge.catalog`, and `knowledge.get` of the card's
+     `catalog://` address) or as a `search.query` hit; suggests no operation of a
+     `connected` or `obo` source among `live.query`'s close matches; and labels each
+     operation hit it serves with its namespace's `audience_label` as read for the
+     audience. N-1 lists and suggests those operations, each of whose calls answers
+     `skipped: audience` or `not_found`, and labels every operation hit `item_access`,
+     which a client posts to no audience. N's `knowledge.catalog` names in a cut page's
+     `next` the `audience` the request named by its field, the `X-Loom-Audience` header or
+     its token; N-1 names it only when the field did. While both builds serve, the same
+     search or `not_found` call under such an audience lists such an operation from N-1
+     and not from N, and an operation hit both serve reads the namespace's label from N
+     and `item_access` from N-1. A page of such a search that N-1 parked with such an
+     operation hit is read on N with that hit counted in `withheld.changed_since_page`, as
+     a card that no longer lists it; a page N parked holds no such hit, and N-1 reads it
+     with the same count as N, labelling its operation hits `item_access`. Both builds
+     bind a catalogue cursor to the audience (`principal_of` in its digest): N-1's `next`
+     of a page read for an audience sent by header, followed with no header, is refused
+     `CURSOR_FILTERS_CHANGED` on either build, and N's, which names the audience, is
+     served by either. N's read of the ready registrations for close matches leaves those
+     two modes out by `credential_mode`, a column N-1 writes too, so they take no place
+     under its bound. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_live_cards.py`, `tests/unit/test_catalog_section.py`,
+     `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_handler.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+847. **A derived row carries its sources' removals, and a snapshot, a restore and a transfer
+     keep a row's label** (`420_derived_label_columns.sql`, `166_thread_label_columns.sql`,
+     `167_erasure_ledger_detail.sql`; `label_scope.DERIVED_LABEL_MIGRATION`). The migrations
+     add `label_set_id` and `reach_removed` to `entity_summaries`, `entity_communities`,
+     `conversation_threads` (both stores), `item_links`, `item_link_ends` (and its view),
+     `document_facets` and `item_derivations`, each with the default N-1 reads as an
+     unlabelled row. N-1 rewrites such a row without them, so until `machines.fleet_at` says
+     every live process runs migration 420, N's derivations leave out every source row that
+     carries removals (`labels.derive_from`), and N writes no derived row that needs them; a
+     thread title N-1 writes over N's carries none, as before. N's reads of the seven tables
+     take the label condition, which an unlabelled row passes. N-1 projects entities and
+     edges from a memory that carries removals, and the graph keeps them after the rollout,
+     so N withholds a namespace's whole graph (facts, entities, names, aliases and
+     communities) from a reader for whom a removal of the namespace lapsed or whose
+     removals could not be read; N-1 serves it to that reader. Once every live process
+     runs migration 420, N's `namespace.snapshot` payload adds `input_namespaces` and
+     `reach_removed` to each memory of the namespace and of the derived shadow the caller
+     reads; before, a memory with a
+     label, a removal or a cited run refuses the snapshot with 409 `labels_not_in_release`,
+     as on N-1, since N-1 ignores both fields and restores every row into the target
+     unlabelled. N restores a payload N-1 wrote as plain rows, and answers a restore of a
+     labelled row 503 `OVERLOADED`, reason `rollout_incomplete`, until every live process
+     stores labelled rows. The instance bundle moves to version 4:
+     N-1 refuses N's bundles, and N refuses N-1's, so no build lands a labelled row without
+     its label; export with the target's build. N's export carries the labelled memories
+     N-1's refused, and leaves a labelled document behind where N-1 refused it; a shadow's
+     deletion refusals still refuse it. N's import plan refuses a bundle with labelled rows
+     until every live process stores them. N's namespace saga has a `label_reached.erase`
+     step that N-1 lacks, so a saga N-1 resumed would complete without it: until every live
+     process runs migration 420, a `namespace` or `namespace_list` erasure whose plan
+     reaches another namespace answers the same 503 and starts no saga. The reach is read
+     from the label state (a label set or removal entry naming the erased name), not from
+     the rows, so a name whose rows an earlier erasure deleted waits too, until the rollout
+     ends; the label state also holds a row Postgres has not published yet. The plan rides
+     in the request row's `detail`, which N-1 carries on every checkpoint, and Postgres's
+     ledger row keeps it for a replay after a ClickHouse restore; N-1 leaves that column ''
+     on the rows it registers, none of which holds a plan. A document the step leaves held
+     gets a `label_reached` wait row, which N-1's release leg has no runner for, so it waits
+     until an N process runs the leg. N reads a derived shadow's holds through its
+     namespace's; N-1 reads none for a shadow and deletes a held shadow document as it did
+     before, so during the upgrade only N's reads keep one. A rollback keeps the columns,
+     which N-1 ignores, and the rows N stored in a shadow, which N-1 serves only to readers
+     of their label; `loom doctor --rollback-to` refuses a rollback below migration 420
+     while a derived row in ClickHouse, or a thread head in Postgres, carries removals,
+     which N-1 would serve to every reader of its namespace. A snapshot N took once every
+     live process ran migration 420 holds labelled rows, which N-1's restore writes into
+     the target unlabelled; no check sees a payload its client keeps, so such a snapshot
+     is restored by N alone, after a rollback too
+     ([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).
+     `tests/unit/test_derived_tables.py`, `tests/unit/test_label_derivation.py`,
+     `tests/unit/test_snapshot_labels.py`, `tests/unit/test_instance_label_map.py`,
+     `tests/unit/test_label_reached_erase.py` and `tests/unit/test_doctor_rollback.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

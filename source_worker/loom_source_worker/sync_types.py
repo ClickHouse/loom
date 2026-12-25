@@ -169,7 +169,9 @@ class SyncDocument:
     `facets`); a put carries neither. `labels` names the namespaces whose Loom reads the
     document was produced from, `()` for content from outside Loom and None when the
     reader declares nothing; `derived_from_run` a run whose recorded reads it derives
-    from, '' for none."""
+    from, '' for none. `dropped` counts the elements the HTML conversion of its text left
+    out, as `(kind, count)` pairs in order of kind (`html_text.DROPPED_KINDS`); empty for
+    a document no conversion made."""
 
     id: str
     title: str
@@ -187,6 +189,7 @@ class SyncDocument:
     facets: tuple[FacetOut, ...] = ()
     labels: tuple[str, ...] | None = None
     derived_from_run: str = ""
+    dropped: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)

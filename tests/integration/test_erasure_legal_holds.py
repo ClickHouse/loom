@@ -8,7 +8,9 @@ else wrote stays until the release, as the document does, and the document moves
 another namespace only once the release leg ran for it. A hold this build cannot read
 refuses the erasure with nothing recorded, and a held namespace refuses its removal.
 Under the Postgres authority an upload record the user writes while their catalog step
-runs stays, and the census counts it unless a held document names its original.
+runs stays, and the census counts it unless a held document names its original. A
+namespace's hold keeps its labelled document, stored in its derived shadow, from another
+namespace's erasure until the hold is released.
 Who reads the hold fields is the cross-principal leakage suite's case: these parts run
 with auth off.
 
@@ -33,9 +35,11 @@ from typing import Any
 import httpx
 import pytest
 
-from server.core import pg
+from server.core import pg, set_ids
+from server.core.naming import shadow_of
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
+from tests.integration.test_label_lapse_reads import _skip_under_postgres
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -321,6 +325,63 @@ async def test_a_namespace_erasure_skips_a_held_document_and_finishes_when_relea
     assert status["held_skipped"] == 1 and "waiting_on_holds" not in status
     assert _left(await _census(org, "namespace", ns)) == {}
     assert await _leg(org, ns) == 0
+
+
+def _shadow_document(ch_client: Any, org: str, ns: str, uri: str, entry: str) -> None:
+    """The document at `uri` stored again in `ns`'s derived shadow labelled `entry`, with
+    the label set it needs."""
+    set_id = set_ids.set_id((entry,))
+    ch_client.command(
+        "INSERT INTO loom.documents SELECT * REPLACE ({shadow:String} AS namespace,"
+        " [{entry:String}] AS input_namespaces, {sid:UInt64} AS label_set_id)"
+        " FROM (SELECT * FROM loom.documents FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND source_uri = {uri:String})",
+        parameters={
+            "org": org,
+            "ns": ns,
+            "uri": uri,
+            "shadow": shadow_of(ns),
+            "entry": entry,
+            "sid": set_id,
+        },
+    )
+    ch_client.insert(
+        "loom.label_sets",
+        [[org, shadow_of(ns), set_id, [entry], "test-suite", 0]],
+        column_names=["org", "namespace", "label_set_id", "input_namespaces", "actor", "removed"],
+    )
+
+
+@pytest.mark.slow
+async def test_a_label_namespaces_erasure_keeps_a_held_shadow_document_until_the_release(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A document of a namespace stored in its derived shadow, labelled with another
+    namespace, is kept by the namespace's hold from that namespace's erasure, through
+    release-leg passes while the hold is active, and taken once it is released; the
+    namespace's own plain copy stays."""
+    _skip_under_postgres(control_plane_url)
+    org, tag = unique_org("eraseheldl"), uuid.uuid4().hex[:6]
+    ns, label = f"ehs-{tag}", f"ehl-{tag}"
+    uri = f"doc://labelled-{tag}.md"
+    api = _admin(control_plane_url, mint_test_token, org, ns)
+    api.add(uri)
+    _shadow_document(ch_client, org, ns, uri, f"{label}#0")
+    erasing = _admin(control_plane_url, mint_test_token, org, label)
+    erasing.ok("memory.set", agent="a", memory_key="seed", value="a note of the label")
+    assert _place(api, uri) == "H-1"
+
+    out = erasing.ok(
+        "erasure.request", scope_type="namespace", scope_value=label, requester="ops@acme.com"
+    )
+    assert out["status"] == "completed", out
+    assert _rows(ch_client, "loom.documents", org, shadow_of(ns), uri) > 0
+    assert await _leg(org, shadow_of(ns)) == 0
+
+    _release(api, "H-1")
+    assert await _leg(org, shadow_of(ns)) == 1
+    assert _rows(ch_client, "loom.documents", org, shadow_of(ns), uri) == 0
+    assert api.live(uri)
 
 
 @pytest.mark.slow

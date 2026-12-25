@@ -1236,8 +1236,8 @@ class PreconditionFailedError(LoomServerError):
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
     `namespace.snapshot` answers it for a namespace holding a memory with a label, a
-    removal or a cited run, which a snapshot from this release does not carry (`reason:
-    "labels_not_in_release"`): take the snapshot on a later release.
+    removal or a cited run until every server runs a release that restores them (`reason:
+    "labels_not_in_release"`): take the snapshot once the upgrade is complete.
     `knowledge.legal_hold.update` and `release` answer it with `confirm` and a
     `preview_sha256` that no longer matches what the change lets run (`reason:
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
@@ -2099,8 +2099,11 @@ class OverloadedError(LoomServerError):
     stored or served); a `memory.set`, `memory.pin` or `knowledge.upsert` whose label
     names a namespace while a live replica runs a build that does not store labelled rows,
     or whose label drops a namespace for every reader of its target while one does not
-    apply removals (the same reason, retry and text; nothing was written); a
-    `knowledge.source.held` release
+    apply removals, and a `namespace.restore` of a snapshot row that carries such a label
+    (the same reason, retry and text; nothing was written); a `namespace` or
+    `namespace_list` erasure that reaches rows other namespaces hold labelled with an
+    erased name while a live replica runs a build without the step that erases them (the
+    same reason, retry and text; no saga was started); a `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked

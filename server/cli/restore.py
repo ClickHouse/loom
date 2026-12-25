@@ -274,7 +274,7 @@ def _reconcile_reported(
             )
             return code
 
-        with bulk_deadline(dry_run=args.dry_run, restored=args.restored):
+        with bulk_deadline(dry_run=args.dry_run):
             return run_connected(_go, org_free=_reconcile_org_free(args))
     finally:
         end_report(report, path, steps, code)
@@ -374,10 +374,12 @@ def end_report(report: RestoreReport, path: Path | None, steps: list[StepTime], 
     print(f"restore report: {path} and {path}.txt")
 
 
-def bulk_deadline(*, dry_run: bool, restored: str) -> contextlib.AbstractContextManager[None]:
-    """A reconcile that republishes after a ClickHouse restore connects inside the bulk
-    statements' deadline, so the driver's read timeout covers them too."""
-    if dry_run or restored != "clickhouse":
+def bulk_deadline(*, dry_run: bool) -> contextlib.AbstractContextManager[None]:
+    """An applied reconcile connects inside the bulk statements' deadline, so the driver's
+    read timeout covers them too: the republish after a ClickHouse restore, and after a
+    Postgres restore the read of the removal entries the rows of every carrying table hold
+    (`label_sets.carried_removals`)."""
+    if dry_run:
         return contextlib.nullcontext()
     from server.core.ch import statement_timeout
     from server.memory.store.restore_backlog import STATEMENT_TIMEOUT_S
@@ -882,6 +884,18 @@ def _time_matched_lines(heads: Sequence[tuple[str, str, str]], more: int) -> lis
     return lines
 
 
+async def _carried_removals(steps: list[StepTime]) -> None:
+    """After a Postgres restore, each removal entry a ClickHouse row carries is stored in
+    the restored summary again (`restore_reconcile.record_carried_removals`): ClickHouse
+    keeps the rows published after the point, which the summary must hide as written."""
+    from server.memory.app import restore_reconcile
+    from server.memory.app.provenance import writer_actor
+
+    with timed(steps, "label_removals") as step:
+        step.rows = await restore_reconcile.record_carried_removals(actor=writer_actor())
+    print(f"  removal entries ClickHouse rows carry, held by the summary: {step.rows}")
+
+
 async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
     """After the erasures, the record projection's active keyed records made the heads
     over the keys written since `after`; the dry run counts them."""
@@ -1011,6 +1025,8 @@ async def _reconcile(
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
         await _republish(after, ch, steps, held=not unfinished, past=past)
+    else:
+        await _carried_removals(steps)
     await _records(after, apply=True, ch=ch, steps=steps)
     with timed(steps, "redactions") as step:
         step.rows = len(redactions)

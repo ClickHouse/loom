@@ -694,8 +694,9 @@ class CatalogSearchHit(BaseModel):
     # with its golden parameters that can be sent unchanged.
     next: NextCall | None = None
     # Who may read the card: its namespace's audience label, under a named audience the
-    # audience it was served for; `item_access` for an operation, which its card lists only
-    # to the roles and subjects it admits; `unknown` when the label could not be read.
+    # audience it was served for; `item_access` for an operation but under an audience that
+    # narrows the read, since its card lists it to the roles and subjects it admits;
+    # `unknown` when the label could not be read.
     audience_label: str = UNKNOWN
 
 

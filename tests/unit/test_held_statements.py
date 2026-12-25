@@ -159,6 +159,7 @@ def test_a_users_addresses_reach_the_documents_and_drafts_that_name_them() -> No
 
 
 MIRROR = "acl-" + "a1" * 12
+SHADOW = f"{NS}~derived"
 
 
 def _holds_of_legal(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -224,12 +225,19 @@ def test_a_scope_that_names_no_mirror_reads_its_holds_in_one_statement(
     assert held == [NS]
     [(sql, params)] = ch.statements
     assert "namespace IN {held_ns:Array(String)}" in sql and params["held_ns"] == [NS, "open"]
+    # A derived shadow reads its target's holds in the same statement, and no registry.
+    held = asyncio.run(
+        steps_held.held_namespaces(ORG, "namespace_list", [SHADOW, "open~derived"], ch=ch)  # type: ignore[arg-type]
+    )
+    assert held == [SHADOW]
+    assert ch.statements[-1][1]["held_ns"] == [NS, SHADOW, "open", "open~derived"]
 
 
 @pytest.mark.legal_holds
 def test_a_users_held_scope_reads_the_registry_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """The held namespaces of a user's scope and the pairs its statement binds come from
-    one read of the holds and one of the registry."""
+    one read of the holds and one of the registry; a held namespace's derived shadow is
+    held by its holds, named with no read."""
     from server.core import pg
 
     fetched: list[tuple[Any, ...]] = []
@@ -243,7 +251,8 @@ def test_a_users_held_scope_reads_the_registry_once(monkeypatch: pytest.MonkeyPa
     ch = _Recording(_holds_of_legal)
     params: dict[str, Any] = {}
     asyncio.run(steps_held.bind_held(params, ORG, "user_id", "ana", ch=ch))  # type: ignore[arg-type]
-    assert params["held_ns"] == [MIRROR, NS] and params["held_mirrors"] == [(MIRROR, NS)]
+    assert params["held_ns"] == [MIRROR, NS, SHADOW] and params["held_mirrors"] == [(MIRROR, NS)]
+    assert params["held_shadows"] == [(SHADOW, NS)]
     assert len(fetched) == 1 and len(ch.statements) == 1
 
 
@@ -275,7 +284,8 @@ def test_a_held_scope_given_its_holders_reads_neither_the_holds_nor_the_registry
             ORG, "user_id", "ana", user_id="ana", spellings=["ana"], holders=holders, ch=ch
         )  # type: ignore[arg-type]
     )
-    assert held.namespaces == (MIRROR, NS) and held.mirrors == ((MIRROR, NS),)
+    assert held.namespaces == (MIRROR, NS, SHADOW)
+    assert held.mirrors == ((MIRROR, NS), (SHADOW, NS))
     assert [sql.startswith((holds, registry)) for sql, _ in ch.statements].count(True) == 2
 
 
@@ -495,8 +505,8 @@ def test_held_addresses_names_the_held_originals_a_user_uploaded_and_none_for_a_
     of_user = asyncio.run(
         steps_held.held_addresses(ORG, "user_id", "ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
     )
-    assert of_user == ([NS], [(NS, fresh), (NS, held)], named)
-    assert asked == [(ORG, "ana", [NS])]
+    assert of_user == ([NS, SHADOW], [(NS, fresh), (NS, held)], named)
+    assert asked == [(ORG, "ana", [NS, SHADOW])]
     assert [sql for sql, _ in ch.statements].count(originals) == 1
     scope = asyncio.run(
         steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
@@ -539,8 +549,8 @@ def test_for_the_postgres_count_a_census_reads_no_kept_original_when_the_user_up
     found = asyncio.run(
         steps_held.held_addresses(ORG, "user_id", "ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
     )
-    assert found == ([NS], [(NS, held)], [])
-    assert asked == [(ORG, "ana", [NS])]
+    assert found == ([NS, SHADOW], [(NS, held)], [])
+    assert asked == [(ORG, "ana", [NS, SHADOW])]
     assert not any(_reads_kept_originals(sql) for sql, _ in ch.statements)
 
 
@@ -675,7 +685,7 @@ def test_a_users_erasable_originals_are_their_own_that_no_held_version_names(
     )
     kept = steps_held.originals_sql(held=True, stored=True)
     assert sql.endswith(f") WHERE sha != '' AND (namespace, sha) NOT IN ({kept})")
-    assert params["uid"] == "ana" and params["held_ns"] == [NS]
+    assert params["uid"] == "ana" and params["held_ns"] == [NS, SHADOW]
     assert held.erasable_blobs == own
 
 
@@ -785,7 +795,13 @@ def test_a_page_of_a_catalog_walk_reads_the_originals_the_held_heads_name_among_
     [(sql, params)] = ch.statements
     of_heads = steps_held.originals_sql(held=True)
     assert sql == of_heads + " AND sha IN {shas:Array(String)}" and _OF_HEADS in sql
-    assert params == {"org": ORG, "held_ns": [NS], "held_mirrors": [], "shas": sorted(shas)}
+    assert params == {
+        "org": ORG,
+        "held_ns": [NS],
+        "held_mirrors": [],
+        "held_shadows": [],
+        "shas": sorted(shas),
+    }
     [read] = given
     assert read["held_ns"] == [NS] and read["spellings"] == ()
     assert read["sets"] is holds.sets and read["owners"] is holds.owners
@@ -841,7 +857,7 @@ def test_a_users_census_leaves_out_the_upload_record_of_an_original_an_unpublish
     reads_at: list[int] = []
 
     async def unpublished(org: str, held_ns: Any, spellings: Any, **_: Any) -> Any:
-        assert (org, list(held_ns), tuple(spellings)) == (ORG, [NS], ())
+        assert (org, list(held_ns), tuple(spellings)) == (ORG, [NS, SHADOW], ())
         reads_at.append(sum(sql.startswith("SELECT count()") for sql, _ in ch.statements))
         return heads
 
@@ -880,7 +896,12 @@ def test_a_count_that_reads_no_upload_record_reads_no_unpublished_held_head(
     params: dict[str, Any] = {}
     ch = _Recording(_one_held_namespace)
     assert asyncio.run(steps_held.bind_held(params, ORG, "user_id", "ana", ch=ch)) == ""  # type: ignore[arg-type]
-    assert params == {"org": ORG, "held_ns": [NS], "held_mirrors": []}
+    assert params == {
+        "org": ORG,
+        "held_ns": [NS, SHADOW],
+        "held_mirrors": [],
+        "held_shadows": [(SHADOW, NS)],
+    }
     assert "held_unpublished" not in steps_held.held_exclusion("loom.blob_uploads", "user_id", [NS])
 
 
@@ -952,7 +973,7 @@ def test_under_postgres_a_users_erasable_originals_include_their_postgres_record
     monkeypatch.setattr(steps_pg, "uploaded_by", uploaded_by)
     monkeypatch.setattr(steps_held, "_unpublished", unpublished)
     held = _user_scope(_Recording(answer))
-    assert asked == [(ORG, "ana", [NS])]
+    assert asked == [(ORG, "ana", [NS, SHADOW])]
     assert held.held_uploads == ((NS, kept), (NS, fresh))
     assert held.erasable_blobs == ((NS, free), (NS, own))
 
@@ -1283,7 +1304,8 @@ def _other_writers_heads(
     from server.knowledge.domain.legal_holds import HeldSet
 
     async def owed(org: str, namespaces: Any, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
-        assert (org, list(namespaces)) == (ORG, [NS])
+        # A user's scope reads the held namespace's shadow too.
+        assert (org, set(namespaces) - {SHADOW}) == (ORG, {NS})
         head = {"namespace": NS, "tags": ["source:plans"], "artifact_sha256": ""}
         answered = {"mine": not theirs, "theirs": theirs, "users_delivery": False}
         return [{**head, "source_uri": u, "blob_path": _sha(u), **answered} for u in uris]
@@ -1668,7 +1690,7 @@ def test_a_users_held_scope_reads_the_held_documents_that_name_their_recorded_or
     ch = _Recording(answer)
     held = _user_scope(ch)
     [(_, params)] = [s for s in ch.statements if s[0] == _RECORDS_OF_USER]
-    assert (params["org"], params["uid"], params["held_ns"]) == (ORG, "ana", [NS])
+    assert (params["org"], params["uid"], params["held_ns"]) == (ORG, "ana", [NS, SHADOW])
     [(sql, params)] = [s for s in ch.statements if _RECORDED in s[0]]
     assert params["recorded"] == [(NS, kept)], "the records are cut to the kept originals"
     scoped = "WHERE org = {org:String} AND namespace IN {held_ns:Array(String)} "

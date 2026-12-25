@@ -193,7 +193,10 @@ NOT_STORING: dict[str, str] = {
     "conflicts.allowlist_remove": "removes a pair from loom.conflict_allowlist",
     "conflicts.resolve": "allows a pair or tombstones the losing side with its row's columns",
     "context.offload": "stores a blob in loom.context_blobs, an unlabelled table",
-    "conversation.create": "opens a thread in loom.conversation_threads, an unlabelled table",
+    "conversation.create": (
+        "opens a thread in loom.conversation_threads, a derived table whose row carries only "
+        "the removals of the turns a title was written from"
+    ),
     "conversation.update": "renames a thread in loom.conversation_threads",
     "cost.record_turns": "records a session's token use in loom.agent_turn_usage",
     "credentials.list": _READS,
@@ -445,7 +448,10 @@ UNLABELLED: dict[str, str] = {
     "memory.set_from_messages": "stores extracted memories in the namespace",
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
-    "namespace.restore": "restores a snapshot's memories in the namespace",
+    "namespace.restore": (
+        "restores a snapshot's memories with the labels they were stored with, a labelled "
+        "row in the namespace's derived shadow; it adds no label of the restorer's reads"
+    ),
     "observe.record": (
         "stores a tool call's input and output as an episodic memory in the namespace"
     ),
