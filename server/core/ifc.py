@@ -49,7 +49,9 @@ PERSONAL: Final = "personal"
 # source's operation, which its card lists only to the roles and subjects it admits.
 ITEM_ACCESS: Final = "item_access"
 # What a label names for a stored field Loom could not read (an audience label) or did not
-# keep (the source class of a row stored before its class was kept, '').
+# keep (the source class of a row stored before its class was kept, ''), and what a use
+# guidance names for a row that stores no class Loom knows. As a source class it names
+# none: the prompt fence reads a record of it by the record that holds it.
 UNKNOWN: Final = "unknown"
 
 

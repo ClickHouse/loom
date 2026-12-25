@@ -214,22 +214,11 @@ class _StackFill:
         return True
 
     def add(self, entry: _StackEntry, row: dict[str, Any] | None = None) -> None:
-        entry.use_guidance = _fail_closed(entry.use_guidance)
         self.entries.append(entry)
         self.used += entry.tokens
         self.section_counts[entry.section] += 1
         if row is not None:
             self.rows.append((entry, row))
-
-
-def _fail_closed(guidance: UseGuidance | None) -> UseGuidance | None:
-    """`guidance` with an `unknown` class, a row or document stored before rows kept one,
-    read as `imported` (`fenced_class`), as its entry's own class reads: the fence reads a
-    nested record by the class it names, so an `unknown` one would serve the scope of a
-    definition's dispute unfenced under an entry read as copied."""
-    if guidance is None or guidance.source_class != "unknown":
-        return guidance
-    return guidance.model_copy(update={"source_class": fenced_class(guidance.source_class)})
 
 
 async def _stack_profile(input: MemoryStackInput, fill: _StackFill) -> None:

@@ -19252,21 +19252,18 @@ in ClickHouse as before.
      (no migration). On the records rule 797 lists, N names only `imported` or
      `external`, `imported` for a row that names no class, and `""` for text written in
      Loom, which an MCP lean reply leaves out; N-1 names the stored class there, such as
-     `asserted`. N also names `imported` where N-1 names `unknown` for the guidance of a
-     stack entry whose row or document names none (`use_guidance.source_class`): N fences
-     the scope of a definition's dispute that such an entry carries, and `context.pack`
-     fences the stack section that prints it. A record nested in another that names `""`
-     is read by the class of the one that holds it, so N fences a derived item of a
-     copied memory's `memory.evidence` whose source was written in Loom, and a row
-     written in Loom that a copied proposal's keep replaces, which N-1 serves as they
-     are. On `memory.history` N names `expired:anonymize` alone as the `redaction_reason`
-     of a version an anonymized one redacts, where N-1 repeats the anonymized version's
-     reason with its expiry reason. N's `decision.record` writes each edge with the
-     evidence `decision.record` and no explanation, where N-1 writes the decision's
-     scenario and outcome there; both builds read either edge the same way, and an edge
-     N-1 stored keeps its text until the decision is recorded again. A rollback needs no
-     step. `tests/unit/test_untrusted_fence.py` and `tests/unit/test_decision_ops.py`
-     check N's side; the mixed-version gate does not check this rule.
+     `asserted`. A record nested in another that names `""` is read by the class of the
+     one that holds it, so N fences a derived item of a copied memory's `memory.evidence`
+     whose source was written in Loom, and a row written in Loom that a copied proposal's
+     keep replaces, which N-1 serves as they are. On `memory.history` N names
+     `expired:anonymize` alone as the `redaction_reason` of a version an anonymized one
+     redacts, where N-1 repeats the anonymized version's reason with its expiry reason.
+     N's `decision.record` writes each edge with the evidence `decision.record` and no
+     explanation, where N-1 writes the decision's scenario and outcome there; both builds
+     read either edge the same way, and an edge N-1 stored keeps its text until the
+     decision is recorded again. A rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` and `tests/unit/test_decision_ops.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 803. **`session.brief_save` fills no summary for a run under an id the server
      reserves** (no migration; no stored form, wire field or statement changes): N
@@ -19915,6 +19912,36 @@ in ClickHouse as before.
      another form, so a rollback needs no step.
      `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
      does not check this rule.
+
+NNN. **The fence reads a record of class `unknown` by the record that holds it** (no
+     migration; no wire field added or removed). A use guidance names `unknown`
+     (`use_guidance.source_class`) for a row that stores no class or a class its build
+     does not know, on a record that names `imported` (rules 817 and 824). Over MCP N
+     reads a record of class `unknown` by the class of the record that holds it, as it
+     reads one that names none, so on a `memory.search` or `memory.for_file` hit of such
+     a row, and on a lesson of a code answer (`lessons[]`), N fences the scope a
+     definition's dispute carries under that guidance (`definition_dispute.applies_to`,
+     with the note that gives its reason), where N-1 serves it as written; another claim
+     of the dispute names its own class and is read by it on both builds. A record of
+     class `unknown` at the top of an answer, or under a record written in Loom, is
+     served as written by both. On a `memory.stack` entry whose row or document names no
+     class, N's guidance names `unknown` where N-1's names `imported`, and both fence the
+     same text. `context.pack` lists each item's guidance in a record of its own
+     (`use_guidance[]`), under no record that names the item's class, so N names
+     `imported` there for such a row in every section; N-1 names it for a stack entry
+     alone and `unknown` in the other sections, where it serves the scope of a
+     definition's dispute as written. N's `context.pack` fences its `procedures` section
+     in `rendered` for a procedure whose row names no class, sets
+     `section_meta.procedures.copied` and counts the markers in the section's budget
+     (`fence_room`), where N-1 prints the section with no fence. N reads a `source_class`
+     that is not a string, which JSON its writer shaped can hold, as naming no class,
+     where N-1 reads it as a class written in Loom or answers the MCP call that serves it
+     with an error. Each process fences its own answers, so while both builds serve, the
+     same call reads that scope or section fenced from N and as written from N-1. Nothing
+     is stored in another form, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_stack.py` and
+     `tests/unit/test_context_pack_copied.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

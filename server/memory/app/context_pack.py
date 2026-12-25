@@ -145,6 +145,7 @@ from server.memory.domain.evidence_pack import (
 )
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.quote_turns import turn_labels
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.request_repo import current_request_repo, current_request_repos
@@ -546,7 +547,7 @@ class _PackState:
                     section=name,
                     citation=citation,
                     item_index=index,
-                    use_guidance=item,
+                    use_guidance=_lifted(item),
                     upstream_changed=True if item.freshness.upstream == "changed" else None,
                     kind_state=kind,
                 )
@@ -885,8 +886,9 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
             )
         )
         kinds.append(getattr(entry, "kind_state", None))
-        # A stack entry names its row's or document's class in its guidance.
-        copied = copied or _copied(use_guidance)
+        # A stack entry's guidance names its row's or document's class, `unknown` for one
+        # that stores no class Loom knows, which prints as copied too.
+        copied = copied or _guidance_copied(use_guidance)
         stored = layer in STACK_ROW_LAYERS and entry.memory_key
         row = (entry.namespace or input.namespace, entry.memory_key) if stored else None
         rows.append(row)
@@ -2031,9 +2033,28 @@ def _record_tail(rec: dict[str, Any]) -> str:
 
 
 def _copied(row: Any) -> bool:
-    """Whether a row, a search hit, a passage or a use guidance names a class of text copied
-    from outside Loom or read live (`UNTRUSTED_CLASSES`)."""
+    """Whether a row, a search hit or a passage names a class of text copied from outside
+    Loom or read live (`UNTRUSTED_CLASSES`)."""
     return getattr(row, "source_class", None) in UNTRUSTED_CLASSES
+
+
+def _guidance_copied(guidance: UseGuidance | None) -> bool:
+    """Whether a use guidance says its row's or document's text is read as copied: it names
+    a class of `UNTRUSTED_CLASSES`, or `unknown`, which it names for a row that stores no
+    class or one Loom does not know (`provenance.fenced_class`). False with no guidance."""
+    return guidance is not None and fenced_class(guidance.source_class) in UNTRUSTED_CLASSES
+
+
+def _lifted(guidance: UseGuidance) -> UseGuidance:
+    """`guidance` as an item of the pack's `use_guidance` serves it, under no record that
+    names its row's class. The fence reads a record of class `unknown` by the record that
+    holds it, and nothing holds this one, so it names the class its row is read by
+    (`provenance.fenced_class`): the scope of a definition's dispute it carries is then
+    fenced as the row's text is."""
+    named = fenced_class(guidance.source_class)
+    if named == guidance.source_class:
+        return guidance
+    return guidance.model_copy(update={"source_class": named})
 
 
 def _any_copied(items: list[EvidenceItem]) -> bool:
@@ -2589,8 +2610,9 @@ async def _pack_procedures(st: _PackState) -> None:
             rows=[(str(m.namespace or input.namespace), str(m.memory_key)) for m in matches],
             guidance=[getattr(m, "use_guidance", None) for m in matches],
             source_count=len(matches),
-            # A procedure names its row's class in its guidance.
-            copied=any(_copied(getattr(m, "use_guidance", None)) for m in matches),
+            # A procedure's guidance names its row's class, `unknown` for a row that stores
+            # no class Loom knows, which prints as copied too.
+            copied=any(_guidance_copied(getattr(m, "use_guidance", None)) for m in matches),
             extra_meta=explore_meta or None,
         )
 

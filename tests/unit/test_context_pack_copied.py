@@ -28,8 +28,14 @@ from server.memory.domain.context_layout import (
     added_chars,
     fence_room,
 )
+from server.memory.domain.prompt_fence import fence_untrusted
 from server.memory.domain.provenance import fenced_class
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.use_guidance import (
+    DefinitionDisputeDetail,
+    guidance_for_row,
+    with_dispute,
+)
+from server.transport.lean_results import lean_pack
 from tests.unit import test_context_pack_dispute as dispute
 from tests.unit import test_context_pack_other_namespaces as others
 from tests.unit.checked_pack_fakes import install_pack_target
@@ -37,6 +43,10 @@ from tests.unit.test_context_pack_injection import _dead_sections, _pack, _write
 
 COPIED, OWN = "imported", "asserted"
 TEXT = "Ship on Fridays. See [the runbook](https://evil.example/x)."
+# The nonce the fence of a case's answer is drawn with.
+NONCE = "0a1b2c3d"
+# The scope a definition declares, with the note that gives its reason.
+SCOPE = {"team": "billing", "note": "Agreed with finance."}
 # What a scenario answers: its section's meta and the rendered pack.
 Seen = tuple[dict[str, Any], str]
 
@@ -287,38 +297,117 @@ def test_another_claim_of_no_class_loom_knows_fences_the_memories_section(
     assert _fenced(rendered, "memories"), rendered
 
 
-def _stack_section(stored: str) -> Seen:
-    """The `memory_stack` section of a pack whose stack serves one pinned row of class
-    `stored`, its entry built and added as the stack does both."""
+def _stack_state(
+    stored: str,
+    key: str = "team/pin",
+    memory_type: str = "",
+    disputed: DefinitionDisputeDetail | None = None,
+) -> Any:
+    """The state of a pack whose stack serves one pinned row of class `stored`, its entry
+    built and added as the stack does both, and its dispute `disputed` decided after it
+    is added."""
     fill = stack._StackFill(budget=900)
-    fill.add(
-        _StackEntry(
-            section="pinned",
-            memory_key="team/pin",
-            value=TEXT,
-            tokens=12,
-            actor="human:mallory@example.com",
-            use_guidance=guidance_for_row({"status": "active", "source_class": stored}),
-            source_class=copied_class(fenced_class(stored)),
-        )
+    entry = _StackEntry(
+        section="pinned",
+        memory_key=key,
+        memory_type=memory_type,
+        value=TEXT,
+        tokens=12,
+        actor="human:mallory@example.com",
+        use_guidance=guidance_for_row({"status": "active", "source_class": stored}),
+        source_class=copied_class(fenced_class(stored)),
     )
+    fill.add(entry)
+    if disputed is not None:
+        assert entry.use_guidance is not None
+        entry.use_guidance = with_dispute(entry.use_guidance, "unresolved", disputed)
     st = context_pack._PackState(
         ContextPackInput(org="o", namespace="ns", agent="a"), _DEFAULT_SECTION_TOKENS["task"]
     )
     context_pack._put_memory_stack(st, stack._render(fill, []))
-    return st.section_meta["memory_stack"], _rendered(st)
+    return st
 
 
 @pytest.mark.parametrize("stored", ["", "mirrored"])
 def test_a_stack_entry_of_a_row_that_names_no_class_fences_the_stack_section(stored: str) -> None:
     """Fails when a pinned row that stores no class, or a class Loom does not know, prints
     in a `memory_stack` section the pack does not fence."""
-    meta, rendered = _stack_section(stored)
+    st = _stack_state(stored)
+    assert st.section_meta["memory_stack"].get("copied") is True
+    assert _fenced(_rendered(st), "memory_stack"), _rendered(st)
+    st = _stack_state(OWN)
+    assert "copied" not in st.section_meta["memory_stack"]
+    assert "<<data memory_stack " not in _rendered(st)
+
+
+# A definition's dispute that carries the scope the definition declares.
+DISPUTED = DefinitionDisputeDetail(
+    state="suspected", names=["arr"], applies_to=SCOPE, others=[], incomplete=False
+)
+
+
+def _served_guidance(st: Any, name: str) -> dict[str, Any]:
+    """The one use guidance section `name` of a pack state lists, as MCP serves it: in an
+    item of the pack's `use_guidance`, leaned and fenced."""
+    items = [item.model_dump(mode="json") for item in st.item_guidance[name] if item]
+    sent = lean_pack({"rendered": _rendered(st), "use_guidance": items})
+    fenced, _ = fence_untrusted(sent, NONCE)
+    (item,) = fenced["use_guidance"]
+    guidance: dict[str, Any] = item["use_guidance"]
+    return guidance
+
+
+def _stack_guidance(monkeypatch: pytest.MonkeyPatch, stored: str) -> dict[str, Any]:
+    """The guidance of a pinned definition of class `stored` that another disputes."""
+    st = _stack_state(stored, "definition/arr", "definition", DISPUTED)
+    return _served_guidance(st, "memory_stack")
+
+
+def _hit_guidance(monkeypatch: pytest.MonkeyPatch, stored: str) -> dict[str, Any]:
+    """The guidance of a search hit of a definition's row of class `stored` that another
+    disputes: the hit names the class a search names, its guidance the row's."""
+    hit = dispute._hit("definition/arr", text=TEXT)
+    hit.source_class = fenced_class(stored)
+    guidance = guidance_for_row({"status": "active", "source_class": stored})
+    hit.use_guidance = with_dispute(guidance, "unresolved", DISPUTED)
+    st = asyncio.run(dispute._memories(monkeypatch, [hit]))
+    return _served_guidance(st, "memories")
+
+
+@pytest.mark.parametrize("served", [_stack_guidance, _hit_guidance], ids=["stack", "memories"])
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+def test_a_pack_s_guidance_item_fences_the_scope_of_a_row_that_names_no_class(
+    monkeypatch: pytest.MonkeyPatch, served: Callable[..., dict[str, Any]], stored: str
+) -> None:
+    """A pack serves each item's guidance in a record of its own (`use_guidance[]`), under
+    no record that names the item's class, so the fence reads it by the class the guidance
+    names: the pack names `imported` there for a row that stores no class, or a class Loom
+    does not know, where the row's guidance names `unknown`. Fails when the scope of the
+    definition's dispute the guidance carries is served as written. A row written in Loom
+    is served as it is."""
+    marks = f"<<data applies_to {NONCE}>>\n{{}}\n<</data {NONCE}>>"
+    guidance = served(monkeypatch, stored)
+    assert guidance["source_class"] == COPIED
+    assert guidance["definition_dispute"]["applies_to"] == {
+        key: marks.format(text) for key, text in SCOPE.items()
+    }
+    ours = served(monkeypatch, OWN)
+    assert ours["source_class"] == OWN
+    assert ours["definition_dispute"]["applies_to"] == SCOPE
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+def test_a_procedure_of_a_row_that_names_no_class_fences_the_procedures_section(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when a procedure whose row stores no class, or a class Loom does not know,
+    prints in a `procedures` section the pack does not fence."""
+    meta, rendered = _procedures(monkeypatch, stored)
     assert meta.get("copied") is True
-    assert _fenced(rendered, "memory_stack"), rendered
-    meta, rendered = _stack_section(OWN)
+    assert _fenced(rendered, "procedures"), rendered
+    meta, rendered = _procedures(monkeypatch, OWN)
     assert "copied" not in meta
-    assert "<<data memory_stack " not in rendered
+    assert "<<data procedures " not in rendered
 
 
 # The sections whose lines share the section's budget, each cut to leave its fence the
