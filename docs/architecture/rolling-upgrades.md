@@ -19206,26 +19206,24 @@ in ClickHouse as before.
      check N's side; the mixed-version gate does not check this rule.
 
 802. **The class a memory read names for the fence, and the text of a decision's edges**
-     (no migration). On the records rule 797 lists, N names only `imported` or `external`,
-     `imported` for a row that names no class, and `""` for text written in Loom, which an
-     MCP lean reply leaves out; N-1 names the stored class there, such as `asserted`. N
-     also names `imported` where N-1 names `""` for the stated source of a proposal whose
-     row names no class (`source.source_class`), and where N-1 names `unknown` for the
-     guidance of a stack entry whose row or document names none
-     (`use_guidance.source_class`): N fences the scope of a definition's dispute that such
-     an entry carries, and `context.pack` fences the stack section that prints it. A
-     record nested in another that names `""` is read by the class of the one that holds
-     it, so N fences a derived item of a copied memory's `memory.evidence` whose source was
-     written in Loom, and a row written in Loom that a copied proposal's keep replaces,
-     which N-1 serves as they are. On `memory.history` N names `expired:anonymize` alone
-     as the `redaction_reason` of a version an anonymized one redacts, where N-1 repeats
-     the anonymized version's reason with its expiry reason. N's `decision.record` writes
-     each edge with the evidence `decision.record` and no explanation, where N-1 writes the
-     decision's scenario and outcome there; both builds read either edge the same way, and
-     an edge N-1 stored keeps its text until the decision is recorded again. A rollback
-     needs no step. `tests/unit/test_untrusted_fence.py` and
-     `tests/unit/test_decision_ops.py` check N's side; the mixed-version gate does not
-     check this rule.
+     (no migration). On the records rule 797 lists, N names only `imported` or
+     `external`, `imported` for a row that names no class, and `""` for text written in
+     Loom, which an MCP lean reply leaves out; N-1 names the stored class there, such as
+     `asserted`. N also names `imported` where N-1 names `unknown` for the guidance of a
+     stack entry whose row or document names none (`use_guidance.source_class`): N fences
+     the scope of a definition's dispute that such an entry carries, and `context.pack`
+     fences the stack section that prints it. A record nested in another that names `""`
+     is read by the class of the one that holds it, so N fences a derived item of a
+     copied memory's `memory.evidence` whose source was written in Loom, and a row
+     written in Loom that a copied proposal's keep replaces, which N-1 serves as they
+     are. On `memory.history` N names `expired:anonymize` alone as the `redaction_reason`
+     of a version an anonymized one redacts, where N-1 repeats the anonymized version's
+     reason with its expiry reason. N's `decision.record` writes each edge with the
+     evidence `decision.record` and no explanation, where N-1 writes the decision's
+     scenario and outcome there; both builds read either edge the same way, and an edge
+     N-1 stored keeps its text until the decision is recorded again. A rollback needs no
+     step. `tests/unit/test_untrusted_fence.py` and `tests/unit/test_decision_ops.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 803. **`session.brief_save` fills no summary for a run under an id the server
      reserves** (no migration; no stored form, wire field or statement changes): N
@@ -19399,7 +19397,40 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_get_paging.py` and `tests/unit/test_untrusted_fence.py`
      check N's side; the mixed-version gate does not check this rule.
 
-809. **Typed records, their conflicts and recalled turns store their class**
+809. **`memory.changes` tests a retention window on the head a read by key serves, and a
+     version that names no class is fenced on `memory.history` and `memory.changes`** (no
+     migration; no stored form or wire field changes). Under a retention window, for a
+     key with a head in the namespace and one in a shadow the request reads, N's change
+     statement, which `memory.changes` runs for its pages and counts and
+     `namespace.history_coverage` for its `changes` counts, tests the head's expiry and
+     first write on the head a read by key serves, after it picks that head
+     (`past_time._HEAD_BY_KEY`); N-1 tests them on the history's newest version, which
+     can be a newer version of the namespace that no read serves, above the shadow's
+     served head. When one of the two is due and the other is not, N-1 leaves out a key a
+     read by key serves, or counts one that its page check (`changes._served`) then
+     drops, where N lists and counts the key as a read by key serves it. Under a window
+     each page counts again, so a paged read whose pages land on both builds takes each
+     page's counts from that page's build. On `memory.history` and `memory.changes`, N
+     names `imported` for a version that stores no class or one it does not know
+     (`provenance.fenced_class`), where N-1 names the stored value, `""` for none; both
+     name a known class as stored. So over MCP N reads such a version as copied text as a
+     whole, where N-1 serves it unfenced: N fences its `source_trace` on both ops, and on
+     `memory.history` its `value` (an object's keys too), `tags`, `redaction_reason`,
+     `rejection_reason` and `lock_reason`. The dashboard's comparison of two versions
+     shows the class `memory.history` names, so on N it names the source of such a
+     version `imported`. That is kept by choice: the fence reads a history version by its
+     own class, where it reads a proposal's stated source by the proposal's. N names the
+     class a proposal's row stores for its stated source (`source.source_class`), `""`
+     for a row that names none, where a build with rule 802 and without this one names
+     `imported`; both name `imported` on the proposal itself. Over MCP, N fences a copied
+     `memory.clean_up` row's `source_ref` exactly as written, where N-1 writes a link in
+     it as text. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_past_time_label_sql.py`, `tests/unit/test_memory_changes.py`,
+     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_proposals_listing.py` and
+     `tests/unit/test_clean_up_cache.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+810. **Typed records, their conflicts and recalled turns store their class**
      (`407_record_turn_source_class.sql`, Postgres `162_record_source_class.sql`). Both
      add a `source_class` column, '' by default: to `loom.memory_records`,
      `loom.memory_record_versions` (with `memory_record_versions_mv`),

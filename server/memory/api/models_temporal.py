@@ -219,6 +219,8 @@ class _MemoryHistoryRow(BaseModel):
     # version it was written over: a delete's is the writer of the removed version, and
     # the audit log names who deleted it.
     actor: str = ""
+    # The class this version stores; `imported` for one that stores none or a class this
+    # build does not know (`provenance.fenced_class`), so the fence reads it as copied.
     source_class: str = ""
     # The writer agent of this version: a namespace-wide
     # history (agent "*") spans every client that wrote the key.
@@ -344,7 +346,9 @@ class MemoryChange(BaseModel):
     # The writer, class and trace the after version stores. A version that changes only
     # the row's state carries the writer of the version it was written over: for a
     # `deleted` change `actor` is the writer of the removed version, and the audit log
-    # (`audit.list`) names who removed it.
+    # (`audit.list`) names who removed it. `source_class` is `imported` for a version
+    # that stores no class or one this build does not know (`provenance.fenced_class`), so
+    # the fence reads its trace as copied.
     actor: str = ""
     source_class: str = ""
     source_trace: Annotated[str, CONTENT] = ""
