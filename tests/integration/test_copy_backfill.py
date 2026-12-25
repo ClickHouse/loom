@@ -236,7 +236,7 @@ async def test_the_namespaces_searched_most_are_copied_first_and_read_from_their
     )
     ch = get_client()
 
-    async def routed() -> frozenset[str]:
+    async def routed() -> dict[str, tuple[str, ...]]:
         index_state.forget(DOCUMENT_INDEX, org)
         return (await vector_index_read.plan(q, ch)).routed()
 

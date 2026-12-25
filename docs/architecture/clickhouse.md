@@ -1711,37 +1711,41 @@ ceiling.
 A filter is never put on the graph's statement: ClickHouse applies it to the rows the
 graph returned, which gives a short page of the wrong rows, and a source prefix is a
 sort-key range, for which it scans the surviving ranges and does not open the graph. The
-filters of a request are `search._filters`: `tags`, `since_seconds`, the document's
-date, `uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`,
-`match: "all"`, `contains` and the read of shared documents only. The plan counts the
-rows they keep of each graph namespace (`vector_index.filter_matches`, a count of every
-chunk version under them that stops at a quarter second and is kept a minute for the
-same filters, values and `since_seconds`) against the rows the build counted, a share of
-at most 1. Below `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3), or when the count
-fails, the namespace is ranked by its scan, named `filtered`. A count that stops early
-undercounts, which only sends more reads to the scan. At or above it the graph read asks
-for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most the
-ceiling. A read the ceiling cuts, and whose page the graph serves, is named in `applied`:
+filters of a request are `search._filters`: `tags` and `exclude_tags`, `since_seconds`,
+the document's date or creation time, the source filter (`sources`, `kinds`),
+`uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"`,
+`contains`, `facets`, the link filters (`linked_to`, `not_linked`) and the read of shared
+documents only. The plan counts the rows they keep of each graph namespace
+(`vector_index.filter_matches`, a count of every chunk version under them that stops at a
+quarter second and is kept a minute for the same filters, values and `since_seconds`)
+against the rows the build counted, a share of at most 1. Below
+`LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` (0.3), or when the count fails, the namespace is
+ranked by its scan, named `filtered`. A count that stops early undercounts, which only
+sends more reads to the scan. At or above it the graph read asks for
+`LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at most the ceiling. A
+filtered read the ceiling cuts, and whose page the graph serves, is named in `applied`:
 `field` `candidates`, the candidates it wanted and the ceiling it asked for, and `setting`
-`vector_index_candidate_ceiling`. The keyed read below applies the leg's whole `WHERE`, its
-filters included, so a filter added later only costs recall until the count is taught it.
-The label removals a request does not hold filter the same way, and are counted first, by
-the same count under the label condition of the namespace's own rows: under the cut, or
+`vector_index_candidate_ceiling`. The keyed read below applies the leg's whole `WHERE`,
+its filters included, so a filter added later only costs recall until the count is taught
+it. The label removals a request does not hold filter the same way, and are counted first,
+by the same count under the label condition of the namespace's own rows: under the cut, or
 when the count fails, the namespace is ranked by its scan, named `permission`, and its
-filters are not counted. The filter count of a namespace they narrow runs under that
-condition too, so the share it plans on is what both leave. The count is of chunk rows, the
-graph's own unit; the label summary's estimates count the heads of every labelled table,
-and one document is many chunk rows. When the summary could not be read, or the org holds
-more removals than `LOOM_LABEL_REMOVALS_MAX`, there is no entry to count: the graph read
-takes every row as kept and asks for the candidates it would with no removal, so its
-rescoring estimate is unchanged; the label predicate hides each row that carries an entry
-the request does not hold, and a page it leaves short takes the refill below, then falls
-back. The filter count runs under that predicate too, so a row the request cannot read
-never decides which path ranks the namespace. Removals whose count leaves every row are
-read the same way. The status of an index plans without the reader's removals, so it says
-what the namespace serves whoever asks. The copies of an assigned source that are withheld
-are left out by a term the plan cannot count, so a namespace that holds a withheld source
-is scanned while it does.
+filters are not counted. A read the removals alone widen and the ceiling cuts names no
+entry in `applied`: it would tell the reader that a row of the namespace is hidden from
+it, finer than `permission` says. The filter count of a namespace they narrow runs under
+that condition too, so the share it plans on is what both leave. The count is of chunk
+rows, the graph's own unit; the label summary's estimates count the heads of every
+labelled table, and one document is many chunk rows. When the summary could not be read,
+or the org holds more removals than `LOOM_LABEL_REMOVALS_MAX`, there is no entry to count:
+the graph read takes every row as kept and asks for the candidates it would with no
+removal, so its rescoring estimate is unchanged; the label predicate hides each row that
+carries an entry the request does not hold, and a page it leaves short takes the refill
+below, then falls back. The filter count runs under that predicate too, so a row the
+request cannot read never decides which path ranks the namespace. Removals whose count
+leaves every row are read the same way. The status of an index plans without the reader's
+removals, so it says what the namespace serves whoever asks. The copies of an assigned
+source that are withheld are left out by a term the plan cannot count, so a namespace that
+holds a withheld source is scanned while it does.
 
 The plan also refuses a set of graph reads whose rescoring estimates reach the
 rescoring bound. The build records each estimate for a read of 160 candidates, and
@@ -1813,23 +1817,27 @@ wrong or stale index row can cost recall or a fallback; it cannot add a row.
 | both statements returned a whole page                                                    | the index | none                   | no         |
 
 A `brute_force` request names every namespace `requested`, whatever its method. When the
-state read a write shares fails, no namespace's method can be read: the search ranks
-each by its scan and names none in `vector_index_skipped`. The deployment that turned
-its indexes off (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0) does the same.
+state read a write shares fails, no namespace's method can be read: the search ranks each
+by its scan and names none in `vector_index_skipped`. The deployment that turned its
+indexes off (`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` at 0) does the same for every
+namespace whose method is `hnsw`; one whose `method` row says `ivf` keeps its clustered
+read.
 
 `knowledge.search` and `search.query` answer `vector_methods` (`brute_force` for either
 scan, of `chunks` or of a coded copy, `hnsw`, `ivf`, or more than one across a request's
 namespaces), `vector_index_skipped` and `coverage.legs[].vector` (each namespace with the
 path that ranked it, `exact`, `codes_first`, `hnsw` or `ivf`, and its reason), from a
 record the leg keeps for the request (`vector_index_read.reporting`). The record is by
-namespace, and a later leg over a namespace replaces the earlier one: a search that fetches
-a deeper page of the same namespaces serves that page alone. The note is
+namespace, and a later leg over a namespace replaces the earlier one: a search that
+fetches a deeper page of the same namespaces serves that page alone. The note is
 `knowledge: vector_index_fallback (<reason>)`, recorded without counting against a
 provider: one namespace's index does not mark the deployment. Another caller of the leg
 gets the same read and keeps no record. A graph that is not loaded on the replica a search
 reaches can pass the one-second limit once: the search is answered by the scan, and the
-build's own read, under its 60 s limit, loads the graph. A process one release behind scans
-every namespace and names `brute_force` in `ignored_args`.
+build's own read, under its 60 s limit, loads the graph. A process one release behind
+ranks a graph namespace of a filtered or past-time request, or one the caller's label
+removals narrow, by its scan, named `filtered`: it names neither `permission` nor
+`version_resolved`.
 
 | Bound                                  | Value          | Where                                                    |
 | -------------------------------------- | -------------- | -------------------------------------------------------- |

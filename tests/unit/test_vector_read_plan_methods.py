@@ -14,15 +14,19 @@ under another reason than the one it scans for; an unread removal summary that s
 every graph to its scan, that over-fetches every graph read, or under which the filter
 count counts rows the caller cannot read; a status that depends on its reader's
 removals; a filter count kept under a value that changes at every search; a graph read
-past the candidate ceiling, one it cut that the answer does not name, or one it did not
-cut logged as cut; a page too large for any graph read through one; and coverage that
-does not name each namespace's path and skip.
+past the candidate ceiling, one it cut that the answer does not name, one the removals
+alone widen that the answer names, which tells the caller a row is hidden, or one it did
+not cut logged as cut; a facet filter whose count names a parameter it does not bind, so
+that every faceted search takes the scan; groups of graph legs other than those the
+audience cut reserves pool slots for; a page too large for any graph read through one;
+and coverage that does not name each namespace's path and skip.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
@@ -40,15 +44,17 @@ from server.core.vectors.index import state as index_state
 from server.core.vectors.index.methods import MethodState
 from server.knowledge.app import copy_freshness, vector_index_read
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
 from server.knowledge.store import vector_index as repo
 from server.settings import settings
 
 ORG, MODEL, WIDTH = "acme", "m", 8
 ROWS = 1000
 SCAN = methods.class_scan("documents")
-# The method state's own readers, which the `world` fixture stubs.
+# The method state's own readers and the filter count, which the `world` fixture stubs.
 _METHOD_FROM = methods.method_from
 _SLOT_VALUES = index_state.slot_values
+_FILTER_MATCHES = repo.filter_matches
 
 
 def _method(configured: str, serving: str | None = None, phase: str = "ready") -> MethodState:
@@ -596,9 +602,83 @@ async def test_only_a_read_the_ceiling_cuts_is_logged_as_cut(
         leg = (await _plan(_q("h", tags=["policy"]))).leg("h")
 
     assert leg.count == min(800, ceiling)
-    assert leg.cut == ((800, 700) if cut else None)
+    assert leg.capped == ((800, 700) if cut else None)
     cuts = [r for r in caplog.records if "to the ceiling of" in r.getMessage()]
     assert len(cuts) == cut
+
+
+async def test_a_read_the_removals_alone_widen_names_no_cap(world: _World) -> None:
+    """At top_k 30 a read under removals that hide some rows wants 2,400 candidates and
+    asks for the ceiling's 1,000, as a filtered read does. Only the filtered read names
+    the cap: under removals alone the entry would tell the caller that a row of the
+    namespace is hidden from it."""
+    world.on("h", _method("hnsw"))
+    world.unheld = {"h": ("acme/private",)}
+    world.readable = {"h": 990}
+
+    alone = (await _plan(_q("h", top_k=30))).leg("h")
+    filtered = (await _plan(_q("h", top_k=30, tags=["policy"]))).leg("h")
+
+    assert (alone.count, alone.fallback, alone.capped) == (1000, "permission", None)
+    assert (filtered.count, filtered.fallback, filtered.capped) == (
+        1000,
+        "filtered",
+        (2400, 1000),
+    )
+    with vector_index_read.reporting() as report:
+        vector_index_read.record(vector_index_read.Plan((alone,)))
+    assert report.applied() == []
+
+
+class _Bound:
+    """Answers the filter count as ClickHouse does: a statement that names a parameter
+    it was not sent is refused; any other counts `kept` rows."""
+
+    def __init__(self, kept: int) -> None:
+        self.kept = kept
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[dict[str, Any]]:
+        if unset := set(re.findall(r"\{(\w+):", sql)) - set(params):
+            raise RuntimeError(f"substitution {sorted(unset)} is not set")
+        self.sent.append((sql, params))
+        return [{"n": self.kept}]
+
+
+async def test_a_facet_filter_is_counted_and_a_share_over_the_cut_reads_the_graph(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A facet term reads the facet rows of the statement's `nss`, which the count binds
+    to the namespace: a facet filter that keeps half the rows reads the graph,
+    post-filtered, rather than sending every faceted search to the scan."""
+    monkeypatch.setattr(repo, "filter_matches", _FILTER_MATCHES)
+    world.on("h", _method("hnsw"))
+    ch = _Bound(kept=ROWS // 2)
+    q = _q("h", docset=DocSetFilter(facets=(FacetPredicate("team", ("search",)),)))
+
+    leg = (await vector_index_read.plan(q, ch)).leg("h")  # type: ignore[arg-type]
+
+    assert (leg.method, leg.skipped, leg.fallback, leg.share) == ("hnsw", None, "filtered", 0.5)
+    ((sql, params),) = ch.sent
+    assert "namespace IN {nss:Array(String)}" in sql and params["nss"] == ["h"]
+
+
+async def test_the_plan_forms_the_groups_the_pool_reserves_for(world: _World) -> None:
+    """The audience cut reserves pool slots for the groups of graph legs its plan can
+    form (`page_reads`): with no filter, the group nothing filters and one for each kind
+    of removal, hiding no row and hiding some; a request's filters put every leg in
+    one."""
+    names = ("plain", "none_hidden", "some_hidden")
+    for ns in names:
+        world.on(ns, _method("hnsw"))
+    world.unheld = {"none_hidden": ("acme/private",), "some_hidden": ("acme/private",)}
+    world.readable = {"some_hidden": 990}
+
+    unfiltered = await _plan(_q(*names))
+    filtered = await _plan(_q(*names, tags=["policy"]))
+
+    assert len(unfiltered.graph_groups()) == 1 + vector_index_read._REMOVAL_GROUPS
+    assert [len(group) for group in filtered.graph_groups()] == [len(names)]
 
 
 async def test_a_page_past_the_ceiling_takes_the_scan(world: _World) -> None:

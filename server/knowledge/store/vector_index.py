@@ -623,12 +623,14 @@ async def filter_matches(
     ch: _SearchReader | None = None,
 ) -> int:
     """How many chunk rows of the namespace the request's `filters` keep, with their
-    `params`, as far as the count got in `FILTER_MATCH_SECONDS`."""
+    `params`, as far as the count got in `FILTER_MATCH_SECONDS`. The statement binds the
+    names its rows are read in as `nss` too, which a facet term reads
+    (`docset.facet_sql`)."""
     stop = {"max_execution_time": FILTER_MATCH_SECONDS, "timeout_overflow_mode": "break"}
     with statement_timeout(1):
         rows = await (ch or _default_client()).query_all(
             FILTER_MATCHES + " AND ".join(filters),
-            params={**params, "org": org, "ns": namespace, "model": model},
+            params={**params, "org": org, "ns": namespace, "nss": [namespace], "model": model},
             settings=stop | text_index_settings(list(filters)).get("settings", {}),
         )
     return int(rows[0]["n"]) if rows else 0

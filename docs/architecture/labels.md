@@ -460,14 +460,17 @@ index](clickhouse.md#a-search-through-the-index)): under
 `vector_filter_postfilter_min_share` of the rows the graph counted, or when the count
 fails, the namespace is ranked by its scan and named `permission`; otherwise its graph is
 read with the condition on the keyed read, a short page is read once more at the candidate
-ceiling, and a page still short falls back to the scan as `permission`. A graph read the
-removals widen and the ceiling cuts is named in `applied`, as a filtered one is.
-`permission` tells the reader that rows of a namespace it reads are hidden from it, and so
-that they are a large share of the namespace or of the rows nearest its query; it never
-says which rows or how many, and `applied` names no namespace. A namespace read through its
-clusters is scanned whenever the condition leaves its rows out, since the probed clusters
-are the query's nearest whatever the reader may see in them, and is named `filtered`, the
-reason a withheld copy takes. The status of an index plans without the reader's removals
+ceiling, and a page still short falls back to the scan as `permission`. `permission`
+tells the reader that rows of a namespace it reads are hidden from it, and so that they
+are a large share of the namespace or of the rows nearest its query; it never says which
+rows or how many. A graph read the removals alone widen asks for as many candidates as a
+filtered one, but `applied` never names its cut at the ceiling, where it names a filtered
+read's: a cut that appears only when a row is hidden would tell a reader of one namespace
+that at least one of its rows is hidden from it, which is finer than `permission`. The
+server's debug log keeps the cut. A namespace read through its clusters is scanned
+whenever the condition leaves its rows out, since the probed clusters are the query's
+nearest whatever the reader may see in them, and is named `filtered`, the reason a
+withheld copy takes. The status of an index plans without the reader's removals
 and names neither. Every other candidate is re-read on `chunks` under the condition, and so
 is each chunk a page of a search parked: one hidden since the first call counts as
 `changed_since_page`. A keyed read of a document head applies `admits` to the row it

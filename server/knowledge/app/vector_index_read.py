@@ -29,8 +29,10 @@ the method (`state.indexed_namespaces` for `hnsw`), so no graph or clusters are 
 for it.
 
 A graph read under filters, or under removals the count says hide rows, asks for
-`vector_filter_fetch_multiplier` times its candidates, at most the ceiling; a read the
-ceiling cuts and the graph serves is named in the answer's `applied`. Removals that
+`vector_filter_fetch_multiplier` times its candidates, at most the ceiling; a filtered
+read the ceiling caps and the graph serves is named in the answer's `applied`. One the
+removals alone widen is not: the entry would tell the caller that a row of the
+namespace is hidden from it, which `permission` says only of a large share. Removals that
 were not read name no entry to count: the read asks for its usual candidates under the
 label predicate, and a page they leave short takes the refill and the fallback below.
 Under removals, read or not, the filter count reads under the label predicate too, so a
@@ -167,20 +169,21 @@ _READS_AT_ONCE: Final = 8
 # clustered read's probes, which no input field sets.
 CLAMP_SETTING = thresholds.setting("documents")
 PROBES_FIELD = "probes"
-# What the answer's `applied` names a filtered graph read the candidate ceiling cut by:
-# the candidates it wanted and those it asked for, which no input field sets.
+# What the answer's `applied` names a filtered graph read the candidate ceiling capped
+# by: the candidates it wanted and those it asked for, which no input field sets, and the
+# setting that capped them.
 CANDIDATES_FIELD: Final = "candidates"
+CEILING_SETTING: Final = "vector_index_candidate_ceiling"
 # not a setting: one search's clustered reads at once; the ClickHouse pool bounds the total
 NAMESPACES_AT_ONCE: Final = 4
 # The keys one keyed read takes.
 # not a setting: the statements the read of the namespaces an audience cut sends at once
 # are counted from it (`page_reads`).
 _KEYED_BATCH = 64
-# The groups of graph legs one plan forms at most, one page read each: by (count,
-# fallback), a request's filters put every leg in one; without them, a leg nothing
-# filters, one under removals that hide no row or were not read, and one under removals
-# counted to hide rows.
-_GRAPH_GROUPS: Final = 3
+# The groups of graph legs label removals form beside the one nothing filters, one page
+# read each (`Plan.graph_groups`): one under removals that hide no row or were not read,
+# and one under removals counted to hide rows. A request's filters put every leg in one.
+_REMOVAL_GROUPS: Final = 2
 
 
 @dataclass
@@ -197,9 +200,9 @@ class Report:
     # Each namespace read through its clusters whose probes were clamped: the probes
     # asked for and those read.
     clamped: dict[str, tuple[int, int]] = field(default_factory=dict)
-    # Each namespace read through its graph whose filtered read the candidate ceiling cut:
-    # the candidates it wanted and those it asked for.
-    cut: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # Each namespace read through its graph whose filtered read the candidate ceiling
+    # capped: the candidates it wanted and those it asked for.
+    capped: dict[str, tuple[int, int]] = field(default_factory=dict)
     # What each run of the vector leg read (`search.hybrid_search`).
     legs: list[leg_work.LegWork] = field(default_factory=list)
 
@@ -215,7 +218,8 @@ class Report:
 
     def applied(self) -> list[Applied]:
         """One entry for the clamped probes of every namespace, and one for the candidates
-        of every graph read the ceiling cut: each the most wanted and the fewest read."""
+        of every filtered graph read the ceiling capped: each the most wanted and the
+        fewest read."""
         out: list[Applied] = []
         if self.clamped:
             out.append(
@@ -226,13 +230,13 @@ class Report:
                     setting=CLAMP_SETTING,
                 )
             )
-        if self.cut:
+        if self.capped:
             out.append(
                 Applied(
                     field=CANDIDATES_FIELD,
-                    requested=max(wanted for wanted, _ in self.cut.values()),
-                    served=min(asked for _, asked in self.cut.values()),
-                    setting="vector_index_candidate_ceiling",
+                    requested=max(wanted for wanted, _ in self.capped.values()),
+                    served=min(asked for _, asked in self.capped.values()),
+                    setting=CEILING_SETTING,
                 )
             )
         return out
@@ -283,9 +287,10 @@ class LegPlan:
     own_scan: Method | None = None
     # The candidates a graph leg asks for.
     count: int = 0
-    # Where the ceiling cut a filtered graph read: the candidates it wanted and those it
-    # asks for, which the answer's `applied` names; None otherwise.
-    cut: tuple[int, int] | None = None
+    # Where the ceiling capped a filtered graph read: the candidates it wanted and those
+    # it asks for, which the answer's `applied` names; None otherwise, and for a read the
+    # label removals alone widen.
+    capped: tuple[int, int] | None = None
     # The reason a graph page left short by what filters the read falls to the scan with:
     # `filtered` under the request's filters, `permission` under label removals alone;
     # None when nothing filters the read, and a short page is a failed read.
@@ -328,11 +333,23 @@ class Plan:
                 out.setdefault(leg.method, []).append(leg.namespace)
         return {method: tuple(names) for method, names in out.items()}
 
-    def routed(self) -> frozenset[str]:
-        """The namespaces read other than by the scan of `loom.chunks`."""
-        return frozenset(
-            leg.namespace for leg in self.legs if leg.copy or leg.method in ("hnsw", "ivf")
-        )
+    def graph_groups(self) -> list[tuple[LegPlan, ...]]:
+        """The graph legs by the read they share, one page read each (`page`): those that
+        ask for one count and fall back with one reason."""
+        groups: dict[tuple[int, str | None], list[LegPlan]] = {}
+        for leg in self.graph():
+            groups.setdefault((leg.count, leg.fallback), []).append(leg)
+        return [tuple(legs) for legs in groups.values()]
+
+    def routed(self) -> dict[Method, tuple[str, ...]]:
+        """The namespaces read other than by the scan of `loom.chunks`, by the scan of it
+        that ranks each when its read gives no page (`_scanned`)."""
+        scan = _scan_method()
+        out: dict[Method, list[str]] = {}
+        for leg in self.legs:
+            if leg.copy or leg.method in ("hnsw", "ivf"):
+                out.setdefault(leg.own_scan or scan, []).append(leg.namespace)
+        return {method: tuple(names) for method, names in out.items()}
 
     def leg(self, namespace: str) -> LegPlan:
         return next(leg for leg in self.legs if leg.namespace == namespace)
@@ -451,14 +468,14 @@ def _graph_count(q: search.HybridSearchQuery) -> int | None:
 def _postfilter_count(org: str, namespace: str, base: int) -> tuple[int, tuple[int, int] | None]:
     """The candidates of a graph read under filters, or under removals that hide rows:
     `vector_filter_fetch_multiplier` times `base`, at most the ceiling; and, where the
-    ceiling cuts it, the candidates wanted and those asked for, which the answer's
-    `applied` names. A cut is logged at debug."""
+    ceiling caps it, the candidates wanted and those asked for. A cap is logged at
+    debug."""
     want = math.ceil(base * settings.vector_filter_fetch_multiplier)
     ceiling = settings.vector_index_candidate_ceiling
     if want <= ceiling:
         return want, None
     log.debug(
-        "vector index plan: org %s, namespace %s, a filtered graph read cut from %d"
+        "vector index plan: org %s, namespace %s, a filtered graph read capped from %d"
         " candidates to the ceiling of %d",
         log_value(org),
         log_value(namespace),
@@ -528,8 +545,8 @@ async def plan(
             else:
                 clusters.append(ns)
         elif off or "hnsw" not in (state.configured, state.serving):
-            # A deployment that turned its graphs off serves every namespace its scan;
-            # any scan but `exact` is the class's, named as it reads now.
+            # A deployment that turned its graphs off serves every namespace whose method
+            # is `hnsw` its scan; any scan but `exact` is the class's, named as it reads now.
             legs[ns] = LegPlan(ns, "exact" if state.serving == "exact" else scan)
             scans[ns] = full
         elif state.serving != "hnsw":
@@ -649,9 +666,11 @@ async def _leg(
     it does not hold leave, which under `vector_filter_postfilter_min_share` send it to
     `scan` as `permission`, then those its `filters` keep of them, as `filtered`. Under
     removals, read or not, each count reads only the rows the caller may read, so a row
-    hidden from the caller never decides the path."""
+    hidden from the caller never decides the path. The answer names a read the ceiling
+    caps only under filters: under removals alone the entry would tell the caller that a
+    row of the namespace is hidden from it."""
     rows = state.counted_rows()
-    cut = settings.vector_filter_postfilter_min_share
+    min_share = settings.vector_filter_postfilter_min_share
     terms, params = list(filters), dict(bound)
     share = 1.0
     unheld = scope is not None and bool(scope.unheld.get(namespace))
@@ -663,14 +682,14 @@ async def _leg(
         # that were not read name no entry to count.
         if unheld:
             readable = await _kept_share(q, namespace, rows, [term], label, ch, vi.SKIP_PERMISSION)
-            if readable is None or readable < cut:
+            if readable is None or readable < min_share:
                 return LegPlan(namespace, scan, vi.SKIP_PERMISSION)
             share = readable
         terms.append(term)
         params |= label
     if filters:
         kept = await _kept_share(q, namespace, rows, terms, params, ch, vi.SKIP_FILTERED)
-        if kept is None or kept < cut:
+        if kept is None or kept < min_share:
             return LegPlan(namespace, scan, vi.SKIP_FILTERED)
         share = kept
     rescored = state.rescored_rows()
@@ -678,14 +697,14 @@ async def _leg(
         return LegPlan(namespace, "hnsw", count=base, rows=rows, rescored=rescored)
     # Removals that hide no row, or were not read, ask for no more candidates: the refill
     # covers a page they leave short.
-    count, clamp = (
+    count, capped = (
         _postfilter_count(q.org, namespace, base) if filters or share < 1.0 else (base, None)
     )
     return LegPlan(
         namespace,
         "hnsw",
         count=count,
-        cut=clamp,
+        capped=capped if filters else None,
         fallback=vi.SKIP_FILTERED if filters else vi.SKIP_PERMISSION,
         share=share,
         rows=rows,
@@ -848,20 +867,21 @@ def record_leg(work: leg_work.LegWork) -> None:
 def record(plan: Plan, clamped: Mapping[str, tuple[int, int]] | None = None) -> None:
     """Record how a vector leg was ranked, in the request's report: the path of each
     namespace, the reason of each ranked otherwise than by its method, the over-fetch of
-    each graph read the ceiling cut, and the probes asked for and read of each namespace
-    whose clustered read was clamped (`clamped`). A skip that is no part of how the
-    method works is named in `degraded`, without counting against a provider: one
-    namespace's index does not mark the deployment. Nothing outside `reporting()`."""
+    each filtered graph read the ceiling capped, and the probes asked for and read of
+    each namespace whose clustered read was clamped (`clamped`). A skip that is no part
+    of how the method works is named in `degraded`, without counting against a
+    provider: one namespace's index does not mark the deployment. Nothing outside
+    `reporting()`."""
     report = _report.get()
     if report is None:
         return
     for leg in plan.legs:
         report.ranked[leg.namespace] = leg.method
         report.clamped.pop(leg.namespace, None)
-        if leg.cut:
-            report.cut[leg.namespace] = leg.cut
+        if leg.capped:
+            report.capped[leg.namespace] = leg.capped
         else:
-            report.cut.pop(leg.namespace, None)
+            report.capped.pop(leg.namespace, None)
         if leg.skipped:
             report.skipped[leg.namespace] = leg.skipped
         else:
@@ -990,13 +1010,20 @@ async def _whole_page(
     return _Read(hits, full)
 
 
-def page_reads(top_k: int) -> int:
-    """The statements `page` sends at once at most for a page of `top_k` rows, each group
-    of graph legs its keyed reads: one for each `_KEYED_BATCH` of the candidate keys of a
-    group nothing filters, up to `_READS_AT_ONCE` for each other group, which a short
-    page sends to the rest of its candidates. More than a plan's counts send at once."""
-    plain = min(_READS_AT_ONCE, -(-(top_k + CANDIDATE_SPARE_KEYS) // _KEYED_BATCH))
-    return plain + (_GRAPH_GROUPS - 1) * _READS_AT_ONCE
+def page_reads(q: search.HybridSearchQuery, *, removals: bool) -> int:
+    """The statements `page` sends at once at most for the request, before its plan, each
+    group of graph legs its keyed reads: none when no graph may serve it; up to
+    `_READS_AT_ONCE` for the one group its filters put every leg in, which a short page
+    sends to the rest of its candidates; with no filter, one for each `_KEYED_BATCH` of
+    the candidate keys of the group nothing filters and, when label removals narrow its
+    namespaces (`removals`), up to `_READS_AT_ONCE` for each group they form. More than a
+    plan's counts send at once."""
+    if _request_reason(q) or _graph_count(q) is None:
+        return 0
+    if search.filtered(q):
+        return _READS_AT_ONCE
+    plain = min(_READS_AT_ONCE, -(-(int(q.top_k) + CANDIDATE_SPARE_KEYS) // _KEYED_BATCH))
+    return plain + (_REMOVAL_GROUPS * _READS_AT_ONCE if removals else 0)
 
 
 async def page(
@@ -1015,13 +1042,11 @@ async def page(
     `INDEX_SKIP_SECONDS`. A filtered group whose page stays short at the ceiling, or for
     which the rescoring bound allows no refill, falls with its legs' `fallback`, and its
     indexes are read again."""
-    groups: dict[tuple[int, str | None], list[LegPlan]] = {}
-    for leg in plan.graph():
-        groups.setdefault((leg.count, leg.fallback), []).append(leg)
-    reads = await asyncio.gather(*(_group_page(q, legs, ch, keys_only) for legs in groups.values()))
+    groups = plan.graph_groups()
+    reads = await asyncio.gather(*(_group_page(q, legs, ch, keys_only) for legs in groups))
     hits: list[search.ChunkHit] = []
     fell: dict[str, str] = {}
-    for legs, got in zip(groups.values(), reads, strict=True):
+    for legs, got in zip(groups, reads, strict=True):
         if isinstance(got, str):
             fell.update(dict.fromkeys((leg.namespace for leg in legs), got))
         else:
@@ -1030,7 +1055,7 @@ async def page(
 
 
 async def _group_page(
-    q: search.HybridSearchQuery, legs: list[LegPlan], ch: search._CHClient, keys_only: bool
+    q: search.HybridSearchQuery, legs: Sequence[LegPlan], ch: search._CHClient, keys_only: bool
 ) -> list[search.ChunkHit] | str:
     """One group's page, or why it fell to the scan."""
     fallback = legs[0].fallback

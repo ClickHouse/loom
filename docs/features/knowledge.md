@@ -6315,18 +6315,20 @@ asks for `LOOM_VECTOR_FILTER_FETCH_MULTIPLIER` (10) times its candidates, at mos
 for them; label removals the server could not read add no candidates. A page they leave
 short is read once more at the ceiling, where that stays within the rows an index read may
 rescore, then ranked by the scan, named `filtered`, or `permission` when only label
-removals filtered it. A read the ceiling cuts, and whose page the index serves, is named
-in `applied` (`field` `candidates`, the candidates it wanted and the ceiling, `setting`
-`vector_index_candidate_ceiling`). Under the share the scan ranks the namespace: it
-filters before it ranks and is exact. A namespace whose method is `ivf` is scanned under
-any filter, and one read through its coded copy under any filter but `shared_only`, which
-the copy applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`,
-`until`, `uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`,
-`match: "all"` and `contains`. The vector leg reads more rows than `top_k`: three times as
-many with `collapse_sections`, `dedupe`, `collapse_documents` or `exclude`, three times
-that again in hybrid mode, and at least a reranker's head, plus one row per ref `exclude`
-names. A hybrid search with the default `collapse_sections` therefore passes 125 rows from
-a `top_k` of 14.
+removals filtered it. A filtered read the ceiling cuts, and whose page the index serves,
+is named in `applied` (`field` `candidates`, the candidates it wanted and the ceiling,
+`setting` `vector_index_candidate_ceiling`); one that label removals alone widen is not,
+since the entry would say that a row of the namespace is hidden from the caller. Under the
+share the namespace is ranked by its scan, codes first or exact as its class reads, which
+filters before it ranks. A namespace whose method is `ivf` is scanned under any filter,
+and one read through its coded copy under any filter but `shared_only`, which the copy
+applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
+`sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+`block_types`, `match: "all"`, `contains`, `facets`, `linked_to` and `not_linked`. The
+vector leg reads more rows than `top_k`: three times as many with `collapse_sections`,
+`dedupe`, `collapse_documents` or `exclude`, three times that again in hybrid mode, and at
+least a reranker's head, plus one row per ref `exclude` names. A hybrid search with the
+default `collapse_sections` therefore passes 125 rows from a `top_k` of 14.
 
 `unverified` and `failed` also add `knowledge: vector_index_fallback (<reason>)` to
 the answer's `degraded` list: the answer is whole and exact, and slower than the index

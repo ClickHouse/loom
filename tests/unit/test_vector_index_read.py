@@ -733,17 +733,31 @@ async def test_the_cut_read_through_an_index_counts_a_copy_whatever_its_state(
     assert tally.withheld == {"audience": {("cut", copy)}}
 
 
-def test_the_page_reads_count_each_group_s_keyed_reads() -> None:
-    """What the cut read reserves in the pool for its graph reads (`search._cut_slots`):
-    the plain group's keyed reads, one for each 64 keys up to eight, and eight for each of
-    the two groups a short page sends to the rest of their candidates."""
-    assert [vector_index_read.page_reads(k) for k in (2, 54, 55, 125, 1000)] == [
-        17,
-        17,
-        18,
-        19,
-        24,
-    ]
+@pytest.mark.parametrize(
+    ("over", "removals", "reads"),
+    [
+        ({"top_k": 2}, False, 1),
+        ({"top_k": 54}, False, 1),
+        ({"top_k": 55}, False, 2),
+        ({"top_k": 125}, False, 3),
+        ({"top_k": 125}, True, 3 + 16),
+        ({"top_k": 125, "tags": ["policy"]}, False, 8),
+        ({"top_k": 125, "tags": ["policy"]}, True, 8),
+        ({"top_k": 126}, True, 0),
+        ({"brute_force": True}, True, 0),
+        ({"include_hidden": True}, True, 0),
+    ],
+)
+def test_the_page_reads_count_the_groups_the_request_can_form(
+    over: dict[str, Any], removals: bool, reads: int
+) -> None:
+    """What the cut read reserves in the pool for its graph reads (`search._cut_slots`),
+    by what the request shows before its plan: with no filter, the plain group's keyed
+    reads, one for each 64 keys, and under label removals eight for each of the two
+    groups they form, which a short page sends to the rest of their candidates; under a
+    filter, eight for the one group every leg shares; none when no graph may serve the
+    request (a page past the ceiling, brute force, hidden chunks)."""
+    assert vector_index_read.page_reads(_q(**over), removals=removals) == reads
 
 
 @pytest.mark.parametrize(
@@ -2164,6 +2178,49 @@ async def test_a_readable_shadow_beside_a_copy_is_scanned_and_ranked_once(
     sql, params, _ = ch.of("scan")
     assert "kb~derived" in params.values() and "label_set_id IN" in sql
     assert report.ranked == {"kb": SCAN}
+
+
+async def test_a_shadow_beside_a_copy_is_scanned_as_its_namespace_s_scan_reads(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The readable shadows of the namespaces read through their copy are scanned as each
+    namespace's own scan reads, one statement per scan: beside an `exact` namespace at
+    full precision, beside a `codes_first` one codes first. Read so whether the copy is
+    complete or not, a shadow's chunks rank the same."""
+    from server.core import label_scope
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = {f"{t}~derived": (7,) for t in targets or ()}
+        return label_scope.LabelScope(targets=targets, shadows=shadows)
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    _hold()
+    _hold_copied("ke", method="exact")
+    _hold_copied("kc", method="codes_first")
+    ch = _CH(
+        clustered=[
+            _candidate("doc://e", 0.1, namespace="ke"),
+            _candidate("doc://c", 0.2, namespace="kc"),
+        ],
+        scan=[
+            _scanned("doc://de", 0.15, namespace="ke~derived"),
+            _scanned("doc://dc", 0.25, namespace="kc~derived"),
+        ],
+    )
+
+    hits, _report = await _search(_q(namespaces=("ke", "kc")), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://e", "doc://de", "doc://c", "doc://dc"]
+    scans = {
+        shadow: sql
+        for kind, sql, params, _ in ch.calls
+        if kind == "scan"
+        for shadow in params.values()
+        if isinstance(shadow, str) and shadow.endswith("~derived")
+    }
+    assert scans.keys() == {"ke~derived", "kc~derived"}
+    assert "vector_search_use_quantized_codes" not in scans["ke~derived"]
+    assert "vector_search_use_quantized_codes = 1" in scans["kc~derived"]
 
 
 async def test_a_namespace_with_a_withheld_source_is_scanned_not_read_in_its_copy(
