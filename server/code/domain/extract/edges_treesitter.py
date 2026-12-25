@@ -1509,15 +1509,12 @@ def call_sites(pf: ParsedFile) -> list[tuple[int, str]]:
         return out
     go_aliases = _go_aliases_of(pf)
 
-    def walk(node: Any) -> None:
-        for child in named_descendants(node):
-            if _is_call(child, call_node, pf.lang):
-                name = _call_name(child, source)
-                bare = name.split("::")[-1].split(".")[-1]
-                if bare and (bare not in noise or _go_package_call(child, source, go_aliases)):
-                    out.append((child.start_point[0] + 1, name))  # outline: chain verbs stay noise
-
-    walk(pf.tree.root_node)
+    for child in named_descendants(pf.tree.root_node):
+        if _is_call(child, call_node, pf.lang):
+            name = _call_name(child, source)
+            bare = name.split("::")[-1].split(".")[-1]
+            if bare and (bare not in noise or _go_package_call(child, source, go_aliases)):
+                out.append((child.start_point[0] + 1, name))  # outline: chain verbs stay noise
     return out
 
 
@@ -1538,18 +1535,15 @@ def collect_call_names(pf: ParsedFile, header: HeaderDecls | None = None) -> set
     go_aliases = _go_aliases_of(pf)
     import_keys = _import_keys(pf)
 
-    def walk(node: Any) -> None:
-        for child in named_descendants(node):
-            if _is_call(child, call_node, pf.lang):
-                name = _call_name(child, source)
-                bare = name.split("::")[-1].split(".")[-1]
-                if bare and (
-                    bare not in noise or _go_package_call(child, source, go_aliases)
-                    or _import_exempt(_receiver_text(child, source), bare, import_keys)
-                ):
-                    names.add(bare)
-
-    walk(pf.tree.root_node)
+    for child in named_descendants(pf.tree.root_node):
+        if _is_call(child, call_node, pf.lang):
+            name = _call_name(child, source)
+            bare = name.split("::")[-1].split(".")[-1]
+            if bare and (
+                bare not in noise or _go_package_call(child, source, go_aliases)
+                or _import_exempt(_receiver_text(child, source), bare, import_keys)
+            ):
+                names.add(bare)
     if pf.inherits:
         # A derived class's method names, so the base's rows
         # are in the table for the `overrides` edges and `super.m()` calls
