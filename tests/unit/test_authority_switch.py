@@ -288,11 +288,51 @@ async def test_the_switch_waits_for_each_org_its_directory_suspended_or_is_delet
     said = str(refused.value)
     assert said.startswith(
         "this deployment's org directory holds hooli (deleting), initech (suspended), which "
-        "nothing reads under the Postgres authority"
+        "the Postgres authority does not read"
     )
+    # Its ops run with auth on, and an org an absorb gave away is served elsewhere.
+    assert "With auth on, delete each suspended org with org.delete" in said
+    assert "with org.update only when no other deployment serves it" in said
     assert said.endswith("then switch")
     await authority_switch.check_directory_settled(
         directory("('acme', 1, 'active')", "('gone', 1, 'deleted')")
     )
     monkeypatch.setattr(settings, "cell", "cell-1")
     await authority_switch.check_directory_settled(object())  # reads nothing
+
+
+def test_a_refusal_names_ten_orgs_and_counts_the_rest() -> None:
+    rows = [(f"org-{i:02}", "suspended") for i in range(12)]
+    said = str(authority_switch.unsettled_refusal(rows, "switch"))
+    assert "org-09 (suspended) and 2 more (org.list with a state), which" in said
+    assert "org-10" not in said
+    assert authority_switch.unsettled_refusal([], "switch") is None
+
+
+async def test_the_switch_reads_the_directory_before_it_freezes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`switch` runs the directory's check with the others, before it binds, freezes or
+    copies: a dry run over an unsettled directory is refused."""
+
+    async def ch_record(_ch: Any, *, warn: bool = True) -> dict[str, Any]:
+        return {"authority": "clickhouse", "epoch": 1, "deployment_id": DEPLOYMENT}
+
+    async def pg_record() -> None:
+        return None
+
+    async def passes(_ch: Any) -> None:
+        return None
+
+    class Directory:
+        async def query_all(self, sql: str, **_: Any) -> list[dict[str, Any]]:
+            assert "loom.org_directory FINAL" in sql
+            return [{"org": "initech", "state": "suspended"}]
+
+    monkeypatch.setattr(authority_mover, "check_settings", lambda: None)
+    monkeypatch.setattr(pg_profile, "ch_record_if_migrated", ch_record)
+    monkeypatch.setattr(authority_switch, "_pg_record", pg_record)
+    monkeypatch.setattr(authority_switch, "check_stopped", passes)
+    monkeypatch.setattr(authority_switch, "check_erasures_ended", passes)
+    with pytest.raises(authority_switch.Refused, match=r"holds initech \(suspended\)"):
+        await authority_switch.switch(Directory(), 4, apply=False)

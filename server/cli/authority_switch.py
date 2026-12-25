@@ -142,18 +142,26 @@ UNSETTLED_ORGS = (
 )
 
 
+# The orgs a refusal names; it counts the rest.
+_NAMED = 10
+
+
 def unsettled_refusal(rows: Sequence[tuple[Any, Any]], then: str) -> str | None:
     """Why the switch waits for the orgs `rows` (`UNSETTLED_ORGS`), with `then` the step
-    that follows once they are settled; None when there are none."""
+    that follows once they are settled; None when there are none. The org ops that settle
+    them run with auth on alone, and an org an absorb gave away is served elsewhere, so
+    it is reactivated only once that deployment no longer serves it."""
     if not rows:
         return None
-    listed = ", ".join(f"{org} ({state})" for org, state in rows)
+    listed = ", ".join(f"{org} ({state})" for org, state in rows[:_NAMED])
+    if len(rows) > _NAMED:
+        listed += f" and {len(rows) - _NAMED} more (org.list with a state)"
     return (
-        f"this deployment's org directory holds {listed}, which nothing reads under the "
-        "Postgres authority, so each would serve again: delete each suspended org with "
-        "org.delete (one an absorb gave another deployment too) or reactivate it with "
-        "org.update, serve the deployment until each deleting one reads deleted (org.get), "
-        f"then {then}"
+        f"this deployment's org directory holds {listed}, which the Postgres authority "
+        "does not read, so each would serve again. With auth on, delete each suspended org "
+        "with org.delete, or reactivate it with org.update only when no other deployment "
+        "serves it (one an absorb gave away is served there), and serve the deployment "
+        f"until each deleting one reads deleted (org.get); then {then}"
     )
 
 

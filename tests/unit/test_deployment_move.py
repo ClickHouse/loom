@@ -1651,7 +1651,7 @@ def test_a_release_keeps_where_the_move_went_and_when(
     unheld = capsys.readouterr().out
     assert "that deployment must no longer serve them" in unheld
     # The absorb suspended them here: only these settings say they serve.
-    assert "That holds with auth off, as these settings have it: servers run" in unheld
+    assert "These settings say so (auth off, or the Postgres authority): servers" in unheld
     # A Postgres authority absorb suspended nothing, whatever this process is set to.
     monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
     postgres = {**fence, "from_shape": dm.POSTGRES}
@@ -1720,7 +1720,7 @@ def test_a_move_to_the_postgres_authority_reads_the_source_s_directory_before_it
     """`_sides` refuses a move that switches the authority while the source's own org
     directory holds an org suspended or being deleted, before anything is copied, as the
     switch it runs would: an org an absorb gave away would serve again. A move that keeps
-    the authority reads no directory, nor does a router's cell."""
+    the authority reads no directory."""
     read: list[str] = []
 
     class Directory:
@@ -1745,7 +1745,8 @@ def test_a_move_to_the_postgres_authority_reads_the_source_s_directory_before_it
     with pytest.raises(MoveRefused) as refused:
         dm._sides(args)
     assert str(refused.value).startswith(
-        "this deployment's org directory holds initech (suspended), which nothing reads"
+        "this deployment's org directory holds initech (suspended), which the Postgres "
+        "authority does not read"
     )
     assert str(refused.value).endswith("then move")
     assert read == [
@@ -1756,8 +1757,6 @@ def test_a_move_to_the_postgres_authority_reads_the_source_s_directory_before_it
     across = _side(dm.CLICKHOUSE, "b")
     monkeypatch.setattr(dm, "target_side", lambda a, src: across)
     dm._sides(args)
-    monkeypatch.setattr(settings, "cell", "cell-1")
-    dm.check_directory_settled(source)
     assert read == []
 
 

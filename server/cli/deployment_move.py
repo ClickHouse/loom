@@ -430,18 +430,10 @@ def check_directory_settled(source: Side) -> None:
     org directory holds an org suspended or being deleted, as the switch it runs would
     (`authority_switch.UNSETTLED_ORGS`): an org an absorb gave away would serve again."""
     from server.cli import authority_switch
-    from server.settings import settings
 
-    if settings.cell:
-        return
     client = move_ch.connect(source.clickhouse)
     database = move_ch.quoted(source.clickhouse.database)
-    try:
-        rows = client.query(authority_switch.UNSETTLED_ORGS.format(database=database)).result_rows
-    except Exception as e:  # a store without the table keeps no directory
-        if ch_errors.error_code(e) not in MISSING:
-            raise
-        return
+    rows = client.query(authority_switch.UNSETTLED_ORGS.format(database=database)).result_rows
     if refusal := authority_switch.unsettled_refusal(rows, "move"):
         raise MoveRefused(refusal)
 
@@ -616,13 +608,13 @@ def _release_source() -> int:
     source = source_side()
     client = move_ch.connect(source.clickhouse)
     database = source.clickhouse.database
-    sources = {m["move_id"] for m in _moves(client, database) if m["role"] == "source"}
+    as_source = any(m["role"] == "source" for m in _moves(client, database))
     rows = (
         client.query(
             f"SELECT {', '.join(MOVE_COLUMNS)} FROM {move_ch.quoted(database)}.{MOVES_TABLE} FINAL "
             "WHERE role = 'source' AND state = 'moved'"
         ).result_rows
-        if sources
+        if as_source
         else []
     )
     if not rows:
@@ -650,8 +642,9 @@ def _release_source() -> int:
             basis = (
                 ""
                 if m["from_shape"] == moved_away.POSTGRES_SHAPE
-                else ". That holds with auth off, as these settings have it: servers run "
-                "with auth on refuse those orgs, suspended here"
+                else ". These settings say so (auth off, or the Postgres authority): servers "
+                "run with auth on under the ClickHouse authority refuse those orgs, suspended "
+                "here"
             )
             print(
                 "✓ released: this copy serves again, its orgs too, which the deployment on "
@@ -965,12 +958,8 @@ def _next_epoch(tgt: Any, target: Side) -> None:
     """The copied authority record takes the next epoch, in ClickHouse first: a process
     pointed at the target ClickHouse and the source's Postgres refuses to start."""
     db = target.clickhouse.database
-    ch_epoch = int(
-        tgt.query(f"SELECT max(epoch) FROM {move_ch.quoted(db)}.storage_authority").result_rows[0][
-            0
-        ]
-        or 0
-    )
+    newest = f"SELECT max(epoch) FROM {move_ch.quoted(db)}.storage_authority"
+    ch_epoch = int(tgt.query(newest).result_rows[0][0] or 0)
     deployment, epoch = asyncio.run(move_pg.next_epoch_async(target.pg_dsn, ch_epoch))
     tgt.insert(
         f"{db}.storage_authority",
