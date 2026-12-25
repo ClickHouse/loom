@@ -1666,9 +1666,10 @@ it, the PR has no builds of its own and a base of the window stays unchecked (th
 lacks the commit or the base, git gives no answer, or the window holds more than ten
 bases), the answer is `unknown` with the cause `candidates_exhausted`. A read of the
 mirror that gives no answer is named in `degraded`: `git_mirror: commit_unread` for a
-read of the commit that ran past its limit, `git_mirror: ancestry_unread` for a base
-check that did, and `git_mirror: containing_branches_unread` for a failed read of the
-branches that contain the commit.
+read of the commit that ran past its limit, `git_mirror: ancestry_unread` for a check of
+the commit against an indexed head, or of a base against the commit, that did, and
+`git_mirror: containing_branches_unread` for a failed read of the branches that contain
+the commit.
 
 ## PR and tracker planes
 
