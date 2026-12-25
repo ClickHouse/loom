@@ -10,10 +10,13 @@ import { LoomClient } from "./client.js";
 import { NotAppliedError } from "./errors.js";
 import {
   OBSERVATIONS_PER_COMMIT,
+  PUSH_CONTRACT,
   PUSH_PROFILE_DIGEST,
   type PushDocument,
   PushError,
+  type PushErrorOptions,
   PushNotDue,
+  type PushResult,
   PushSession,
   type PushSessionOptions,
   PushTurnExpired,
@@ -160,7 +163,8 @@ describe("PushSession", () => {
     expect(commits.map((c) => c.seq)).toEqual([1, 2, 3, 4]);
     expect(commits[3]).toMatchObject({ done: true, listing: "complete", absence_checked: true, claim: "claim-1" });
     expect(commits[3]?.counts).toMatchObject({ listed: 2, uploaded: 2, absent: 45 });
-    expect(result).toEqual({ status: "ok", written: 2, unchanged: 0, retired: 45, absentHeld: 0, refused: {} });
+    const whole: PushResult = { status: "ok", written: 2, unchanged: 0, retired: 45, absentHeld: 0, refused: {} };
+    expect(result).toEqual(whole);
     // A push turn has no upstream to pace: no renew, and no budget asked for.
     expect(fake.ops("knowledge.source.worker.renew")).toEqual([]);
     expect(fake.sent.some((s) => "budget_want_rps" in s.body)).toBe(false);
@@ -264,6 +268,18 @@ describe("PushSession", () => {
     expect(result.written).toBe(4);
   });
 
+  it("carries the code, wait, documents and request id its options name, and none by default", () => {
+    const opts: PushErrorOptions = { code: "CLAIM_LOST", retryAfterS: 7, documents: 3, requestId: "req-1" };
+    expect(new PushError("the claim was lost", opts)).toMatchObject({ ...opts, retryable: true });
+    expect(new PushError("stopped")).toMatchObject({
+      code: "PUSH_FAILED",
+      retryAfterS: 0,
+      documents: 0,
+      requestId: "",
+      retryable: false,
+    });
+  });
+
   it("ends the turn with an error on a dependency outage and carries its wait", async () => {
     const { fake, bot } = harness();
     fake.putBatch = () => [{ status: "failed", error_code: "PROVIDER_UNAVAILABLE", retry_after_s: 30 }];
@@ -320,7 +336,9 @@ describe("PushSession", () => {
     fake.features = undefined;
     const err = await PushSession.open(bot, OPTS).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(NotAppliedError);
-    expect((err as NotAppliedError).fields).toEqual(["push_contract"]);
+    // The feature's name is a wire value: a server lists it under this spelling.
+    expect(PUSH_CONTRACT).toBe("push_contract");
+    expect((err as NotAppliedError).fields).toEqual([PUSH_CONTRACT]);
     expect(fake.ops("knowledge.source.worker.commit")).toEqual([
       expect.objectContaining({ seq: 1, done: true, listing: "partial" }),
     ]);

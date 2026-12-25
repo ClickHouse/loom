@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import Agent, PushError, PushNotDue, PushSession, PushTurnExpired
+from loom import Agent, PushError, PushNotDue, PushResult, PushSession, PushTurnExpired
 from loom import push_session as push_module
 from loom.errors import NotAppliedError
 from loom.push_session import OBSERVATIONS_PER_COMMIT, PUSH_PROFILE_DIGEST, PushDocument
@@ -168,7 +168,7 @@ async def test_a_session_claims_by_name_sends_commits_and_retires_in_commits_of_
         "uploaded": 2,
         "absent": 45,
     }
-    assert (result.status, result.written, result.retired, result.refused) == ("ok", 2, 45, {})
+    assert result == PushResult(status="ok", written=2, retired=45)
     # A push turn has no upstream to pace: no renew, and no budget asked for.
     assert not fake.ops("knowledge.source.worker.renew")
     assert not any("budget_want_rps" in body for _, body, _ in fake.sent)
