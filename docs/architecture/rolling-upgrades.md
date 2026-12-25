@@ -19314,6 +19314,60 @@ in ClickHouse as before.
      `tests/integration/test_past_time_heads_pg.py` check N's side; the mixed-version
      gate does not check this rule.
 
+806. **What the suggestion, demonstration and user-correction reads fence of copied text**
+     (`405_suggestion_source_class.sql`). N's suggestion pass stores the class of each
+     suggestion's prompt in `loom.memory_suggestions.source_class`: `imported` or `external`
+     when a memory of the prompt was copied, else `derived`. N-1 writes and rewrites
+     suggestions without the column, which keeps its default '', and N reads '' as
+     `imported`, so a suggestion stored before the migration, or one N-1 made or refreshed,
+     reads as copied on N until N's pass makes it again. N's answers name a `source_class` on
+     each `memory.suggestions` suggestion, on each `memory.demonstrate` example and on its
+     answer, and on each `memory.user_corrections.list` event and offer; N-1's carry none,
+     which a client reads as `""`. N records a user correction found in a capture that
+     declared `imported` or `external` with that class, and N's accept writes a copied
+     offer's instruction, or a copied stated memory's words, with their class; N-1 writes
+     `derived` in both, so a correction N-1 recorded during the upgrade reads as not copied
+     on N. Over MCP N fences a copied suggestion's excerpts, reason and quote, a copied
+     demonstration's vote, predicted label and examples' text and label, a copied
+     correction's claim, instruction and excerpt, a copied offer's claim and instruction,
+     and a check flag's word on any record; N-1 serves them unfenced. On every
+     transport N's `few_shot_block` fences a copied example's pair and opens with the
+     sentence that says what the markers mean, and N-1's holds no markers, so while both
+     builds serve, the same call reads them fenced from N and unfenced from N-1. A rollback
+     leaves the column, which N-1 neither reads nor writes.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+807. **A person erasure erases the rows its requester adds from the identifier search
+     once every process runs the step that does** (`406_person_added_rows_gate.sql`, no
+     statement; `scopes.PERSON_ADDED_MIGRATION`). N's `erasure.speaker_preview` takes
+     `added_rows`, `preview_id` and `from_erasure` and writes `preview_person` and
+     `preview_added` rows to the preview record; N's scope carries `added_left_out`,
+     `added_namespaces` and `added_sha256` (only with a kept added row), its saga runs
+     `speaker.added` after `speaker.derived`, and its keep-out entries hold added
+     addresses, form hashes and unit addresses. N-1's saga has no such step and its scope
+     parser refuses the added keys: a run on N-1 of a saga N started would skip the step
+     and pass its census with the rows left, or fail on the stored scope. So N answers a
+     confirmation whose preview record keeps an added row the erasure changes, or whose
+     request leaves one out, with 503 `OVERLOADED`, reason `rollout_incomplete`, the text
+     `machines.ROLLOUT_INCOMPLETE` and a retry in 30 seconds, erasing nothing, until
+     `machines.fleet_at` says every live process runs migration 406 (checked in
+     `prepare`, `speaker_added.require_rollout`); the preview is served meanwhile, and on
+     N a preview with no kept added row is confirmed at once. A confirmation routed to an
+     N-1 replica is refused there instead: N-1 hashes the record without its `+added`
+     part, so for any preview whose record holds an added row, even one whose rows are
+     all `covered_by_selection` or `not_erased_outside`, it answers 422
+     `preview_mismatch` and erases nothing; the same request succeeds on N once the
+     rollout ends, and a preview with no added row is confirmed on either. N-1 ignores
+     `added_rows`, `preview_id` and `from_erasure` and names them in `ignored_args`: N's
+     dashboard and CLI read a call whose `added_rows` came back in `ignored_args`, or a
+     continuation that came back as a fresh preview, as refused, erasing nothing, and the
+     dashboard shows that the server cannot carry an erasure's added rows when
+     `from_erasure` is named, with no Confirm. N-1 reads the new record rows as nothing
+     of its own. After a rollback, N-1's release leg has no runner for the held added
+     documents' wait rows (scope types `speaker_added` and `speaker_added_below`) and
+     leaves them waiting. `tests/unit/test_speaker_added_prepare.py` checks the gate.
+
 808. **The version of the head a privacy removal read** (`407_document_removal_version.sql`,
      the column `removed_version` of `loom.document_removals` with a default of 0):
      nothing is gated. N writes on a record its privacy removal leaves `removed` the

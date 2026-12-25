@@ -5915,6 +5915,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_suggestions
     `decision_note` String DEFAULT '',
     `retain_until` DateTime64(3),
     `version` UInt64,
+    `source_class` LowCardinality(String) DEFAULT '',
     INDEX memory_id_bloom memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX from_key_bloom from_key TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX to_key_bloom to_key TYPE bloom_filter(0.01) GRANULARITY 4,

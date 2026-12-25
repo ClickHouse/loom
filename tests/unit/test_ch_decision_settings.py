@@ -88,6 +88,7 @@ from server.core.vectors.index import state as index_state
 from server.erasure.app import (
     org_delete,
     saga_steps,
+    speaker_added,
     speaker_derived,
     speaker_entries,
     speaker_outside,
@@ -112,6 +113,7 @@ from server.erasure.store import (
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import (
+    PREVIEW_ADDED,
     PREVIEW_DERIVED,
     PREVIEW_DOC,
     PREVIEW_NAMESPACE,
@@ -215,6 +217,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    derived_erasure,
     entity_person_erasure,
     run_reads,
 )
@@ -680,8 +683,9 @@ async def _speaker_preview_copy(client: _SettingsRecorder) -> None:
         (PREVIEW_DOC, uri),
         (PREVIEW_NAMESPACE, ""),
     ]
-    # The marker, then a page of each kind of row.
-    assert len(read) == 1 + len(PREVIEW_ROWS), read
+    # The saga's person row and the record's (none, so no added row is read), the marker,
+    # then a page of each kind of row.
+    assert len(read) == 2 + 1 + len(PREVIEW_ROWS), read
 
 
 async def _speaker_preview_held(client: _SettingsRecorder) -> None:
@@ -863,6 +867,36 @@ async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's read of whether a preview record holds a derived row: a
     short answer lets a replica without `speaker.derived` run the saga."""
     assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
+
+
+async def _speaker_added_step(client: _SettingsRecorder) -> None:
+    """`speaker.added` over a kept memory and document its requester added from the
+    identifier search: the saga's copy of the record and the outcomes recorded, the
+    document's head and holds, the memory's versions to redact once its head is
+    tombstoned, and the counts. The step erases and records by what they answer."""
+    memory_id = "11111111-1111-4111-8111-111111111111"
+    memory = {"kind": "memory", "label": "erased_whole", "mkey": ["agent", "-", "-", "fact"]}
+    added = [
+        {"namespace": "ops", "key": memory_id, "value": dumps({**memory, "memory_id": memory_id})},
+        {
+            "namespace": "ops",
+            "key": "upload://ops/notes",
+            "value": dumps({"kind": "document", "label": "erased_whole"}),
+        },
+    ]
+    answers = {
+        "FROM loom.speaker_erasure_items": lambda p: added if p["kind"] == PREVIEW_ADDED else []
+    }
+    read: list[str] = []
+
+    async def tombstone_id(org: str, key: Any, **_: Any) -> bool:
+        return False
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(derived_erasure, "tombstone_id", tombstone_id)
+        assert await speaker_added.step(_speaker_run()) == 0
+    assert any(derived_rows._UNREDACTED_BY_IDS == r for r in read), read
 
 
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
@@ -1734,6 +1768,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
     "speaker derived release runners": _speaker_derived_release,
+    "speaker added step": _speaker_added_step,
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
