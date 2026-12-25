@@ -151,7 +151,7 @@ async def commit(
     # already holds them from before this point, so nothing is read for it.
     held = admission.generations if admission is not None else {}
     added: dict[tuple[str, str], int] = {}
-    for org in review_gate.orgs_asked(rows, writer=writer):
+    for org in review_gate.orgs_asked(rows):
         if all(scope in held for scope in pg_memory.policy_scopes(org)):
             continue
         for scope, generation in (await pg_memory.policy_generations(org)).items():

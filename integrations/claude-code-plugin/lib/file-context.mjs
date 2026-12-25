@@ -6,8 +6,10 @@
 // rendered block as additionalContext. These helpers decide WHICH paths to ask
 // about and WHETHER to ask again — the same file read or edited ten times in a
 // session should cost one lookup, not ten — and WHICH rows of an answer the
-// session is given: a record it was handed already, whole with a prompt or as
-// the same line in another file's block, is not printed again.
+// session is given: a row it was handed already, as the same line in another
+// file's block or, for a row of one line, whole with a prompt, is not printed
+// again unless it is binding. A row printed with lines under it (check lines,
+// or a disputed definition's other definitions) is held only by its line.
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -191,10 +193,13 @@ const MEMORY_CITE = "memory:";
 /**
  * Keep the records a recall handed the main thread, or the subagent `agentId`,
  * whole: `citations` are the recall's for them (renderRecall's `whole`), and a
- * `memory:<namespace>/<key>` one names its record as recordId does. A citation
- * that also names the record's source (`…#<source>`) matches no row, and a
- * decision or a procedure is another rendering of its row: those are still
- * printed at their file.
+ * `memory:<namespace>/<key>` one names its record as recordId does. A record
+ * kept so holds only a row printed on one line: a recall gives the record's own
+ * text, not the lines the server prints under a row (check lines, or a disputed
+ * definition's other definitions), so a row printed with lines under it is held
+ * only by its line. A citation that also names the record's source
+ * (`…#<source>`) matches no row, and a decision or a procedure is another
+ * rendering of its row: those are still printed at their file.
  */
 export function holdPromptRecords(sessionId, citations, { agentId = "", now = Date.now() } = {}) {
   const keys = citations

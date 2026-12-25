@@ -2125,10 +2125,9 @@ TURN_ON = {
     "review_policy": "independent",
 }
 COVERS = (
-    "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by "
-    "Loom's own pipelines wait for a person. An agent signed in as a person writes as that "
-    "person and is not covered. While it is off, an admin also accepts their own proposals "
-    "and publishes their own skill drafts, recorded as their own."
+    "Turn this on to require a different admin to accept a proposal or publish a skill draft. "
+    "It also sends new facts from service accounts and pipelines to Proposals. "
+    "Leave it off if admins should be able to approve their own work."
 )
 
 
@@ -2206,6 +2205,18 @@ def test_review_policy_is_a_dry_run_without_apply(
     (sent,) = wire.registered
     assert {name: sent[name] for name in TURN_ON} == TURN_ON
     assert not {"description", "visibility", "daily_cost_cap_usd", "kind", "active"} & set(sent)
+
+
+def test_writer_proposals_can_be_required_with_independent_review_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stored = STORED_ROW | {"review_policy": "off", "writer_proposals": "required"}
+    wire = _wired(monkeypatch, tmp_path, _Registry(stored))
+    code, out, err = _policy(capsys)
+    assert (code, err) == (0, "")
+    assert "review policy: off" in out
+    assert "Writers and agents must submit new shared facts as proposals here." in out
+    assert wire.calls == ["namespace.get"]
 
 
 @pytest.mark.parametrize(

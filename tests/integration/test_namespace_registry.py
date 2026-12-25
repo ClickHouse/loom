@@ -122,6 +122,12 @@ def test_the_owner_completing_the_registration_may_not_change_the_opt_out_list(
     r = call("namespace.register", {**owner, "attribution_opt_out_add": [person], "dry_run": True})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
 
+    for word in ("required", "off"):
+        r = call("namespace.register", {**owner, "writer_proposals": word, "dry_run": True})
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[
+            :300
+        ]
+
     r = call("namespace.register", {**owner, "description": "plans"})
     assert r.status_code == 200, r.text[:300]
     assert call("namespace.get", {}).json()["description"] == "plans"

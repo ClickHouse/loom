@@ -86,7 +86,10 @@ async def fetch_session_summaries(
     `session_id` / `session_ids` are the read's session bound (an own_session
     read scope, the caller's session pick), applied as the fact leg applies
     them; None / empty = every session. `rule` is a pack's: a digest of any memory the
-    pack would not serve is left out (`current_summary_sources`).
+    pack would not serve is left out (`current_summary_sources`). A digest repeats its
+    memories word for word, so its hit names the copied class of the strictest of them,
+    read from the heads its text was checked against, and whether one of those heads is an
+    `external` head no attestation covers, which probation reads.
 
     Reads `loom.session_summaries` (one RMT(version) row per session, embedded
     with the same model/dim as facts so the cosine is comparable). Returns
@@ -164,7 +167,12 @@ async def fetch_session_summaries(
         served: list[dict[str, Any]] = []
         for start in range(0, len(rows), batch):
             served += await current_summary_sources(
-                ch, rows[start : start + batch], org=org, namespace=namespace, rule=rule
+                ch,
+                rows[start : start + batch],
+                org=org,
+                namespace=namespace,
+                rule=rule,
+                classed=True,
             )
             if len({r["session_id"] for r in served}) >= n:
                 break
@@ -194,6 +202,8 @@ async def fetch_session_summaries(
                 # The digest names its session and the keys it compressed.
                 session_id=session_id,
                 derived_from=[str(k) for k in (r.get("derived_from") or []) if str(k)],
+                source_class=str(r["source_class"]),
+                repeats_unattested_external=bool(r["repeats_unattested_external"]),
                 score_components={"summary_cosine": sim, "rank_score": sim},
             )
         )
@@ -271,7 +281,9 @@ async def fetch_entity_summaries(
     per canonical entity, embedded with the same model/dim as facts so the
     cosine is directly comparable). Returns ``source="entity_summary"`` hits
     that compete in RRF as additive dense rows — they do NOT bypass fusion or
-    displace pool hits. Pure CH read of pre-built rows, no LLM on the hot path.
+    displace pool hits. Pure CH read of pre-built rows, no LLM on the hot path. A
+    summary keeps its key facts but not the memories they came from, which may be
+    copied, so its hit names `imported`.
 
     Scoped to the query's entities (``entity_filter``, already canonical/alias-
     expanded by the caller); an empty filter yields ``[]``. Agent scope mirrors
@@ -345,6 +357,7 @@ async def fetch_entity_summaries(
                 # "1970-01-01" sentinel (coalesce default) reads as undated.
                 valid_at=_iso_date(str(r.get("valid_from_iso") or "")),
                 source="entity_summary",
+                source_class="imported",
                 score_components={"entity_summary_cosine": sim, "rank_score": sim},
             )
         )

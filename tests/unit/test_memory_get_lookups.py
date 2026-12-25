@@ -106,7 +106,7 @@ async def test_the_any_agent_lookup_reads_the_label_scope_the_get_built(
     is the lane's only statement."""
     built_in_lane: list[bool] = []
 
-    async def scope(org: str, targets: Any, removals: Any) -> LabelScope:
+    async def scope(auth: Any, org: str, targets: Any, removals: Any) -> LabelScope:
         built_in_lane.append(ch._best_effort_var.get() is not None)
         await asyncio.sleep(0)  # a read: the other lookup starts meanwhile
         return LabelScope(targets=targets)
