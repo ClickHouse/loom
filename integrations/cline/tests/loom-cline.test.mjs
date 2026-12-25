@@ -454,17 +454,22 @@ test("the primer finishes before any file lookup starts, and lookups run one at 
   ]);
 });
 
-test("a read of two files marks both shown in the plugin's file-context state", async () => {
+test("a read of two files marks both shown in the plugin's file-context state", async (t) => {
+  const loom = await fakeLoom(t);
   const tmp = tmpDir();
   const saved = { ...process.env };
   for (const k of Object.keys(process.env)) {
     if (k.startsWith("LOOM_") || k.startsWith("CLAUDE_PLUGIN_OPTION_")) delete process.env[k];
   }
-  Object.assign(process.env, { HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: "http://127.0.0.1:9", LOOM_API_KEY: "x" });
+  Object.assign(process.env, { HOME: tmp, TMPDIR: tmp, LOOM_BASE_URL: loom.url, LOOM_API_KEY: TOKEN });
   try {
     const files = JSON.stringify([{ path: "a.py" }, { path: "b.py" }]);
     const read = { ...ROOT, taskId: "conv_two", preToolUse: { toolName: "read_files", parameters: { files } } };
     await handle("PreToolUse", read, { tmp });
+    assert.deepEqual(
+      loom.of("memory.for_file").map((call) => call.path),
+      ["a.py", "b.py"],
+    );
     const state = readSessionState("file-context", "conv_two", { tmp });
     const shown = JSON.stringify(state);
     assert.ok(shown.includes("a.py") && shown.includes("b.py"), shown);
