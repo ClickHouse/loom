@@ -147,9 +147,9 @@ def test_a_leg_that_does_not_run_at_the_class_refuses_the_setup(
     assert "not run at class 10m: ivf-vs-scan" in capsys.readouterr().err
 
 
-def test_a_10m_run_whose_every_leg_passes_exits_0_and_prints_its_admission(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def _passing_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[list[str], Path]:
+    """A 10m admission run whose every leg passes, with no server or store: the arguments
+    `main` takes, and the legs run so far."""
     ran: list[str] = []
 
     def passes(leg: str) -> Any:
@@ -171,10 +171,19 @@ def test_a_10m_run_whose_every_leg_passes_exits_0_and_prints_its_admission(
     monkeypatch.setattr(dsc.ds, "free_server", lambda *_a: {"build": "abc"})
     monkeypatch.setattr(dsc.ds, "auth_on", lambda _url: True)
     monkeypatch.setattr(dsc.ds, "own_document_stores", lambda _ch: None)
-    out = tmp_path / "class-10m.json"
-    argv = _argv("--admission", "--dim", str(LISTED.dims), "--out", str(out), corpus=LISTED.name)
+    return ran, tmp_path / "class-10m.json"
+
+
+def _admission_argv(out: Path) -> list[str]:
+    return _argv("--admission", "--dim", str(LISTED.dims), "--out", str(out), corpus=LISTED.name)
+
+
+def test_a_10m_run_whose_every_leg_passes_exits_0_and_prints_its_admission(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran, out = _passing_run(monkeypatch, tmp_path)
     # The scan comparison runs at 100m only: a 10m run leaves it out of its verdict.
-    assert dsc.main(argv) == 0
+    assert dsc.main(_admission_argv(out)) == 0
     assert ran == list(dsc.class_legs("10m"))
     printed = capsys.readouterr().out.splitlines()
     assert printed[-2:] == [
@@ -183,6 +192,18 @@ def test_a_10m_run_whose_every_leg_passes_exits_0_and_prints_its_admission(
     ]
     report = json.loads(out.read_text())
     assert report["verdict"] == "pass" and report["admission"]["admissible"] is True
+
+
+def test_an_admission_run_whose_rows_pass_and_a_target_is_not_met_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _ran, out = _passing_run(monkeypatch, tmp_path)
+    monkeypatch.setitem(dsc.SOURCES, "recall_at_10", lambda _legs: 0.9)
+    assert dsc.main(_admission_argv(out)) == 3
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-2].startswith("not admissible: targets not met or not measured: recall_at_10;")
+    report = json.loads(out.read_text())
+    assert report["verdict"] == "pass" and report["admission"]["admissible"] is False
 
 
 # --- the header and the spend cap ---------------------------------------------------------

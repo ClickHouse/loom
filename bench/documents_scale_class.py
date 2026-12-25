@@ -74,7 +74,8 @@ Scratch tables live in the database `loom_bench`, dropped by their exact names o
 Scopes are namespaces of the bench org and stay for later runs.
 
 Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
-token or the store refuses the setup, 3 for a refused admission or a withheld run.
+token or the store refuses the setup, 3 for a refused admission or a withheld run. An
+`--admission` run whose block is not admissible exits 3 whatever its rows.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
@@ -109,6 +110,7 @@ from bench._gate import Verdict, worst
 from bench.scale_load import (
     BASE_TS,
     EMBED_MODEL,
+    QUERY_LOG_WINDOW,
     _env,
     _pct,
     _save,
@@ -1422,20 +1424,13 @@ def call_cpu_p95(ch: Any, op: str, since: float, until: float) -> float | None:
     """The p95 over the op's calls in the window of the ClickHouse CPU each call's
     statements used, in milliseconds: a call's statements share the request id that
     follows the op in their `log_comment`. None when the query log holds no statement of
-    the op in the window, as on a replica that did not run the calls: no measurement.
-    The window also bounds the log's sort key, the date and the second, so the read
-    skips the log's other parts and granules."""
+    the op in the window, as on a replica that did not run the calls: no measurement."""
     ((calls, p95),) = ch.query(
         "SELECT count(), quantileExact(0.95)(cpu_ms) FROM ("
         "SELECT splitByChar(' ', log_comment)[2] AS call, "
         "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1000 AS cpu_ms "
         "FROM system.query_log WHERE type != 'QueryStart' AND startsWith(log_comment, {op:String}) "
-        "AND event_date BETWEEN toDate(fromUnixTimestamp64Micro({a:Int64})) "
-        "AND toDate(fromUnixTimestamp64Micro({b:Int64})) "
-        "AND event_time BETWEEN toDateTime(fromUnixTimestamp64Micro({a:Int64})) "
-        "AND toDateTime(fromUnixTimestamp64Micro({b:Int64})) "
-        "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
-        "AND fromUnixTimestamp64Micro({b:Int64}) GROUP BY call)",
+        f"AND {QUERY_LOG_WINDOW} GROUP BY call)",
         parameters={"op": op + " ", "a": int(since * 1e6), "b": int(until * 1e6)},
     ).result_rows
     return round(float(p95), 2) if calls else None
@@ -2347,12 +2342,14 @@ def run_class(args: argparse.Namespace) -> int:
     finally:
         run.scratch.drop_all()
     run.keep("verdict", verdict)
+    refused = False
     if args.admission:
         block = admission(run.result)
         run.keep("admission", block)
         print(admission_line(block), flush=True)
+        refused = not block["admissible"]
     print(f"class run {args.capacity_class}: {verdict}; wrote {out}")
-    return {"pass": 0, "withheld": 3}.get(verdict, 1)
+    return 3 if refused else {"pass": 0, "withheld": 3}.get(verdict, 1)
 
 
 def parser() -> argparse.ArgumentParser:

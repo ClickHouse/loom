@@ -23,7 +23,8 @@ from server.core import (
     settings_overrides,
 )
 from server.core.cell_identity import is_cell_name
-from server.core.ch import get_client
+from server.core.ch import CHClient, get_client
+from server.core.numbers import percent
 from server.core.vectors.index import thresholds
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
@@ -34,16 +35,18 @@ from server.settings import settings
 
 # The name every vector method threshold setting starts with.
 THRESHOLD = "vector_method_threshold_"
+UNREAD_OVERRIDES = "unavailable: the stored overrides could not be read"
 
 
 @dataclass(frozen=True)
 class Deployment:
     """The deployment-wide readings `_observe` takes before the scope's."""
 
-    # The deployment against its capacity class; None when its size could not be read.
-    judged: capacity_class.Judgement | None
-    # Each vector class's stored method thresholds with their source (`threshold_settings`).
-    thresholds: str
+    # The deployment against its capacity class, or why it could not be judged.
+    judged: capacity_class.Judgement | str
+    # Each vector class's stored method thresholds with their source (`threshold_settings`);
+    # None when the stored overrides could not be read.
+    thresholds: str | None
 
 
 def _placement() -> tuple[str, str, str]:
@@ -85,6 +88,25 @@ def _placement() -> tuple[str, str, str]:
     )
 
 
+async def _deployment(ch: CHClient) -> Deployment:
+    """The capacity class and the stored method thresholds, from the overrides in force
+    rather than this process's environment; the thresholds' write times come from the same
+    read. Each unread reading is its own line, never the scope's: with the overrides
+    unread, the class is not judged from this process's environment."""
+    try:
+        stored, versions = await runtime_overrides.stored(ch=ch)
+        settings_overrides.adopt(stored)
+    except Exception:  # noqa: BLE001 — unread overrides are their own lines, not the scope's
+        return Deployment(UNREAD_OVERRIDES, None)
+    judged: capacity_class.Judgement | str
+    try:
+        judged = await capacity_class_app.judge_now(ch)
+    except Exception:  # noqa: BLE001 — an unread class is its own line, not the scope's
+        judged = "unavailable: the deployment's size could not be read"
+    written = runtime_overrides.written_at(runtime_overrides.SETTING, stored, versions)
+    return Deployment(judged, threshold_settings(written))
+
+
 async def _observe(
     org: str | None, namespace: str | None
 ) -> tuple[Deployment | None, dict[str, object]]:
@@ -112,16 +134,7 @@ async def _observe(
             if cell.cli_gate_reason():
                 raise ValueError("configured stores do not match the cell")
 
-        # The class and the thresholds read the overrides in force, not this process's
-        # environment; the thresholds' write times come from the same read.
-        stored, versions = await runtime_overrides.stored(ch=ch)
-        settings_overrides.adopt(stored)
-        try:
-            judged: capacity_class.Judgement | None = await capacity_class_app.judge_now(ch)
-        except Exception:  # noqa: BLE001 — an unread class is its own line, not the scope's
-            judged = None
-        written = runtime_overrides.written_at(runtime_overrides.SETTING, stored, versions)
-        deployment = Deployment(judged, threshold_settings(written))
+        deployment = await _deployment(ch)
 
         async def authorized_scope() -> ReadFilters:
             assert org is not None  # observe calls this only with both names
@@ -152,16 +165,16 @@ def capacity_checks(
     return out + vector_method_checks(org) if check else out
 
 
-def class_line(j: capacity_class.Judgement | None, *, check: bool = False) -> tuple[str, str, str]:
+def class_line(j: capacity_class.Judgement | str, *, check: bool = False) -> tuple[str, str, str]:
     """The deployment against its capacity class: WARN past 80% of the class's bound, FAIL
-    with `check`. A size that could not be read is a WARN, as any unread capacity reading
-    is; no class admitted is the default state, and passes."""
-    if j is None:
-        return "capacity_class", WARN, "unavailable: the deployment's size could not be read"
+    with `check`. A class that could not be judged, `j` saying why, is a WARN, as any
+    unread capacity reading is; no class admitted is the default state, and passes."""
+    if isinstance(j, str):
+        return "capacity_class", WARN, j
     text = capacity_class.detail(j)
     if j.state == "near_bound":
         text += (
-            f"; past {capacity_class.percent(capacity_class.NEAR_SHARE)}% of the class bound; "
+            f"; past {percent(capacity_class.NEAR_SHARE)}% of the class bound; "
             f"the next class needs {capacity_class.next_run(j)}"
         )
     elif j.state == "above_class":
@@ -216,10 +229,7 @@ async def _vector_report(
 
 def _scopes(entries: list[VectorSearchReportEntry]) -> str:
     """Up to five scopes as `namespace/class/scope share`."""
-    named = [
-        f"{e.namespace}/{e.vector_class}/{e.scope} {capacity_class.percent(e.share)}%"
-        for e in entries
-    ]
+    named = [f"{e.namespace}/{e.vector_class}/{e.scope} {percent(e.share)}%" for e in entries]
     more = f" and {len(named) - 5} more" if len(named) > 5 else ""
     return ", ".join(named[:5]) + more
 
@@ -262,7 +272,12 @@ def _capacity(org: str | None, namespace: str | None, *, check: bool) -> list[tu
     out = [_placement()]
     if deployment is not None:
         out.append(class_line(deployment.judged, check=check))
-        out.append(("vector_method_threshold_settings", PASS, deployment.thresholds))
+        thresholds = deployment.thresholds
+        out.append(
+            ("vector_method_threshold_settings", PASS, thresholds)
+            if thresholds is not None
+            else ("vector_method_threshold_settings", WARN, UNREAD_OVERRIDES)
+        )
     for name, value in answer.items():
         grade = WARN if isinstance(value, dict) and value.get("status") == "unknown" else PASS
         if name == "scope" and isinstance(value, dict):

@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Final, Literal, NamedTuple
 
-from server.core.capacity_class import percent
+from server.core.numbers import percent
 from server.core.vectors.index import domain as vi
 from server.settings import (
     VECTOR_BUILDS_SETTING,

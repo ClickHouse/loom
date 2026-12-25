@@ -74,8 +74,8 @@ sets the method of a scope of those classes, and `ivf-vs-scan` withholds a row a
 `100m`. So no class run reads admissible until legs measure those targets and both legs
 pass. The block is `admissible` only when every leg that runs at the class passed and
 every target was measured and met; the run then prints the `capacity_class` value a
-platform admin sets ([capacity class](../operations/monitoring.md#capacity-class)). The
-bench never sets it.
+platform admin sets ([capacity class](../operations/monitoring.md#capacity-class)), and
+otherwise exits with status 3. The bench never sets it.
 
 Its `analyst-isolation` leg checks that analyst queries stay off the serving compute. It
 loads four orgs of `scale_load.py`'s memory versions (20 million keys, no vectors) when the

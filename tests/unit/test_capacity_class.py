@@ -116,6 +116,23 @@ def test_none_admitted_names_the_first_class_run() -> None:
     assert cc.incident_text(j) == "" and not cc.warns(j)
 
 
+def test_none_admitted_names_the_first_class_the_deployment_fits() -> None:
+    # Above 10m's vectors bound: 10m's class run would admit a class it is already above.
+    above_10m = cc.judge("", cc.Observed(80_000_000, 0, 0))
+    assert (above_10m.next_class, above_10m.next_built) == ("100m", True)
+    assert cc.next_run(above_10m) == NEXT_100M
+    # Above 100m's documents bound, and above the namespaces bound 10m and 100m share.
+    for seen in (cc.Observed(0, 20_000_000, 0), cc.Observed(0, 0, 15_000)):
+        j = cc.judge("", seen)
+        assert (j.next_class, j.next_built) == ("1b", False)
+        assert cc.next_run(j) == "the 1b class run, which is not built yet"
+    beyond = cc.judge("", cc.Observed(200_000_000_000, 0, 0))
+    assert (beyond.next_class, beyond.next_built) == (None, False)
+    assert cc.next_run(beyond) == (
+        "a class whose bounds the deployment does not exceed, and none is defined"
+    )
+
+
 def test_100m_names_the_unbuilt_next_class() -> None:
     j = cc.judge("100m", _at(0.9, cls="100m"))
     assert (j.next_class, j.next_built) == ("1b", False)

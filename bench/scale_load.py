@@ -635,6 +635,19 @@ def flush_logs(ch: Any, attempts: int = 10, log: str = "", cluster: str = "") ->
             time.sleep(5)
 
 
+# The query log's rows between the microsecond times `{a:Int64}` and `{b:Int64}`. The
+# date and the second bound the log's sort key, so a read skips its parts and granules
+# outside the window; the microsecond time is the exact bound.
+QUERY_LOG_WINDOW = (
+    "event_date BETWEEN toDate(fromUnixTimestamp64Micro({a:Int64})) "
+    "AND toDate(fromUnixTimestamp64Micro({b:Int64})) "
+    "AND event_time BETWEEN toDateTime(fromUnixTimestamp64Micro({a:Int64})) "
+    "AND toDateTime(fromUnixTimestamp64Micro({b:Int64})) "
+    "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
+    "AND fromUnixTimestamp64Micro({b:Int64})"
+)
+
+
 def op_reads(
     ch: Any, op: str, since: float, until: float, calls: int, *, flushes: bool = False
 ) -> dict[str, Any]:
@@ -648,8 +661,7 @@ def op_reads(
         "FROM system.query_log WHERE type != 'QueryStart' "
         "AND (startsWith(log_comment, {op:String}) "
         "OR ({flushes:Bool} AND startsWith(log_comment, 'pg_lanes'))) "
-        "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
-        "AND fromUnixTimestamp64Micro({b:Int64})",
+        f"AND {QUERY_LOG_WINDOW}",
         parameters={
             "op": op + " ",
             "flushes": flushes,

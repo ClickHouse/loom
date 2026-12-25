@@ -655,17 +655,47 @@ def test_doctor_check_leaves_an_unread_class_a_warning(
     assert line["detail"] == "unavailable: the deployment's size could not be read"
 
 
-def test_doctor_passes_with_no_class_admitted_and_names_the_first_run(
+def test_doctor_leaves_unread_overrides_their_own_lines_and_judges_no_class(
     observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    from server.core import runtime_overrides
+    from server.insights.app import capacity_class as capacity_class_app
+
+    async def unread(**_kw: Any) -> Any:
+        raise RuntimeError("overrides away")
+
+    judged = AsyncMock()
+    monkeypatch.setattr(runtime_overrides, "stored", unread)
+    monkeypatch.setattr(capacity_class_app, "judge_now", judged)
+    code, checks = _doctor(observed, monkeypatch, capsys, check=True)
+    unavailable = "unavailable: the stored overrides could not be read"
+    assert code == 0
+    for name in ("capacity_class", "vector_method_threshold_settings"):
+        assert (checks[name]["grade"], checks[name]["detail"]) == ("WARN", unavailable)
+    # The class is not judged from the CLI's environment, and the other lines still print.
+    judged.assert_not_called()
+    assert {"capacity_placement", "capacity_write_requests"} <= set(checks)
+    assert "capacity" not in checks
+
+
+def test_doctor_passes_with_no_class_admitted_and_names_the_run_of_the_class_it_fits(
+    observed: _CH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Above 10m's vectors bound: the first class the deployment fits is 100m.
     observed.class_vectors = 80_000_000
     code, checks = _doctor(observed, monkeypatch, capsys, check=True)
     line = checks["capacity_class"]
     assert (code, line["grade"]) == (0, "PASS")
     assert line["detail"] == (
         "no capacity class admitted: published SLOs read not_admitted until a class run admits "
-        "one; the 10m class run on the reference shape (docs/benchmarks/running.md), then set "
-        "capacity_class to 10m"
+        "one; the 100m class run on the reference shape (docs/benchmarks/running.md), then set "
+        "capacity_class to 100m"
+    )
+    # Above 100m too: the class it fits is not built.
+    observed.class_vectors = 150_000_000
+    _code, checks = _doctor(observed, monkeypatch, capsys, check=True)
+    assert checks["capacity_class"]["detail"].endswith(
+        "admits one; the 1b class run, which is not built yet"
     )
 
 

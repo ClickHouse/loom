@@ -12,12 +12,12 @@ threshold, linearly from `TARGETS`: a scope at its threshold is projected at the
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple, TypedDict, cast
 
+from server.core.numbers import percent
 from server.core.vectors.index.classes import VectorClass
 
 
@@ -186,7 +186,8 @@ class Judgement:
     bound: int | None
     observed: Observed
     # The first later class whose bounds the deployment does not exceed and which, past
-    # `NEAR_SHARE`, raises the bound used; None when none does.
+    # `NEAR_SHARE`, raises the bound used; with no class admitted, the first class whose
+    # bounds it does not exceed. None when none does.
     next_class: ClassName | None
     next_built: bool
     # The bounds past `NEAR_SHARE` that the next class does not raise, so the deployment
@@ -203,10 +204,18 @@ def _shares(bounds: ClassBounds, seen: Observed) -> list[tuple[float, BoundKind,
     ]
 
 
+def _fits(c: ClassName, seen: Observed) -> bool:
+    """Whether the deployment exceeds none of the bounds class `c` defines."""
+    return all(s <= 1.0 for s, _, _ in _shares(BOUNDS[c], seen))
+
+
 def judge(admitted: str, seen: Observed) -> Judgement:
     """The deployment of size `seen` against class `admitted` ('' for none)."""
     bounds = BOUNDS.get(cast(ClassName, admitted))
     if bounds is None:
+        # The first class whose bounds the deployment does not exceed: a class run of a
+        # smaller one would admit a class the deployment is already above.
+        first = next((c for c in ORDER if _fits(c, seen)), None)
         return Judgement(
             admitted=None,
             state="none_admitted",
@@ -214,8 +223,8 @@ def judge(admitted: str, seen: Observed) -> Judgement:
             bound_used=None,
             bound=None,
             observed=seen,
-            next_class=ORDER[0],
-            next_built=True,
+            next_class=first,
+            next_built=first is not None and BOUNDS[first].built,
             keeps=(),
         )
     shares = _shares(bounds, seen)
@@ -237,8 +246,7 @@ def judge(admitted: str, seen: Observed) -> Judgement:
         (
             c
             for c in ORDER[ORDER.index(bounds.name) + 1 :]
-            if max(s for s, _, _ in _shares(BOUNDS[c], seen)) <= 1.0
-            and (state == "within" or raises(c, kind))
+            if _fits(c, seen) and (state == "within" or raises(c, kind))
         ),
         None,
     )
@@ -287,7 +295,12 @@ def next_run(j: Judgement) -> str:
     in the installed package, so the sentence cites the page that names its command."""
     nxt = j.next_class
     if nxt is None:
-        wanted = f"a class that admits more {j.bound_used}" if warns(j) else "a larger class"
+        if j.admitted is None:
+            wanted = "a class whose bounds the deployment does not exceed"
+        elif warns(j):
+            wanted = f"a class that admits more {j.bound_used}"
+        else:
+            wanted = "a larger class"
         return f"{wanted}, and none is defined"
     run = (
         f"the {nxt} class run on the reference shape (docs/benchmarks/running.md), then set "
@@ -300,11 +313,6 @@ def next_run(j: Judgement) -> str:
     *rest, last = j.keeps
     kinds = f"{', '.join(rest)} and {last} bounds" if rest else f"{last} bound"
     return f"{run}; {nxt} does not raise the {kinds}"
-
-
-def percent(share: float) -> int:
-    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
-    return math.floor(share * 100 + 0.5)
 
 
 def detail(j: Judgement) -> str:

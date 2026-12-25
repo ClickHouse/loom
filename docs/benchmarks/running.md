@@ -1109,8 +1109,8 @@ admissible until legs measure them and those two legs pass. Only when a report r
 `admit: set capacity_class to <class> through settings.set`; a platform admin of a
 deployment of that release then sets `capacity_class`
 ([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
-admissible names the targets not met or not measured and the legs that did not pass, and
-leaves the setting as it is.
+admissible names the targets not met or not measured and the legs that did not pass,
+leaves the setting as it is, and exits with status 3 even when every row passed.
 
 ### Web CPU a call
 
