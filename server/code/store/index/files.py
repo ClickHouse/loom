@@ -174,9 +174,8 @@ class FilesMixin(CodeRepoBase):
         return out
 
     async def live_paths_named(self, org: str, ns: str, name: str, limit: int = 4000) -> list[str]:
-        """Every live file path whose basename is `name` (the `go.mod` files
-        of a multi-module repository, read once per namespace
-        for the module index), sorted, capped."""
+        """Every live file path that is `name` or ends in `/name`, sorted, capped: the
+        `go.mod` files of a multi-module repository, or the files a search names."""
         rows = await self._ch.query_all(
             """
             SELECT path FROM loom.code_files FINAL

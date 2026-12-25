@@ -1,4 +1,4 @@
-"""A symbol-shaped query that misses the symbol table is
+"""A symbol-shaped query that misses the symbol table is looked up as a file path, then
 probed for the literal identifier; absent from every chunk, the search
 abstains before any leg runs; present, the hybrid legs run."""
 
@@ -7,6 +7,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 from unittest.mock import patch
+
+import pytest
 
 from server.code.app import search as cs
 from server.code.app.search.symbol import _case_folded_symbol_spelling, _identifier_probe
@@ -31,12 +33,57 @@ def _lex(cid: str, score: float) -> dict[str, Any]:
 
 
 class _Repo:
-    def __init__(self, *, files_mentioning: int, symbols: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        files_mentioning: int,
+        symbols: dict[str, Any] | None = None,
+        files: dict[str, list[tuple[str, str, int, int]]] | None = None,
+    ) -> None:
         self.files_mentioning = files_mentioning
         self.calls: list[str] = []
         self.probe_scope: Any = None
         self.symbols = symbols or {}
         self.symbol_names: list[str] = []
+        # path -> its definitions: (qualified name, kind, first line, last line)
+        self.files = files or {}
+
+    async def live_paths_named(self, org, ns, name, limit=4000):
+        assert (org, ns) == ("o", "n")
+        self.calls.append("files")
+        return sorted(p for p in self.files if p == name or p.endswith("/" + name))
+
+    async def functions_for_paths(self, org, ns, paths, *, kinds, **_kw):
+        assert (org, ns) == ("o", "n")
+        self.calls.append("definitions")
+        return [
+            {
+                "symbol_id": f"{path}#{name}",
+                "path": path,
+                "qualified_name": name,
+                "name": name.split("::")[-1],
+                "kind": kind,
+                "start_line": start,
+                "end_line": end,
+                "signature": "()",
+                "tier": "treesitter",
+            }
+            for path in paths
+            for name, kind, start, end in reversed(self.files[path])
+            if kind in kinds
+        ]
+
+    async def live_chunks_for_paths(self, org, ns, paths, model):
+        assert (org, ns, model) == ("o", "n", "fake-embed")
+        if paths:
+            self.calls.append("chunks")
+        return {
+            path: [
+                {**_lex(f"{path}@{start}", 0.0), "path": path, "start_line": start, "end_line": end}
+                for _name, _kind, start, end in reversed(self.files[path])
+            ]
+            for path in paths
+        }
 
     async def symbols_by_name(self, org, ns, name, limit=10):
         self.calls.append("symbols")
@@ -99,9 +146,14 @@ def _search(repo: _Repo, query: str, **kw: Any) -> cs.CodeSearchResult:
 def test_probe_literal_is_the_bare_member_without_call_parens() -> None:
     assert _identifier_probe("_FooService_Bar_Handler") == "_FooService_Bar_Handler"
     assert _identifier_probe("DB::IColumn::insert()") == "insert"
-    assert _identifier_probe("pkg.Recv.Name") == "Name"
+    assert _identifier_probe("pkg.Recv.getName") == "getName"
     assert _identifier_probe("a.b.util::Recv.Name") == "Name"
     assert _identifier_probe("two words") == ""
+
+
+def test_the_probe_literal_is_never_the_ending_of_a_file() -> None:
+    for path in ("src/Columns/IColumn.h", "IColumn.h", "app.py", "src/app.py:42", "web/a.tfVars"):
+        assert _identifier_probe(path) == ""
 
 
 def test_symbol_miss_with_no_mentioning_file_abstains_before_any_leg() -> None:
@@ -192,3 +244,93 @@ def test_mixed_case_and_qualified_queries_are_not_folded() -> None:
     repo = _Repo(files_mentioning=3, symbols={"LOGICAL_ERROR": True})
     out = _search(repo, "fooBar")
     assert repo.symbol_names == ["fooBar"] and out.route != "symbol_exact"
+
+
+# ---- a file path is answered from the file table ----------------------------
+
+_APP = [
+    ("app::App", "class", 10, 60),
+    ("app::App::run", "method", 40, 50),
+    ("app::main", "function", 70, 80),
+]
+_FILES = {
+    "src/server/app.py": _APP,
+    "web/App.tsx": [("App", "function", 3, 9)],
+    "src/Columns/IColumn.h": [("DB::IColumn", "class", 20, 400)],
+}
+
+
+@pytest.mark.parametrize(
+    ("query", "served"),
+    [
+        ("src/server/app.py:42", ["app::App::run"]),
+        ("app.py:12", ["app::App"]),  # a line of the class body, in no method
+        ("src/server/app.py", ["app::App", "app::App::run", "app::main"]),
+        ("./src/server/app.py", ["app::App", "app::App::run", "app::main"]),
+        ("app.py", ["app::App", "app::App::run", "app::main"]),
+        ("server/app.py:2", ["app::App", "app::App::run", "app::main"]),  # above every definition
+        ("web/App.tsx:4", ["App"]),
+        ("src/Columns/IColumn.h", ["DB::IColumn"]),
+        ("IColumn.h", ["DB::IColumn"]),
+    ],
+)
+def test_a_path_serves_the_definitions_of_its_file(query: str, served: list[str]) -> None:
+    """A repository that mentions the ending's letters in 5,000 files answers with the file:
+    no content is searched and nothing is embedded."""
+    repo = _Repo(files_mentioning=5000, files=_FILES)
+    out = _search(repo, query)
+    assert [u.symbol for u in out.units] == served
+    assert out.route == "symbol_exact" and not out.abstain and out.retrieval_risk == "low"
+    assert set(repo.calls) <= {"symbols", "files", "definitions"}
+    assert repo.calls.count("files") == repo.calls.count("definitions") == 1
+    assert out.retrieval_work["embedding_calls"] == 0
+
+
+@pytest.mark.parametrize("query", ["x/app.py", "app.py", "app.py:42", "src/Column.h", "Column.h"])
+def test_a_path_of_no_indexed_file_runs_the_legs_unscoped(query: str) -> None:
+    repo = _Repo(files_mentioning=5000)
+    out = _search(repo, query)
+    assert not out.abstain and out.constrained is False
+    assert out.route == "symbol_miss_hybrid" and [u.path for u in out.units] == ["src/a.go"]
+    assert "probe" not in repo.calls and {"lexical", "vector"} <= set(repo.calls)
+    assert repo.lexical_scope is None
+
+
+@pytest.mark.parametrize(
+    ("query", "served"), [("values.yaml", [1, 121]), ("deploy/values.yaml:130", [121])]
+)
+def test_a_file_that_defines_nothing_serves_its_text(query: str, served: list[int]) -> None:
+    files = {"deploy/values.yaml": [("", "other", 1, 120), ("", "other", 121, 200)]}
+    repo = _Repo(files_mentioning=5000, files=files)
+    out = _search(repo, query)
+    assert [u.start_line for u in out.units] == served and all(u.body for u in out.units)
+    assert out.route == "symbol_exact" and "lexical" not in repo.calls
+
+
+def test_a_dotted_name_is_a_symbol_before_it_is_a_file() -> None:
+    repo = _Repo(files_mentioning=3, symbols={"Foo.bar": True}, files={"Foo.bar": _APP})
+    out = _search(repo, "Foo.bar")
+    assert [u.unit_id for u in out.units] == ["sym:Foo.bar"] and repo.calls == ["symbols"]
+    # neither a symbol nor a file: a member no file ending is spelled like still scopes the legs
+    out = _search(repo, "Foo.wait_ready")
+    assert out.route == "symbol_miss_scoped+pattern"
+    assert repo.lexical_scope.pattern == "wait_ready"
+
+
+def test_a_name_several_files_carry_serves_them_in_turn() -> None:
+    one, two = [("a", "function", 1, 2), ("b", "function", 4, 5)], [("c", "function", 1, 2)]
+    files = {"lib/x/app.py": one, "tests/app.py": two, "src/app.py": one}
+
+    def paths(query: str, **kw: Any) -> list[tuple[str, str]]:
+        out = _search(_Repo(files_mentioning=0, files=files), query, **kw)
+        return [(u.path, u.symbol) for u in out.units]
+
+    # the shallowest first and tests last, one definition of each before a second of any
+    assert paths("app.py") == [("src/app.py", "a"), ("lib/x/app.py", "a"), ("tests/app.py", "c")]
+    assert paths("app.py:4") == [("src/app.py", "b"), ("lib/x/app.py", "b")]
+    # the scope and the seen-set of the request hold for a file found by its name
+    assert paths("app.py", path_prefix="lib/") == [("lib/x/app.py", "a"), ("lib/x/app.py", "b")]
+    assert paths("app.py", exclude_unit_ids=["src/app.py#a"])[0] == ("lib/x/app.py", "a")
+    # a path written from the root names that file alone
+    files["app.py"] = two
+    assert paths("app.py") == [("app.py", "c")]

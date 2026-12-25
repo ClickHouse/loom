@@ -83,6 +83,14 @@ def _parse_location(name: str) -> tuple[str, int] | None:
     return m.group("path"), int(m.group("line"))
 
 
+def parse_file(name: str) -> tuple[str, int] | None:
+    """The file one token names, with the line it adds: `src/Foo.cpp:123` ->
+    ("src/Foo.cpp", 123), `Foo.cpp` -> ("Foo.cpp", 0). Any file ending parses, so a dotted
+    name does too; None for the rest."""
+    m = _FILE.match(repo_relative(name))
+    return (m.group("path"), int(m.group("line") or 0)) if m else None
+
+
 def _parse_file_symbol(name: str) -> tuple[str, str] | None:
     """An explicit filename constrains a named definition; namespace separators do not."""
     match = _FILE_SYMBOL.match(repo_relative(name))
@@ -192,14 +200,19 @@ _FILE_DEFINITIONS = 5000
 
 
 async def definitions_at_head(
-    repo: CodeRepo, org: str, ns: str, paths: list[str]
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    paths: list[str],
+    *,
+    kinds: tuple[str, ...] = FUNCTION_KINDS,
 ) -> list[dict[str, Any]]:
     """The definitions of `paths` at the indexed head, one row per definition. The parser
     re-reads every changed file; the compiler index runs less often. In a file the parser
     reads, parser rows and the rows `_prefer_scip` joined (`tier_ids`) are the
     definitions, and a compiler row left over only lends its ids (`_lent`). In a file
     without parser rows the compiler rows are."""
-    return owning(await lent_definitions(repo, org, ns, paths, kinds=FUNCTION_KINDS))
+    return owning(await lent_definitions(repo, org, ns, paths, kinds=kinds))
 
 
 async def lent_definitions(
@@ -500,3 +513,4 @@ _PATH = r"(?P<path>[\w./+@()\[\]-]+\.[A-Za-z0-9]+)"
 # scopes by file (`app.rb:/.app::run`) and a top-level Go package (`main.go:/.main::Run`).
 _FILE_SYMBOL = re.compile(rf"^{_PATH}:(?P<name>[A-Za-z_~/].*)$")
 _FILE_LINE = re.compile(rf"^{_PATH}:(?P<line>\d+)$")
+_FILE = re.compile(rf"^{_PATH}(?::(?P<line>\d+))?$")
