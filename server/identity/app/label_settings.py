@@ -373,7 +373,7 @@ async def _grants(org: str, namespace: str, *, collection: bool) -> dict[str, Ro
     """Each subject's role on the namespace from its live grants: a collection's on it and
     the collections above, as sharing reads them."""
     names = (await sharing.tree(org)).lineage(namespace) if collection else [namespace]
-    ranks = await grants_repo.lineage_reach(org, names)
+    ranks = sharing.reach_map(namespace, await grants_repo.lineage_grants(org, names))
     return {s: role for s, rank in ranks.items() if (role := rank_role(rank)) is not None}
 
 

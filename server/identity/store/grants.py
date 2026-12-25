@@ -1258,26 +1258,27 @@ async def ranked_live_grants(
     return list(rows or [])
 
 
-async def lineage_reach(
+async def lineage_grants(
     org: str, namespaces: list[str], *, ch: _CHClient | None = None
-) -> dict[str, int]:
-    """Each subject's highest live grant over `namespaces` (a collection's lineage), as
-    its rank: what a collection placed under them inherits."""
+) -> list[tuple[str, str, int]]:
+    """Each live grant on `namespaces` (a collection's lineage) as (namespace, subject,
+    rank), read past every write a replica acknowledged."""
     if not namespaces:
-        return {}
+        return []
     if pg.enabled():
         rows = await pg.fetch_rows(
-            f"SELECT subject, max({pg_grants.RANK}) AS rank FROM loom.namespace_grants"
-            f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT} GROUP BY subject",
+            f"SELECT namespace, subject, {pg_grants.RANK} AS rank FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT}",
             org,
             namespaces,
         )
     else:
         with ch_sequential_reads():
             rows = await (ch or _default_client()).query_all(
-                f"SELECT subject, max({GRANT_RANK_SQL}) AS rank FROM loom.namespace_grants FINAL"
+                f"SELECT namespace, subject, {GRANT_RANK_SQL} AS rank"
+                " FROM loom.namespace_grants FINAL"
                 " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
-                f" AND {LIVE_GRANT} GROUP BY subject",
+                f" AND {LIVE_GRANT}",
                 params={"org": org, "nss": namespaces},
             )
-    return {str(r["subject"]): int(r["rank"]) for r in rows if int(r["rank"])}
+    return [(str(r["namespace"]), str(r["subject"]), int(r["rank"])) for r in rows]
