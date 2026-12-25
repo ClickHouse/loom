@@ -66,6 +66,12 @@ def test_shared_line_after_non_ascii(tmp_path: Path, encoding: int) -> None:
     "src",
     [
         "void save() { auto p = &target; }",
+        "void save() { auto f=[x=target]{}; }",
+        "void save() { struct Local { int x=target(); }; }",
+        "void save(bool ok) { auto f=ok ? target : nullptr; }",
+        "void save() { using Value=decltype(target()); }",
+        "void save() { auto n=sizeof(target()); }",
+        "void save() { static_assert(noexcept(target()) == false); }",
         "void save() { auto p = target; }",
         "void save() { submit(target); }",
         "void save() { auto cb = [] { return target(); }; }",
@@ -91,7 +97,12 @@ def test_cpp_utf8_replacement_character_is_valid_in_a_comment(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    "expr,called", [("&std::make_shared<Widget>", False), ("std::make_shared<Widget>()", True)]
+    "expr,called",
+    [
+        ("&std::make_shared<Widget>", False),
+        ("std::make_shared<Widget>()", True),
+        ("[f=std::make_shared<Widget>]{}", False),
+    ],
 )
 def test_cpp_factory_use(tmp_path: Path, expr: str, called: bool) -> None:
     from tests.unit.test_code_ctor_call_edges import _MS, _W, NS, _convert, _ctor_edges, _docs, _occ
@@ -167,3 +178,24 @@ def test_overloaded_punctuation_is_not_a_value(site: str) -> None:
     text = f"void invoke(){{ Fun z; {site}; }}"
     sites = CppSites([text], 0, [(1, 5, "invoke", "")])
     assert sites.caller(1, text.index(site) + int(site == "z()")) == ("invoke", "")
+
+
+def test_operator_address_is_a_value():
+    from scripts.scip_harness.scip_cpp_sites import CppSites
+
+    text = "void save(){auto p = &Fun::operator();}"
+    sites = CppSites([text], 0, [(1, 5, "save", "")])
+    assert sites.caller(1, text.index("operator")) is None
+
+
+def test_call_in_a_conditional_still_belongs_to_its_function(tmp_path: Path):
+    assert _calls(tmp_path, "int real(bool b){return b ? target() : 2;}") == [("real", "target", 2)]
+
+
+def test_a_reference_cannot_start_inside_a_utf8_character():
+    from scripts.scip_harness.scip_cpp_sites import CppSites
+
+    sites = CppSites(["/*🦊*/"], 1, [])
+    for col in (3, 4, 5):
+        with pytest.raises(ValueError, match="index position"):
+            sites.caller(1, col)

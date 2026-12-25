@@ -2159,7 +2159,7 @@ def convert(
     `changed`: the relative paths to emit (None = every document).
     `source_root`: the directory the index's document paths are relative to (or the
     repository checkout when `source_root_is_checkout` is true), read
-    for the factory constructor test and the bound of every JVM fallback call edge.
+    for C++ caller ownership and factory construction, and to bound JVM fallback calls.
     None = the index's own project_root; "" = none (the delta then carries no factory
     constructor edges and does not claim the feature). A JVM document whose source
     the root does not hold carries no call edges, which one warning counts. `full`:
@@ -2382,7 +2382,7 @@ def main() -> int:
         "--source-root",
         default=None,
         help="directory at --commit that the index's document paths are relative to, "
-        "read for C++ factory constructor calls and to bound every JVM call edge: for one "
+        "read for C++ caller ownership, factory calls and JVM call bounds: for one "
         "module's scip-java index converted with --path-prefix, the module directory; for "
         "an index semanticdb_to_scip.py --prefix merged, the repository checkout. Default: "
         "the index's project_root; '' reads none. A JVM document whose source it does not "

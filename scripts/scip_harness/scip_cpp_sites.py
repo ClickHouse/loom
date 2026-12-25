@@ -53,7 +53,7 @@ class CppSites:
             return (line - 1, col) if col < len(text) else None
         if self.encoding == 1:
             raw = text.encode()
-            if col >= len(raw) or raw[col] & 0xC0 == 0x80:
+            if col >= len(raw) or (raw[col] & 0xC0) == 0x80:
                 return None
             return (line - 1, col)
         if line not in self.columns:
@@ -94,15 +94,30 @@ class CppSites:
             if node.type not in {"template_function", "template_method"}:
                 return None
             name = node.child_by_field_name("name")
-            tag = name is not None and name.text in {b"in_place_type", b"in_place_type_t"}
+            tag = name is not None and name.text == b"in_place_type"
             if not tag and _function_value(node):
                 return None
         elif not constructor and _function_value(node):
             return None
         while node.parent is not None:
             parent = node.parent
-            if parent.type == "ERROR":
+            if parent.type in {
+                "ERROR",
+                # A member initializer belongs to the local class.
+                "field_declaration_list",
+                # The operand names a function without invoking it.
+                "decltype",
+                "sizeof_expression",
+                "alignof_expression",
+                "noexcept",
+                "requires_expression",
+            }:
                 return None
+            # The grammar can parse noexcept as a call within an expression.
+            if parent.type == "call_expression":
+                called = parent.child_by_field_name("function")
+                if called and called.type == "identifier" and called.text == b"noexcept":
+                    return None
             if parent.type == "lambda_expression" and node != parent.child_by_field_name(
                 "captures"
             ):
@@ -120,6 +135,8 @@ class CppSites:
 
 def _function_value(node: Node) -> bool:
     """Recognize direct references to function values without losing implicit calls."""
+    if node.parent and node.parent.type == "operator_name":
+        node = node.parent
     if not node.is_named:
         # Operator overloads use the punctuation's source position.
         return False
@@ -128,6 +145,7 @@ def _function_value(node: Node) -> bool:
         "field_expression",
         "parenthesized_expression",
         "template_function",
+        "template_method",
     }:
         node = node.parent
     parent = node.parent
@@ -141,6 +159,11 @@ def _function_value(node: Node) -> bool:
     return parent.type in {
         "argument_list",
         "initializer_list",
+        "lambda_capture_initializer",
+        "conditional_expression",
+        "binary_expression",
+        "cast_expression",
+        "expression_statement",
         "init_declarator",
         "return_statement",
     }
