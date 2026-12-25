@@ -110,6 +110,7 @@ from server.knowledge.domain import (
     section_split,
     source_fields,
 )
+from server.knowledge.domain.addresses import parse_entity
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
@@ -1147,8 +1148,8 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     keep = fetch_projection(input)
     if input.items is not None:
         return await _items_answer(input, keep)
-    if entity_fetch.addresses_entity(input):
-        return await entity_fetch.fetch_entity(input, keep)
+    if (entity := parse_entity(input.source_uri)) is not None:
+        return await entity_fetch.fetch_entity(input, entity, keep)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
@@ -1633,12 +1634,12 @@ async def _items_answer(
 
 async def _item_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     """One item of a call that names `items`, read as a read of one document is, but an
-    entity address answers its record alone: an item carries no links, which the call's
-    one graph holds, walked from its documents."""
+    entity address answers its record alone (`entity_fetch`)."""
     from server.knowledge.app import entity_fetch
 
-    if entity_fetch.addresses_entity(input):
-        return await entity_fetch.fetch_entity(input, fetch_projection(input), graph=False)
+    if (entity := parse_entity(input.source_uri)) is not None:
+        keep = fetch_projection(input)
+        return await entity_fetch.fetch_entity(input, entity, keep, item=True)
     return await handle_knowledge_get(input)
 
 
@@ -1663,9 +1664,11 @@ def _check_call(input: KnowledgeGetInput) -> None:
 def check_items(input: KnowledgeGetInput) -> None:
     """Refuse a call that names no document, one that names `items` beside a field of a
     read of one document, one that names more than `knowledge_fetch_max_items` (with
-    `links`, `knowledge_links_traverse_max_seeds`) and an item's range a read of one
-    document refuses, before any read. A catalogue card's item is checked once its
-    namespace is (`fetch_items.handle_items`)."""
+    `links`, `knowledge_links_traverse_max_seeds`), an item's range a read of one
+    document refuses and a range on an entity address's item, before any read. A
+    catalogue card's item is checked once its namespace is (`fetch_items.handle_items`)."""
+    from server.knowledge.app import entity_fetch
+
     if input.items is None:
         if not input.source_uri:
             raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
@@ -1691,6 +1694,8 @@ def check_items(input: KnowledgeGetInput) -> None:
         )
     for item in input.items:
         one = fetch_items.item_input(input, item)
+        if parse_entity(item.source_uri) is not None:
+            entity_fetch.refuse_document_fields(one, entity_fetch.ITEM_REFUSED)
         _check_lines(one)
         _check_chars(one)
 

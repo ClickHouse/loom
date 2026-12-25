@@ -7,8 +7,11 @@ audience does not read (`server.auth.reach`), is answered as a missing document 
 any read of it, so neither its row nor the document that replaces it is looked up. Each
 other namespace the caller reads leaves what a call that names it leaves, before any item
 is read: the audit row of a restricted one, and the judgement of its history rules, whose
-denial refuses the call; so does an item that names a catalogue card the reader is shown
-beside a field a card refuses (`catalog_fetch.check_shown`). Under a reply budget the items
+denial refuses the call; the namespace of an entity record an item's address reads is
+checked the same way once the record is found, once for the call (`Admitted`), and an
+item whose record's namespace it refuses answers as missing. A call is refused before
+any item is read for an item that names a catalogue card the reader is shown beside a
+field a card refuses (`catalog_fetch.check_shown`). Under a reply budget the items
 are served in order while they fit beside what the rest take as deferred items; the first
 is served, a page of it when it is long (its own `cut.next` reads on), or the call is
 refused, and the rest answer `deferred: true`, read by the answer's `cut.next`. Each item,
@@ -143,6 +146,26 @@ async def authorize_items(org: str, namespaces: Iterable[str]) -> frozenset[str]
     return readable
 
 
+class Admitted:
+    """The namespaces a `knowledge.get` may serve from: the one the transport admitted,
+    and each other one, whether an item names it or it holds an entity record the call
+    reads, authorized once for the call (`authorize_items`). One check runs at a time, so
+    items read side by side never ask for one namespace twice."""
+
+    def __init__(self, org: str, admitted: str) -> None:
+        self._org = org
+        self._verdicts = {admitted: True}
+        self._lock = asyncio.Lock()
+
+    async def among(self, namespaces: Collection[str]) -> frozenset[str]:
+        """The namespaces of `namespaces` the call may serve from."""
+        async with self._lock:
+            if asked := set(namespaces) - self._verdicts.keys():
+                readable = await authorize_items(self._org, asked)
+                self._verdicts.update((name, name in readable) for name in asked)
+        return frozenset(name for name in namespaces if self._verdicts[name])
+
+
 async def handle_items(
     input: KnowledgeGetInput, read_one: ReadOne, keep: frozenset[str] | None
 ) -> KnowledgeGetOutput:
@@ -159,9 +182,8 @@ async def handle_items(
     note_budget_shape(fresh_reads.FRESH_SHAPE if input.fresh else ITEMS_SHAPE)
     persons_read = False
     items = input.items or []
-    readable = await authorize_items(
-        input.org, {_namespace(input, item) for item in items} - {input.namespace}
-    ) | {input.namespace}
+    admitted = Admitted(input.org, input.namespace)
+    readable = await admitted.among({input.namespace, *(_namespace(input, item) for item in items)})
     # Before any item is read, so a refusal does not depend on where the budget defers.
     for item in items:
         if _namespace(input, item) in readable:
@@ -169,7 +191,7 @@ async def handle_items(
     budget = current_budget()
     walk = None
     if input.links is not None:
-        walk = await _walk(input, readable)
+        walk = await _walk(input, readable, admitted)
         if item_links_read.graph_only(input.fields):
             # The graph alone, as a cut graph's `next` asks: no document is read or
             # deferred, and the answer is found when one item is a live item it reads.
@@ -197,6 +219,7 @@ async def handle_items(
                 return Read(_missing(item.source_uri, namespace, keep), publication.commit)
             read = item_input(input, item, fresh=fresh)
             read._person_holders = holders
+            read._admitted = admitted
             answer = await read_one(read)
             persons_read |= current_budget_shape() == discussion_hits.PERSONS_SHAPE
             return Read(_as_item(answer, namespace), publication.commit)
@@ -251,15 +274,20 @@ async def _served(
         return await _fitted(input, reading, budget, held, read, read_fresh)
 
 
-async def _walk(input: KnowledgeGetInput, readable: Collection[str]) -> LinkWalk:
+async def _walk(
+    input: KnowledgeGetInput, readable: Collection[str], admitted: Admitted
+) -> LinkWalk:
     """The walk from every item of `input` in a namespace the caller reads, read or
-    deferred; each `next` repeats what every continuation of the call sends again."""
+    deferred, an entity item's record where the call may serve from its namespace
+    (`admitted`); each `next` repeats what every continuation of the call sends again."""
     seeds = [
         (namespace, item.source_uri)
         for item in input.items or []
         if (namespace := _namespace(input, item)) in readable
     ]
-    return await item_links_read.read_item_links(input, seeds, call=carried_arguments(input))
+    return await item_links_read.read_item_links(
+        input, seeds, call=carried_arguments(input), admit=admitted.among
+    )
 
 
 def _set_graph(
@@ -418,7 +446,10 @@ def _missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> Fe
 
 def _as_item(answer: KnowledgeGetOutput, namespace: str) -> FetchItemOut:
     """`answer`, a read of one document, as an item read in `namespace`, with what it keeps
-    unserved: its projection and what its read receipt names."""
+    unserved: its projection and what its read receipt names. An entity record's keeps
+    the namespace that holds the record, which a read of its address alone names."""
+    if answer.entity is not None:
+        namespace = answer.entity.namespace
     values = {name: getattr(answer, name) for name in DocumentAnswer.model_fields}
     item = FetchItemOut.model_construct(
         answer.model_fields_set | {"namespace"}, **{**values, "namespace": namespace}

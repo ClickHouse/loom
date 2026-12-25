@@ -1177,9 +1177,9 @@ async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
     repository's document, whose text is edited in its file, the job's agent publishes
     over a protected document or under a protected prefix, or over a published document
     under Agent drafts, which holds text edits only, or the source is a new document at a
-    `catalog://` address, `card_address`); JobFailed `legal_hold` when the
-    publish drops a `source:*` tag of a held document, worded for any reader of the job's
-    status, who may not read the holds."""
+    `catalog://` address, `card_address`, or at an `entity:` address, `entity_address`);
+    JobFailed `legal_hold` when the publish drops a `source:*` tag of a held document,
+    worded for any reader of the job's status, who may not read the holds."""
     org, ns, uri, tags = job["org"], job["namespace"], job["source_uri"], list(job["tags"])
     try:
         await document_rules.judge(

@@ -499,12 +499,26 @@ origin and the records joined to it. Nothing else of an upstream reaches it, sin
 stores only declared identity columns, and the read writes nothing: no row, no cache entry, and no
 read receipt, since the record is no document.
 
+The record's namespace may be another than the one the call names, so it passes the gate of a
+namespace a reference names before the record is served, as the namespace of an item of a read of
+several does (`fetch_items.Admitted`): `restricted_access.named_namespaces`, which leaves the audit
+row of a restricted namespace, then that namespace's rules (`policy_gate.gate_namespace`). A
+record whose namespace the gate refuses answers as missing. The namespace is then noted as one the
+reply serves from (`request_work.note_served`), so a run's record of its reads names it and a
+later write of the run that restates the record is labelled with it.
+
 An address no readable record answers, one of a kind no namespace registers and a key no entity
 address can hold (a contact address, for which nothing is read) answer `found: false` through
 the same constructor a missing document's answer uses, so no answer tells a record the caller
 cannot read from none. The fields of a document's text, past, drafts or turns are refused with 422
 `entity_option` before anything is read. `loom.entity.fetch` counts each read as `found` or
 `missing`, with no kind, so its series stay few.
+
+An entity address is never a document's: a write of a caller's text that would store a new
+document at one is refused with 422 `entity_address` (`document_review.refuse_reserved_address`),
+as one at a catalogue card's `catalog://` address is with `card_address`. A document an earlier
+release stored at such an address is still listed, searched, written and deleted, and
+`knowledge.get` reads its address as the entity's.
 
 The answer's `graph` walks from the record as a links read walks from an item, the record's node at
 hop 0. Its seed keys are its address's and those of the aliases its namespace asserts for it, and
@@ -513,13 +527,17 @@ it, `mentions` read inward at both authorities: the seed relation `mentions` is 
 stored mention is a lead and a strong-only walk would find none. A `links` the caller sends
 replaces that default, with every rule of a links read, and an item the caller cannot read is
 absent and counted nowhere. A read of several items walks from each entity address among them as
-from a document, the records read in one batch (`served_records`).
+from a document, the records read one batch of 500 at a time (`served_records`), each record's
+namespace through the same gate, which asks once for the call whether a walk or an item's read
+asks first. An entity item names the namespace that holds its record, as a read of its address
+alone does; only its own `lines` and `chars` are refused, since the call's other fields are meant
+for its documents.
 
 `live` is the call the record's kind binds ([a live binding](../features/knowledge.md#a-live-binding)):
 the registration, the operation and, as its only parameter, the record's key under the binding's
 `key_param`, so no other value of the record reaches a query log upstream. A links read sets the
-same `live` on an entity node one record answers strongly, from `live_calls`, one batch of at most
-500 records per answer. No read runs it: search, `expand`, a walk and a fetch only carry it as a
+same `live` on an entity node one record answers strongly, from one `live_calls` call per 500
+records. No read runs it: search, `expand`, a walk and a fetch only carry it as a
 value, and the caller's own `live.query` runs it under the caller's reach. A fetch with `fresh`
 answers the stored record with `fresh_unavailable: "unavailable"`.
 
@@ -809,8 +827,9 @@ entity suggestions list answers `entity.suggestions` as an unknown op, which the
 the rollout. One that refuses entity addresses answers `entity.decide` and `entity.history` on an
 `entity:` address with 422 `entity_address_unsupported`, `detail.field` naming the field, and writes
 nothing; the call succeeds on a replica of this build. A build that reads no entity record answers
-`knowledge.get` of an entity address as a missing document, which confirms nothing, and serves
-entity nodes without `live`. What an older build does with decisions, and
+`knowledge.get` of an entity address as a missing document, which confirms nothing, serves
+entity nodes without `live`, and stores a new document at an entity address, which this build
+lists, searches and writes as one an earlier release stored. What an older build does with decisions, and
 what an erasure it runs leaves, while it serves beside this one is in
 [rolling upgrades](rolling-upgrades.md).
 

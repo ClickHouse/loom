@@ -1224,7 +1224,7 @@ async def test_get_names_the_link_options_it_does_not_serve(
     )  # fmt: skip
     out = KnowledgeGetOutput(found=True, source_uri=SEED)
 
-    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={})
+    walk = await item_links_read.read_item_links(inp, [("pub", SEED)], call={}, admit=world.admit)
     item_links_read.note_walk(out, walk, inp)
     out.graph = item_links_read.answer_graph(walk, None)
 

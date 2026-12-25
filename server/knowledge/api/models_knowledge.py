@@ -1604,6 +1604,10 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # reads each person key's holders once; None for a read of one document. Never on the
     # wire.
     _person_holders: Any = PrivateAttr(default=None)
+    # The namespaces the call of several documents this read is an item of may serve from
+    # (`fetch_items.Admitted`), set in process on each item's read so the call authorizes
+    # each once; None for a read of one document. Never on the wire.
+    _admitted: Any = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _unit_of_a_page(self) -> KnowledgeGetInput:
