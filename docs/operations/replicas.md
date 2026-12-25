@@ -192,3 +192,12 @@ or fence the exact runtime before the documented
 A stopped Loom replica is not a stopped ClickHouse replica. When a ClickHouse replica stops,
 `LoomReplicaDown` fires after 2 minutes, and its runbook covers the loss of the live replica
 before the stopped one returns ([LoomReplicaDown](alerts.md#loomreplicadown)).
+
+The class run's `failover` leg measures what a deployment shape keeps through these stops:
+a Loom server, a source worker, a ClickHouse replica and then a whole zone stopped while
+reads and writes run, revocations and grants raced against a zone loss on the
+asynchronous shapes, read receipts required with a replica stopped (served on a shared or
+three-zone shape, refused on two replicas), and restrictive changes on two replicas with a
+three-node Keeper. It runs once per memory authority, and its row is `legs.failover.leg`
+of the class report
+([class run legs](../benchmarks/running.md#class-run-failover-labelled-and-governance-legs)).

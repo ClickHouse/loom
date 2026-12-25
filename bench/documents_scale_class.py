@@ -53,6 +53,18 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
 - `ivf-vs-scan`: at class `100m` only, the probe-list method against the codes scan.
 - `stored-bytes`: the documents harness's leg of that name, when this checkout has it.
 
+Three more legs run only when `--leg` names them (`EXTRA_LEGS`, in
+`bench/documents_scale_governance.py`), each beside the mix with one row:
+
+- `failover` (`--shape-file`): a Loom server, a source worker, a replica and a zone
+  stopped in turn through the shape file's actions, zone-loss races of a revocation and
+  a grant, required read receipts with a replica stopped, and restrictive changes on two
+  replicas.
+- `labelled`: derived-shadow rows at 10% and 50% of each target, and the revoke of a
+  grant to everyone behind them.
+- `governance` (`--plan-rates`): the erasures, exports, evidence pack and audit chain at
+  the class's size. It erases the largest collection, so it runs last.
+
 Settings. Each leg's measured values form a plan (`plan`): a live setting is written
 through `POST /v1/admin/settings.set` with the value in force as `expected`, so a change
 made during the run is never overwritten and every write shows in the settings history;
@@ -757,6 +769,8 @@ class ClassRun:
     scoped_s: float = 600.0
     out: str = ""
     result: dict[str, Any] = field(default_factory=dict)
+    shape_file: Path | None = None  # the failover leg's deployment shape
+    plan_rates: Path | None = None  # the earlier report that seeds the governance leg
     _queries: list[cf.Query] = field(default_factory=list)
     _pool: Any = None
 
@@ -1979,6 +1993,37 @@ def stored_bytes(run: ClassRun, put: Put) -> None:
 
 
 # Each leg's measurement, in the order `LEGS` runs them.
+def failover(run: ClassRun, put: Put) -> None:
+    from bench.documents_scale_governance import failover as leg
+
+    leg(run, put)
+
+
+def labelled(run: ClassRun, put: Put) -> None:
+    from bench.documents_scale_governance import labelled as leg
+
+    leg(run, put)
+
+
+def governance(run: ClassRun, put: Put) -> None:
+    from bench.documents_scale_governance import governance as leg
+
+    leg(run, put)
+
+
+# Run only when named, after every other leg: the governance leg erases the largest
+# collection.
+EXTRA_LEGS: Final = ("failover", "labelled", "governance")
+ALL_LEGS: Final = (*LEGS, *EXTRA_LEGS)
+
+
+def ordered_legs(asked: Sequence[str] | None) -> list[str]:
+    """The legs to run: those asked (every leg but `EXTRA_LEGS` when none is), in the
+    order of `ALL_LEGS`, so the governance leg runs last."""
+    wanted = set(asked or LEGS)
+    return [leg for leg in ALL_LEGS if leg in wanted]
+
+
 RUNNERS: Final[dict[str, Callable[[ClassRun, Put], None]]] = {
     "codes-grid": codes_grid,
     "thresholds": thresholds,
@@ -1991,9 +2036,12 @@ RUNNERS: Final[dict[str, Callable[[ClassRun, Put], None]]] = {
     "scoped": scoped,
     "ivf-vs-scan": ivf_vs_scan,
     "stored-bytes": stored_bytes,
+    "failover": failover,
+    "labelled": labelled,
+    "governance": governance,
 }
 # The legs that run beside the load mix, which needs the load test's store and tokens.
-MIXED: Final = frozenset({"thresholds", "metadata-filter", "scoped", "stored-bytes"})
+MIXED: Final = frozenset({"thresholds", "metadata-filter", "scoped", "stored-bytes", *EXTRA_LEGS})
 
 
 def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
@@ -2116,7 +2164,7 @@ def run_class(args: argparse.Namespace) -> int:
     ch = ch_client(env)
     ds.own_document_stores(ch)
     stage_corpus(ch, corpus, args)
-    legs = list(dict.fromkeys(args.leg or LEGS))
+    legs = ordered_legs(args.leg)
     out = args.out or f"bench/out/documents_scale/class-{args.capacity_class}.json"
     run = ClassRun(
         base_url,
@@ -2135,6 +2183,8 @@ def run_class(args: argparse.Namespace) -> int:
         scoped_s=args.scoped_seconds,
         out=out,
         result=header(args, corpus, refusal, server),
+        shape_file=args.shape_file,
+        plan_rates=args.plan_rates,
     )
     run.read_settings()
     if MIXED & set(legs):
@@ -2190,7 +2240,23 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--compute-usd-per-hour", type=float, default=0.0, help="the deployment's compute cost"
     )
-    p.add_argument("--leg", action="append", choices=LEGS, help="a leg to run; default: all")
+    p.add_argument(
+        "--leg",
+        action="append",
+        choices=ALL_LEGS,
+        help=f"a leg to run, in the listed order; default: all but {', '.join(EXTRA_LEGS)}",
+    )
+    p.add_argument(
+        "--shape-file",
+        type=Path,
+        help="the failover leg's JSON deployment shape: its servers, workers, replicas, "
+        "Keeper nodes and the argv that stops and starts each",
+    )
+    p.add_argument(
+        "--plan-rates",
+        type=Path,
+        help="an earlier report whose audit and receipt rates seed the governance leg",
+    )
     p.add_argument("--queries", type=int, default=QUERIES, help="held-out probe queries")
     p.add_argument(
         "--index-wait-s", type=float, default=4 * 3600, help="seconds to wait for a graph"

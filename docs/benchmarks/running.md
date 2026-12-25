@@ -1583,6 +1583,91 @@ rows it would hold fail. `settings.history` shows every write. A setting an admi
 says so. A value held in a table's definition, such as a column's codec, needs a rebuild
 of that table; the plan reports it and nothing writes it.
 
+### Class run: failover, labelled and governance legs
+
+Three legs of the class run run only when `--leg` names them, after every other leg and
+in this order, each beside the load mix with one row under `legs.<leg>.leg` of the class
+report. A leg is `withheld` when a precondition refuses it, `unresolved` when the mix
+beside one of its parts did not keep its rate, and `fail` on any miss:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --leg failover --shape-file shape.json \
+    --leg labelled --leg governance --plan-rates earlier-class-report.json
+```
+
+`failover` needs `--shape-file`, a JSON file that names the deployment's Loom servers,
+source workers, ClickHouse replicas and Keeper nodes by zone, and the argv that stops and
+starts each of them. Without it the leg is withheld and the others run:
+
+```json
+{
+  "name": "acme-three-zone",
+  "kind": "three_zone",
+  "authority": "clickhouse",
+  "servers": [{ "name": "loom-a", "zone": "z1", "url": "https://loom-a.example.com" }],
+  "source_workers": [{ "name": "worker-a", "zone": "z1" }],
+  "replicas": [
+    {
+      "name": "ch-z1",
+      "zone": "z1",
+      "http": "https://user:pass@ch-z1.example.com:8443",
+      "keeper": "keeper-z1"
+    }
+  ],
+  "keepers": [["keeper-z1", "z1"]],
+  "actions": {
+    "ch-z1": { "stop": ["ops", "stop", "ch-z1"], "start": ["ops", "start", "ch-z1"] },
+    "zone:z1": { "stop": ["ops", "stop-zone", "z1"], "start": ["ops", "start-zone", "z1"] }
+  }
+}
+```
+
+(One replica of three is shown; every server, worker, replica, Keeper node and zone needs
+both actions.) `kind` is `shared` (at least two replicas), `three_zone` (three replicas in
+three zones, one Keeper node in each) or `two_replica` (two replicas and three Keeper
+nodes, one in a zone that holds no replica); `authority` is the memory authority the
+deployment runs. An unknown or missing key refuses the file, naming it.
+`PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_governance.py shape.json` checks
+a file offline. Each action runs as its argv with no shell and a 600-second timeout; the
+action of a replica whose host holds a Keeper node stops both, and a start that fails
+fails the leg rather than leaving a component down. `http` is a replica's own URL, so a
+read that must see what that replica holds goes to it alone. Every server the file
+names reports its version from `/v1/health` into the row, so a run with builds N-1 and N
+side by side records both. The leg stops, in turn, a server, a source worker, a replica
+and a zone while probe reads inside a run and probe writes run; races a token
+revocation and a confirmed grant to `public` against a zone loss three times on the
+asynchronous shapes; sets `audit_reads_required` to `all` with a replica stopped; and on
+two replicas makes a revocation, a legal hold and a memory deletion and waits for their
+governance journal records. A class is admitted on both memory authorities, so run the
+leg once against a deployment of each.
+
+`labelled` writes the bench org's derived shadows straight into ClickHouse, copies of
+each target's own rows at 10% and then 50% of target and shadow, so it needs the label
+sets table and free disk for 1.2 times the corpus. It then grants everyone on an input
+namespace, has a bot write behind the grant, revokes it with the targets on a graph and
+again on the compressed scan, and reads `system.query_log` on every replica for the
+holder's statements. The run's tokens come from `mint-token`, so the run's environment
+holds the deployment's signing key.
+
+`governance` needs `--plan-rates`, an earlier class report (or a file holding
+`{"rates": {"audit": <rows/s>, "receipts": <rows/s>}}`) whose audit and receipt rates
+seed 92 days of history before the audit chain seals its first window; an earlier
+passing run of the same class also lowers the preview time bound to its own figure. It
+is withheld when the chain has sealed a window, when `compliance_export_max_bytes` is
+not its default, or when the bench org holds fewer namespaces than the class. It runs
+last because it erases the largest collection, which the next run loads again. Its
+identifier search runs the shell script `loom erasure speaker preview` prints, so the
+host needs `sh` and `jq`. It spends on top of the load mix's `assistant.ask` answers:
+seeding the person uploads 13,020 meetings and makes about 40,000 embedded derived-row
+writes (the extractor's decisions among them) and 20,000 links, about 8 million
+embedding tokens at about 200 tokens a row, besides the extractor's model calls over the
+seeded meetings; the report holds the spend against `--spend-cap-usd`. Every row it
+writes is in the bench org, and every setting a leg changes is set back with `expected`
+when the leg ends, so a crashed run leaves at most one stale override, which the next
+run's `expected` refuses.
+
 ### Web CPU a call
 
 A web process's main thread runs its event loop, so the CPU one call takes there sets how

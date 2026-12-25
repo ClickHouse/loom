@@ -200,8 +200,8 @@ def test_a_leg_the_server_lacks_is_withheld_naming_what_is_missing() -> None:
 
 
 def test_every_leg_has_a_runner() -> None:
-    assert tuple(dsc.RUNNERS) == dsc.LEGS
-    assert dsc.MIXED <= set(dsc.LEGS)
+    assert tuple(dsc.RUNNERS) == dsc.ALL_LEGS == (*dsc.LEGS, *dsc.EXTRA_LEGS)
+    assert dsc.MIXED <= set(dsc.ALL_LEGS)
 
 
 # --- the codes grid -----------------------------------------------------------------------

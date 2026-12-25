@@ -62,7 +62,12 @@ It needs a server with auth on, and real vectors from a listed corpus to be evid
 `documents_scale_class.py` measures, per vector class, the value each vector search
 method's setting takes at a capacity class (`10m` or `100m`) on a listed corpus, and
 stores the measured values as those settings with `--apply-settings`
-([class run](./results.md#class-run)).
+([class run](./results.md#class-run)). Three more of its legs run only when named, each
+beside the load mix with one verdict: `failover` stops a server, a source worker, a
+replica and a zone of each replica shape, `labelled` adds derived-shadow rows and revokes
+a grant behind them, and `governance` runs the erasures, exports, evidence pack and audit
+chain at the class's size
+([failover, labelled and governance legs](./running.md#class-run-failover-labelled-and-governance-legs)).
 
 Its `analyst-isolation` leg checks that analyst queries stay off the serving compute. It
 loads four orgs of `scale_load.py`'s memory versions (20 million keys, no vectors) when the
