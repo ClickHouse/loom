@@ -1,7 +1,8 @@
 """What a full listing did not read, as pure logic: the sample draws round robin across the
 reasons within its bound, each part apart, so private entries never take a shared row's
-place; a repeated (reason, address) counts once; a chat channel entry's reason; a platform
-admin's merge of the two parts; and a stored summary reads back as it was written."""
+place; a part is truncated when an address it noted is not stored; a repeated (reason,
+address) counts once; a chat channel entry's reason; a platform admin's merge of the two
+parts; and a stored summary reads back as it was written."""
 
 from __future__ import annotations
 
@@ -36,12 +37,16 @@ def _entries(reason: str, n: int, *, private: bool = False) -> list[Entry]:
 
 
 def test_the_sample_draws_round_robin_across_reasons_in_order_up_to_its_bound() -> None:
-    per_reason = {"too_large": _entries("too_large", 400), "excluded": _entries("excluded", 400)}
-    drawn = sample(per_reason)
+    t = Tally()
+    for e in [*_entries("too_large", 400), *_entries("excluded", 400)]:
+        t.note(e)
+    drawn = sample(t.per_reason)
     assert len(drawn) == UNREAD_SAMPLE_MAX
     # `excluded` leads REASONS, so it is drawn first in each round, and neither crowds out.
     assert [e.reason for e in drawn[:4]] == ["excluded", "too_large", "excluded", "too_large"]
     assert sum(e.reason == "excluded" for e in drawn) == UNREAD_SAMPLE_MAX // 2
+    # No reason passed its own bound, yet the sample left 300 addresses out.
+    assert not t.cut and t.part(stored=len(drawn)).truncated
     assert sample({"over_budget": _entries("over_budget", 3)}, limit=10) == _entries(
         "over_budget", 3
     )
@@ -56,11 +61,16 @@ def test_private_entries_leave_the_shared_sample_and_its_truncation_unchanged() 
     shared, private = Tally(), Tally()
     for e in _entries("excluded", 10):
         shared.note(e)
-    before = (sample(shared.per_reason), shared.part())
+
+    def recorded() -> tuple[list[Entry], Part]:
+        drawn = sample(shared.per_reason)
+        return drawn, shared.part(stored=len(drawn))
+
+    before = recorded()
     for e in _entries("excluded", 600, private=True):
         private.note(e)
-    assert (sample(shared.per_reason), shared.part()) == before
-    assert not shared.cut
+    assert recorded() == before
+    assert not shared.cut and not before[1].truncated
     assert private.cut and len(sample(private.per_reason)) == UNREAD_SAMPLE_MAX
     assert private.counts["excluded"] == 600
 
@@ -76,10 +86,22 @@ def test_a_repeated_reason_and_address_counts_once_and_an_address_less_one_every
     assert [e.address for e in t.per_reason["excluded"]] == ["https://docs.example.com/a"]
 
 
-def test_counts_with_no_address_never_truncate_the_sample() -> None:
+def test_counts_with_no_address_never_truncate_the_sample_and_items_past_it_do() -> None:
     t = Tally()
     t.add({"too_large": 4, "over_cap": 0})
     assert t.part() == Part(counts={"too_large": 4})
+    t.past_sample("acl_stale", 0)
+    assert not t.cut
+    t.past_sample("acl_stale", 700)
+    assert t.part() == Part(counts={"acl_stale": 700, "too_large": 4}, truncated=True)
+
+
+def test_a_part_is_truncated_when_an_address_it_sampled_is_not_stored() -> None:
+    t = Tally()
+    for e in _entries("excluded", 3):
+        t.note(e)
+    assert not t.part(stored=3).truncated
+    assert t.part(stored=0).truncated  # no row kept, as for a private part with no mirror
 
 
 def test_holds_count_a_document_once_under_excluded_and_once_on_each_entry() -> None:

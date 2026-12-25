@@ -1284,7 +1284,11 @@ async def _record_unread(unread: source_unread.Collector, turn: TurnResult) -> S
     try:
         summary = await source_unread.flush(unread, listing_id=turn.pass_id, mirror=turn.mirror)
     except Exception as e:  # noqa: BLE001 — the unread record must not fail the turn
-        log.warning("knowledge_source_sync: %s: unread not recorded: %s", _cursor_of(unread.src), e)
+        log.warning(
+            "knowledge_source_sync: %s: unread not recorded: %s",
+            _cursor_of(unread.src),
+            type(e).__name__,
+        )
         return None
     turn.kind_state[SUMMARY_KEY] = summary.stored()
     return summary

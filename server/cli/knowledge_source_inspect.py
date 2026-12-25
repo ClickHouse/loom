@@ -347,10 +347,10 @@ def _retirements(out: dict[str, Any]) -> list[str]:
 
 def _not_read(out: dict[str, Any]) -> list[str]:
     """An admin's `unread` block under "Not read": when the listing was recorded and its
-    counts (`unread_counts`), then a line per keep-out entry and the first `SHOWN_ROWS`
-    sampled items, each its reason, rule and address, and whether the sample leaves items
-    out; one line for a record only platform admins are shown. Nothing for an answer that
-    holds none."""
+    counts (`unread_counts`), then a line per keep-out entry, the sampled items as a
+    `sample` section (`_section`), each its reason, rule and address, and whether the
+    sample leaves items out; one line for a record only platform admins are shown.
+    Nothing for an answer that holds none."""
     unread = out.get("unread")
     if not isinstance(unread, dict):
         return []
@@ -369,9 +369,7 @@ def _not_read(out: dict[str, Any]) -> list[str]:
         f" {_documents(i.get('count'))}"
         for i in kept
     ]
-    lines += [f"  {_row(i, ('reason', 'rule_id', 'address'))}" for i in sampled[:SHOWN_ROWS]]
-    if len(sampled) > SHOWN_ROWS:
-        lines.append(f"  and {len(sampled) - SHOWN_ROWS} more")
+    lines += [f"  {line}" for line in _section("sample", sampled, ("reason", "rule_id", "address"))]
     if unread.get("truncated"):
         lines.append("  the sample leaves out some of the items not read")
     return lines
@@ -379,7 +377,7 @@ def _not_read(out: dict[str, Any]) -> list[str]:
 
 def _documents(count: Any) -> str:
     n = count if type(count) is int else 0
-    return f"{n:,} document" if n == 1 else f"{n:,} documents"
+    return f"{n} document" if n == 1 else f"{n} documents"
 
 
 def _cmd_check(args: argparse.Namespace) -> int:

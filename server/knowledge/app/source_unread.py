@@ -143,8 +143,9 @@ def note_kept_out(entry_id: str, address: str) -> None:
         col.note_kept_out(entry_id, address)
 
 
-def _iso(at: datetime) -> str:
-    return as_aware_utc(at).isoformat(timespec="seconds")
+def _iso(value: Any) -> str:
+    at = as_aware_utc(value)
+    return at.isoformat(timespec="seconds") if at is not None else ""
 
 
 async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
@@ -152,15 +153,18 @@ async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
     entry's copies would be ('' when the source's namespace has none, whose private rows
     are then not stored): the copies past the source's permission lag counted under
     `acl_stale`, a sample of the addresses inserted once every live replica runs the
-    table's migration, and each keep-out entry's line dated. A failed read of the copies
-    or the dates is logged and leaves that reason uncounted or those dates ''; a failed
-    insert raises, and the caller keeps the summary it had."""
+    table's migration, and each keep-out entry's line dated. A part is truncated when an
+    address it noted is not stored. A failed read of the copies or the dates is logged and
+    leaves that reason uncounted or those dates ''; a failed insert raises, and the caller
+    keeps the summary it had."""
     src, now = col.src, utc_now()
     with query_tag(QUERY_TAG):
         uncounted = await _stale_copies(col, mirror, now)
-        await _insert(col, listing_id, mirror, now)
-        shared = col.shared.part(person=await _lines(src, col.shared))
-        private = col.private.part(uncounted=uncounted, person=await _lines(src, col.private))
+        shared_rows, private_rows = await _insert(col, listing_id, mirror, now)
+        shared = col.shared.part(stored=shared_rows, person=await _lines(src, col.shared))
+        private = col.private.part(
+            stored=private_rows, uncounted=uncounted, person=await _lines(src, col.private)
+        )
     summary = Summary(listing_id, _iso(now), shared, private)
     log.info(
         "source.unread recorded: source %s listing %s counts %s",
@@ -188,25 +192,31 @@ async def _stale_copies(col: Collector, mirror: str, now: datetime) -> tuple[str
         return ("acl_stale",)
     for address in addresses:
         col.private.note(Entry("acl_stale", address, item_private=True))
-    # The copies past the sample are counted with no address.
-    col.private.add({"acl_stale": total - len(addresses)})
+    # The copies past the read's limit are counted, their addresses left out.
+    col.private.past_sample("acl_stale", total - len(addresses))
     return ()
 
 
-async def _insert(col: Collector, listing_id: str, mirror: str, now: datetime) -> None:
+async def _insert(col: Collector, listing_id: str, mirror: str, now: datetime) -> tuple[int, int]:
+    """Store each part's sample once every live replica runs the table's migration, the
+    private one only in `mirror`; how many rows the shared and the private part stored."""
     if not await machines.fleet_at_cached(store.UNREAD_MIGRATION):
-        return
+        return 0, 0
     src = col.src
-    rows = [
+    shared = [
         store.unread_row(src, listing_id, e, namespace=src.namespace, at=now)
         for e in sample(col.shared.per_reason)
     ]
-    if mirror:
-        rows += [
+    private = (
+        [
             store.unread_row(src, listing_id, e, namespace=mirror, at=now)
             for e in sample(col.private.per_reason)
         ]
-    await store.insert(rows)
+        if mirror
+        else []
+    )
+    await store.insert([*shared, *private])
+    return len(shared), len(private)
 
 
 async def _lines(src: KnowledgeSource, tally: Tally) -> list[PersonLine]:
@@ -253,13 +263,12 @@ def _lines_of(part: Part) -> list[UnreadItem]:
 
 
 def _row_item(row: Mapping[str, Any]) -> UnreadItem:
-    at = as_aware_utc(row["seen_at"])
     return UnreadItem(
         reason=str(row["reason"]),
         address=str(row["address"]),
         rule_id=str(row["rule_id"]),
         item_key=str(row["item_key"]),
-        seen_at=at.isoformat(timespec="seconds") if at is not None else "",
+        seen_at=_iso(row["seen_at"]),
     )
 
 

@@ -3915,11 +3915,13 @@ def test_the_turn_that_ends_a_full_listing_records_what_it_did_not_read(
     turn, detail = _run()
     assert turn is not None and turn.status == "ok"
     assert detail["unread"] == recorded
-    # While a live replica runs a build without the table, the summary alone is recorded.
+    # While a live replica runs a build without the table, the summary alone is recorded,
+    # its sample left out.
     full.update(insert_fails=False, fleet=False)
     turn, detail = _run()
     assert detail["unread"]["listing_id"] == turn.pass_id != recorded["listing_id"]
-    assert detail["unread"]["shared"] == recorded["shared"] and len(inserted) == 2
+    assert detail["unread"]["shared"] == {**recorded["shared"], "truncated": True}
+    assert not recorded["shared"]["truncated"] and len(inserted) == 2
 
 
 @pytest.mark.parametrize(

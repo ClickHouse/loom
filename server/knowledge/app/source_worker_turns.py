@@ -943,7 +943,6 @@ async def _commit(
         after = holds.observed(
             after, [copy_uri(src, seen.document_id) for seen in input.observations]
         )
-        unread = _unread(src, input, full=full, turn_id=turn_id)
         after.update(
             checkpoint=input.checkpoint,
             turn=turn_id,
@@ -955,7 +954,7 @@ async def _commit(
             # A listing whose absence check did not run to its end clears no held count.
             **_absent_state(absent, turn_id, listed_all=input.done and checked),
             **report,
-            **({SUMMARY_KEY: unread.stored()} if unread is not None else {}),
+            **_unread(src, input, full=full, turn_id=turn_id),
         )
         recorded = _turn_progress(
             turn, after, state, input, full=full, same_turn=same_turn, held=absent.held, now=now
@@ -978,9 +977,7 @@ async def _commit(
         )
         if answer.qualification == "stored":
             _qualified(src, after[conformance.REPORT_KEY])
-        _count_field_profile(after["counts"], state.counts if same_turn else {})
-        if unread is not None:
-            source_unread.recorded(unread)
+        _counted(after, state.counts if same_turn else {}, turn_id=turn_id)
         if input.done:
             _verified(src)
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
@@ -998,12 +995,12 @@ def _unread(
     *,
     full: bool,
     turn_id: str,
-) -> Summary | None:
-    """The record of what the turn's listing did not read, from the counts its last
-    commit carried, when that commit ends a complete full listing; else None, and the
-    last record stays."""
+) -> dict[str, Any]:
+    """The sync state's record of what the turn `turn_id`'s listing did not read, from
+    the counts its last commit carried, when that commit ends a complete full listing;
+    else nothing, and the last record stays."""
     if not (input.done and full and input.listing == "complete" and not input.error):
-        return None
+        return {}
     counts = input.counts
     unread = {
         "too_large": counts.too_large,
@@ -1011,7 +1008,18 @@ def _unread(
         "over_budget": counts.over_budget,
         "acl_stale": counts.acl_stale,
     }
-    return source_unread.counted(src, listing_id=turn_id, counts=unread)
+    return {SUMMARY_KEY: source_unread.counted(src, listing_id=turn_id, counts=unread).stored()}
+
+
+def _counted(after: dict[str, Any], before: dict[str, int], *, turn_id: str) -> None:
+    """Count what the commit of the turn `turn_id` wrote in its sync state `after`: what
+    its field profile did since `before` (`_count_field_profile`), and the record of what
+    its listing did not read when the commit made it, so a write that fails counts
+    nothing."""
+    _count_field_profile(after["counts"], before)
+    summary = Summary.of(after.get(SUMMARY_KEY))
+    if summary is not None and summary.listing_id == turn_id:
+        source_unread.recorded(summary)
 
 
 def _turn_progress(

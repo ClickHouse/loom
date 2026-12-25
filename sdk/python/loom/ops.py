@@ -23658,7 +23658,7 @@ class KnowledgeSourceUnread(TypedDict, total=False):
 
 
 class UnreadItem(TypedDict, total=False):
-    "One item the listing did not read, or one keep-out line: `reason` `excluded`,"
+    "One item the listing did not read, or one keep-out line."
 
     reason: Required[str]
     address: NotRequired[str]

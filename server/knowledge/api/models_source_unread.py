@@ -7,20 +7,17 @@ from __future__ import annotations
 from pydantic import BaseModel, Field
 
 UNREAD_DESCRIPTION = (
-    "What the source's last complete full listing saw and did not read, by reason, to an "
-    "administrator of the namespace: counts on list, and on inspect also a sample of the "
-    "items. A platform admin is shown every item; any other administrator is not shown the "
-    "items of a private channel, and of a source whose every item is private only "
-    "`private_only`. A Slack source's listing spans many turns, and its "
-    "`excluded` counts only what the turn that ended it kept out. Null before a listing was "
-    "recorded, when it could not be read (noted in `degraded` as `unread_failed`), and to "
-    "anyone else."
+    "What the source's last complete full listing saw and did not read, by reason, for a "
+    "namespace admin; null for anyone else, before a listing was recorded, or when it could "
+    "not be read (`unread_failed` in `degraded`)."
 )
 
 
 class UnreadItem(BaseModel):
-    """One item the listing did not read, or one keep-out line: `reason` `excluded`,
-    `rule_id` `person`, no address, and the entry's id, date and document count."""
+    """One item the listing did not read, or one keep-out line.
+
+    A keep-out line has `reason` `excluded`, `rule_id` `person`, no address, and the
+    entry's id, date and document count."""
 
     reason: str = Field(..., description="Why the item was not read: one of the reason ids.")
     address: str = Field(
@@ -35,7 +32,9 @@ class UnreadItem(BaseModel):
         default="", description="The source item the address belongs to, such as `channel:<id>`."
     )
     seen_at: str = Field(
-        default="", description="When the listing saw it, ISO UTC; '' on a keep-out line."
+        default="",
+        description="When the listing that did not read it was recorded, ISO UTC; '' on a "
+        "keep-out line.",
     )
     entry_id: str = Field(default="", description="The keep-out entry's id, on a keep-out line.")
     created_at: str = Field(
@@ -73,7 +72,6 @@ class KnowledgeSourceUnread(BaseModel):
     )
     private_only: bool = Field(
         default=False,
-        description="Whether every item of the source is a private entry, whose record only "
-        "platform admins are shown: then `listing_id` and `at` are '' and nothing is counted. "
-        "Answered to any other administrator, from the source's configuration alone.",
+        description="Whether every item of the source is private, so only platform admins "
+        "are shown its record and this answer holds nothing else.",
     )

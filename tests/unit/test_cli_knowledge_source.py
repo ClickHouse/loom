@@ -917,7 +917,7 @@ def test_list_unread_prints_what_each_source_s_last_full_listing_did_not_read(
     assert _run(["list", "--namespace", "docs", "--org", "acme", "--unread"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "SOURCE       LISTING                    NOT READ",
-        "design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1,200, acl_stale=unknown",
+        "design-docs  2026-12-01T09:30:00+00:00  excluded=3, too_large=1200, acl_stale=unknown",
         "orders       —                          —",
         "wiki         2026-12-02T09:30:00+00:00  none",
         "shares       —                          "

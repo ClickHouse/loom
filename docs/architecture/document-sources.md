@@ -227,27 +227,29 @@ reasons whose count could not be read (`uncounted`), whether the sample left an 
 (`truncated`) and the keep-out lines. The sample, at most 500 addresses a part, drawn round
 robin across the reasons so none crowds out another, goes into
 `loom.knowledge_source_unread`, the shared part's rows under the source's namespace and the
-private part's under its mirror; the rows expire after 30 days. Each keep-out entry that
-held a document gets one line in its part, at most 200 a part: the entry's id, its date and
-how many documents it held, never an address, a title or the person. The entries are those
-of the source's namespace, whose entries every write of the source applies, also where its
-copies live in the mirror, and the lines are dated from that namespace's entries. A held
-document the turn did not fetch, past the source's or the org's document bound, is not in
-the count.
+private part's under its mirror; the rows expire after 30 days. A part is `truncated` when
+an address it noted is not stored: past the sample's bound or the limit of the stale-copy
+read, in the private part of a source with no mirror, or while the rows are not inserted
+yet (below). Each keep-out entry that held a document gets one line in its part, at most
+200 a part: the entry's id, its date and how many documents it held, never an address, a
+title or the person. The entries are those of the source's namespace, whose entries every
+write of the source applies, also where its copies live in the mirror, and the lines are
+dated from that namespace's entries. A held document the turn did not fetch, past the
+source's or the org's document bound, is not in the count.
 
-An entry is private when every item of its source is a private entry (a source whose
-copies are not shown to every reader of its namespace, or live in the mirror:
-`all_private`), or when the item itself is private (a private channel).
-`knowledge.source.list` and `knowledge.source.inspect` answer `unread` to a namespace admin
-alone (`answers`): a platform admin sees both parts summed, and any other admin the shared
-part alone, byte-identical whether or not the listing noted private entries, so nothing
-such an admin receives is computed from one. For a source whose every item is private
-that admin gets `private_only: true` with no counts, from the source's configuration and
-with no read, so it is never told that the listing read everything. Inspect adds the
-keep-out lines and the sampled rows, the mirror's rows only to a platform admin. Only a
-platform admin's request reads the mirror, once for the progress and the record of every
-source whose sync state lives there (`source_passes.mirror_side`). A failed read answers
-`unread: null` and names `unread_failed` in `degraded`.
+An entry is private when every item of its source is a private entry (a source whose copies
+are not shown to every reader of its namespace, or live in the mirror: `all_private`), or
+when the item itself is private (a private channel). `knowledge.source.list` and
+`knowledge.source.inspect` answer `unread` to a namespace admin alone (`answers`): a
+platform admin sees both parts summed, and any other admin the shared part alone,
+byte-identical whether or not the listing noted private entries, so nothing such an admin
+receives is computed from one. For a source whose every item is private that admin gets
+`private_only: true` with no counts, from the source's configuration and with no read, so
+it is never told that the listing read everything. List and inspect both carry the keep-out
+lines in `items`, and inspect adds the sampled rows, the mirror's rows only to a platform
+admin. Only a platform admin's request reads the mirror, once for the progress and the
+record of every source whose sync state lives there (`source_passes.mirror_side`). A failed
+read answers `unread: null` and names `unread_failed` in `degraded`.
 
 The copies past the permission lag are read once per record, for a source whose copies
 carry access lists, from its mirror under `FINAL` within 30 seconds; a failed read leaves

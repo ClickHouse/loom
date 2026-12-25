@@ -271,11 +271,12 @@ def test_an_admin_s_unread_record_prints_under_not_read(
         "items": items,
     }
     lines = _shown(monkeypatch, capsys, _plain(unread=unread))
-    assert lines[-5:] == [
+    assert lines[-6:] == [
         f"Not read (listing pass-1, {at}): excluded=4, acl_stale=unknown",
         f"  kept out by a person erasure: entry sx_1, {at}, 2 documents",
         "  kept out by a person erasure: entry sx_2, date unknown, 1 document",
-        "  excluded\tr-1\thttps://docs.example.com/a",
+        "  sample: 1",
+        "    excluded\tr-1\thttps://docs.example.com/a",
         "  the sample leaves out some of the items not read",
     ]
     assert not any("unread" in line for line in lines)

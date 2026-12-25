@@ -3041,11 +3041,12 @@ describes the last complete full listing.
 | `over_budget`    | Documents a worker's listing left past its budget                                                                                     |
 
 `unread` holds the listing's id (its pass id), when it was recorded, exact `counts` by
-reason, `uncounted` for a reason whose count could not be read, and on inspect `items`:
-first one line per person-erasure entry that kept documents out (`rule_id` `person`, the
-entry's id, its date and how many documents it held, never an address), then a sample of
-the addresses, at most 500 a part, drawn evenly across the reasons. `truncated` says the
-sample left some out. A worker source records its counts only, with no address.
+reason, `uncounted` for a reason whose count could not be read, and `items`: on list and
+inspect one line per person-erasure entry that kept documents out (`rule_id` `person`, the
+entry's id, its date and how many documents it held, never an address), and on inspect
+then a sample of the addresses, at most 500 a part, drawn evenly across the reasons.
+`truncated` says the sample leaves out an address the listing noted. A worker source
+records its counts only, with no address.
 
 A mirrored source's items and a private channel's are private entries: a platform admin
 sees them summed with the rest, and every other admin sees the answer as if the listing

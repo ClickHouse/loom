@@ -11205,7 +11205,7 @@ export interface KnowledgeSourceUnread {
   truncated?: boolean;
   /** One keep-out line per person erasure's entry that kept documents out, oldest first; on inspect then the sampled items, at most 500 a part. */
   items?: UnreadItem[];
-  /** Whether every item of the source is a private entry, whose record only platform admins are shown: then `listing_id` and `at` are '' and nothing is counted. Answ */
+  /** Whether every item of the source is private, so only platform admins are shown its record and this answer holds nothing else. */
   private_only?: boolean;
 }
 
@@ -11218,7 +11218,7 @@ export interface UnreadItem {
   rule_id?: string;
   /** The source item the address belongs to, such as `channel:<id>`. */
   item_key?: string;
-  /** When the listing saw it, ISO UTC; '' on a keep-out line. */
+  /** When the listing that did not read it was recorded, ISO UTC; '' on a keep-out line. */
   seen_at?: string;
   /** The keep-out entry's id, on a keep-out line. */
   entry_id?: string;
@@ -11325,7 +11325,7 @@ export interface KnowledgeSourceInspectOutput {
   progress?: KnowledgeSourceProgress | null;
   /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whos */
   last_good_pass?: KnowledgeSourcePass[];
-  /** What the source's last complete full listing saw and did not read, by reason, to an administrator of the namespace: counts on list, and on inspect also a sample */
+  /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or whe */
   unread?: KnowledgeSourceUnread | null;
   /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
   archive_imports?: KnowledgeSourceArchiveImport[];
@@ -11435,7 +11435,7 @@ export interface KnowledgeSourceEntry {
   progress?: KnowledgeSourceProgress | null;
   /** The source's newest pass that ended ok in the last seven days, one per engine, to a caller shown its `sync`, from its home namespace's records; of a source whos */
   last_good_pass?: KnowledgeSourcePass[];
-  /** What the source's last complete full listing saw and did not read, by reason, to an administrator of the namespace: counts on list, and on inspect also a sample */
+  /** What the source's last complete full listing saw and did not read, by reason, for a namespace admin; null for anyone else, before a listing was recorded, or whe */
   unread?: KnowledgeSourceUnread | null;
   /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
   access_missing?: number | null;

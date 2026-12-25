@@ -1800,7 +1800,7 @@ def unread_counts(unread: dict[str, Any]) -> str:
         return PRIVATE_ONLY
     counts = unread.get("counts")
     pairs = [
-        f"{_one_line(str(reason))}={n:,}"
+        f"{_one_line(str(reason))}={n}"
         for reason, n in (counts.items() if isinstance(counts, dict) else ())
         if type(n) is int
     ]

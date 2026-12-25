@@ -195,11 +195,18 @@ class Tally:
             self.cut = True
 
     def add(self, counts: Mapping[str, int]) -> None:
-        """Counts that carry no address (a worker's commit, the copies past their access
-        lag): counted, never sampled, so they never set `cut`."""
+        """Counts that carry no address (a worker's commit): counted, never sampled, so
+        they never set `cut`."""
         for reason, n in counts.items():
             if n > 0:
                 self.counts[reason] += n
+
+    def past_sample(self, reason: Reason, n: int) -> None:
+        """`n` more items of `reason` that have an address the sample has no room for,
+        such as the copies past the read of the stale ones: counted, and `cut`."""
+        if n > 0:
+            self.counts[reason] += n
+            self.cut = True
 
     def hold(self, entry_id: str, address: str) -> None:
         """One document the keep-out entry `entry_id` kept out whole at `address`: once on
@@ -210,12 +217,21 @@ class Tally:
         if self._first((PERSON_REASON, address)):
             self.counts[PERSON_REASON] += 1
 
-    def part(self, *, uncounted: Collection[str] = (), person: Sequence[PersonLine] = ()) -> Part:
-        """The part this tally records: `uncounted` reasons left out of its counts."""
+    def part(
+        self,
+        *,
+        stored: int = 0,
+        uncounted: Collection[str] = (),
+        person: Sequence[PersonLine] = (),
+    ) -> Part:
+        """The part this tally records once the store kept `stored` of its sampled
+        addresses: `uncounted` reasons left out of its counts, and truncated when an
+        address it noted is not stored."""
+        sampled = sum(map(len, self.per_reason.values()))
         return Part(
             counts={r: self.counts[r] for r in ordered(self.counts) if r not in uncounted},
             uncounted=tuple(ordered(uncounted)),
-            truncated=self.cut,
+            truncated=self.cut or sampled > stored,
             person=tuple(sorted(person, key=_line_order)),
         )
 

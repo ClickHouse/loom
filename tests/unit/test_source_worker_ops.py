@@ -64,6 +64,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
+from server.knowledge.domain.source_unread import Summary
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -3809,12 +3810,15 @@ def test_the_commit_that_completes_a_full_listing_records_the_counts_it_did_not_
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a worker's complete full listing leaves no record of what it did not read,
-    the record holds an address, or a partial listing's commit replaces the last record."""
+    the record holds an address, a partial listing's commit replaces the last record, or
+    the metric counts a record other than once, for the commit that made it."""
+    counted: list[Any] = []
 
     async def record(records: list[Any]) -> None:
         pass
 
     monkeypatch.setattr(turns.source_passes, "record", record)
+    monkeypatch.setattr(turns.source_unread, "recorded", counted.append)
     world.assign()
     claim = _claim().claim
     counts = {"listed": 9, "uploaded": 5, "too_large": 2, "over_budget": 1, "failed": 1}
@@ -3825,12 +3829,13 @@ def test_the_commit_that_completes_a_full_listing_records_the_counts_it_did_not_
     shown = {**recorded["shared"]["counts"], **recorded["private"]["counts"]}
     assert shown == {"too_large": 2, "over_budget": 1}
     assert recorded["shared"]["person"] == recorded["private"]["person"] == []
+    assert counted == [Summary.of(recorded)]
     # A listing the worker could not finish leaves the last record as it was.
     world.tick(INTERVAL)
     again = _claim().claim
     counts = {"listed": 3, "too_large": 7}
     assert _done(again, counts=counts, listing="partial").status == "ok"
-    assert world.detail()["unread"] == recorded
+    assert world.detail()["unread"] == recorded and len(counted) == 1
 
 
 def test_a_turn_claimed_with_no_checkpoint_starts_a_new_listing(
