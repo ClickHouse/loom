@@ -1208,8 +1208,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   `typesVersions`, or, where a link a member reads leads to the package, its `imports` or
   `type`, which its own files' imports read (a limit: a member only a `paths` alias leads
   there moves too, unselected), or its `version` or `peerDependencies`, by which the
-  compiler merges it with another copy of its name; a `package.json` link changes with
-  the file it names),
+  compiler merges it with another copy of its name, where a config resolves it through
+  that link rather than by an alias the rewrite writes; a `package.json` link changes
+  with the file it names),
   since a `paths` alias or a package's `exports` can retarget an import in a file that did
   not change. So does a window whose added or deleted files move the source the
   workspace `paths` rewrite maps an export to, or that changes a link (a
@@ -1395,8 +1396,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   config counts when it is a tsconfig, a jsconfig or a member's own config of a project a
   member's reference walk reaches, also where the window changes only the file a link
   stands for (`app/tsconfig.json` linked to `tsconfig.src.json`) or a link on the way; a
-  `tools/tsconfig.json` nothing references gives no file away. A reference the config named at the base and names no longer counts too, for
-  each project it reached there that no walk reaches now. A file counts where the config's
+  `tools/tsconfig.json` nothing references gives no file away. A reference the config
+  named at the base and names no longer counts too, for each project it reached there
+  that no walk reaches now. A file counts where the config's
   project would own it if it listed it: an error-free project comes before one with a
   config diagnostic, then one whose directory holds the file, then the most specific, then
   the first by name. A project whose config holds a diagnostic, or does not parse, is not
@@ -3836,9 +3838,9 @@ layout: the producer's batches of the commit's other modules apply their files a
 those marks. A module none of them builds, one `MODULES` or `MODULES_FILE` leaves out or
 one that fails to build, keeps its marks until a delta applies its files or a full run
 does, as no later batch reads that window again, so incoming answers in the namespace
-stay a lower bound until then. A change neither read finds stays unmarked only where no entry mirrors the
-namespace: one whose row the fast tier wrote before the previous move, and a deleted
-`go.mod` or `go.work`.
+stay a lower bound until then. A change neither read finds stays unmarked only where no
+entry mirrors the namespace: one whose row the fast tier wrote before the previous move,
+and a deleted `go.mod` or `go.work`.
 
 That read misses a file whose module the branch removed while the file stayed as it
 was. Before it builds a module, the producer uploads a batch that deletes each Go file

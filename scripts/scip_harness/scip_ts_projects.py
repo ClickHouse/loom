@@ -2497,7 +2497,7 @@ def sources_moved_for(
         # entries a patched config takes so among them, which `_aliased_moved` adds to
         # `linked`: an alias the rewrite writes names a file, which every importer, a
         # copy's own files too, resolves the name to, so it merges or splits no copy
-        or links.leads_into(p for p in identity_moved if (root / p).parent in linked)
+        or links.leads_into([p for p in identity_moved if (root / p).parent in linked])
     )
     return SourcesMoved(moved, by_name)
 
