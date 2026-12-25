@@ -169,7 +169,7 @@ vector search once the worker's walk over every memory reaches them, one slice o
    hold covers, and on the target `place` refuses an address it does not hold, naming it
    (`unknown_document`). Then register first each source and repository a hold names, and
    add it to the hold at once
-   (`loom holds update <hold> --org <org> --namespace <ns> --add-source <name>`, or
+   (`loom holds update <hold> --org <target-org> --namespace <ns> --add-source <name>`, or
    `--add-repository <repo>`), or place the hold on it there if the hold covers no carried
    document. Where it counts `directory_erasures`, the target's org identity source lists
    those people again while the upstream directory does: the source keeps only a hash of
