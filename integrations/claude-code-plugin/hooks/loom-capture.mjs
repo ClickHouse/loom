@@ -404,7 +404,9 @@ async function main() {
   const { off } = view;
   // The launcher records the other client's files before detaching this hook.
   if (
-    (process.env.LOOM_PROMPT_FOCUS === "on" || process.env.LOOM_PROMPT_OVERLAP === "on") &&
+    (process.env.LOOM_PROMPT_FOCUS === "on" ||
+      process.env.LOOM_PROMPT_OVERLAP === "on" ||
+      process.env.LOOM_PROMPT_REUSE === "on") &&
     hookClient() === "codex"
   ) {
     (await import("../lib/prompt-focus.mjs")).noteFocus(resolvedEvent, payload, view);

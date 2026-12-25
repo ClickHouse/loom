@@ -573,3 +573,79 @@ def test_resumed_exec_turns_keep_cache_and_listing_unknowns(tmp_path: Path, cont
         assert turn["input_tokens"] == 13 and turn["cache_read_input_tokens"] == 77
         assert turn["listed"] is None and turn["reported_dollars"] is None
         assert turn["cache_creation_input_tokens"] is None
+
+
+def test_local_repeats_are_distinct_from_code_tool_delivery(tmp_path: Path, context: Row) -> None:
+    first = [INIT, *call("a", "Read", "1→one", file_path=PATH), END]
+    second = [INIT, *call("b", "Read", "1→one", file_path=PATH), END]
+    reset = [
+        INIT,
+        {"type": "system", "subtype": "compact_boundary"},
+        *call("c", "Read", "1→one", file_path=PATH),
+        END,
+    ]
+    result = _turns(tmp_path, context, first, second, reset)
+    assert [turn["local_repeats"] for turn in result["turns"]] == [0, 1, 0]
+    assert [turn["rereads"] for turn in result["turns"]] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("codex", [False, True])
+def test_planner_counts_need_the_same_session_and_one_record_per_turn(
+    tmp_path: Path, context: Row, codex: bool
+) -> None:
+    import hashlib
+
+    from bench.client_receipts import collect_turns
+
+    group = [*START, DONE] if codex else [INIT, MESSAGE, END]
+
+    def report() -> Row | None:
+        return collect_turns(
+            stream(*(group * 3)), context, tmp_path, codex=codex, prompt_receipt_dir=tmp_path
+        )["prompt_plan"]
+
+    assert report() is None
+    key = hashlib.sha1(b"private").hexdigest()[:12]
+    path = tmp_path / f"loom-prompt-decisions-{key}.jsonl"
+    record = dict(
+        client="codex" if codex else "claude-code",
+        action="visible",
+        route="symbol",
+        recheck=False,
+        bytes=0,
+    )
+    records = [
+        record,
+        dict(record, action="pointer", bytes=119, recheck=True),
+        dict(record, action="pointer", route="edit", bytes=170),
+    ]
+
+    def write(rows: list[Row]) -> None:
+        path.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in rows))
+        path.chmod(0o600)
+
+    write(records)
+    result = report()
+    assert result == {
+        "actions": {"visible": 1, "pointer": 2},
+        "routes": {"symbol": 2, "edit": 1},
+        "automatic_lookups_suppressed": 1,
+        "read_or_recheck_prompts": 1,
+        "pointer_bytes": 289,
+    }
+    for change in (
+        dict(client="other"),
+        dict(recheck=True),
+        dict(route="private"),
+        dict(bytes=1),
+        dict(file="private"),
+    ):
+        write([record | change, *records[1:]])
+        assert report() is None
+    write(records[:2])
+    assert report() is None
+    write(records + [record])
+    assert report() is None
+    write(records)
+    path.chmod(0o644)
+    assert report() is None
