@@ -58,6 +58,7 @@ from server.core.datetimes import (
     to_naive_utc,
     to_naive_utc_second,
 )
+from server.core.grant_sql import UNENDED_GRANT
 
 if TYPE_CHECKING:
     from server.memory.domain.delete_marks import ChunkRule, Removed
@@ -806,10 +807,12 @@ _BEST_EFFORT_BEAT = (
     "(SELECT toUnixTimestamp(min(applied_at)) FROM loom._migrations "
     "WHERE startsWith(filename, {receipts_file:String})) AS applied_s"
 )
-# A later grant replaces the revoked head: FINAL reads only the head.
-_REVOKED = (
-    "SELECT org, namespace, subject, revoked_at FROM loom.namespace_grants FINAL "
-    "WHERE revoked_at IS NOT NULL ORDER BY revoked_at"
+# The grants that ended: `revoked`, or past their expiry with no revoke, which nothing
+# sweeps. A later grant replaces the ended head: FINAL reads only the head.
+_ENDED_GRANTS = (
+    "SELECT org, namespace, subject, revoked_at IS NOT NULL AS revoked, "
+    "ifNull(revoked_at, expires_at) AS ended_at FROM loom.namespace_grants FINAL "
+    f"WHERE NOT ({UNENDED_GRANT}) ORDER BY ended_at"
 )
 # The carried erasures the copy holds a checkpoint of later than the point, one an apply
 # of the record wrote aside, and those it completed left out.
@@ -1144,8 +1147,8 @@ async def _entries(
             scope["spelling_hashes"] = pinned_spelling_hashes(r)
         if r["scope_type"] in ("namespace", "namespace_list"):
             # What its requester could erase of the rows other namespaces hold labelled with
-            # an erased name, decided at the request; None for an older build's saga, which
-            # reached none.
+            # an erased name, decided at the request; None for a saga that reached none, an
+            # older build's or a repository removal's (`erase_namespaces_detached`).
             scope[PLAN_KEY] = key_of(str(r.get("detail") or ""), PLAN_KEY)
         if r["scope_type"] == "session":
             # The census of its last run found the session empty then: its deletes' bound.
@@ -1156,9 +1159,10 @@ async def _entries(
             # Its first completion, from which its scope wrote unfenced (`_first_completion`).
             scope["first_at"] = _when(r.get("first_at") or r["completed_at"])
         yield {"kind": "erasure", "at": _when(r["completed_at"]), **scope}
-    async for r in stream_rows(ch, _REVOKED, {}):
+    async for r in stream_rows(ch, _ENDED_GRANTS, {}):
         if kept(r["org"]):
-            yield {"kind": "grant_revoke", "at": _when(r.pop("revoked_at")), **r}
+            ended = {"at": _when(r.pop("ended_at")), "expired": not r.pop("revoked")}
+            yield {"kind": "grant_revoke", **ended, **r}
     for entry in late:  # the erasures it does not carry (`_late_erasures`)
         yield entry
 
@@ -2601,6 +2605,13 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "line says",
             file=sys.stderr,
         )
+    if run.grants_left:
+        print(
+            f"loom restore-carry: {len(run.grants_left)} grants the store ended by their "
+            "expiry are live in the copy: end each one named before the copy serves, as its "
+            "line says",
+            file=sys.stderr,
+        )
     if sessions_left:
         print(
             "loom restore-carry: the record may lack session erasures since the point, and "
@@ -2608,7 +2619,8 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "`erasure.request` for each scope erased since then that no line names",
             file=sys.stderr,
         )
-    return UNCARRIED_EXIT if uncarried or sessions_left or run.deletes_left or run.unkept else 0
+    left = uncarried or sessions_left or run.deletes_left or run.unkept or run.grants_left
+    return UNCARRIED_EXIT if left else 0
 
 
 # Entries a step reads the copy for at once.
@@ -3009,6 +3021,9 @@ class _Apply:
     # The erasures this run named not carried, by id (`_erasure`): their removal is the
     # operator's to send again.
     not_carried: set[str] = field(default_factory=set)
+    # The grants the store ended by their expiry that the copy holds live, which this run
+    # left (`_grant_revoke`): to end each is the operator's.
+    grants_left: set[tuple[str, ...]] = field(default_factory=set)
     # The keys of the delete entries the record does not prove (`_delete_entry`) whose
     # head this run left: whether to delete each is the operator's call. With the line of
     # the record that holds each delete entry of the batch, by key and version, which the
@@ -5112,6 +5127,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         record_erasure_again,
         restore_carry_apply,
     )
+    from server.erasure.domain.owner_notices import without_notices
     from server.erasure.store.ledger import trusted_row
 
     org, erasure_id = str(e["org"]), str(e["id"])
@@ -5188,7 +5204,9 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             return f"{WOULD}, {_UNRUN}"
         return f"{WOULD} ({len(done)} steps done in the copy)" if done else WOULD
     # The counts and times the done steps saved: a speaker saga's step done does not run.
-    detail = str(trusted["detail"]) if done and trusted is not None else ""
+    # Not the notices to source owners it had still to send, which the store sent since:
+    # the copy's recovery pass would send each again.
+    detail = without_notices(str(trusted["detail"])) if done and trusted is not None else ""
     input_obj, row = _ledger_row(e, run.actor, detail=detail)
     namespace = audit_namespace(input_obj.scope_type, input_obj.scope_value)
     # A backup from before the request holds no governance record of it, which its steps
@@ -5240,7 +5258,8 @@ async def _held_since(run: _Apply, e: dict[str, Any], done: set[str]) -> str:
     ClickHouse authority's. A step whose entry names no table is left out: what it
     changes follows from rows a census counts, which the copy holds none of here, as
     `entity_names.prune` reaches only the user's own names and `kinds.recompute` only the
-    hypotheses the user's experiments assessed."""
+    hypotheses the user's experiments assessed; or was written before the request, as
+    `label_reached.erase` deletes only rows labelled with an erased name's earlier life."""
     from server.erasure.app.saga_steps import authority_steps, steps_for
     from server.erasure.store.census import STEP_ONLY_TABLES
 
@@ -5541,14 +5560,17 @@ def _before_point(run: _Apply, at: datetime) -> bool:
 
 
 def _not_restored() -> set[str]:
-    """The steps that reach a store a restore of ClickHouse or of Lite does not bring
-    back: the external backends and a `loom authority migrate` pre-copy. Run again, they
-    would remove what the user sent there after the erasure."""
+    """The steps that reach past what a restore of ClickHouse or of Lite brings back: the
+    external backends and a `loom authority migrate` pre-copy, where run again they would
+    remove what the user sent there after the erasure, and the notices to the owners of the
+    table and push sources, whom the store's run told."""
     from server.erasure.app.backends import all_backends
+    from server.erasure.app.owner_notices import CAPTURE_STEP, NOTIFY_STEP
     from server.erasure.app.saga_steps import CH_AUTHORITY_STEPS
 
     verbs = ("delete_user", "delete_namespace")
-    return set(CH_AUTHORITY_STEPS) | {f"{b.name}.{verb}" for b in all_backends() for verb in verbs}
+    external = {f"{b.name}.{verb}" for b in all_backends() for verb in verbs}
+    return {*CH_AUTHORITY_STEPS, *external, CAPTURE_STEP, NOTIFY_STEP}
 
 
 def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any]:
@@ -5628,7 +5650,10 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     made after the backup is not in the copy. One past its expiry gives no access and no
     revoke takes it, so it is no live grant. A revoke takes every live grant under the
     account's spellings, so one that takes no row is read again: an earlier entry of the
-    same account, its handle and its address in one batch, may have taken it."""
+    same account, its handle and its address in one batch, may have taken it. A grant the
+    store ended by its expiry ended alone, and a revoke here would take what the account
+    holds under another spelling: one the copy holds live, from before the expiry was set,
+    is left to the operator."""
     from server.core.errors import PreconditionFailedError
     from server.core.grant_sql import unended
     from server.identity.api.models_grants import GrantsRevokeInput
@@ -5637,9 +5662,18 @@ async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
     who = {c: str(e[c]) for c in _GRANTEE}
     if head is None or not unended(head):
         return "skipped: no live grant in the copy"
-    # The record carries only a revoked head: a grant of the revocation's own second is it.
+    # The record carries only an ended head: a grant of the revocation's own second is it.
+    expired = bool(e.get("expired"))
     if as_aware_utc(head["granted_at"]) > datetime.fromisoformat(e["at"]):
-        return "skipped: granted again after the revocation"
+        return f"skipped: granted again after {'its expiry' if expired else 'the revocation'}"
+    if expired:
+        run.grants_left.add(tuple(who.values()))
+        return (
+            "not carried: the store's grant ended at its expiry, and the copy holds the "
+            "account's grant live from before that expiry was set: end it with "
+            "`grants.revoke`, which takes the account's grants under every spelling, or grant "
+            "it again with an `expires_at`"
+        )
     if not run.apply:
         return WOULD
     input_obj = GrantsRevokeInput(**who)

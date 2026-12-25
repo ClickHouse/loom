@@ -1947,9 +1947,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   says none. A namespace erasure also deletes the rows other namespaces hold labelled with
   the erased name, those its request found its requester may delete: the line's
   `label_reach` is that plan (`org` for every such row, else the namespaces with the label
-  set ids), and the apply's run deletes the copy's rows by it. A line whose
-  `label_reach` is null, from a saga of an older build, deletes none of them, as that saga
-  did: send `erasure.request` again for the namespace to delete them.
+  set ids), and the apply's run deletes the copy's rows by it, found through the copy's own
+  label sets: a row whose set the backup copied too early to hold stays, served at most to
+  its writer and to a reader of every namespace its label names. A line whose `label_reach` is null deletes none of them, as its saga did: one
+  of an older build, or a repository's removal, which plans none. After an older build's,
+  send `erasure.request` again for the namespace to delete them. A run in the copy tells no
+  owner of a table or push source: the store's run did, and its receipt in the copy lists
+  no notice.
   When the copy holds a row of its scope, as its census counts them, the entry is not
   carried: the apply runs no step, writes nothing for it and exits 3. An `erasure.request`
   sent again for the scope the record's line of that erasure names deletes every row of it
@@ -2237,10 +2241,14 @@ backup's start names each call, and a row whose `tombstoned` is false one that s
 none; once the deployment serves, delete each such key again with a token that reads its
 labelled version.
 
-A revocation that would leave a namespace no admin is refused when its other admin was
-granted after the backup: start the server with its workers off
-(`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant one again
-with `grants.create`, stop it, and run the apply again. The apply writes an audit row with
+A revocation that would leave a namespace no admin whose grant does not expire is refused
+when its other lasting admin was granted after the backup: start the server with its
+workers off (`LOOM_BACKGROUND_WORKERS=off`) on an address no client is configured for, grant
+one again with `grants.create` and no `expires_at`, stop it, and run the apply again. A
+grant the store ended by its expiry is not revoked: the expiry ended that grant alone, and
+a revoke takes the account's grants under every spelling. Where the copy holds it live,
+from before the expiry was set, the apply names it and exits 3: on such a server, end it
+with `grants.revoke`, or grant it again with an `expires_at`. The apply writes an audit row with
 `restore_carry: true` for what it issues: one `memory.delete` row for each key it
 tombstones, a clear's and a version delete's included, one `blacklist.sweep` row for each
 namespace a pattern's sweep reached once each of its tombstones stands, and the row of
@@ -2270,7 +2278,7 @@ again, it issues only what the copy still lacks. The erasure's receipt, from `er
 of the restored copy.
 
 The file does not carry knowledge document deletes, `loom.shared` rows, blacklist
-removals, copy rules and webhooks removed since, token revocations, signing keys or bots,
+removals, the lower role or the expiry to come of a grant changed since, copy rules and webhooks removed since, token revocations, signing keys or bots,
 and nothing written after the backup: the restore loses those writes, and they are not
 carried.
 

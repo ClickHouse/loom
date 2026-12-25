@@ -307,13 +307,14 @@ def _store(
         ],
     )
     ch.on(
-        "FROM loom.namespace_grants FINAL WHERE revoked_at",
+        "AS ended_at FROM loom.namespace_grants FINAL WHERE",
         [
             {
                 "org": "o",
                 "namespace": "n",
                 "subject": "carol",
-                "revoked_at": "2000-01-01T00:00:00Z",
+                "revoked": 1,
+                "ended_at": "2000-01-01T00:00:00Z",
             }
         ],
     )
@@ -399,7 +400,7 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert (erasure["person_hashes"], erasure["spelling_hashes"]) == ([PINNED], SPELLED)
     assert "mirrors" not in out.read_text()
     assert erasure["first_at"] == erasure["at"]  # no receipt names an earlier completion
-    assert revoke["subject"] == "carol"
+    assert (revoke["subject"], revoke["expired"]) == ("carol", False)
     captured = capsys.readouterr()
     assert captured.err == ""
     assert captured.out.strip().endswith(
@@ -1573,6 +1574,9 @@ def test_an_erasure_runs_again_under_its_own_id_and_request_time(
     # The stores the restore did not bring back keep what the user sent after the erasure.
     assert kwargs["previously_completed"] == restore_carry._not_restored()
     assert {"langfuse.delete_user", "authority_copy.forget"} <= kwargs["previously_completed"]
+    # Nor is a source's owner told again: the store's run told them.
+    told = {"source_owner.capture", "source_owner.notify"}
+    assert told <= kwargs["previously_completed"]
     row = kwargs["row"]
     # Its rows name the record: a later apply of another record trusts them by time alone.
     assert row["attempts"] == 1 and row["actor"] == f"process:cli:restore-carry/{_iso(NOW)}"
@@ -3556,6 +3560,27 @@ def test_a_namespace_erasure_s_reach_plan_is_carried_into_its_rerun(
         assert name == "erasure"
         held = json.loads(kwargs["row"]["detail"] or "{}")
         assert held == ({} if carried is None else {"label_reach": carried})
+
+
+def test_a_run_resumed_from_the_copy_s_row_drops_the_notices_it_had_still_to_send(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The backup holds the row of a running namespace erasure whose notice to a source's
+    owner was not sent yet. The store's run sent it since. The apply's run skips the notice
+    steps, and its row keeps no notice: the copy's recovery pass sends each pending one of
+    a completed erasure."""
+    notice = {"source_id": "s", "namespace": "n", "source": "orders", "documents": 1}
+    pending = {**notice, "channel": "webhook", "webhook_id": "w", "state": "pending"}
+    held = {"owner_notices": [pending], "owner_notices_cut": {"n": 1}, "label_reach": "org"}
+    done = _ledger("in_progress", ["memory.tombstone"]) | {"detail": json.dumps(held)}
+    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [done])
+    copy = _Copy(monkeypatch, _copy(ch))
+    scope = {"scope_type": "namespace", "scope_value": "n", "label_reach": "org"}
+    entry = _erasure(POINT + timedelta(minutes=6)) | scope
+    assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
+    ((_, kwargs),) = copy.issued
+    assert {"source_owner.capture", "source_owner.notify"} <= kwargs["previously_completed"]
+    assert json.loads(kwargs["row"]["detail"]) == {"label_reach": "org"}
 
 
 def _late(at: datetime, erasure_id: str = "e-old", **scope: str) -> dict[str, Any]:
@@ -7097,6 +7122,78 @@ def test_a_carried_revoke_of_a_grant_past_its_expiry_is_skipped(
         out = capsys.readouterr().out
         assert ("skipped: no live grant in the copy" in out) is expired, out
     assert [op for op, _ in copy.audits] == ([] if expired else ["grants.revoke"])
+
+
+@pytest.mark.parametrize("held", ["lasting", "expired", "granted again", "revoked"])
+def test_a_grant_the_store_ended_by_its_expiry_is_named_where_the_copy_holds_it_live(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    held: str,
+) -> None:
+    """After the backup an admin gave a lasting grant an expiry, which passed: no revoke
+    ended it, and the copy serves the lasting one again. The expiry ended that grant alone,
+    while a revoke takes the account's grants under every spelling, so the apply revokes
+    nothing: it names the grant, dry run included, and exits 3, until the copy holds it
+    ended. A copy that holds it with its expiry, or an account granted again since, has
+    nothing to end."""
+    from server.identity.app import grants
+
+    granted, ended = BEFORE.replace(tzinfo=None), AFTER.replace(tzinfo=None)
+    heads = {
+        "lasting": _grants(granted),
+        "expired": _grants(granted, expires_at=ended),
+        "granted again": _grants(ended + timedelta(seconds=1)),
+        "revoked": _grants(granted, revoked_at=ended),
+    }
+    ch = RecordingCH().on("FROM loom.namespace_grants FINAL", heads[held])
+    copy = _Copy(monkeypatch, _copy(ch))
+
+    async def revoke(input_obj: Any) -> Any:
+        raise AssertionError("no grant is revoked for one that ended by its expiry")
+
+    monkeypatch.setattr(grants, "revoke_grant", revoke)
+    record = _record(tmp_path, _revoke(AFTER) | {"expired": True})
+    left = held == "lasting"
+    for apply in (False, True):
+        assert _run(record, apply=apply, ch=copy.ch) == (3 if left else 0)
+        captured = capsys.readouterr()
+        assert ("not carried: the store's grant ended at its expiry" in captured.out) is left
+        assert ("1 grants the store ended by their expiry" in captured.err) is left
+        assert ("skipped: granted again after its expiry" in captured.out) is (
+            held == "granted again"
+        )
+    assert copy.audits == []
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="no clickhouse binary on PATH",
+)
+def test_the_export_reads_the_grants_that_ended_by_a_revoke_or_by_their_expiry() -> None:
+    """A row past its expiry keeps no revocation: read by `revoked_at` alone, it is left out
+    of the record. A live grant, one whose expiry is to come among them, is no end."""
+    from tests.unit import clickhouse_local
+
+    grant = {"org": "o", "namespace": "n", "role": "writer", "granted_by": "ops"}
+    ends = {
+        "revoked": {"revoked_at": "2020-01-01 00:00:00"},
+        "expired": {"expires_at": "2020-01-02 00:00:00"},
+        "lasting": {},
+        "to come": {"expires_at": "2100-01-01 00:00:00"},
+    }
+    setup = [
+        clickhouse_local.ddl("namespace_grants"),
+        *(
+            _insert("namespace_grants", json.dumps(grant | {"subject": s} | e))
+            for s, e in ends.items()
+        ),
+    ]
+    got = clickhouse_local.run(setup, restore_carry._ENDED_GRANTS)
+    assert [(r["subject"], int(r["revoked"]), r["ended_at"]) for r in got] == [
+        ("revoked", 1, "2020-01-01 00:00:00"),
+        ("expired", 0, "2020-01-02 00:00:00"),
+    ]
 
 
 @pytest.mark.parametrize("answer", ["no row", "last admin"])
