@@ -1275,9 +1275,9 @@ Upgrade the server before you change a per-document profile's `fields`.
 
 - `column`: the table marks each row whose document is gone, in the `deleted` column,
   which the profile maps. A row the table no longer holds keeps its copy, so a feed may
-  drop old rows. Only a row marked deleted or marked private loses its copy. The copy of a
-  dropped row stays as it was made: after a change of the profile's `fields`, such copies
-  keep what the earlier field profile let through, and the source's
+  drop old rows. Only a row marked deleted or marked private loses its copy. The copy of
+  a dropped row stays as it was made: after a change of the profile's `fields`, such
+  copies keep what the earlier field profile let through, and the source's
   `sync.profile_changed` stays true while one is left. Write those rows back marked
   deleted to retire their copies, and the next full listing that names every copy the
   source holds clears the mark. Or remove the source and assign it again, which retires
