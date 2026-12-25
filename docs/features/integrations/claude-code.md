@@ -598,8 +598,11 @@ is flagged or its state cannot be read, and when it is a fork of a session the p
 name. `loom: on-record` does not lift the flag, and `loom: save` and `loom: work` answer with
 the same line. The state is content-free and private to your user, in
 `~/.loom/session-protection/v1`; state that cannot be read counts as flagged, and so does a
-start that cannot name the state in the session's shell file. The state
-of a session never flagged is removed after 90 days, and a flagged session's is kept. On
+start that cannot name the state in the session's shell file. A start that cannot keep the
+session's state holds the session through a file in the temp directory, which its hooks
+read, and says why at every start, naming the directory and what it needs;
+`loom doctor --client` checks that directory. The state of a session never flagged is
+removed 90 days after its last start, and a flagged session's is kept. On
 Windows, where the plugin cannot confirm that the state is private, it keeps none: an
 automatic answer that served per-item content is withheld from its hook instead, and a
 Loom tool's answer holds only the hooks that read it.

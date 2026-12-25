@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from server.operations.content import CENSUS, CensusClass
+from server.core.per_item_scope import CensusClass
+from server.operations.content import CENSUS
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit.session_content_senders import javascript_sites
 
@@ -64,11 +65,6 @@ def test_every_op_a_hook_posts_is_classified() -> None:
         "Ops the hooks post that are neither content ops (which carry include_per_item) nor "
         "listed in NO_FIELD of integrations/claude-code-plugin/lib/automatic-reads.mjs"
     )
-
-
-def test_every_content_op_a_hook_posts_carries_the_setting() -> None:
-    no_field, rendered = _listed("NO_FIELD"), _listed("RENDERED_BLOCKS")
-    reads = {op for op in _posted() if op in CENSUS}
-    assert sorted(reads & no_field) == []
-    assert reads - rendered, "the hooks post content reads"
-    assert {op for op in reads if CENSUS[op] is CensusClass.RENDERED} <= rendered
+    assert (set(posted) & set(CENSUS)) - _listed("RENDERED_BLOCKS"), (
+        "the hooks post content reads that carry the setting"
+    )

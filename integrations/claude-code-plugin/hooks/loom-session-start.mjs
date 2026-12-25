@@ -252,11 +252,13 @@ async function main() {
   // a resume or a compaction keeps the session's own, a child of a session's
   // shell takes the one its environment names, a fork the one of the session
   // it was made from, flagged where that session is or cannot be known. This
-  // process's requests and the ones it starts read it from the environment.
+  // process's requests and the ones it starts read it from the environment;
+  // the session's later hooks read a hold where it could not be kept.
   const sid = String(payload.session_id ?? "");
   let protection = startProtection(hookClient(), sid, {
     parents: [sessionParent(sid), view.lineage],
     forked: view.forked,
+    transcript: String(payload.transcript_path || ""),
   });
   // The payload armed the gate before a fork or a `/clear` had the off
   // record this start just wrote, or the alias the session rule reads: arm it
@@ -303,7 +305,7 @@ async function main() {
   if (payload.session_id) startFlags(payload.session_id, payload.source);
   const startView = protectedView(view, protection.protected);
   if (startView.off) {
-    const { section, notice } = offStartAnswer(startView, { systemMessage: ownsMcpEntry() });
+    const { section, notice } = offStartAnswer(startView, { systemMessage: ownsMcpEntry(), notice: protection.unkept });
     process.stdout.write(sessionStartOutput(`${section}\n`, notice));
     scheduleExit(0);
     return;

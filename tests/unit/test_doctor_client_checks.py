@@ -1481,6 +1481,7 @@ _EVERY_CLIENT_LINE = {
     "client:codex:mcp",
     "client:codex:mcp-token",
     "client:flush",
+    "client:session-state",
 }
 
 
@@ -1572,6 +1573,24 @@ def test_stranded_flush_jobs_are_a_warning_with_the_cause(tmp_path: Path) -> Non
     (tmp_path / f"loom-record-Stop-{now_ms - 2_000_000}-1.json").unlink()
     name, grade, detail = dc.flush_check(tmp_path, NOW)
     assert grade == "PASS" and "1 in flight" in detail
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
+def test_session_state_that_is_not_private_fails_naming_what_it_needs(tmp_path: Path) -> None:
+    """Fails when a state directory the plugins' session rule cannot keep private passes,
+    or its line does not say what that costs and what the directory needs."""
+    state = tmp_path / ".loom" / "session-protection" / "v1"
+    name, grade, detail = dc.session_state_check(tmp_path)
+    assert (name, grade) == ("client:session-state", "PASS") and "not made yet" in detail
+    (state / "aliases").mkdir(parents=True)
+    for directory in (state, state / "aliases"):
+        directory.chmod(0o700)
+    assert dc.session_state_check(tmp_path)[1:] == ("PASS", f"{dc.tilde(state)} is private to you")
+    (state / "aliases").chmod(0o755)
+    _name, grade, detail = dc.session_state_check(tmp_path)
+    assert grade == "FAIL"
+    assert detail.startswith(f"{dc.tilde(state / 'aliases')} has mode 755: ")
+    assert "no primer, recall or capture" in detail and "(`chmod 700`)" in detail
 
 
 # ---- the doctor carries the lines ----

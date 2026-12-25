@@ -32,6 +32,7 @@ import {
   protectSession,
   protectionKept,
   sessionProtection,
+  unkeptNotice,
 } from "../lib/session-protection.mjs";
 import { A_OFF } from "../lib/session-switches.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -381,6 +382,29 @@ test("a fork of a session its start cannot name is flagged before any read", POS
   const session = await runSession({ codex: true, owned: false, helper: false, source: "fork" });
   onlyMarks(session.requests, "fork");
   assert.ok(session.startText.includes(PROTECTED_LINE), session.startText);
+});
+
+/** A seed whose session rule state the hooks can read but not bind an alias in. */
+function aliasesUnwritable({ home }) {
+  const aliases = path.join(home, ".loom", "session-protection", "v1", "aliases");
+  fs.mkdirSync(aliases, { recursive: true, mode: 0o700 });
+  fs.chmodSync(aliases, 0o500);
+}
+
+// A directory without write permission stops every user but root.
+const UNWRITABLE = { skip: POSIX.skip || process.getuid?.() === 0 };
+
+test("a session whose start cannot bind its alias sends only the ledger mark, and says why", UNWRITABLE, async () => {
+  for (const [label, run] of [
+    ["claude-code", {}],
+    ["codex", { codex: true, owned: false }],
+  ]) {
+    const session = await runSession({ ...run, helper: false, seed: aliasesUnwritable });
+    // The prompt's hooks, which the host starts without the start's environment, sent the mark.
+    assert.ok(session.rounds.flat().length > 0, label);
+    onlyMarks(session.requests, label);
+    assert.ok(session.startText.includes(unkeptNotice(true).text), `${label}: ${session.startText}`);
+  }
 });
 
 test(

@@ -38,7 +38,6 @@ export const NO_FIELD = new Set([
 /** The header that marks a read the client made on its own. */
 export const AUTOMATIC_READ_HEADERS = Object.freeze({ "x-loom-read": "automatic" });
 
-export const PER_ITEM_VALUES = Object.freeze(["own", "false", "true"]);
 const TRUE_WORDS = new Set(["true", "on", "yes", "1"]);
 const FALSE_WORDS = new Set(["false", "off", "no", "0"]);
 

@@ -430,8 +430,20 @@ marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
   as a host's declaration. A flag that
   cannot be kept (on Windows, or a state directory that cannot be written)
   withholds the answer that set it, `PROTECTION_UNKEPT`, and holds the process
-  it reached. SessionStart removes, at most once a day, the aliases and roots
-  of sessions never flagged once 90 days old.
+  it reached. SessionStart removes, at most once a day, the aliases of a root
+  never flagged once each is 90 days past its session's last start, and then
+  the root.
+- **Holds.** The host starts each hook process, so none sees the environment
+  SessionStart sets. A session whose start could not bind or flag its root,
+  or whose flag could not be kept, is held instead by
+  `loom-protecthold-<hash>.hold.json` in the temp directory, which every hook
+  of the session reads as flagged (`protectionHoldPath`). A flagged binding
+  writes the hold before its first write and flags the root before the alias
+  names it, so a start stopped part way still reads flagged. A start whose
+  state could not be kept says so at every start, naming
+  `~/.loom/session-protection/v1` and what it needs (`unkeptNotice`), and
+  `loom doctor --client` checks that directory (`client:session-state`). The
+  stale sweep removes a hold as it does an offhold file.
 - **What the person sees.** A flagged session starts, and its next prompt
   answers, with one line, once: "Loom keeps nothing from this session
   automatically. Ask the agent to save a note or decision to your own

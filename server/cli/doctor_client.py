@@ -29,6 +29,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -2007,6 +2008,48 @@ def flush_check(tmp: Path, now: float) -> Check:
     )
 
 
+SESSION_STATE = Path(".loom") / "session-protection" / "v1"
+
+
+def session_state_check(home: Path) -> Check:
+    """The plugins' session rule state (`lib/session-protection.mjs`): the hooks keep it
+    only in directories private to the user, and a session whose state they cannot keep
+    is held, with no primer, recall or capture. None is kept on Windows."""
+    name = "client:session-state"
+    state = home / SESSION_STATE
+    if WINDOWS:
+        return (name, PASS, "not kept on Windows")
+    faults: list[str] = []
+    for directory in (state, state / "aliases"):
+        try:
+            st = directory.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            faults.append(f"{tilde(directory)} cannot be read ({e.strerror})")
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            faults.append(f"{tilde(directory)} is not a directory")
+        elif st.st_uid != os.getuid():
+            faults.append(f"{tilde(directory)} belongs to another user")
+        elif st.st_mode & 0o077:
+            faults.append(f"{tilde(directory)} has mode {stat.S_IMODE(st.st_mode):o}")
+        elif not os.access(directory, os.W_OK | os.X_OK):
+            faults.append(f"{tilde(directory)} is not writable")
+    if faults:
+        return (
+            name,
+            FAIL,
+            f"{'; '.join(faults)}: the Loom plugin keeps nothing from a session automatically "
+            "while it cannot keep the session's state, so sessions get no primer, recall or "
+            "capture. Fix: that directory and each one in it must be yours, writable and "
+            "private (`chmod 700`).",
+        )
+    if not state.is_dir():
+        return (name, PASS, f"{tilde(state)} is not made yet; the first session makes it")
+    return (name, PASS, f"{tilde(state)} is private to you")
+
+
 # ---- the code hook ---------------------------------------------------------------------
 
 # not a setting: above bin/loom-code-check.mjs's own 6 s bound, so its lines arrive
@@ -2225,7 +2268,7 @@ def client_checks(
     """Every client-side line, in reading order: server and the warnings it
     reports, token, auth, namespace, the two clients' wiring, the hooks' Node,
     each client's code hook and what it does in the current checkout, stranded
-    captures, the native memory beside Loom."""
+    captures, the session rule's state, the native memory beside Loom."""
     home = home or Path.home()
     env = dict(os.environ if env is None else env)
     tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
@@ -2302,6 +2345,7 @@ def client_checks(
     cwd = Path(env.get("PWD") or os.getcwd())
     checks.extend(code_hook_checks(home, env, cwd, project, carried, unstarted))
     checks.append(flush_check(tmp, now))
+    checks.append(session_state_check(home))
     from server.cli.native_memory import native_memory_checks  # it imports this module
 
     checks.extend(native_memory_checks(home, env, project))
