@@ -406,6 +406,22 @@ handler's trace snapshot, including inline lesson reads. Concurrent spans can
 overlap. Use `latency_ms` for the elapsed request and read each stage as its own
 measurement. These ledger timings work with the trace exporter disabled.
 
+For `code.search`, the argument `connectivity` records the requested method
+when the caller supplied it. The answer's `out_code_rank` uses the same
+`name=count` format as `out_stage_ms`. It includes `observed=1` when the
+ledger could read the ranking counters. A missing map leaves ranking unknown.
+A request alone does not establish that Loom used the graph.
+
+A method flag such as `connectivity_support=1` together with positive
+`connectivity_candidates` shows that the walk scored candidates. Check
+`connectivity_sampled` and `connectivity_partial` before counting a complete
+walk. The map also reports work counts and elapsed milliseconds.
+`out_session_rank` reports active file counts and swaps, verified delivery
+counts, overlapping results and moves when available. Neither map includes
+paths, source text or session history.
+Join by scoped request ID before comparing latency or provider charges.
+The server row alone cannot establish what the model saw or paid.
+
 Each request row also carries its service-level columns:
 
 - `transport`: `http` or `mcp`.
