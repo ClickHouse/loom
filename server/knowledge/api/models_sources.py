@@ -74,6 +74,7 @@ from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.source_probe_state import ProbeStatus
 from server.knowledge.domain.source_profile import RuleChanges, SourceProfile
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
+from server.knowledge.domain.source_worker_schedule import FAILED_REASONS
 from server.knowledge.domain.sources import (
     IDENTITY_KIND_PATTERN,
     LINEAR_DATA_SETS,
@@ -1995,6 +1996,13 @@ class KnowledgeSourceSync(BaseModel):
     # over_budget (the model gateway refused the embedding call for the namespace's
     # identity).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
+    failed_reasons: dict[str, int] = Field(
+        default_factory=dict,
+        description="Only for a source assigned to a worker subject: why the last sync pass's "
+        f"`failed` documents failed, documents by reason, each one of {', '.join(FAILED_REASONS)}. "
+        "Empty when none failed, for a worker that does not report them, for a source whose "
+        "copies are in a mirror, and for every other source.",
+    )
     too_large: int = Field(
         default=0,
         description="How many of the source's files are given up for their size: past "

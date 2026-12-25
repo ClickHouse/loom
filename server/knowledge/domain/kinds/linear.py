@@ -698,7 +698,7 @@ def reads_set_team(src: KnowledgeSource, data_set: str, team_id: str, *, private
 
 def reads_project(src: KnowledgeSource, project: Any) -> bool | None:
     """Whether a turn of `src` reads the documents of `project`, a document's project as
-    `linear.document_state` reads it (its id and the first page of its teams): one of its
+    `linear.document_reach` reads it (its id and the first page of its teams): one of its
     project items; on a source of team or workspace items, one that a team the source
     reads documents through reaches (`reads_set_team`), as the documents stream's filter
     scopes them (`set_filter`). None when none of the teams read does and more follow, or

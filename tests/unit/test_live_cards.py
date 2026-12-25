@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -419,11 +419,14 @@ async def test_a_failed_read_leaves_its_column_out_and_zero_reads_nothing(
 # ---- the catalogue cards
 
 
-def _keys_spec() -> tuple[Spec, dict[str, Any]]:
+def _keys_spec(audiences: Mapping[str, list[str]] | None = None) -> tuple[Spec, dict[str, Any]]:
     raw = copy.deepcopy(RAW)
     raw["cards"] = {}
     # One operation only an admin may call: its audience is read once per namespace.
     raw["operations"][1]["audience"] = ["role:admin"]
+    for op in raw["operations"]:
+        if op["id"] in (audiences or {}):
+            op["audience"] = audiences[op["id"]]
     return _parsed(raw), raw
 
 
@@ -431,12 +434,14 @@ def _world(
     monkeypatch: pytest.MonkeyPatch,
     count: int,
     *,
+    audiences: Mapping[str, list[str]] | None = None,
     namespaces: Sequence[str] = ("alpha", "beta", "gamma"),
     credential_mode: CredentialMode = "service",
 ) -> RecordingCH:
-    """`count` registrations of the keys spec, `src000` on, taken in turn across
-    `namespaces`, each reading as `credential_mode`."""
-    parsed, _ = _keys_spec()
+    """`count` registrations, `src000` on, taken in turn across `namespaces`, each with
+    the approved spec of `_keys_spec`, where `audiences` sets an operation's audience by
+    its id, and each reading as `credential_mode`."""
+    parsed, _ = _keys_spec(audiences)
     rows, ops, headers = [], [], []
     for i in range(count):
         ns = namespaces[i % len(namespaces)]
@@ -493,6 +498,48 @@ async def test_live_cards_statement_count(monkeypatch: pytest.MonkeyPatch) -> No
     assert hidden.live is not None and "event" not in [o.id for o in hidden.live.operations]
     again = await provider.cards("acme", ["alpha", "beta", "gamma"])
     assert len(ch.calls) <= 3 and len(again) == 200
+
+
+async def test_a_card_read_narrowed_to_an_audience_lists_the_operations_of_every_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a card read narrowed to an audience lists an operation whose audience
+    names a role or a subject, or reads any role but the viewer's on the namespace to
+    decide it (`LiveReach.admits`, a read that can only leave operations out), or when a
+    read for the caller alone lists no operation its role or its subject admits."""
+    caller = principal("admin", namespaces=("alpha",))
+    _world(monkeypatch, 1, audiences={"recent": [f"subject:{caller.subject}"]})
+    asked: list[tuple[str, str, Role]] = []
+
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        asked.append((org, namespace, role))
+        return True
+
+    # The audience reads the namespace, so a role read under it would reach the gate.
+    async def audience_reads(org: str, audience: Any) -> frozenset[str]:
+        return frozenset({"alpha"})
+
+    monkeypatch.setattr("server.auth.authz.row_reach", row_reach)
+    monkeypatch.setattr(auth_reach, "_namespaces", audience_reads)
+    group = auth_reach.Reach(
+        org="acme", audience=auth_reach.Audience("group", name="g", sent="group:g")
+    )
+    provider = live_cards.LiveCards()
+    with acting_as(caller):
+        with auth_reach.bound(group):
+            [cut] = await provider.cards("acme", ["alpha"])
+        assert cut.live is not None
+        assert [o.id for o in cut.live.operations] == ["errors_by_service", "search_events"]
+        assert asked == [("acme", "alpha", Role.VIEWER)]
+        [alone] = await provider.cards("acme", ["alpha"])
+    assert alone.live is not None
+    assert [o.id for o in alone.live.operations] == [
+        "errors_by_service",
+        "event",
+        "recent",
+        "search_events",
+    ]
+    assert asked == [("acme", "alpha", Role.VIEWER), ("acme", "alpha", Role.ADMIN)]
 
 
 async def test_named_cards_are_the_only_ones_built(monkeypatch: pytest.MonkeyPatch) -> None:

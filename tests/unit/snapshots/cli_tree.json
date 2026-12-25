@@ -67563,7 +67563,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "auto: send each session's day from its evidence (skipped for rows that carry the ingest minute); none: never send observation_date",
+       "help": "auto: send with each request the earliest day of its part's turns (none when the session's rows carry the ingest minute); none: never send observation_date",
        "metavar": null
       },
       {
@@ -67608,7 +67608,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "List the sessions and dates; post nothing",
+       "help": "List each call with its session, date and class; post nothing",
        "metavar": null
       }
      ]

@@ -905,13 +905,15 @@ async def _admitted(
     seen: dict[tuple[str, tuple[str, ...]], bool],
 ) -> list[ActiveOp]:
     """The operations of `ops`, the registration `row`'s, whose audience admits the caller
-    on its namespace, each verdict read once per namespace and audience into `seen`. None
-    under an audience that narrows the read for a source that reads a person's account
-    (`connected` or `obo`), or in a namespace the live reach refuses (`LiveReach.admits`),
-    such as a bot's working namespace in its delegated or strict run, which the gate
-    admits though the audience does not read it: every call of either answers `skipped:
-    audience` or `not_found` there (`broker._classify`). The card lists none of them, and
-    so no catalogue hit, which is read from the card, serves one."""
+    on its namespace, each verdict read once per namespace and audience into `seen`. A
+    request narrowed to an audience is admitted to those with no audience alone and reads
+    no role an operation's audience names (`LiveReach.audience_admits`); it is admitted to
+    none of a source that reads a person's account (`connected` or `obo`), nor in a
+    namespace the live reach refuses (`LiveReach.admits`), such as a bot's working
+    namespace in its delegated or strict run, which the gate admits though the audience
+    does not read it: every call of either answers `skipped: audience` or `not_found`
+    there (`broker._classify`). The card lists none of them, and so no catalogue hit,
+    which is read from the card, serves one."""
     if reach.narrowed and (
         row.credential_mode in PERSON_MODES or await reach.admits(row.namespace) is not True
     ):

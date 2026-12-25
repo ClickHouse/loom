@@ -4,7 +4,10 @@
 import` lands the bundle in another deployment that may already serve other teams, by a
 plan the operator reviews first. Run both with the CLI where each deployment's servers
 run, with their settings, or ask the servers to run them
-([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). To
+([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). On
+Loom Lite the CLI also takes
+[the sealing root Lite starts with](../use-cases/loom-lite.md#moving-to-the-full-server),
+which opens the model settings saved in the dashboard. To
 move a whole deployment onto new hosts, see
 [moving a deployment](backup-and-recovery.md#moving-a-deployment) instead.
 

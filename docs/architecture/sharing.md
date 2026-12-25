@@ -269,7 +269,12 @@ Under any other audience a read also leaves out:
   reason `audience`;
 - the legal hold fields of documents and sources, the holds a source's revocation purge
   names, and the holds the refusal of a write would name (`LEGAL_HOLD`), which a
-  namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold)).
+  namespace's administrators read ([who sees a hold](legal-holds.md#who-sees-a-hold));
+- what the source list, a source's inspect and the catalogue answer to a namespace's
+  administrators or to a platform admin alone, and the email addresses of a meeting's or
+  a chat's participants: each read answers as to a reader who is no administrator
+  ([access follows the source](document-sources.md#access-follows-the-source),
+  [reads](discussion-contract.md#reads)).
 
 The gate decides the audience after the caller, in every form it takes
 (`authz.check_authorized`, `row_reach`, `row_in_scope`, the cached gate). A namespace the

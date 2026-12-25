@@ -20373,7 +20373,32 @@ in ClickHouse as before.
      the gates and `tests/unit/test_card_columns.py` that every card write carries the
      columns; the mixed-version gate does not check this rule.
 
-843. **Under an audience that narrows the read, a live source's card lists only the
+843. **The version of the head a privacy removal read** (`419_document_removal_version.sql`,
+     the column `removed_version` of `loom.document_removals` with a default of 0):
+     nothing is gated. N writes, on a record its privacy removal leaves `removed` with a
+     head, the version of that head, and 0 on every other record, and carries the column
+     on every rewrite. N-1 writes its records with the default, and a rewrite N-1 makes
+     of a record N wrote (the purge's `purged`, a release's `removed`) carries only the
+     columns N-1 knows, so the newest version of that record holds 0. After a restore,
+     N's `loom reconcile` judges a `purged` record that holds 0 by the time it entered
+     the state, a head committed before it being the purged document's when ClickHouse
+     holds no row of the address at or above its version, with the line it prints for
+     each head matched that way; it judges a record that holds a version by that
+     version, among the heads committed before the record entered the state: a head at
+     or below it is the purged document's, one above it is kept. N's delivery worker and
+     the publication of N's reconcile judge a claimed delivery the same way. N-1's
+     reconcile and publication judge every record by its time; a delivery N-1 parked
+     above the version a record holds stays parked under N, which parks again whatever
+     carries the text it was parked with
+     ([parked deliveries](../operations/postgres.md#what-the-boot-checks)). The restore
+     procedure runs `loom migrate` before `loom reconcile`
+     ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)).
+     A rollback leaves the column, which N-1 ignores.
+     `tests/unit/test_document_removals_sql.py`, `tests/unit/test_restore_reconcile.py`
+     and `tests/unit/test_knowledge_removals_domain.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+844. **Under an audience that narrows the read, a live source's card lists only the
      operations the audience may call, an operation's catalogue hit reads its namespace's
      label, and a catalogue page's `next` names the audience** (no migration; no wire
      field added or removed; no stored form). Under such an audience, N lists no
@@ -20399,10 +20424,10 @@ in ClickHouse as before.
      `CURSOR_FILTERS_CHANGED` on either build, and N's, which names the audience, is
      served by either. N's read of the ready registrations for close matches leaves those
      two modes out by `credential_mode`, a column N-1 writes too, so they take no place
-     under its bound. Nothing is stored in another form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
-     `tests/unit/test_catalog_section.py`, `tests/unit/test_catalog_cards.py` and
-     `tests/unit/test_live_query_handler.py` check N's side; the mixed-version gate does
-     not check this rule.
+     under its bound. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_live_cards.py`, `tests/unit/test_catalog_section.py`,
+     `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_handler.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 
