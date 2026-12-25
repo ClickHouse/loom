@@ -889,13 +889,16 @@ def map_check(
     holder: str = "replica-a",
     *,
     slept: list[float] | None = None,
+    clock: Callable[[], float] = time.time,
 ) -> audience.MapCheck:
     waits = [] if slept is None else slept
 
     async def sleep(seconds: float) -> None:
         waits.append(seconds)
 
-    return audience.MapCheck(AudienceConfig(**cfg), store, platform, holder=holder, sleep=sleep)
+    return audience.MapCheck(
+        AudienceConfig(**cfg), store, platform, holder=holder, sleep=sleep, clock=clock
+    )
 
 
 @pytest_backend
@@ -955,3 +958,61 @@ async def test_a_replica_reads_and_stores_only_the_conversations_its_own_map_lis
     assert platform.lookups["conversation"] == len(MAP["map"]) + 1
     assert await other.public() == []
     assert await first.public() == ["channel-1"]
+
+
+@pytest_backend
+async def test_an_entry_no_read_listed_for_two_periods_no_longer_counts(
+    platform: MemoryPlatform, store: Store, backend: Backend
+) -> None:
+    platform.conversations["channel-1"] = ConversationInfo("public", external=False)
+    clock = Clock()
+    await map_check(platform, store, clock=clock).run()
+    # The entry leaves every config and the conversation is made private; a replica of
+    # that config reads the rest of the map the next period.
+    platform.conversations["channel-1"] = ConversationInfo("private", external=False)
+    rest = map_check(platform, store, {"map": {"channel-2": "group:eng"}}, "replica-b", clock=clock)
+    backend.clock.advance(3601)
+    clock.now += 3601
+    await rest.run()
+    # Listed again two periods after a read last listed it, the entry is not named public,
+    # though a read holds the lease, and the next read drops it.
+    clock.now += 3600
+    again = map_check(
+        platform, store, {"map": {"channel-1": "group:eng"}}, "replica-c", clock=clock
+    )
+    assert await again.public() == []
+    backend.clock.advance(3601)
+    await rest.run()
+    assert json.loads(await store.meta_get("map_check") or "{}")["public"] == {}
+
+
+@pytest_backend
+async def test_an_entry_the_latest_read_listed_counts_while_the_next_read_runs(
+    platform: MemoryPlatform, store: Store, backend: Backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    platform.conversations["channel-1"] = ConversationInfo("public", external=False)
+    clock = Clock()
+    check = map_check(platform, store, clock=clock)
+    await check.run()
+    reading = asyncio.Event()
+
+    async def endless(ref: ConversationRef) -> ConversationInfo:
+        reading.set()
+        await asyncio.Event().wait()
+        raise AssertionError("the map's read never ends")
+
+    monkeypatch.setattr(platform, "conversation", endless)
+    backend.clock.advance(3601)
+    clock.now += 3601
+    running = asyncio.create_task(check.run())
+    try:
+        await reading.wait()
+        # Two periods after the latest read ended, the next one still runs, as a long map
+        # read may: the entry counts until it ends.
+        clock.now += 3600
+        assert await check.public() == ["channel-1"]
+        backend.clock.advance(3601)  # the lease ends, with no read running
+        assert await check.public() == []
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)

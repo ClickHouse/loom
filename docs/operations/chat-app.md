@@ -302,24 +302,31 @@ audience:
 The app reads a conversation's members on a mention in a public channel, a mapped one,
 or any private one when `audience.private` names an audience, and reads at most 20,000
 of them: a question in a larger conversation gets "I couldn't check this conversation;
-please try again." and logs `members_lookup_failed` with `too_many_members`. A person's
-guest, deactivated and email flags come from the workspace's directory, which each
-replica reads every `audience.group_check_s` and serves for up to two periods. It reads
-a directory of at most 200,000 people: past that the read logs `directory_read_failed`
-with `too_many_people` and is tried again a period later, no group is ever counted, and
-the groups' answers narrow as for a group with someone outside. While no directory
+please try again." and logs `members_lookup_failed` with `too_many_members`, or
+`membership_check_failed` in a mapped private channel. A person's guest, deactivated and
+email flags come from the workspace's directory, which each replica reads every
+`audience.group_check_s` and serves for up to two periods. It reads a directory of at
+most 200,000 people: past that the read logs `directory_read_failed` with
+`too_many_people` and is tried again a period later, no group is ever counted, and the
+groups' answers narrow as for a group with someone outside. The `slack` adapter reads
+1,000 people a call, and the platform allows that call about 20 times a minute for the
+app in a workspace, shared by every replica: 200,000 people take one replica's read 10
+minutes, so keep `audience.group_check_s` above that times the replicas. While no directory
 serves (past that bound, before a replica's first read lands, or after two periods of
 failed reads), a question looks up at most 32 members one by one, once it waited up to
 30 seconds for a read in flight: a question in a larger conversation whose members are
 read gets "I couldn't check this conversation; please try again." and logs
-`members_lookup_failed` with `directory_unread`, since each lookup spends the platform
+`members_lookup_failed`, or `membership_check_failed` in a mapped private channel, with
+`directory_unread`, since each lookup spends the platform
 budget every asker's own check needs. A listed automation asking where the answer would
 go to the asker alone gets no answer: a bot cannot be sent a direct message, and the
 turn settles `skipped` with the reason `automation_restricted`.
 
-The app refuses `audience.map` entries that are not groups (`audience_map_not_group`),
-a conversation listed twice (`audience_map_duplicate`) and `@me` in `loom.namespaces`
-(`personal_namespace`) at load. When Loom leaves out sources the asker may read because
+The app refuses at load an audience that names a person, `user:<person>`
+(`audience_names_person`), since every member of the conversation reads the answer,
+`audience.map` entries that are not groups (`audience_map_not_group`), a conversation
+listed twice (`audience_map_duplicate`) and `@me` in `loom.namespaces`
+(`personal_namespace`). When Loom leaves out sources the asker may read because
 the audience may not, the asker alone reads "Some sources you can read were left out
 because not everyone here can read them. Ask me in a direct message to include them.".
 

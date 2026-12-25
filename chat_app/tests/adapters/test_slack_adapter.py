@@ -354,7 +354,8 @@ async def test_everyone_reads_the_directory_as_persons() -> None:
         ("U2", False, True, False),
         ("B1", False, False, True),
     ]
-    assert [p.get("cursor") for p in api.sent("users.list")] == [None, "page-2"]
+    sent = api.sent("users.list")
+    assert [(p.get("cursor"), p["limit"]) for p in sent] == [(None, "1000"), ("page-2", "1000")]
 
 
 async def test_a_directory_past_the_page_bound_fails_its_read(

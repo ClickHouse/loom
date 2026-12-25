@@ -3775,6 +3775,10 @@ an answer whose echo differs from what the app sent is never posted.
   replica reads every `audience.group_check_s` and serves for up to two of them. So a
   full member made a guest may still read the answers posted in a conversation they are
   in for up to two periods, two hours at the default.
+- **An audience never names a person.** The load refuses `user:<person>` as
+  `audience.workspace`, `audience.private` or a map entry (`audience_names_person`):
+  Loom would read the answer for what the asker and that person both read, while every
+  member of the conversation reads it.
 - **A group an audience names is trusted by its count.** A conversation read under
   `audience.workspace` or `audience.private` is not checked member by member: its group
   is used while the last count found every full member of the workspace in it. Someone

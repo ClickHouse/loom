@@ -820,6 +820,30 @@ async def test_a_replica_whose_map_lacks_an_entry_leaves_its_alert_to_the_others
     assert owner_posts(world.platform) == [MAP_ALERT, MAP_ALERT]
 
 
+async def test_an_entry_listed_again_after_leaving_every_config_is_not_named_public_from_before(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
+    first = make_readiness(OWNER, MAP)
+    await audience_pass(first)
+    await passed(first)
+    assert owner_posts(world.platform) == [MAP_ALERT]
+    # The owner removes the entry from every config and makes the conversation private;
+    # the replicas read the rest of the map the next period.
+    world.platform.conversations["channel-2"] = ConversationInfo("private", external=False)
+    rest = make_readiness(OWNER, {"map": {"channel-3": "group:eng"}})
+    world.backend.clock.advance(3601)
+    world.clock.now += 3601
+    await audience_pass(rest)
+    await passed(rest)
+    # Listed again two periods after a read last listed it, while the rest's lease
+    # stands: no warning and no alert until a read finds it public.
+    world.clock.now += 3600
+    again = make_readiness(OWNER, MAP)
+    assert (await passed(again)).warnings == ()
+    assert owner_posts(world.platform) == [MAP_ALERT]
+
+
 async def test_a_readiness_pass_starts_the_directory_s_read(
     make_readiness: Callable[..., Readiness], world: World
 ) -> None:
@@ -861,6 +885,57 @@ async def test_a_stopped_loop_waits_for_its_background_work_to_end(
     stop.set()
     await running
     assert ended.is_set()
+
+
+@pytest.mark.parametrize(
+    ("cls", "job", "kind"),
+    [
+        (audience.MapCheck, "run", "audience_map"),
+        (audience.GroupCheck, "run", "group_count:group:staff"),
+        (Readiness, "alert_owner", "owner_alerts"),
+    ],
+    ids=["map_read", "group_count", "owner_alerts"],
+)
+async def test_a_background_job_that_fails_is_logged_and_runs_again_after_the_next_pass(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    cls: type,
+    job: str,
+    kind: str,
+) -> None:
+    check = make_readiness(OWNER, {"private": "group:staff", **MAP})
+    runs = 0
+
+    async def unavailable(*args: Any, **kwargs: Any) -> None:
+        nonlocal runs
+        runs += 1
+        raise StoreUnavailable("connection_refused")
+
+    real_wait = readiness.stop_within
+
+    async def quickly(stop: asyncio.Event, seconds: float) -> bool:
+        return await real_wait(stop, 0.01)
+
+    monkeypatch.setattr(cls, job, unavailable)
+    monkeypatch.setattr(readiness, "stop_within", quickly)
+    stop = asyncio.Event()
+    running = asyncio.create_task(check.run(stop))
+    try:
+        await eventually(lambda: runs >= 2)
+    finally:
+        stop.set()
+        await running
+    failed = [line for line in logged(capsys) if line["event"] == "background_job_failed"]
+    assert failed[:2] == 2 * [
+        {
+            "level": "warning",
+            "event": "background_job_failed",
+            "kind": kind,
+            "error": "StoreUnavailable",
+        }
+    ]
 
 
 async def test_a_public_workspace_audience_warns(

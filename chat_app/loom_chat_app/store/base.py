@@ -7,8 +7,8 @@ platform ids, enums, counts and times, never message, question or answer text. B
 turns the store keeps a person's delegation grant and PKCE verifier, when each private
 line last went to them, and in `chat_app_meta` what the replicas share: the owner alerts
 sent, the periodic jobs' leases, the audience groups' counts and the public conversations
-`audience.map` lists, by key. A meta key holds
-conversation ids, group names and reasons, never a person's name or email.
+`audience.map` lists, by key. A meta key holds conversation ids, group names, counts,
+times and reasons, never a person's name or email.
 """
 
 from __future__ import annotations
@@ -263,9 +263,11 @@ class Store(Protocol):
         """End the lease `holder` holds, so any holder may take it; a lease another
         holder took is left alone."""
 
-    async def meta_get(self, key: str) -> str | None: ...
+    async def meta_get(self, key: str) -> str | None:
+        """The key's value; None when it is not stored."""
 
-    async def meta_put(self, key: str, value: str) -> None: ...
+    async def meta_put(self, key: str, value: str) -> None:
+        """Write the key's value, replacing any it held."""
 
     async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
         """Delete turns and fallback feedback rows older than the retention, prompts older

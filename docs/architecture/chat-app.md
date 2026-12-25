@@ -209,6 +209,10 @@ picks the audience and the delivery by the first rule that holds:
 | a private channel `audience.map` lists, whose members are all in its group | the group                                               | `thread`                               |
 | any other private channel                                                  | `audience.private`: `asker` sends it to the asker alone | `asker`, or `thread` under an audience |
 
+An audience the config names is `everyone`, `public` or `group:<id>`. The config refuses
+`user:<person>` (`audience_names_person`): Loom would read the answer for what the asker
+and that person both read, while every member of the conversation reads it.
+
 **Membership.** For a private channel the map lists, `MembershipCheck` reads who the
 conversation's members are afresh, leaves out bots and deactivated accounts as the
 directory serves them, and asks Loom with the bot's own token whether every one, by
@@ -298,8 +302,12 @@ alerts in the background after each pass, so a slow or rate-limited post never d
 the readiness state. The map's public conversations are read by one replica per
 `audience.group_check_s` (`MapCheck`), paced as a count's calls with its lease renewed at
 each, since every turn's conversation lookup spends the same platform budget. It stores
-the set, a conversation it cannot read kept as last found. A replica reads, adds and
-drops only the entries its own map lists, and one whose map lists none takes no lease.
+the set, each entry with when a read last listed it, a conversation it cannot read kept
+as last found. A replica reads, adds and drops only the entries its own map lists, and
+one whose map lists none takes no lease. An entry counts for two periods after a read
+last listed it, and past that only while the next read runs, when the latest read listed
+it; a read first drops the entries no read listed for two periods, so an entry that left
+every config is named public from what was last found for two periods at most.
 Every replica alerts from that stored set, less the entries its own map does not list,
 and from the stored group counts, so replicas never disagree on a cause. A replica drops
 only the claims of the map entries and groups its own config names: during a rolling
@@ -511,18 +519,24 @@ past it.
   the turn's own row out, so a pass run again never counts it twice.
 - **Longest question.** 20,000 characters (`limits.MAX_MESSAGE_CHARS`).
 - **Largest conversation and workspace.** The `slack` adapter reads a conversation's
-  members in 20 pages of 1,000 and the directory in 1,000 pages of 200. A question in a
-  conversation of more than 20,000 members whose members are read cannot have them
+  members in 20 pages of 1,000 and the directory in 200 pages of 1,000. The platform
+  allows the directory's call about 20 times a minute for the app in a workspace, shared
+  by every replica's read, so 200,000 people take one replica 10 minutes to read, and
+  `audience.group_check_s` should be longer than that times the replicas. A question in
+  a conversation of more than 20,000 members whose members are read cannot have them
   read: the asker reads `check_failed` ("I couldn't check this conversation; please try
   again."), and the turn settles `failed` with the reason `conversation_lookup`, logging
-  `members_lookup_failed` with `too_many_members`. In a workspace of more than 200,000
+  `members_lookup_failed` with `too_many_members`, or `membership_check_failed` for a
+  private conversation the map lists, whose membership check reads them. In a workspace
+  of more than 200,000
   people the directory's read fails `too_many_people` and is tried again a period later:
   a group an audience names is never counted, so its answers narrow as for a group with
   someone outside, readiness warns `audience_group_incomplete` with `unchecked`, the
   owner is alerted, and the log shows `directory_read_failed` and `group_check_failed`.
   Members are then looked up alone, at most 32 for a turn: a question in a conversation
   whose members are read and number more is refused `check_failed`, logging
-  `members_lookup_failed` with `directory_unread`.
+  `members_lookup_failed`, or `membership_check_failed` for a mapped private
+  conversation, with `directory_unread`.
 
 ## Posting only verified answers
 

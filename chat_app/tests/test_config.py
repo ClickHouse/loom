@@ -428,6 +428,10 @@ def test_an_audience_is_kept_as_loom_echoes_it(tmp_path: Path, files: dict[str, 
     [
         ({"workspace": "staff"}, "invalid_value", "audience.workspace"),
         ({"private": "group:"}, "invalid_value", "audience.private"),
+        # Every member of the conversation reads the answer, not only that person.
+        ({"workspace": "user:ana@example.com"}, "audience_names_person", "audience.workspace"),
+        ({"private": " User:Ana "}, "audience_names_person", "audience.private"),
+        ({"map": {"C1": "user:ana"}}, "audience_names_person", "audience.map.C1"),
         ({"map": {"C1": "everyone"}}, "audience_map_not_group", "audience.map.C1"),
         ({"map": {"C1": "group:has space"}}, "invalid_value", "audience.map.C1"),
         ({"membership_cache_s": 601}, "out_of_bounds", "audience.membership_cache_s"),

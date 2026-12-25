@@ -560,7 +560,8 @@ class GroupCheck:
         return GroupState(min(outside, OUTSIDE_CAP), capped=outside >= OUTSIDE_CAP)
 
 
-# The public conversations the map lists, as JSON, and the lease of the period that reads them.
+# The public conversations the map lists with when a read last listed each, and when the
+# latest read ended, as JSON; and the lease of the period that reads them.
 _MAP_KEY: Final = "map_check"
 _MAP_LEASE: Final = "map_check_lease"
 
@@ -568,13 +569,17 @@ _MAP_LEASE: Final = "map_check_lease"
 class MapCheck:
     """Which conversations `audience.map` lists are public: the map is never used for
     one, and readiness warns of each and alerts the owner. One replica per
-    `audience.group_check_s` reads every conversation its map lists and stores the set,
-    a conversation it cannot read kept as it was last found. It adds and drops only the
-    entries its own map lists, so during a rolling change of config a replica whose map
-    lacks an entry leaves it as the replicas that list it found it. Its reads are paced
-    as the group count's calls, since every turn's conversation lookup spends the same
-    budget. Every replica reads the set, so each warns and settles the owner's alerts
-    from the same fact."""
+    `audience.group_check_s` reads every conversation its map lists and stores the public
+    ones, each with when a read last listed it, a conversation it cannot read kept as it
+    was last found. It adds and drops only the entries its own map lists, so during a
+    rolling change of config a replica whose map lacks an entry leaves it as the replicas
+    that list it found it. An entry counts for two periods after a read last listed it,
+    and past that only while the next read runs, when the latest read listed it; a read
+    first drops the entries no read listed for two periods. So an entry that left every
+    config is named public from what was last found for two periods at most. Its reads
+    are paced as the group count's calls, since every turn's conversation lookup spends
+    the same budget. Every replica reads the set, so each warns and settles the owner's
+    alerts from the same fact."""
 
     def __init__(
         self,
@@ -584,20 +589,28 @@ class MapCheck:
         *,
         holder: str,
         sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         self._cfg = cfg
         self._store = store
         self._adapter = adapter
         self._holder = holder
         self._sleep = sleep
+        self._clock = clock
+        self._period_s = cfg.group_check_s
+        self._kept_s = 2 * cfg.group_check_s
 
     async def run(self) -> None:
         """Read the map's conversations and store the public ones, when this replica
         takes the period's lease; a read whose lease another replica took stores
         nothing."""
-        if not await self._store.meta_lease(_MAP_LEASE, self._holder, self._cfg.group_check_s):
+        if not await self._store.meta_lease(_MAP_LEASE, self._holder, self._period_s):
             return
-        public = set(await self._stored())
+        read_at, stored = await self._stored()
+        found = {c: at for c, at in stored.items() if self._recent(at)}
+        if len(found) < len(stored):
+            await self._put(read_at, found)
+        listed: list[str] = []
         paced = _Paced(self._store, _MAP_LEASE, self._holder, self._sleep)
         for conversation in self._cfg.map:
             if not await paced.turn():
@@ -606,25 +619,48 @@ class MapCheck:
                 info = await self._adapter.conversation(ConversationRef("", conversation))
             except PlatformError as e:
                 logs.warning("audience_map_read_failed", error=e.code)
-                continue
-            if info.kind == "public":
-                public.add(conversation)
+                public = conversation in found  # as it was last found
             else:
-                public.discard(conversation)
-        await self._store.meta_put(_MAP_KEY, json.dumps(sorted(public)))
+                public = info.kind == "public"
+            if public:
+                listed.append(conversation)
+            else:
+                found.pop(conversation, None)
+        now = datetime.fromtimestamp(self._clock(), UTC).isoformat()
+        await self._put(now, found | dict.fromkeys(listed, now))
 
     async def public(self) -> list[str]:
         """The conversations this replica's map lists that were last found public, as
-        stored."""
+        stored, of the entries that count."""
         if not self._cfg.map:
             return []
-        return [c for c in await self._stored() if c in self._cfg.map]
+        read_at, stored = await self._stored()
+        mine = {c: at for c, at in stored.items() if c in self._cfg.map}
+        if all(self._recent(at) for at in mine.values()):
+            return list(mine)
+        running = await self._store.meta_lease_held(_MAP_LEASE, self._period_s)
+        return [c for c, at in mine.items() if self._recent(at) or (running and at == read_at)]
 
-    async def _stored(self) -> list[str]:
-        """Every conversation stored as public, whichever map listed it."""
+    def _recent(self, listed_at: str) -> bool:
+        """Whether a read listed the entry within two periods."""
+        return self._clock() - _epoch(listed_at) < self._kept_s
+
+    async def _stored(self) -> tuple[str, dict[str, str]]:
+        """When the latest read ended, and every conversation stored as public, whichever
+        map listed it, with when a read last listed it."""
         stored = await self._store.meta_get(_MAP_KEY)
         try:
-            found = json.loads(stored) if stored is not None else []
+            row = json.loads(stored) if stored is not None else None
         except ValueError:
-            found = []
-        return [c for c in found if isinstance(c, str)] if isinstance(found, list) else []
+            row = None
+        row = row if isinstance(row, dict) else {}
+        read_at, public = row.get("read_at"), row.get("public")
+        public = public if isinstance(public, dict) else {}
+        return (
+            read_at if isinstance(read_at, str) else "",
+            {c: at for c, at in public.items() if isinstance(at, str)},
+        )
+
+    async def _put(self, read_at: str, public: Mapping[str, str]) -> None:
+        row = {"read_at": read_at, "public": dict(sorted(public.items()))}
+        await self._store.meta_put(_MAP_KEY, json.dumps(row))

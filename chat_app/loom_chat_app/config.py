@@ -49,6 +49,7 @@ ConfigCode = Literal[
     "delegation_needs_key",
     "delegation_return_url_required",
     "delegation_state_key_required",
+    "audience_names_person",
     "audience_map_not_group",
     "audience_map_duplicate",
     "owner_contact_required",
@@ -232,19 +233,23 @@ class IdentityConfig(_Strict):
         return self
 
 
-# An audience as Loom reads it and echoes it back: everyone, public, group:<id> or
-# user:<person>, lower-cased.
-_PRINCIPAL: Final = re.compile(r"everyone|public|group:[a-z0-9][a-z0-9._@-]{0,127}|user:\S{1,320}")
+# An audience as Loom reads it and echoes it back, lower-cased: everyone, public or
+# group:<id>. Never user:<person>: Loom reads that as what the asker and that person may
+# both read, and every member of the conversation reads the answer.
+_PRINCIPAL: Final = re.compile(r"everyone|public|group:[a-z0-9][a-z0-9._@-]{0,127}")
 # The `audience.private` value that sends an answer to the asker alone.
 ASKER: Final = "asker"
 
 
 def _principal(value: str) -> str:
     wire = value.strip().lower()
-    if not _PRINCIPAL.fullmatch(wire):
+    if wire.startswith("user:"):
         raise PydanticCustomError(
-            "invalid_value", "name everyone, public, group:<id> or user:<person>"
+            "audience_names_person",
+            "every member of a conversation reads its answer: name everyone, public or a group",
         )
+    if not _PRINCIPAL.fullmatch(wire):
+        raise PydanticCustomError("invalid_value", "name everyone, public or group:<id>")
     return wire
 
 

@@ -220,7 +220,7 @@ async def _logged(name: str, job: Job) -> None:
     try:
         await job()
     except Exception as e:  # noqa: BLE001 — a failed background job runs again after the next readiness pass
-        logs.warning("background_job_failed", job=name, error=type(e).__name__)
+        logs.warning("background_job_failed", kind=name, error=type(e).__name__)
 
 
 async def stop_within(stop: asyncio.Event, seconds: float) -> bool:
@@ -254,7 +254,7 @@ class Readiness:
         self._status_failed = False
         self._directory = directory or audience.Directory(adapter, cfg.audience)
         holder = secrets.token_hex(8)  # this replica, in the audience checks' leases
-        self._map = audience.MapCheck(cfg.audience, store, adapter, holder=holder)
+        self._map = audience.MapCheck(cfg.audience, store, adapter, holder=holder, clock=clock)
         self._groups = audience.GroupCheck(
             cfg.audience, store, self._directory, loom, holder=holder, clock=clock
         )

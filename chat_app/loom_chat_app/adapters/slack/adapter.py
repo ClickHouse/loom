@@ -36,9 +36,11 @@ REPLIES_PAGE: Final = 200
 MEMBERS_PAGE: Final = 1000
 MEMBERS_PAGES: Final = 20
 # The directory is read in pages of `DIRECTORY_PAGE`, at most `DIRECTORY_PAGES` of them;
-# a larger one fails its read (`TOO_MANY_PEOPLE`).
-DIRECTORY_PAGE: Final = 200
-DIRECTORY_PAGES: Final = 1000
+# a larger one fails its read (`TOO_MANY_PEOPLE`). `users.list` allows about 20 calls a
+# minute for the app in a workspace, which every replica's read shares, so a page is the
+# largest the platform serves.
+DIRECTORY_PAGE: Final = 1000
+DIRECTORY_PAGES: Final = 200
 # The newest messages at the top of a direct conversation that `find_post` reads: a
 # resumed turn is minutes old, and the per-person limit bounds what the app posts to
 # one person in that time.
