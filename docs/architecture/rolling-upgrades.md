@@ -19947,7 +19947,6 @@ in ClickHouse as before.
      `frontend/src/lib/canCall.test.ts` check N's side; the mixed-version gate does not
      check this rule.
 
-
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
