@@ -117,7 +117,7 @@ async def _observe(
         stored, versions = await runtime_overrides.stored(ch=ch)
         settings_overrides.adopt(stored)
         try:
-            judged: capacity_class.Judgement | None = await capacity_class_app.observe(ch)
+            judged: capacity_class.Judgement | None = await capacity_class_app.judge_now(ch)
         except Exception:  # noqa: BLE001 — an unread class is its own line, not the scope's
             judged = None
         written = runtime_overrides.written_at(runtime_overrides.SETTING, stored, versions)

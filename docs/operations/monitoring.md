@@ -252,20 +252,25 @@ of the three shares is the one used. The `capacity_class` check of
 Its `data` lists every published SLO of each built class with its target and its mark:
 `admitted` only for the admitted class while the deployment is within its bound, and
 `not_admitted` otherwise. With no class admitted, every SLO reads `not_admitted`. A
-`warn` check's `repair` names the class run the next class needs. Deployment settings in
-the dashboard shows the class, its state and the marks; Health shows a warning row while
-the `capacity_class` readiness check fails, which lags by up to the five minutes that
-check caches its answer for (below).
+`warn` check's `repair` names the class run the next class needs: the first larger class
+that raises each bound the deployment is past 80% of, or the bound used while it is
+within its class. `100m` keeps the 10,000-namespace bound of `10m` and no larger class
+defines one yet, so a deployment bound by its namespaces is told that no class admits
+more namespaces, not sent to a class run that would not help. Deployment settings in the
+dashboard shows the class, its state and the marks; Health shows a warning row while the
+`capacity_class` readiness check fails, which lags by up to the five minutes that check
+caches its answer for (below).
 
 Past 80% of the bound, the non-required readiness check `capacity_class` fails, and
 [`ops.incidents`](#opsincidents) lists it as a `readiness` incident of severity `warn`
 that names the class and the class run the next class needs, without a count: the
 readiness probe is unauthenticated. It also fails, with `capacity class not read`, when
-the size could not be read. The readiness check caches its answer for five minutes;
-`ops.health` and the gauge read the class at once. The gauge
-`loom.capacity.class_share` reports the largest share, and nothing with no class
-admitted; [`LoomCapacityClassNearBound`](alerts.md#loomcapacityclassnearbound) fires when
-it stays past 0.8 for 30 minutes. `loom doctor --capacity` prints the same
+the size could not be read, and passes without a read with no class declared. The
+readiness check caches its answer for five minutes; `ops.health` and the gauge read the
+class at once. The gauge `loom.capacity.class_share` reports the largest share, and
+nothing with no class admitted;
+[`LoomCapacityClassNearBound`](alerts.md#loomcapacityclassnearbound) fires when it stays
+past 0.8 for 30 minutes. `loom doctor --capacity` prints the same
 ([loom doctor](#loom-doctor)).
 
 For example, a deployment admitted to `10m` that holds 8,500,000 vectors is at 85% of its

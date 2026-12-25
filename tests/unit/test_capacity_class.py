@@ -125,6 +125,33 @@ def test_100m_names_the_unbuilt_next_class() -> None:
     )
 
 
+def test_the_next_class_raises_each_bound_the_deployment_is_near() -> None:
+    # 100m keeps 10m's namespaces bound, and no larger class defines one.
+    namespaces = cc.judge("10m", cc.Observed(500_000, 10_000, 9_000))
+    assert (namespaces.bound_used, namespaces.raises) == ("namespaces", ("namespaces",))
+    assert (namespaces.next_class, namespaces.next_built) == (None, False)
+    assert cc.incident_text(namespaces) == (
+        "capacity class 10m: past 80% of its namespaces bound; the next class needs a class "
+        "that admits more namespaces, and none is defined"
+    )
+    # Near two bounds, the next class must raise both, though one is the bound used.
+    both = cc.judge("10m", cc.Observed(9_000_000, 0, 8_500))
+    assert (both.bound_used, both.raises, both.next_class) == (
+        "vectors",
+        ("vectors", "namespaces"),
+        None,
+    )
+    assert cc.next_run(both) == (
+        "a class that admits more vectors and namespaces, and none is defined"
+    )
+    # A documents bound is one 100m raises; within its class, the bound used alone counts.
+    documents = cc.judge("10m", cc.Observed(0, 900_000, 8_000))
+    assert (documents.raises, documents.next_class) == (("documents",), "100m")
+    assert cc.next_run(documents) == NEXT_100M
+    assert cc.judge("10m", _at(0.5, "namespaces")).next_class is None
+    assert cc.judge("100b", _at(0.5, cls="100b")).next_class is None
+
+
 def test_the_detail_names_the_bound_used_and_the_other_bounds() -> None:
     j = cc.judge("10m", cc.Observed(8_500_000, 400_000, 2_300))
     assert cc.detail(j) == (
@@ -188,7 +215,7 @@ def test_the_reading_counts_each_corpus_vector_once() -> None:
     assert {"chunks", "memory_embeddings", "code_chunks"} <= set(SIZED_TABLES)
     # The namespaces counted are the active ones, each once.
     assert "FROM loom.namespaces FINAL WHERE active" in cc.READING_SQL
-    assert cc.observed({"class_vectors": 3, "class_documents": None}) == cc.Observed(3, 0, 0)
+    assert cc.parse_reading({"class_vectors": 3, "class_documents": None}) == cc.Observed(3, 0, 0)
 
 
 def test_a_code_labels_own_table_counts_and_its_prefix_twin_does_not(
@@ -205,6 +232,11 @@ def test_a_code_labels_own_table_counts_and_its_prefix_twin_does_not(
     }
     monkeypatch.setattr(settings, "code_vector_tables", json.dumps(routes))
     assert sized_tables() == (*SIZED_TABLES, "code_small")
+    # Under a configured database, a table named by it or by the alias is Loom's.
+    monkeypatch.setattr(settings, "ch_database", "loom_blue")
+    routes["mid-model"] = {"table": "loom_blue.code_mid", "dim": 512}
+    monkeypatch.setattr(settings, "code_vector_tables", json.dumps(routes))
+    assert sized_tables() == (*SIZED_TABLES, "code_small", "code_mid")
 
 
 def test_the_class_alert_fires_at_the_near_share() -> None:

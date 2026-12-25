@@ -648,7 +648,7 @@ def test_doctor_check_leaves_an_unread_class_a_warning(
     async def unread(_ch: Any) -> Any:
         raise RuntimeError("system.parts away")
 
-    monkeypatch.setattr(capacity_class_app, "observe", unread)
+    monkeypatch.setattr(capacity_class_app, "judge_now", unread)
     code, checks = _doctor(observed, monkeypatch, capsys, check=True)
     line = checks["capacity_class"]
     assert (code, line["grade"]) == (0, "WARN")

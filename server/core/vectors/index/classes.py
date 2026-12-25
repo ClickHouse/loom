@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, get_args
 
+from server.core import ch_names
 from server.core.vectors import code_tables
 from server.core.vectors.index.domain import IndexSpec
 from server.core.vectors.prefix import parse_prefix_label
@@ -180,14 +181,14 @@ UNSIZED: Final[Mapping[str, str]] = MappingProxyType(
 
 def sized_tables() -> tuple[str, ...]:
     """The tables a deployment's size counts, without their database: `SIZED_TABLES`, and
-    each code label's own table in Loom's database (`LOOM_CODE_VECTOR_TABLES`), whose
-    chunks no other counted table holds. A `prefix:` label's table is a twin of its served
-    label's rows, so it does not count."""
-    own = (
-        table.removeprefix("loom.")
-        for label, (table, _dim) in code_tables.mapping().items()
-        if table.startswith("loom.") and parse_prefix_label(label) is None
-    )
+    each code label's own table in Loom's database (`LOOM_CODE_VECTOR_TABLES`, by its
+    alias or its configured name), whose chunks no other counted table holds. A `prefix:`
+    label's table is a twin of its served label's rows, so it does not count."""
+    own: list[str] = []
+    for label, (table, _dim) in code_tables.mapping().items():
+        db, name = ch_names.split_table(table)
+        if db == ch_names.database() and parse_prefix_label(label) is None:
+            own.append(name)
     return tuple(dict.fromkeys((*SIZED_TABLES, *own)))
 
 

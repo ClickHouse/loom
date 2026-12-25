@@ -44,7 +44,7 @@ async def active_parts_by_table(*, ch: _CHClient | None = None) -> list[dict[str
     )
 
 
-async def capacity_class_reading(*, ch: _CHClient | None = None) -> dict[str, int]:
+async def capacity_class_reading(*, ch: _CHClient | None = None) -> capacity_class.Observed:
     """The deployment's vector rows, document rows and namespaces, from part metadata and
     the namespaces table (`capacity_class.READING_SQL`): no tenant row's content is read."""
     ch = ch or _default_client()
@@ -52,7 +52,7 @@ async def capacity_class_reading(*, ch: _CHClient | None = None) -> dict[str, in
         f"SELECT {capacity_class.READING_SQL}",
         params={"loom_db": database(), "vector_tables": list(sized_tables())},
     )
-    return {k: int((row or {}).get(k) or 0) for k in capacity_class.READING_KEYS}
+    return capacity_class.parse_reading(row or {})
 
 
 async def failed_merges_15m(*, ch: _CHClient | None = None) -> list[dict[str, Any]]:

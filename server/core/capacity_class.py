@@ -170,7 +170,7 @@ class Observed:
     namespaces: int
 
 
-def observed(reading: Mapping[str, Any]) -> Observed:
+def parse_reading(reading: Mapping[str, Any]) -> Observed:
     """A `READING_SQL` row as the deployment's size; a missing figure reads 0."""
     vectors, documents, namespaces = (int(reading.get(k) or 0) for k in READING_KEYS)
     return Observed(vectors, documents, namespaces)
@@ -185,15 +185,20 @@ class Judgement:
     bound_used: BoundKind | None
     bound: int | None
     observed: Observed
+    # The first later class with a larger bound of each kind in `raises`; None when no
+    # class defines one.
     next_class: ClassName | None
     next_built: bool
+    # The bounds the next class must raise: each one past `NEAR_SHARE`, else the bound
+    # used. Empty with no class.
+    raises: tuple[BoundKind, ...]
 
 
 def judge(admitted: str, seen: Observed) -> Judgement:
     """The deployment of size `seen` against class `admitted` ('' for none)."""
     bounds = BOUNDS.get(cast(ClassName, admitted))
     if bounds is None:
-        return Judgement(None, "none_admitted", None, None, None, seen, ORDER[0], True)
+        return Judgement(None, "none_admitted", None, None, None, seen, ORDER[0], True, ())
     shares = [
         (getattr(seen, kind) / bound, kind, bound)
         for kind in BOUND_KINDS
@@ -203,11 +208,21 @@ def judge(admitted: str, seen: Observed) -> Judgement:
     state: State = (
         "above_class" if share > 1.0 else "near_bound" if share > NEAR_SHARE else "within"
     )
-    at = ORDER.index(bounds.name)
-    nxt = ORDER[at + 1] if at + 1 < len(ORDER) else None
-    return Judgement(
-        bounds.name, state, share, kind, bound, seen, nxt, nxt is not None and BOUNDS[nxt].built
+    # The next class must raise each bound the deployment is near, or the one it is
+    # nearest: a class that keeps one, as 100m keeps 10m's namespaces bound, or leaves
+    # it undefined, leaves the deployment as near it.
+    raises = tuple(k for s, k, _ in shares if s > NEAR_SHARE) or (kind,)
+    later = ORDER[ORDER.index(bounds.name) + 1 :]
+    nxt = next(
+        (
+            c
+            for c in later
+            if all((getattr(BOUNDS[c], k) or 0) > getattr(bounds, k) for k in raises)
+        ),
+        None,
     )
+    built = nxt is not None and BOUNDS[nxt].built
+    return Judgement(bounds.name, state, share, kind, bound, seen, nxt, built, raises)
 
 
 def warns(j: Judgement) -> bool:
@@ -240,7 +255,9 @@ def next_run(j: Judgement) -> str:
     in the installed package, so the sentence cites the page that names its command."""
     nxt = j.next_class
     if nxt is None:
-        return "a larger class, and none is defined"
+        *rest, last = j.raises
+        more = f"{', '.join(rest)} and {last}" if rest else last
+        return f"a class that admits more {more}, and none is defined"
     if not j.next_built:
         return f"the {nxt} class run, which is not built yet"
     return (

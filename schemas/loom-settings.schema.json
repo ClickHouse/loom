@@ -401,7 +401,7 @@
             "100m"
           ],
           "type": "string",
-          "description": "The capacity class this deployment was admitted to, after the class run at that class's size passed on its reference shape: '' (none admitted), 10m or 100m. Every published SLO of another class, and every SLO once the deployment passes this class's bound, reads not_admitted; past 80% of the bound an incident names the next class run."
+          "description": "The capacity class a class run admitted this deployment to: '' (none), 10m or 100m. SLOs outside it read not_admitted; past 80% of its bound an incident names the next run."
         },
         "capacity_observation_timeout_s": {
           "default": 3.0,

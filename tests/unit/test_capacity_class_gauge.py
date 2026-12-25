@@ -74,7 +74,7 @@ async def test_the_ops_store_reads_the_same_statement(own_code_table: list[str])
             return {"class_vectors": 5, "class_documents": None, "class_namespaces": 2}
 
     got = await ops_store.capacity_class_reading(ch=_CH())  # type: ignore[arg-type]
-    assert got == {"class_vectors": 5, "class_documents": 0, "class_namespaces": 2}
+    assert got == capacity_class.Observed(vectors=5, documents=0, namespaces=2)
 
 
 def test_the_gauge_observes_the_share_of_the_admitted_class(

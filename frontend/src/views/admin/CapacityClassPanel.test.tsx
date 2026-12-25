@@ -14,7 +14,14 @@ vi.mock("../../lib/sharedReads", async (orig) => ({
 }));
 
 import { parseCapacityClass } from "../../api";
-import { CapacityClassIncident, CapacityClassPanel, capacityIncident, pivoted, targetText } from "./CapacityClassPanel";
+import {
+  CapacityClassIncident,
+  CapacityClassPanel,
+  capacityIncident,
+  incidentWords,
+  pivoted,
+  targetText,
+} from "./CapacityClassPanel";
 
 const NEXT_RUN =
   "the 100m class run on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m";
@@ -187,5 +194,10 @@ describe("CapacityClassIncident", () => {
     expect(capacityIncident(health(null))).toBe("");
     expect(capacityIncident({})).toBe("");
     expect(capacityIncident(null)).toBe("");
+  });
+
+  it("names the check before a reason the readiness runner wrote", () => {
+    expect(incidentWords("no answer within 2 s")).toBe("Capacity class: no answer within 2 s");
+    expect(incidentWords("capacity class not read")).toBe("Capacity class not read");
   });
 });

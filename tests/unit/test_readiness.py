@@ -429,6 +429,7 @@ def test_the_assistant_check_is_registered_only_where_one_is_configured(monkeypa
 def test_the_capacity_class_is_reported_never_required_and_listed_as_a_warn_incident(
     monkeypatch,
 ) -> None:
+    from server.core import capacity_class
     from server.insights.app import capacity_class as capacity_class_app
     from server.insights.app import incidents
     from server.insights.store import ops as ops_store
@@ -439,8 +440,8 @@ def test_the_capacity_class_is_reported_never_required_and_listed_as_a_warn_inci
     entry = readiness._CHECKS["capacity_class"]
     assert (entry.required, entry.ttl_s, entry.startup) == (False, 300.0, False)
 
-    async def reading(**_kw: Any) -> dict[str, int]:
-        return {"class_vectors": 8_500_000, "class_documents": 0, "class_namespaces": 0}
+    async def reading(**_kw: Any) -> capacity_class.Observed:
+        return capacity_class.Observed(vectors=8_500_000, documents=0, namespaces=0)
 
     monkeypatch.setattr(ops_store, "capacity_class_reading", reading)
     monkeypatch.setattr(capacity_class_app, "get_client", lambda: object())
@@ -457,6 +458,17 @@ def test_the_capacity_class_is_reported_never_required_and_listed_as_a_warn_inci
     monkeypatch.setattr(settings, "capacity_class", "100m")
     monkeypatch.setattr(readiness, "_CHECKS", {"capacity_class": replace(entry, ttl_s=0.0)})
     assert asyncio.run(incidents._readiness()) == []
+
+
+def test_the_capacity_class_check_reads_nothing_with_no_class_declared(monkeypatch) -> None:
+    from server.insights.app import capacity_class as capacity_class_app
+
+    def unread() -> Any:
+        raise AssertionError("no class declared: nothing to read")
+
+    monkeypatch.setattr(capacity_class_app, "get_client", unread)
+    monkeypatch.setattr(settings, "capacity_class", "")
+    assert asyncio.run(capacity_class_app.readiness_check()) == readiness.result(True, "")
 
 
 def test_a_stale_grant_watermark_is_reported_but_not_required(monkeypatch) -> None:

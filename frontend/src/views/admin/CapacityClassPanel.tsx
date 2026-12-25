@@ -176,10 +176,12 @@ export function CapacityClassIncident() {
   );
 }
 
-/** The readiness reason as a sentence of the page: capitalized, and a mark in words, as the
- *  SLO table words it. */
+/** The readiness reason as a sentence of the page: capitalized, a mark in words, as the
+ *  SLO table words it, and led by the check's name when the reason is the readiness
+ *  runner's own, such as a timeout. */
 export function incidentWords(reason: string): string {
   const words = reason.replaceAll("not_admitted", "not admitted");
+  if (!words.startsWith("capacity class")) return `Capacity class: ${words}`;
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 

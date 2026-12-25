@@ -446,7 +446,7 @@ def _class_share_reading(cache: _TTLCache) -> Callable[[Any], Any]:
         data = cache.get() or {}
         if not all(k in data for k in capacity_class.READING_KEYS):
             return []
-        j = capacity_class.judge(_settings.capacity_class, capacity_class.observed(data))
+        j = capacity_class.judge(_settings.capacity_class, capacity_class.parse_reading(data))
         return [] if j.share is None else [Observation(j.share)]
 
     return _cb

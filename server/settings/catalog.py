@@ -6197,10 +6197,8 @@ class ObservabilitySettings(BaseModel):
     capacity_read_max_bytes: int = Field(default=67_108_864, ge=1)
     # MiB of Postgres working memory for capacity statements; at least 1 MiB.
     capacity_pg_work_mem_mib: int = Field(default=4, ge=1)
-    # The capacity class this deployment was admitted to, after the class run at that
-    # class's size passed on its reference shape: '' (none admitted), 10m or 100m. Every
-    # published SLO of another class, and every SLO once the deployment passes this class's
-    # bound, reads not_admitted; past 80% of the bound an incident names the next class run.
+    # The capacity class a class run admitted this deployment to: '' (none), 10m or 100m.
+    # SLOs outside it read not_admitted; past 80% of its bound an incident names the next run.
     capacity_class: Annotated[Literal["", "10m", "100m"], LIVE] = ""
     # Most audit rows one verifier pass checks; the rest waits for the next pass, which
     # comes after `audit_verifier_behind_interval_seconds`.
