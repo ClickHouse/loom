@@ -1550,6 +1550,21 @@ function ConflictsPanel() {
     }
   }, [rows, lastDecision, refilling, reload]);
 
+  const staleResults = bulkResults?.some((r) => r.status !== "resolved");
+  const refreshConflicts = (
+    <Button
+      htmlType="button"
+      type="secondary"
+      disabled={busy || loadingMore || loadingResolver || rows === null}
+      onClick={() => {
+        focusViewHeading();
+        setBulkResults(null);
+        reread(true);
+      }}
+    >
+      Refresh conflicts
+    </Button>
+  );
   const bulkOutcome = bulkResults && (
     <div role="status" className="mt-3 text-sm">
       <ul className="m-0 space-y-1 pl-5">
@@ -1561,21 +1576,7 @@ function ConflictsPanel() {
           </li>
         ))}
       </ul>
-      {bulkResults.some((r) => r.status !== "resolved") && (
-        <Button
-          htmlType="button"
-          type="secondary"
-          disabled={busy || loadingMore || loadingResolver}
-          onClick={() => {
-            focusViewHeading();
-            setBulkResults(null);
-            setRows(null);
-            setReload((n) => n + 1);
-          }}
-        >
-          Refresh conflicts
-        </Button>
-      )}
+      {staleResults && refreshConflicts}
     </div>
   );
 
@@ -2503,6 +2504,7 @@ function ConflictsPanel() {
         level={2}
         className="mt-6"
         caption={held === null ? `${queued.length} loaded` : `${queued.length} of ${held} loaded`}
+        actions={!staleResults && next === null && held !== null && held > queued.length && refreshConflicts}
       />
       <div ref={queueBox}>
         <div ref={queueNav}>

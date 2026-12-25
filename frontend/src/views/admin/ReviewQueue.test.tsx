@@ -6372,6 +6372,7 @@ describe("ReviewQueue", () => {
     const table = screen.getByRole("table", { name: "Conflicts" });
     expect(within(table).getAllByRole("row")).toHaveLength(3);
     expect(await screen.findByText("2 of 3 loaded", {}, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     await waitFor(() => expect(within(table).getAllByRole("row")).toHaveLength(4), WAIT);
@@ -6493,6 +6494,39 @@ describe("ReviewQueue", () => {
     );
     expect(await screen.findByText("value of older", {}, WAIT)).toBeVisible();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("offers a refresh when a new conflict arrives beyond the last page and another pair remains", async () => {
+    const remaining = pairOf("d", "e", 4);
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: [...pairOf("a", "b", 8), ...remaining], next_before_version: null })
+      .mockResolvedValue({ rows: [...pairOf("c", "a", 14), ...remaining], next_before_version: null });
+    vi.mocked(countReview).mockResolvedValue({ total: 4, open_conflicts: 2 });
+    vi.mocked(resolveConflict).mockResolvedValue({
+      resolved: true,
+      affected_memory_ids: ["id-a", "id-b"],
+      open_conflicts: 2,
+      total: 4,
+    });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Keep A" }, WAIT));
+    await screen.findByText("1 of 2 loaded", {}, WAIT);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    const reason = () => screen.getByRole("textbox", { name: "Reason for the decision" });
+    await user.type(reason(), "for this comparison");
+    await user.click(screen.getByRole("button", { name: "Refresh conflicts" }));
+    const added = await screen.findByRole("button", { name: "c and a" }, WAIT);
+    expect(screen.getByRole("button", { name: "d and e" })).toHaveAttribute("aria-current", "true");
+    expect(reason()).toHaveValue("for this comparison");
+    expect(screen.getByText("2 of 2 loaded")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+    await user.click(added);
+    expect(screen.getByText("value of c")).toBeVisible();
+    expect(reason()).toHaveValue("");
+    expect(resolveConflict).toHaveBeenCalledTimes(1);
+    expect(listConflicts).toHaveBeenCalledTimes(2);
   });
 
   it("waits for the conflict counted after the last page before announcing an empty queue", async () => {
