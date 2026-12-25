@@ -2009,44 +2009,92 @@ def flush_check(tmp: Path, now: float) -> Check:
 
 
 SESSION_STATE = Path(".loom") / "session-protection" / "v1"
+# A session root's directory name (`ROOT_ID` in lib/session-protection.mjs).
+_SESSION_ROOT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+_RWX = os.R_OK | os.W_OK | os.X_OK
+
+
+def _session_state_entries(state: Path) -> Iterator[tuple[Path, bool, int]]:
+    """What the hooks read of the state, each with whether it is a directory and the
+    access they need, every directory before what it holds: `v1`, its aliases, then each
+    root with its `state` and `root.json`. Lists a directory only once it was yielded."""
+    yield state, True, _RWX
+    names = sorted(os.listdir(state))
+    if "aliases" in names:
+        aliases = state / "aliases"
+        yield aliases, True, _RWX
+        for name in sorted(os.listdir(aliases)):
+            yield aliases / name, False, os.R_OK
+    for name in names:
+        if _SESSION_ROOT.fullmatch(name):
+            yield state / name, True, _RWX
+            yield state / name / "state", False, os.R_OK | os.W_OK
+            yield state / name / "root.json", False, os.R_OK
+
+
+def _session_state_fault(path: Path, *, directory: bool, access: int) -> str:
+    """Why the hooks read `path` as damaged state, as `privateDirectory`, `privateText`
+    and `readPrivateFile` check it; '' when they do not."""
+    try:
+        st = path.lstat()
+    except OSError as e:
+        return f"{tilde(path)} cannot be read ({e.strerror})"
+    if not (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)):
+        return f"{tilde(path)} is not a {'directory' if directory else 'regular file'}"
+    if st.st_uid != os.getuid():
+        return f"{tilde(path)} belongs to another user"
+    if st.st_mode & 0o077:
+        return f"{tilde(path)} has mode {stat.S_IMODE(st.st_mode):o}"
+    if not directory and st.st_nlink != 1:
+        return f"{tilde(path)} has other hard links"
+    if not os.access(path, access):
+        return f"{tilde(path)} is not {'writable' if access & os.W_OK else 'readable'} by you"
+    return ""
 
 
 def session_state_check(home: Path) -> Check:
     """The plugins' session rule state (`lib/session-protection.mjs`): the hooks keep it
-    only in directories private to the user, and a session whose state they cannot keep
-    is held, with no primer, recall or capture. None is kept on Windows."""
+    only in directories and files private to the user, and a session whose state they
+    cannot keep or read is held, with no primer, recall or capture. Names the first entry
+    they would read as damaged; where none is made yet, the nearest directory that is must
+    take the ones the first session makes. None is kept on Windows."""
     name = "client:session-state"
     state = home / SESSION_STATE
     if WINDOWS:
         return (name, PASS, "not kept on Windows")
-    faults: list[str] = []
-    for directory in (state, state / "aliases"):
-        try:
-            st = directory.lstat()
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            faults.append(f"{tilde(directory)} cannot be read ({e.strerror})")
-            continue
-        if not stat.S_ISDIR(st.st_mode):
-            faults.append(f"{tilde(directory)} is not a directory")
-        elif st.st_uid != os.getuid():
-            faults.append(f"{tilde(directory)} belongs to another user")
-        elif st.st_mode & 0o077:
-            faults.append(f"{tilde(directory)} has mode {stat.S_IMODE(st.st_mode):o}")
-        elif not os.access(directory, os.W_OK | os.X_OK):
-            faults.append(f"{tilde(directory)} is not writable")
-    if faults:
+    cost = (
+        "the Loom plugin keeps nothing automatically from a session whose state it cannot "
+        "keep or read, so such sessions get no primer, recall or capture."
+    )
+    if not os.path.lexists(state):
+        ancestor = state.parent
+        while not os.path.lexists(ancestor):
+            ancestor = ancestor.parent
+        # The hooks make the rest with one recursive mkdir, which needs only this one writable.
+        if ancestor.is_dir() and os.access(ancestor, os.W_OK | os.X_OK):
+            return (name, PASS, f"{tilde(state)} is not made yet; the first session makes it")
         return (
             name,
             FAIL,
-            f"{'; '.join(faults)}: the Loom plugin keeps nothing from a session automatically "
-            "while it cannot keep the session's state, so sessions get no primer, recall or "
-            "capture. Fix: that directory and each one in it must be yours, writable and "
-            "private (`chmod 700`).",
+            f"{tilde(state)} cannot be made: {tilde(ancestor)} is not a directory you can "
+            f"write in, and {cost} Fix: make {tilde(ancestor)} a directory of yours that you "
+            "can write in.",
         )
-    if not state.is_dir():
-        return (name, PASS, f"{tilde(state)} is not made yet; the first session makes it")
+    fault = ""
+    try:
+        for path, directory, access in _session_state_entries(state):
+            if fault := _session_state_fault(path, directory=directory, access=access):
+                break
+    except OSError as e:
+        fault = f"{tilde(Path(e.filename or state))} cannot be listed ({e.strerror})"
+    if fault:
+        return (
+            name,
+            FAIL,
+            f"{fault}: {cost} Fix: {tilde(state)} and each directory in it must be yours, "
+            "writable and private (`chmod 700`), and each file in them yours and private "
+            "(`chmod 600`).",
+        )
     return (name, PASS, f"{tilde(state)} is private to you")
 
 

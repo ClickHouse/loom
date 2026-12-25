@@ -1,5 +1,11 @@
-// Durable, content-free state shared by one session lineage. Unlike hook caches,
-// this state has no expiry, reset or best-effort write after private output.
+// Durable, content-free state shared by one session lineage: a root that says
+// whether the lineage saw a mirrored answer, and the aliases that bind each
+// host's sessions to it. A flag is written durably before the answer that set it
+// is shown, and is never reset. The state of a lineage never flagged is removed
+// once none of its sessions has started for OFF_RECORD_KEEP_MS (sweepProtection).
+// Where a root cannot be bound or flagged, a hold in the temp directory, a
+// best-effort write, keeps the session flagged for its later hooks
+// (protectionHoldPath).
 
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -213,13 +219,6 @@ export function findProtectionAlias(host, identity, { base = defaultBase() } = {
   }
 }
 
-/** Resume resolves existing state only; absent history never initializes clean state. */
-export function protectionForAlias(host, identity, options) {
-  const root = findProtectionAlias(host, identity, options);
-  if (!root) throw new SessionProtectionUnavailable();
-  return root;
-}
-
 // --- the session rule -----------------------------------------------------------
 // A session that saw a mirrored answer (`mirrored: true`) sends nothing more on its
 // own: its hooks send only the run ledger's mark (lib/off-record-gate.mjs), while the
@@ -243,6 +242,9 @@ export const PROTECTION_ENV = "LOOM_SESSION_PROTECTION_ROOT";
  *  no root, so a process or child that reads it reads damaged state, flagged. */
 export const UNKEPT_ROOT = "unkept";
 
+/** Whether `name` is a value PROTECTION_ENV may hold: a root's id or UNKEPT_ROOT. */
+export const isRootName = (name) => name === UNKEPT_ROOT || ROOT_ID.test(name);
+
 /** What a flagged session says once. */
 export const PROTECTED_LINE =
   "Loom keeps nothing from this session automatically. Ask the agent to save a note or decision to your own memories.";
@@ -252,14 +254,14 @@ export const PROTECTED_LINE =
  *  written, so that its later hooks keep nothing either. */
 export function unkeptNotice(held) {
   const outcome = held
-    ? "so it keeps nothing from this session automatically"
-    : "or in the temp directory, so this session's later hooks may still send what it reads";
+    ? ", so it keeps nothing from this session automatically"
+    : " or in the temp directory, so this session's later hooks may still send what it reads";
   return {
     priority: 2,
     key: "session-protection-unkept",
     always: true,
     text:
-      `Loom could not keep this session's state in ~/.loom/session-protection/v1 ${outcome}. ` +
+      `Loom could not keep this session's state in ~/.loom/session-protection/v1${outcome}. ` +
       "Fix: that directory and each one in it must be yours, writable and private (chmod 700).",
   };
 }
@@ -342,31 +344,34 @@ export function sessionProtection(host, session, { env = process.env, base = def
 
 /** The roots of the sessions a starting one descends from: the one `env` names (a
  *  child of a session's shell), then those of `parents` (the session a fork was
- *  made from, then its lineage). `damaged` when one of them cannot be read. */
-function ancestorRoots(host, parents, env, base) {
+ *  made from, then its lineage). `flagged` when one of them reads flagged, cannot
+ *  be read or is held: a held session may have no root at all. */
+function ancestorRoots(host, parents, env, base, tmp) {
   const finds = [() => envRoot(env, base), ...parents.map((p) => () => findProtectionAlias(host, p, { base }))];
   const roots = [];
-  let damaged = false;
+  let flagged = parents.some((p) => protectionHeld(p, tmp));
   for (const find of finds) {
     try {
       const root = find();
       if (root) {
         location(root);
         roots.push(root);
+        flagged ||= sessionIsProtected(root);
       }
     } catch {
-      damaged = true;
+      flagged = true;
     }
   }
-  return { roots, damaged };
+  return { roots, flagged };
 }
 
 /** At a session's start, bind its alias before any read: to its own root where it
  *  has one (a resume, a compaction, which dates the alias again), else to the first
- *  of ancestorRoots, else to a new root. A new binding is flagged when the session
- *  is held, when an ancestor reads flagged or cannot be read, and for a fork
- *  (`forked`) of an unknown session (`parents` names no other): what the session
- *  carries may be a flagged one's. The root goes in `env` as PROTECTION_ENV
+ *  of ancestorRoots, else to a new root. A held session's own root is flagged then,
+ *  so the forks and children that bind it read it flagged. A new binding is flagged
+ *  when the session is held, when an ancestor is flagged (ancestorRoots), and for a
+ *  fork (`forked`) of an unknown session (`parents` names no other): what the
+ *  session carries may be a flagged one's. The root goes in `env` as PROTECTION_ENV
  *  (protectionName), for this process's requests and the processes it starts.
  *  {root, protected}; root null where none is kept. A start whose state could not
  *  be kept holds the session (`transcript` names it for the sweep) and is flagged,
@@ -387,22 +392,23 @@ export function startProtection(
   if (!protectionKept() || !session) return { root: null, protected: false };
   const held = protectionHeld(session, tmp);
   const hold = () => held || holdSession(session, { tmp, transcript, now });
-  const protection = bindStart(host, identityOf(session), { parents, forked, env, base, held, hold, now });
+  const protection = bindStart(host, identityOf(session), { parents, forked, env, base, tmp, held, hold, now });
   env[PROTECTION_ENV] = protectionName(protection);
   return protection;
 }
 
 /** startProtection's binding of `session`, an identity. */
-function bindStart(host, session, { parents, forked, env, base, held, hold, now }) {
+function bindStart(host, session, { parents, forked, env, base, tmp, held, hold, now }) {
   try {
     const own = findProtectionAlias(host, session, { base });
     if (own) {
       refreshAlias(host, session, base, now);
-      return { root: own, protected: held || sessionIsProtected(own) };
+      if (held && !sessionIsProtected(own)) protectSession(own);
+      return { root: own, protected: sessionIsProtected(own) };
     }
     const named = [...new Set(parents.map(identityOf))].filter((p) => p && p !== session);
-    const { roots, damaged } = ancestorRoots(host, named, env, base);
-    const flagged = held || damaged || (forked && !named.length) || roots.some(sessionIsProtected);
+    const { roots, flagged: inherited } = ancestorRoots(host, named, env, base, tmp);
+    const flagged = held || inherited || (forked && !named.length);
     // Held before the first write, so a start stopped part way still reads flagged.
     if (flagged) hold();
     const root = roots[0] ?? createProtectionRoot({ base });
@@ -431,23 +437,27 @@ function refreshAlias(host, session, base, now) {
  *  where its state could not be kept, "" where none is kept. */
 export const protectionName = ({ root, protected: flagged }) => root?.id ?? (flagged ? UNKEPT_ROOT : "");
 
-/** Flag `session` under `host`: its root (sessionProtection's), else a new root
- *  bound to it. The root, durably flagged before the caller shows a mirrored
- *  answer; null when it could not be kept, and the session is then held, so its
- *  later hooks read it flagged all the same. */
+/** Flag `session` under `host`: its root (sessionProtection's), else, for a
+ *  session with no state at all, a new root bound to it. The root, durably
+ *  flagged before the caller shows a mirrored answer; null when it could not be
+ *  kept, and the session is then held, so its later hooks read it flagged all the
+ *  same. A session whose state cannot be read, or that is held already, gets no
+ *  second root: its alias could not name one. */
 export function flagSession(host, session, { env = process.env, base = defaultBase(), tmp = os.tmpdir() } = {}) {
   if (!protectionKept()) return null;
   try {
-    let { root } = sessionProtection(host, session, { env, base, tmp });
+    const state = sessionProtection(host, session, { env, base, tmp });
+    let { root } = state;
     if (!root) {
-      if (!session) return null;
+      if (!session || state.protected) throw new SessionProtectionUnavailable();
       root = createProtectionRoot({ base });
       bindProtectionAlias(root, host, identityOf(session));
     }
     if (!sessionIsProtected(root)) protectSession(root);
     return root;
   } catch {
-    holdSession(session, { tmp });
+    // A hold already there keeps the transcript it names, which the stale sweep reads.
+    if (!protectionHeld(session, tmp)) holdSession(session, { tmp });
     return null;
   }
 }
@@ -462,12 +472,13 @@ const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
 
 /** Remove the state of sessions never flagged, once a day at most: the aliases of
  *  an unflagged root once each of them is older than `keepMs` (a start dates its
- *  session's alias again), then an unflagged root as old that no alias names. A
- *  root and its aliases go together, so no session loses its alias while another
- *  still binds its root. A flagged or damaged root, and every alias that names
- *  one, is kept whatever its age; while any alias cannot be read, no root is
- *  removed. A session resumed after its state went reads as one with no state:
- *  unflagged. The number of entries removed. */
+ *  session's alias again), then that root. A root and its aliases go together, so
+ *  no session loses its alias while another still binds its root. A flagged or
+ *  damaged root, and every alias that names one, is kept whatever its age; while
+ *  any alias cannot be read, no root is removed. A root no alias names is never
+ *  removed: the SDK's SessionProtection keeps its roots in the same directory
+ *  and binds them with no alias. A session resumed after its state went reads as
+ *  one with no state: unflagged. The number of entries removed. */
 export function sweepProtection({ base = defaultBase(), now = Date.now(), keepMs = OFF_RECORD_KEEP_MS } = {}) {
   if (!protectionKept()) return 0;
   const marker = path.join(base, "swept");
@@ -518,29 +529,26 @@ export function sweepProtection({ base = defaultBase(), now = Date.now(), keepMs
   }
   // The roots kept, with every alias that names them: a flagged or damaged one, and one a young alias names.
   const named = new Set(aliases.filter(([file, id]) => !old(file) || !unflagged(id)).map(([, id]) => id));
+  // The roots whose aliases this pass removed.
+  const freed = new Set();
   for (const [file, id] of aliases) {
     if (named.has(id)) continue;
     try {
       fs.unlinkSync(file);
       removed += 1;
+      freed.add(id);
     } catch {
       named.add(id); // still there: it names its root
     }
   }
   if (unread) return removed;
-  let roots = [];
-  try {
-    roots = fs.readdirSync(base).filter((id) => ROOT_ID.test(id) && !named.has(id));
-  } catch {
-    roots = [];
-  }
-  for (const id of roots) {
-    if (!old(path.join(base, id, "state")) || !unflagged(id)) continue;
+  for (const id of freed) {
+    if (named.has(id) || !old(path.join(base, id, "state")) || !unflagged(id)) continue;
     try {
       fs.rmSync(path.join(base, id), { recursive: true });
       removed += 1;
     } catch {
-      /* kept: the next sweep tries again */
+      /* left in place: with no alias naming it, no later sweep removes it */
     }
   }
   return removed;

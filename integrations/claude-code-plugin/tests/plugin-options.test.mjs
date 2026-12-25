@@ -906,6 +906,11 @@ test("the primer says when the MCP endpoint asks other per-item content than aut
     at("&include_per_item=true", {}, { automatic_per_item: "own" }),
     /is own, but .* asks true; set include_per_item=own in server_url/,
   );
+  // A value the server takes as none of its three is named, also beside the default.
+  assert.equal(
+    at("&include_per_item=all"),
+    "Loom: this install's MCP endpoint names an include_per_item that is not own, false or true; set include_per_item=own in server_url, as automatic_per_item asks.",
+  );
   // Not the plugin's entry, or an invalid endpoint: nothing.
   assert.equal(endpointPerItemNotice({ LOOM_AUTOMATIC_PER_ITEM: "false" }, {}), "");
   assert.equal(

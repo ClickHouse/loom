@@ -13,8 +13,8 @@ import {
   bindProtectionAlias,
   createProtectionRoot,
   envProtected,
+  findProtectionAlias,
   flagSession,
-  protectionForAlias,
   protectionHoldPath,
   protectionName,
   protectSession,
@@ -62,7 +62,7 @@ if (process.platform === "win32") {
     assert.equal(sessionIsProtected(root), true);
     assert.throws(() => protectSession(root), SessionProtectionUnavailable);
     assert.throws(() => bindProtectionAlias(root, "codex", "native-thread"), SessionProtectionUnavailable);
-    assert.throws(() => protectionForAlias("codex", "native-thread", { base }), SessionProtectionUnavailable);
+    assert.throws(() => findProtectionAlias("codex", "native-thread", { base }), SessionProtectionUnavailable);
     assert.equal(fs.readFileSync(path.join(dir, "state"), "utf8"), "0\n");
     assert.deepEqual(fs.readdirSync(base), [root.id]);
   });
@@ -167,7 +167,7 @@ if (process.platform === "win32") {
     bindProtectionAlias(root, "codex", "parent-thread");
     bindProtectionAlias(root, "codex", "child-thread");
     bindProtectionAlias(root, "claude-code", "nested-session");
-    const child = protectionForAlias("codex", "child-thread", { base });
+    const child = findProtectionAlias("codex", "child-thread", { base });
     assert.equal(sessionIsProtected(child), false);
     protectSession(child);
     for (const [host, identity] of [
@@ -175,11 +175,11 @@ if (process.platform === "win32") {
       ["codex", "child-thread"],
       ["claude-code", "nested-session"],
     ]) {
-      assert.equal(sessionIsProtected(protectionForAlias(host, identity, { base })), true);
+      assert.equal(sessionIsProtected(findProtectionAlias(host, identity, { base })), true);
     }
     const unrelated = createProtectionRoot({ base });
     bindProtectionAlias(unrelated, "claude-code", "parent-thread");
-    assert.equal(sessionIsProtected(protectionForAlias("claude-code", "parent-thread", { base })), false);
+    assert.equal(sessionIsProtected(findProtectionAlias("claude-code", "parent-thread", { base })), false);
   });
 
   test("an existing alias cannot replace a marked root with a clean one", () => {
@@ -189,26 +189,26 @@ if (process.platform === "win32") {
     bindProtectionAlias(root, "codex", "session");
     const clean = createProtectionRoot({ base });
     assert.throws(() => bindProtectionAlias(clean, "codex", "session"), SessionProtectionUnavailable);
-    const resumed = protectionForAlias("codex", "session", { base });
+    const resumed = findProtectionAlias("codex", "session", { base });
     assert.equal(resumed.id, root.id);
     assert.equal(sessionIsProtected(resumed), true);
   });
 
-  test("missing or damaged resume metadata never creates clean state", () => {
+  test("a missing alias finds no root, and damaged resume metadata never creates clean state", () => {
     const { base, root } = fixture();
-    assert.throws(() => protectionForAlias("codex", "missing", { base }), SessionProtectionUnavailable);
+    assert.equal(findProtectionAlias("codex", "missing", { base }), undefined);
     bindProtectionAlias(root, "codex", "session");
     const aliases = path.join(base, "aliases");
     const [name] = fs.readdirSync(aliases);
     const file = path.join(aliases, name);
     const saved = fs.readFileSync(file);
     fs.writeFileSync(file, "{");
-    assert.throws(() => protectionForAlias("codex", "session", { base }), SessionProtectionUnavailable);
+    assert.throws(() => findProtectionAlias("codex", "session", { base }), SessionProtectionUnavailable);
     assert.throws(() => bindProtectionAlias(root, "codex", "session"), SessionProtectionUnavailable);
     assert.equal(fs.readFileSync(file, "utf8"), "{");
     fs.writeFileSync(file, saved);
     fs.unlinkSync(path.join(base, root.id, "state"));
-    assert.equal(sessionIsProtected(protectionForAlias("codex", "session", { base })), true);
+    assert.equal(sessionIsProtected(findProtectionAlias("codex", "session", { base })), true);
   });
 
   test("a start binds its own root again, a child its shell's, a fork its parent's, any other a new one", () => {
@@ -334,7 +334,37 @@ if (process.platform === "win32") {
       protected: true,
       unkept: unkeptNotice(true),
     });
+    // A flag from any later hook makes no root the alias could not name.
+    const roots = () => fs.readdirSync(base).filter((n) => n.length === 36);
+    const before = roots();
     assert.equal(flagSession("codex", "thread", { base, env: {} }), null);
+    assert.equal(flagSession("codex", "thread", { base, env: {} }), null);
+    assert.deepEqual(roots(), before);
+    assert.equal(fs.existsSync(protectionHoldPath("thread")), true);
+  });
+
+  test("a held session flags its own root at its next start, and its fork and shell child start flagged", () => {
+    const base = directory();
+    // Held with a root left unflagged: the flag of a mirrored answer could not be written.
+    const own = startProtection("claude-code", "held", { base, env: {} }).root;
+    const hold = protectionHoldPath("held");
+    fs.writeFileSync(hold, "{}");
+    assert.equal(sessionIsProtected(own), false);
+    const env = {};
+    assert.deepEqual(startProtection("claude-code", "held", { base, env }), { root: own, protected: true });
+    assert.equal(sessionIsProtected(own), true);
+    // The shell's children bind the root it names, now flagged.
+    const child = startProtection("claude-code", "child", { base, env: { ...env } });
+    assert.deepEqual(child, { root: own, protected: true });
+    // Held with no root at all (a start that kept none): a fork of it is flagged.
+    fs.writeFileSync(protectionHoldPath("rootless"), "{}");
+    const fork = startProtection("claude-code", "fork", { parents: ["rootless"], forked: true, base, env: {} });
+    assert.equal(fork.protected, true);
+    assert.equal(sessionIsProtected(fork.root), true);
+    // A fork of a session neither held nor flagged is not.
+    startProtection("claude-code", "clean", { base, env: {} });
+    const ofClean = startProtection("claude-code", "of-clean", { parents: ["clean"], forked: true, base, env: {} });
+    assert.equal(ofClean.protected, false);
   });
 
   test("a start that cannot bind its alias holds the session, which its later hooks read flagged", UNWRITABLE, () => {
@@ -413,10 +443,12 @@ if (process.platform === "win32") {
     startProtection("claude-code", "shared-young", { base, env: { [PROTECTION_ENV]: shared.id } });
     // A session first started long ago and started again since: its start dated the alias again.
     const resumed = startProtection("claude-code", "resumed", { base, env: {} }).root;
+    // An old, unflagged root no alias names: another client's, such as the SDK's, which binds no alias.
+    const unaliased = createProtectionRoot({ base });
     const aliases = path.join(base, "aliases");
     for (const session of ["old", "flagged", "shared-old", "resumed"])
       age(path.join(aliases, aliasFile(session)), 100 * day);
-    for (const root of [old, flagged, shared, resumed]) age(path.join(base, root.id, "state"), 100 * day);
+    for (const root of [old, flagged, shared, resumed, unaliased]) age(path.join(base, root.id, "state"), 100 * day);
     startProtection("claude-code", "resumed", { base, env: {}, now });
     assert.equal(sweepProtection({ base, now, keepMs: 90 * day }), 2);
     assert.deepEqual(
@@ -424,8 +456,9 @@ if (process.platform === "win32") {
         .readdirSync(base)
         .filter((n) => n.length === 36)
         .sort(),
-      [flagged.id, young.id, shared.id, resumed.id].sort(),
+      [flagged.id, young.id, shared.id, resumed.id, unaliased.id].sort(),
     );
+    assert.equal(sessionIsProtected(unaliased), false);
     assert.equal(sessionProtection("claude-code", "old", { base, env: {} }).root, null);
     assert.equal(sessionProtection("claude-code", "flagged", { base, env: {} }).protected, true);
     for (const session of ["shared-old", "shared-young"])

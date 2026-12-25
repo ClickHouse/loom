@@ -419,8 +419,9 @@ marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
   `(host, session)` names the root. SessionStart binds the session's alias to
   its own root, else the root in `LOOM_SESSION_PROTECTION_ROOT`, else its
   parent's (a fork), else a new one. A new binding is flagged when one of
-  those roots is flagged or cannot be read, and for a fork whose parent the
-  transcript does not name. SessionStart puts the root in its own environment
+  those roots is flagged or cannot be read, when the parent is held, and for
+  a fork whose parent the transcript does not name; a held session's own root
+  is flagged at its next start. SessionStart puts the root in its own environment
   and, under Claude Code, writes `LOOM_SESSION_PROTECTION_ROOT` to
   `CLAUDE_ENV_FILE`, so a `claude -p` started from the session's shell shares
   its root; state that could not be kept is named `unkept`, which reads
@@ -432,7 +433,8 @@ marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
   withholds the answer that set it, `PROTECTION_UNKEPT`, and holds the process
   it reached. SessionStart removes, at most once a day, the aliases of a root
   never flagged once each is 90 days past its session's last start, and then
-  the root.
+  the root. A root no alias names, such as one the Python SDK's
+  `SessionProtection` keeps in the same directory, is never removed.
 - **Holds.** The host starts each hook process, so none sees the environment
   SessionStart sets. A session whose start could not bind or flag its root,
   or whose flag could not be kept, is held instead by
@@ -441,8 +443,10 @@ marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
   writes the hold before its first write and flags the root before the alias
   names it, so a start stopped part way still reads flagged. A start whose
   state could not be kept says so at every start, naming
-  `~/.loom/session-protection/v1` and what it needs (`unkeptNotice`), and
-  `loom doctor --client` checks that directory (`client:session-state`). The
+  `~/.loom/session-protection/v1` and what it needs (`unkeptNotice`), after
+  the off-the-record line where the person switched the session off, and
+  `loom doctor --client` checks that directory, every root and alias in it,
+  and, before it is made, the directory it is made in (`client:session-state`). The
   stale sweep removes a hold as it does an offhold file.
 - **What the person sees.** A flagged session starts, and its next prompt
   answers, with one line, once: "Loom keeps nothing from this session

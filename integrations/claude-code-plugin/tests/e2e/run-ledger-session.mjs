@@ -7,8 +7,9 @@
 // recorded.
 //
 //   node run-ledger-session.mjs --plugin claude-code|codex --server <url>
-//     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions|labels
-//     [--branch <name>] [--readns <ns> --readkey <key>] [--said <text>] --report <file>
+//     --org <org> --namespace <ns> --scenario ledger|overlap-a|overlap-b|questions|labels|per-item
+//     [--branch <name>] [--readns <ns> --readkey <key>] [--said <text>]
+//     [--toolresult <file>] [--peritem <value>] --report <file>
 //
 // LOOM_API_KEY holds the token; the checkout is on `--branch` (default fix/f1).
 // Scenario `ledger`: a prompt, a permission
@@ -46,6 +47,14 @@
 // `prompts` holds, for each prompt, what each of its hooks printed ([{script,
 // stdout}]). Each request carries the `status` the server answered, and one
 // it refused its `answer`, in `requests`.
+//
+// Scenario `per-item`: the hooks run with LOOM_AUTOMATIC_PER_ITEM set to
+// `--peritem`. A session start; a prompt; the agent's `loom_search`, whose
+// MCP result (`--toolresult`, a JSON file the caller asked the server for) its
+// PreToolUse and PostToolUse hooks read; a reply; a second prompt and reply.
+// The report's `read_at` is the index in `requests` of the first request made
+// from that PostToolUse on, and `prompts` what each prompt's hooks printed.
+// Every request carries its X-Loom-Read header as `read`.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -64,11 +73,11 @@ const CX = path.join(CC, "..", "codex-plugin");
 export const ORIGIN = "https://github.com/loom-e2e/app.git";
 // A flusher job, or a payload handed to the recording launcher.
 const JOB_RE = /^loom-(?:record-\w+|flush)-\d+-\d+\.json$/;
-const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions", "labels"];
+const SCENARIOS = ["ledger", "overlap-a", "overlap-b", "questions", "labels", "per-item"];
 const USAGE =
   "usage: run-ledger-session.mjs --plugin claude-code|codex --server <url> --org <org> --namespace <ns> " +
-  "--scenario ledger|overlap-a|overlap-b|questions|labels [--branch <name>] [--readns <ns> --readkey <key>] " +
-  "[--said <text>] --report <file>";
+  "--scenario ledger|overlap-a|overlap-b|questions|labels|per-item [--branch <name>] " +
+  "[--readns <ns> --readkey <key>] [--said <text>] [--toolresult <file>] [--peritem <value>] --report <file>";
 // The question of the `questions` scenario and the label the person picks.
 const ASKED = {
   question: "Which retry policy should the export job use?",
@@ -89,7 +98,8 @@ function parseArgs(argv) {
     out[key] = argv[i + 1];
   }
   const known = ["claude-code", "codex"].includes(out.plugin) && SCENARIOS.includes(out.scenario);
-  if (!known || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
+  const read = out.scenario !== "per-item" || out.toolresult;
+  if (!known || !read || !out.server || !out.org || !out.namespace || !out.report) throw new Error(USAGE);
   return { branch: "fix/f1", ...out };
 }
 
@@ -99,7 +109,7 @@ async function recorder(target) {
   let inFlight = 0;
   const server = http.createServer((req, res) => {
     inFlight += 1;
-    const entry = { at_ms: Date.now(), path: req.url, body: "" };
+    const entry = { at_ms: Date.now(), path: req.url, body: "", read: req.headers["x-loom-read"] ?? "" };
     requests.push(entry);
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
@@ -201,6 +211,7 @@ async function main() {
     LOOM_AUTO_SIGNUP: "off",
     LOOM_HOOK_TIMEOUT_MS: "5000",
     LOOM_CONV_SETTLE_MS: "0",
+    ...(opts.peritem ? { LOOM_AUTOMATIC_PER_ITEM: opts.peritem } : {}),
     ...(cx
       ? {}
       : {
@@ -247,6 +258,7 @@ async function main() {
   let served = null;
   let active = null;
   let runId = "";
+  let readAt = null;
   // An op asked of the server straight, not through the session's recorder.
   const ask = async (op, body, headers = {}) => {
     const r = await fetch(new URL(`/v1/${op}`, opts.server), {
@@ -337,6 +349,40 @@ async function main() {
   };
 
   try {
+    if (opts.scenario === "per-item") {
+      const turn = async (prompt, text, agent = async () => {}) => {
+        await fire("UserPromptSubmit", { prompt });
+        prompts.push(printed);
+        if (!cx) row("user", { role: "user", content: prompt });
+        await drained(box, rec);
+        await agent();
+        if (!cx)
+          row("assistant", {
+            id: randomUUID(),
+            model: "claude-e2e",
+            role: "assistant",
+            content: [{ type: "text", text }],
+          });
+        await fire("Stop", { stop_hook_active: false, last_assistant_message: text });
+        await drained(box, rec);
+      };
+      // The Loom tool's name as each host gives it to the hooks.
+      const tool = cx ? "mcp__loom__loom_search" : "mcp__plugin_clickhouse-loom_loom__loom_search";
+      const id = `${cx ? "call" : "toolu"}_e2e_search`;
+      const call = { tool_name: tool, tool_input: { query: "archive note" }, tool_use_id: id };
+      const response = JSON.parse(fs.readFileSync(opts.toolresult, "utf8"));
+      await fire("SessionStart", { source: "startup" });
+      await drained(box, rec);
+      await turn("summarise the archive note", "The archive note is summarised.", async () => {
+        await fire("PreToolUse", call, tool);
+        await drained(box, rec);
+        readAt = rec.requests.length;
+        await fire("PostToolUse", { ...call, tool_response: response }, tool);
+        await drained(box, rec);
+      });
+      await turn("and what comes next", "Next comes the review.");
+      return;
+    }
     if (opts.scenario === "labels") {
       await fire("SessionStart", { source: "startup" });
       if (!cx) {
@@ -474,6 +520,7 @@ async function main() {
         prompts,
         helper,
         read: served,
+        read_at: readAt,
       }),
     );
     fs.rmSync(box.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

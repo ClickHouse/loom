@@ -37,6 +37,7 @@ import {
   bindProtectionAlias,
   createProtectionRoot,
   protectSession,
+  unkeptNotice,
 } from "../lib/session-protection.mjs";
 import { withTmpdir } from "./host-env.mjs";
 
@@ -102,6 +103,10 @@ test("a session the session rule flags reads off; nothing typed lifts it, and it
   const both = view();
   assert.deepEqual([both.protected, both.offRecord], [true, true]);
   assert.match(offStartAnswer(both, { systemMessage: true }).section, /Do not call Loom tools/);
+  // A start whose state could not be kept says why after the off-the-record line.
+  const unkept = offStartAnswer(both, { systemMessage: true, notice: unkeptNotice(true) }).notice;
+  assert.ok(unkept.startsWith("Loom: still off the record;"), unkept);
+  assert.ok(unkept.endsWith(` ${unkeptNotice(true).text}`), unkept);
 });
 
 // --- the grammar ---------------------------------------------------------------

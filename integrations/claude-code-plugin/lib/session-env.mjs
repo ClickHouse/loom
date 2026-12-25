@@ -10,7 +10,7 @@ import { appendEnvLine } from "./env-file.mjs";
 import { hookClient } from "./hook-client.mjs";
 import { planeEnabled } from "./loom-client.mjs";
 import { RUN_ID_RE, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
-import { PROTECTION_ENV, UNKEPT_ROOT, protectionName } from "./session-protection.mjs";
+import { PROTECTION_ENV, isRootName, protectionName } from "./session-protection.mjs";
 
 // Ends every line this module writes: the last one is the id the shell holds.
 const RUN_ID_MARKER = "# loom: session run id";
@@ -45,7 +45,6 @@ export function exportRunId(
 
 // Ends every line exportProtection writes.
 const PROTECTION_MARKER = "# loom: session protection root";
-const ROOT_ID_RE = /^[0-9a-f-]{36}$/;
 /** The line that names a session's protection root in its shell. The caller checks
  *  the value (a root id or UNKEPT_ROOT), so the shell that reads the file runs
  *  nothing of it. */
@@ -63,6 +62,6 @@ export function exportProtection(
 ) {
   const name = protectionName(protection);
   if (!name || !env.CLAUDE_ENV_FILE || platform === "win32" || client !== "claude-code") return true;
-  if (name !== UNKEPT_ROOT && !ROOT_ID_RE.test(name)) return false;
+  if (!isRootName(name)) return false;
   return appendEnvLine(env.CLAUDE_ENV_FILE, protectionEnvLine(name), { marker: PROTECTION_MARKER });
 }

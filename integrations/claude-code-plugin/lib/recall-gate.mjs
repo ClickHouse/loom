@@ -85,10 +85,11 @@ export async function likelyUsedLib() {
 }
 
 /** Whether the server answered a hook's requests, `results` being postBoundedResult's: true
- *  when one got an HTTP status, an error's too, false when none did, null when none was
- *  sent (no token, off the record, the session rule). */
+ *  when one got an HTTP status, an error's too, or an answer the session rule withheld
+ *  (PROTECTION_UNKEPT), false when none did, null when none was sent (no token, off the
+ *  record, the session rule). */
 export function answeredCall(...results) {
-  if (results.some((res) => res.status > 0)) return true;
+  if (results.some((res) => res.status > 0 || res.code === "PROTECTION_UNKEPT")) return true;
   return results.some((res) => !["NO_TOKEN", "OFF_RECORD", "SESSION_PROTECTED"].includes(res.code)) ? false : null;
 }
 

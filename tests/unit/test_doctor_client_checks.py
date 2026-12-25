@@ -1593,6 +1593,62 @@ def test_session_state_that_is_not_private_fails_naming_what_it_needs(tmp_path: 
     assert "no primer, recall or capture" in detail and "(`chmod 700`)" in detail
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
+def test_session_state_names_the_first_root_entry_the_hooks_read_as_damaged(
+    tmp_path: Path,
+) -> None:
+    """Fails when a session root's directory, `state` or `root.json` that the hooks read as
+    damaged passes, or the line names another entry than the first such one."""
+    state = tmp_path / ".loom" / "session-protection" / "v1"
+    root = state / "0b0e5f4e-1c2d-4e3f-8a9b-0c1d2e3f4a5b"
+    root.mkdir(parents=True)
+    for directory in (tmp_path / ".loom" / "session-protection", state, root):
+        directory.chmod(0o700)
+    for file, text in (("state", "0\n"), ("root.json", "{}")):
+        (root / file).write_text(text)
+        (root / file).chmod(0o600)
+    # Not a root's name: the hooks never read it.
+    (state / "notes").mkdir(mode=0o755)
+    assert dc.session_state_check(tmp_path)[1] == "PASS"
+    (root / "root.json").chmod(0o644)
+    (root / "state").chmod(0o640)
+    _name, grade, detail = dc.session_state_check(tmp_path)
+    assert grade == "FAIL" and detail.startswith(f"{dc.tilde(root / 'state')} has mode 640: ")
+    assert "(`chmod 600`)" in detail
+    (root / "state").chmod(0o600)
+    assert dc.session_state_check(tmp_path)[2].startswith(
+        f"{dc.tilde(root / 'root.json')} has mode 644"
+    )
+    root.chmod(0o750)
+    assert dc.session_state_check(tmp_path)[2].startswith(f"{dc.tilde(root)} has mode 750")
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or os.geteuid() == 0,
+    reason="no session state on Windows; root writes in any directory",
+)
+def test_session_state_not_made_yet_fails_where_its_parent_cannot_take_it(tmp_path: Path) -> None:
+    """Fails when a state directory that is not made yet passes although the nearest
+    directory that is cannot take the ones the first session makes."""
+    loom = tmp_path / ".loom"
+    loom.mkdir()
+    loom.chmod(0o500)
+    try:
+        _name, grade, detail = dc.session_state_check(tmp_path)
+    finally:
+        loom.chmod(0o700)
+    state = loom / "session-protection" / "v1"
+    assert grade == "FAIL"
+    assert detail.startswith(
+        f"{dc.tilde(state)} cannot be made: {dc.tilde(loom)} is not a directory you can write in"
+    )
+    assert "no primer, recall or capture" in detail
+    (loom / "session-protection").write_text("")
+    assert dc.session_state_check(tmp_path)[1] == "FAIL"
+    (loom / "session-protection").unlink()
+    assert dc.session_state_check(tmp_path)[1] == "PASS"
+
+
 # ---- the doctor carries the lines ----
 
 

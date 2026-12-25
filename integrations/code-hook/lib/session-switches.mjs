@@ -310,19 +310,23 @@ export const SWITCHES_LINE =
   "# Loom: asked not to save or recall something, give the user the line to type, which you cannot set yourself: `loom: off-record` keeps the rest of the session out of Loom, `loom: no-recall` skips recall for one prompt.";
 
 /** The start of an off session, which sends nothing: the agent's slot-1 line
- *  and the person's notice, `compose`d (lib/attention.mjs). `notice` stands for
- *  the session rule's line, where its state could not be kept. */
+ *  and the person's notice, `compose`d (lib/attention.mjs). `notice` is the
+ *  session rule's line where its state could not be kept, which stands for its
+ *  flagged line and follows the off-the-record one, so a session the person
+ *  switched off still says why. */
 export function offStartAnswer(view, { systemMessage = false, notice } = {}) {
   // The session rule alone: the agent's own calls go on, so the agent gets no line.
   if (view.protected && !view.offRecord)
     return compose({ notices: [notice ?? protectedNotice(view.session)], systemMessage });
-  const text = view.unreadable
+  const off = view.unreadable
     ? UNREAD_NOTICE
     : view.durableFail
       ? DURABLE_NOTICE
       : view.carried === "clear"
         ? "Loom: still off the record after /clear; `loom: on-record` resumes."
         : STILL_NOTICE;
+  // One notice a start: the two lines go as one.
+  const text = notice ? `${off} ${notice.text}` : off;
   return compose({
     items: [{ slot: 1, key: "off-record", line: A_OFF, noun: "off-the-record session" }],
     notices: [{ priority: 2, key: "off-record", always: true, text }],
