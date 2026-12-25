@@ -1656,8 +1656,8 @@ async def start_cell_gate() -> list[asyncio.Task[None]]:
         from server.observability import roots
 
         # What the heartbeat's `router` key reports, and what a new org's recording reads.
-        # Its task copies this context, so its router reads, the gate's plumbing, export
-        # no span: each would start a trace that no entry point opened.
+        # The reader's task copies this context: its router reads are plumbing and
+        # export no span.
         with roots.untraced():
             loops.append(cell_router.start_reader())
     return loops

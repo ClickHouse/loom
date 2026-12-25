@@ -20,10 +20,14 @@ class _FakeCtx:
 
 
 class _FakeSpan:
-    def __init__(self, name: str, trace_id: int = 1, parent: Any = "p") -> None:
+    def __init__(
+        self, name: str, trace_id: int = 1, parent: Any = "p", operation: str = "memory.search"
+    ) -> None:
         self.name = name
         self.parent = parent
         self._ctx = _FakeCtx(trace_id)
+        # What the processor stamps at start from the request's identity.
+        self.attributes: dict[str, Any] = {"loom.operation": operation} if operation else {}
 
     def get_span_context(self) -> _FakeCtx:
         return self._ctx
@@ -109,11 +113,30 @@ def test_background_roots_are_dropped_but_their_children_are_kept(
     root = _FakeSpan("background.retrieval-judge", parent=None)
     child = _FakeSpan("background.retrieval-judge", parent="root")
     for span in (root, child):
-        span.attributes = {"loom.root": "background"}  # type: ignore[attr-defined]
+        span.attributes = {"loom.root": "background"}
     proc.on_end(root)
     proc.on_end(child)
     assert inner.ended == ["background.retrieval-judge"]
     assert proc.dropped == 1
+
+
+def test_a_background_probes_embeddings_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe in process background work binds no identity: its embeddings, under a root
+    Langfuse never sees, would arrive in a trace with no name and no tenant. A generation
+    whose unit set its own identity (a judge's) still arrives."""
+    proc, inner = _proc(monkeypatch)
+    root = _FakeSpan("background.provider_probe", parent=None, operation="")
+    root.attributes["loom.root"] = "background"
+    spans = [
+        _FakeSpan("embed.compute", parent="root", operation=""),
+        _FakeSpan("embed.provider", parent="compute", operation=""),
+        _FakeSpan("llm.retrieval_judge", parent="root", operation="worker.retrieval_judge"),
+        root,
+    ]
+    for span in spans:
+        proc.on_end(span)
+    assert inner.ended == ["llm.retrieval_judge"]
+    assert proc.dropped == 3
 
 
 def test_a_live_leg_stays_out_of_langfuse(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,11 +144,11 @@ def test_a_live_leg_stays_out_of_langfuse(monkeypatch: pytest.MonkeyPatch) -> No
     upstream span is forwarded, so the call that ran it stays one trace."""
     proc, inner = _proc(monkeypatch)
     leg = _FakeSpan("live.leg", parent=None)
-    leg.attributes = {"loom.root": "live_leg", "loom.live.kind": "search"}  # type: ignore[attr-defined]
+    leg.attributes = {"loom.root": "live_leg", "loom.live.kind": "search"}
     upstream = _FakeSpan("live search docs", parent="leg")
-    upstream.attributes = {"loom.live.engine": "mcp"}  # type: ignore[attr-defined]
+    upstream.attributes = {"loom.live.engine": "mcp"}
     call = _FakeSpan("loom.http", parent=None)
-    call.attributes = {"loom.root": "http"}  # type: ignore[attr-defined]
+    call.attributes = {"loom.root": "http"}
     for span in (upstream, leg, call):
         proc.on_end(span)
     assert inner.ended == ["loom.http"]

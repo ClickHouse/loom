@@ -91,14 +91,20 @@ class _LangfuseSpanFilter:
         # A batch entry would arrive rootless: its batch request span is dropped.
         if name == "mcp.batch.entry":
             return False
-        if (getattr(span, "attributes", None) or {}).get("loom.call.enclosing"):
+        attributes = getattr(span, "attributes", None) or {}
+        if attributes.get("loom.call.enclosing"):
             return False
-        # Worker-backfill embeddings: a request-path embed nests inside a handler
-        # span so it has a parent, while the embedding worker calls the embedder
-        # directly at trace root. Dropping roots keeps "the embedding this search
-        # paid for" and discards "the backfill queue draining at 12/s", which is
-        # ~97% of all span volume and belongs in a metric, not a trace UI.
-        if name.startswith("embed.") and span.parent is None:
+        # Embeddings no request or worker pass paid for. A request-path embed nests
+        # inside a handler span and carries the call's `loom.operation`; the
+        # embedding worker calls the embedder directly at trace root; a probe in
+        # process background work (the provider, calibration and catalog card
+        # probes) binds no identity, so its embeds carry no operation. Dropping
+        # these keeps "the embedding this search paid for" and discards "the backfill
+        # queue draining at 12/s", which is ~97% of all span volume and belongs in a
+        # metric, not a trace UI.
+        if name.startswith("embed.") and (
+            span.parent is None or not attributes.get("loom.operation")
+        ):
             return False
         # Worker pass roots (`worker.<name>.pass`, from `record_pass`) and
         # background roots (`background.<name>`, one unit of process work): many
@@ -106,7 +112,6 @@ class _LangfuseSpanFilter:
         # generation in it. They belong in the ClickStack waterfall and the
         # `loom.worker.*` metrics, not as Langfuse traces. The generations a
         # pass or unit DOES make still arrive.
-        attributes = getattr(span, "attributes", None) or {}
         origin = attributes.get("loom.root")
         if origin in ("worker", "background") and span.parent is None:
             return False

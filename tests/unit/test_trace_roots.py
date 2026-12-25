@@ -9,6 +9,7 @@ import asyncio
 import time
 from collections import Counter
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -18,8 +19,11 @@ from opentelemetry import context, trace
 from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
 from opentelemetry.trace import NonRecordingSpan, SpanContext, SpanKind, TraceFlags
 
+from server.auth.jwt import AuthInfo
 from server.core.diagnostics import private_work
+from server.memory.app import embedder_calibration
 from server.observability import invocation, otel, roots
+from server.operations.base import Role
 from server.workers import status
 from tests.fixtures.live.audit import audit_rows
 from tests.fixtures.live.engine import ScriptedEngine
@@ -31,6 +35,7 @@ from tests.unit.test_http_idempotency_after_auth import BODY
 from tests.unit.test_http_idempotency_after_auth import client as client
 from tests.unit.test_invocation import capture_lookups as capture_lookups
 from tests.unit.test_invocation import grant_consent as grant_consent
+from tests.unit.test_shared_calibration import env as env
 
 _SAMPLED = TraceFlags(TraceFlags.SAMPLED)
 
@@ -258,6 +263,28 @@ async def test_a_score_post_exports_no_span(monkeypatch: pytest.MonkeyPatch) -> 
     assert cap.spans() == [] and roots.orphan_roots_last_hour() == 0
 
 
+async def test_a_calibration_refresh_roots_only_its_probe(
+    monkeypatch: pytest.MonkeyPatch, env: Any
+) -> None:
+    """The tick that probes again is one background root over the probe; the tick that
+    reads the shared row it published opens no span."""
+    probe = embedder_calibration.calibrate_embedder
+
+    async def embedding_probe() -> Any:
+        with otel.traced("embed.compute"):
+            return await probe()
+
+    monkeypatch.setattr(embedder_calibration, "calibrate_embedder", embedding_probe)
+    with capture(monkeypatch) as cap:
+        await embedder_calibration.refresh_shared()  # no calibration and no row: probes
+        await embedder_calibration.refresh_shared()  # holds the row it published
+    (root,) = cap.roots()
+    (embed,) = cap.named("embed.compute")
+    assert root.name == "background.embedder_calibration"
+    assert embed.parent.span_id == root.context.span_id
+    assert cap.orphans() == []
+
+
 async def test_background_work_is_a_root_of_its_own_inside_a_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -275,18 +302,21 @@ async def test_background_work_is_a_root_of_its_own_inside_a_request(
     assert cap.orphans() == []
 
 
+def _keys_client() -> httpx.AsyncClient:
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"keys": []})
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+
 def test_a_request_with_no_envelope_exports_no_undeclared_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The instrumentor opens no server span on an excluded URL (the health poll) or a
     sign-in route: an issuer key fetch or a token exchange made there would start a trace
     no entry point opened."""
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"keys": []})
-
     app = FastAPI()
-    upstream = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    upstream = _keys_client()
 
     @app.get("/v1/health")
     @app.get("/oauth/callback")
@@ -329,6 +359,75 @@ def test_an_op_on_an_excluded_url_still_records_its_call_root(
     (root,) = cap.roots()
     assert (root.name, root.attributes["loom.root"]) == ("loom.http", "http")
     assert cap.orphans() == []
+
+
+def test_an_app_the_instrumentor_left_alone_exports_no_undeclared_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no traces backend the app is not instrumented, so no request has an envelope:
+    an outbound call or a batch entry would start a trace, while each call of the batch
+    keeps its root."""
+    app = _mcp_app(monkeypatch)
+    upstream = _keys_client()
+
+    @app.get("/v1/elsewhere")
+    async def fetch() -> dict[str, str]:
+        await upstream.get("https://idp.example.com/keys")
+        return {}
+
+    app.add_middleware(otel.UnenvelopedRequests)
+    with capture(monkeypatch) as cap:
+        HTTPXClientInstrumentor.instrument_client(upstream, tracer_provider=cap.provider)
+        with TestClient(app) as http:
+            assert http.get("/v1/elsewhere").status_code == 200
+            assert http.post("/mcp", json=[_tool_call(1), _tool_call(2)]).status_code == 200
+    assert [s.name for s in cap.roots()] == ["mcp.tool", "mcp.tool"]
+    assert cap.named("mcp.batch.entry") == [] and cap.orphans() == []
+
+
+def test_a_sign_in_routes_tenancy_check_exports_no_undeclared_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In a cell the tenancy check verifies a sign-in route's bearer before the route runs,
+    with no envelope around it. The server adds `UnenvelopedRequests` last, so it wraps the
+    check, and an issuer key fetch the check makes exports nothing."""
+    from server.auth import jwt, tenancy
+    from server.main import app as server
+    from server.settings import settings
+    from server.transport.tenancy_gate import TenancyMiddleware
+
+    upstream = _keys_client()
+
+    async def authenticate(token: str, **_: Any) -> AuthInfo:
+        await upstream.get("https://idp.example.com/keys")
+        return AuthInfo(
+            subject="alice",
+            org="acme",
+            namespaces=("ns",),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(jwt, "authenticate_token", authenticate)
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
+    app = FastAPI()
+
+    @app.get("/v1/connect/{provider}/start")
+    async def start(provider: str) -> dict[str, str]:
+        return {}
+
+    stack = server.user_middleware  # outermost first
+    assert stack[0].cls is otel.UnenvelopedRequests
+    app.user_middleware = [
+        m for m in stack if m.cls in (otel.UnenvelopedRequests, TenancyMiddleware)
+    ]
+    excluded = otel._fastapi_excluded_urls()
+    with capture(monkeypatch, app, excluded_urls=excluded) as cap:
+        HTTPXClientInstrumentor.instrument_client(upstream, tracer_provider=cap.provider)
+        with TestClient(app) as http:
+            response = http.get("/v1/connect/acme/start", headers={"Authorization": "Bearer x"})
+    assert response.status_code == 200 and cap.spans() == []
 
 
 async def test_the_cell_router_reader_exports_no_span(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -419,7 +518,7 @@ def test_private_work_is_neither_exported_nor_counted(monkeypatch: pytest.Monkey
 
 def test_the_count_covers_the_last_hour(monkeypatch: pytest.MonkeyPatch) -> None:
     now = [10_000.0]
-    monkeypatch.setattr(roots.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(roots, "_now", lambda: now[0])
     with capture(monkeypatch):
         trace.get_tracer("loom.handlers").start_span("stray", context=context.Context()).end()
         now[0] += 59 * 60

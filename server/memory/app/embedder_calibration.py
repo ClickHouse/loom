@@ -830,7 +830,11 @@ async def refresh_shared() -> None:
         if _calibration is None or (readable and _calibration_source == "probe"):
             # A replica whose boot probe failed retries; one that probed while
             # the table was unreadable publishes once it can.
-            c = _calibration or await calibrate_embedder()
+            c = _calibration
+            if c is None:
+                # The probe's model calls belong to no request: a trace root of their own.
+                with roots.background("embedder_calibration"):
+                    c = await calibrate_embedder()
             published = c is not None and readable and await publish_calibration(c)
             set_calibration(c, source="shared" if published else "probe")
     except Exception as e:  # noqa: BLE001 — a refresh tick keeps the current calibration
@@ -856,8 +860,7 @@ def start_refresh_loop() -> asyncio.Task[None]:
         while True:
             await asyncio.sleep(max(5.0, float(settings.calibration_refresh_seconds)))
             if not get_model_work_gate().closed:
-                with roots.background("embedder_calibration"):
-                    await refresh_shared()
+                await refresh_shared()
 
     from server.core.retirement import get_gate
 

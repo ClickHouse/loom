@@ -51,6 +51,8 @@ KNOWN_SCOPES: Final = frozenset(
     }
 )
 _WINDOW_MINUTES: Final = 60
+# Test seam: the clock.
+_now = time.monotonic
 
 _untraced: ContextVar[bool] = ContextVar("loom_untraced", default=False)
 _declared_only: ContextVar[bool] = ContextVar("loom_declared_only", default=False)
@@ -102,7 +104,7 @@ class OrphanRootCounter(SpanProcessor):
 
 
 def _record(scope: str) -> None:
-    minute = int(time.monotonic() // 60)
+    minute = int(_now() // 60)
     with _lock:
         _minutes[minute] = _minutes.get(minute, 0) + 1
         for old in [m for m in _minutes if m <= minute - _WINDOW_MINUTES]:
@@ -113,7 +115,7 @@ def _record(scope: str) -> None:
 
 def orphan_roots_last_hour() -> int:
     """The orphan roots this process exported in the last hour."""
-    floor = int(time.monotonic() // 60) - _WINDOW_MINUTES
+    floor = int(_now() // 60) - _WINDOW_MINUTES
     with _lock:
         return sum(n for m, n in _minutes.items() if m > floor)
 
@@ -158,7 +160,7 @@ class LoomSampler(Sampler):
         if _untraced.get() or (
             _declared_only.get()
             and (attributes or {}).get(ROOT_ATTR) not in REGISTERED_ROOTS
-            and _starts_trace(parent_context)
+            and starts_trace(parent_context)
         ):
             return SamplingResult(Decision.DROP)
         return self._inner.should_sample(
@@ -169,8 +171,9 @@ class LoomSampler(Sampler):
         return f"LoomSampler({self._inner.get_description()}, untraced and undeclared drops)"
 
 
-def _starts_trace(parent_context: Any) -> bool:
-    """`is_root` before the span exists: its parent is no span, or a remote one."""
+def starts_trace(parent_context: Any = None) -> bool:
+    """`is_root` before the span exists: a span opened in `parent_context` (the current
+    context by default) would have no parent, or a remote one."""
     parent = trace.get_current_span(parent_context).get_span_context()
     return not parent.is_valid or parent.is_remote
 

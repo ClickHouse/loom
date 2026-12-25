@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from typing import Any
 
 from server.clients._http import SPAN_URL
@@ -83,25 +83,19 @@ _SIGN_IN_URLS = "/oauth/,/v1/connect/,/worker-connect/"
 
 
 class UnenvelopedRequests:
-    """ASGI middleware: a request on a URL the instrumentor opens no server span for (the
-    excluded URLs and the sign-in routes) runs under `roots.declared_only()`. Nothing holds
-    a span opened there, so one that would start a trace without declaring its origin (an
-    issuer key fetch, a token exchange) is dropped instead of exported as an orphan root; a
-    call root and the spans under it still record."""
+    """ASGI middleware, the outermost of the server's own: a request no server span holds
+    runs under `roots.declared_only()`. The instrumentor opens none on an excluded URL (the
+    health poll, the sign-in routes), nor on any request when it did not instrument the app
+    (no traces backend, or the instrumentation failed). A span opened there that would
+    start a trace without declaring its origin (an issuer key fetch, a token exchange, an
+    MCP batch entry) is dropped instead of exported as an orphan root; a call root and the
+    spans under it still record."""
 
     def __init__(self, app: Any) -> None:
-        from opentelemetry.instrumentation.asgi import get_host_port_url_tuple
-        from opentelemetry.util.http import parse_excluded_urls
-
         self.app = app
-        # The instrumentor's own rule, read from the same setting, on the URL it builds.
-        self._excluded = parse_excluded_urls(_fastapi_excluded_urls())
-        self._host_port_url: Callable[[Any], tuple[str, int, str]] = get_host_port_url_tuple
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] in ("http", "websocket") and self._excluded.url_disabled(
-            self._host_port_url(scope)[2]
-        ):
+        if scope["type"] in ("http", "websocket") and roots.starts_trace():
             with roots.declared_only():
                 await self.app(scope, receive, send)
         else:
