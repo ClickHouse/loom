@@ -238,7 +238,8 @@ async def test_two_rows_that_redirect_to_each_other_come_back(
     space: _Space, mint_test_token: Any
 ) -> None:
     """A move there and back, then a rollback of the first key alone to its redirect. Fails
-    when neither row is taken for an orphan: each names a stored row, and none is served."""
+    when neither row is taken for an orphan (each names a stored row, and none is served), or
+    when a repair of one row at most takes only one of the two."""
     a = await space.call("memory.set", memory_key="a", memory_type="semantic", value=_FACT)
     b = await space.call("memory.move", from_key="a", to_key="b", value=_OTHER)
     redirect = await space.redirected("a", b["memory_id"])
@@ -253,7 +254,7 @@ async def test_two_rows_that_redirect_to_each_other_come_back(
     await space.redirected("a", b["memory_id"])
     assert await space.orphans() == ["a", "b"]
 
-    await space.call("memory.resolve_orphan_duplicates")
+    await space.call("memory.resolve_orphan_duplicates", limit=1)
     for key, text in (("a", _FACT), ("b", _OTHER)):
         got = await space.call("memory.get", memory_key=key)
         assert (got["status"], got["value"]) == ("active", text), got

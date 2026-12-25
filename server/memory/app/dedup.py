@@ -290,26 +290,34 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
     )
 
 
-async def duplicate_rings(org: str, namespace: str, *, ch: Any = None) -> list[str]:
-    """The memory_ids of the live duplicates whose chain of canonicals comes back to them
-    (a names b, b names a), as many as one bound parameter carries. Updates that exchange
-    texts at once leave one, each judged against the text the other is replacing, and so
-    does a rollback of one key of a move and its way back. No row of a ring is served and
-    none is gone, so a test of each row's canonical alone does not find it."""
+async def duplicate_rings(
+    org: str, label: label_scope.LabelScope, *, limit: int | None = None, ch: Any = None
+) -> list[str]:
+    """The memory_ids of the live duplicates `label` admits whose chain of canonicals comes
+    back to them (a names b, b names a), ring after ring. Updates that exchange texts at
+    once leave one, each judged against the text the other is replacing, and so does a
+    rollback of one key of a move and its way back. No row of a ring is served and none is
+    gone, so a test of each row's canonical alone does not find it. `limit` stops before the
+    ring that would pass it, the first one excepted: once a part of a ring is served, the
+    rest is no ring and stays hidden behind another fact."""
     import server.memory.store as memory_repo
 
-    canonical_of = await memory_repo.chained_duplicates(org, namespace, ch=ch)
+    canonical_of = await memory_repo.chained_duplicates(org, label, ch=ch)
     rings: list[str] = []
     walked: set[str] = set()
-    for at in canonical_of:
+    for start in canonical_of:
         path: list[str] = []
+        at = start
         while at in canonical_of and at not in walked:
             walked.add(at)
             path.append(at)
             at = canonical_of[at]
-        if at in path:  # what comes before it on the path leads into the ring
-            rings += path[path.index(at) :]
-    return fitting(rings)
+        if at in path:
+            ring = path[path.index(at) :]  # what comes before it leads into the ring
+            if limit is not None and rings and len(rings) + len(ring) > limit:
+                break
+            rings += ring
+    return rings
 
 
 async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupListOutput:

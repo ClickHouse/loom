@@ -1028,7 +1028,8 @@ row is served, and `memory.get` with `follow=true` follows up to three of its li
 the last row is deleted or superseded, `memory.resolve_orphan_duplicates` re-activates the
 row that names it, and the rows before that one stay duplicates. It also re-activates rows
 that name one another in a ring, as updates that exchange texts at the same moment leave
-them. `namespace.validate` reports the same rows as `orphan_duplicates`.
+them, and takes a ring whole even past its `limit`. `namespace.validate` reports the same
+rows as `orphan_duplicates`.
 
 On the Review queue's Duplicates tab, **Review all duplicate memories** previews the
 loaded groups. Keep the canonical memory or choose the newest by first write time

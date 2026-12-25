@@ -41,7 +41,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.core import ch_params, label_scope
-from server.core.ch import get_client
+from server.core.ch import CHClient, get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
 from server.identity.api.models_namespace_catalog import (
@@ -217,7 +217,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         SELECT count() OVER () AS total, memory_key,
                toString(memory_id) AS memory_id, duplicate_of
         {_LIVE} AND status = 'duplicate'
-          AND (memory_id IN {{rings:Array(String)}}
+          AND (/*in_ring*/
                OR duplicate_of NOT IN (
                    SELECT toString(memory_id) {_LIVE_ANY_KEY}
                      AND status IN ('active', 'conflicted', 'duplicate')))
@@ -515,6 +515,16 @@ def _sample_rows(rows: list[dict[str, Any]], limit: int) -> tuple[int, list[dict
     return total, out
 
 
+async def _orphan_duplicates(
+    ch: CHClient, sql: str, params: dict[str, Any], label: label_scope.LabelScope
+) -> list[dict[str, Any]]:
+    """`orphan_duplicates`'s rows: its statement with the ids of every ring bound at
+    `/*in_ring*/`, in as many parameters as they take."""
+    rings = await dedup.duplicate_rings(params["org"], label, ch=ch)
+    in_ring, bound = ch_params.one_of("memory_id", rings, "rings")
+    return await ch.query_all(sql.replace("/*in_ring*/", in_ring), params={**params, **bound})
+
+
 # Read from the code links rather than with SQL of its own: the links decide what is
 # stale and which repositories the caller may read.
 _CODE_LINKS_STALE = (
@@ -789,19 +799,15 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
             )
         )
 
-    async def checked(name: str, sql: str) -> list[dict[str, Any]]:
-        bound = params
-        if name == "orphan_duplicates":
-            rings = await dedup.duplicate_rings(input.org, input.namespace, ch=ch)
-            bound = {**params, "rings": rings}
-        return await ch.query_all(sql, params=bound)
-
     # The checks over the memory tables read what the request's label scope admits.
     label = await label_scope.scope(input.org, [input.namespace])
     # CH client is per-call; checks run sequentially like namespace.summary.
     for name, (severity, detail, sql) in _CHECKS.items():
         sql = label_scope.fill(sql, label, params)
-        await run(name, severity, detail, functools.partial(checked, name, sql))
+        query = functools.partial(ch.query_all, sql, params=params)
+        if name == "orphan_duplicates":
+            query = functools.partial(_orphan_duplicates, ch, sql, params, label)
+        await run(name, severity, detail, query)
     await run("code_links_stale", *_CODE_LINKS_STALE, functools.partial(_code_links_stale, params))
     # Named in `skipped`, not counted as zero, where no ref can mark: a report of nothing
     # found would read as nothing out of date. The rule does not apply there, so the report

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import final_reads, label_scope, pg
+from server.core import ch_params, final_reads, label_scope, pg
 from server.core.hashing import hash_text
 from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -37,7 +37,8 @@ def _s(row: Mapping[str, Any], name: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class OrphanDuplicate:
-    """A live `duplicate` head that defers to no served row (`find_orphan_duplicates`)."""
+    """A live `duplicate` head whose canonical is gone, or one of a ring
+    (`find_orphan_duplicates`)."""
 
     memory_id: str
     memory_key: str
@@ -220,13 +221,13 @@ class DuplicatePair:
 
 
 async def chained_duplicates(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+    org: str, label: label_scope.LabelScope, *, ch: _CHClient | None = None
 ) -> dict[str, str]:
-    """The live duplicates of a namespace whose canonical is itself a live duplicate, each
-    memory_id with its `duplicate_of`: the links `dedup.duplicate_rings` follows."""
+    """The live duplicates `label` admits whose canonical is itself one, each memory_id with
+    its `duplicate_of`: the links `dedup.duplicate_rings` follows."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    in_label = label_scope.namespaces_sql(label, params)
     live = f"""FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {in_label} AND {DUPLICATE_SQL} AND tombstoned_at IS NULL"""
     rows = await ch.query_all(
@@ -248,7 +249,8 @@ async def find_orphan_duplicates(
     ch: _CHClient | None = None,
 ) -> list[OrphanDuplicate]:
     """Active-head rows stuck at status='duplicate' whose canonical is gone, or that are
-    among `rings` (`dedup.duplicate_rings`).
+    among `rings` (`dedup.duplicate_rings`). The rows of `rings` come first, and all of
+    them come back even past `batch_size`: one left out would name a row that is served.
 
     A row lands status='duplicate' + duplicate_of=<peer> from
     conflicts.check_on_commit when it's a same-fact/different-words match of a
@@ -282,8 +284,9 @@ async def find_orphan_duplicates(
     status='duplicate', so it's never re-found).
     """
     ch = ch or _default_client()
+    in_ring, bound = ch_params.one_of("memory_id", rings, "rings")
     rows = await ch.query_all(
-        """
+        f"""
         SELECT org, namespace, agent, user_id, session_id, memory_key,
                argMax(status, version)                AS status,
                argMax(duplicate_of, version)          AS duplicate_of,
@@ -292,26 +295,26 @@ async def find_orphan_duplicates(
                toString(argMax(memory_id, version))   AS memory_id,
                max(version)                           AS max_version
         FROM loom.memory
-        WHERE org = {org:String} AND namespace = {ns:String}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
         GROUP BY org, namespace, agent, user_id, session_id, memory_key
         HAVING live = 1
            AND status = 'duplicate'
            AND (
-               memory_id IN {rings:Array(String)}
+               {in_ring}
                OR duplicate_of = ''
                OR duplicate_of NOT IN (
                    SELECT toString(argMax(memory_id, version))
                    FROM loom.memory
-                   WHERE org = {org:String} AND namespace = {ns:String}
+                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
                    GROUP BY org, namespace, agent, user_id, session_id, memory_key
                    HAVING argMax(tombstoned_at IS NULL, version) = 1
                       AND argMax(status, version) IN ('active', 'conflicted', 'duplicate')
                )
            )
-        ORDER BY org, namespace, agent, user_id, memory_key
-        LIMIT {lim:UInt32}
+        ORDER BY {in_ring} DESC, org, namespace, agent, user_id, memory_key
+        LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "rings": list(rings), "lim": int(batch_size)},
+        params={"org": org, "ns": namespace, "lim": max(int(batch_size), len(rings)), **bound},
     )
     return [OrphanDuplicate.from_row(r) for r in rows]
 

@@ -614,11 +614,12 @@ async def handle_memory_resolve_orphan_duplicates(
     from server.memory.app.dedup import duplicate_rings
     from server.memory.store import conflicts as conflicts_repo
 
+    # Every row, as the scan reads: one the caller's label scope leaves out can close a ring.
+    rings = await duplicate_rings(
+        input.org, label_scope.every_row(input.namespace), limit=input.limit
+    )
     rows = await memory_repo.find_orphan_duplicates(
-        input.org,
-        input.namespace,
-        rings=await duplicate_rings(input.org, input.namespace),
-        batch_size=input.limit,
+        input.org, input.namespace, rings=rings, batch_size=input.limit
     )
     memory_ids = [r.memory_id for r in rows if r.memory_id]
 

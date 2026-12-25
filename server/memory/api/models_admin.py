@@ -552,8 +552,9 @@ class MemoryResolveOrphanDuplicatesInput(BaseModel):
 
     org: str
     namespace: str
-    # Max orphan rows to re-activate per call. Caller pages by re-running (the
-    # op is idempotent — re-activated rows drop out of the scan).
+    # Max orphan rows to re-activate per call; a ring longer than this is taken whole.
+    # Caller pages by re-running (the op is idempotent — re-activated rows drop out of
+    # the scan).
     limit: int = Field(default=500, ge=1, le=5000)
     # True lists the orphan candidates without re-activating them.
     dry_run: bool = False

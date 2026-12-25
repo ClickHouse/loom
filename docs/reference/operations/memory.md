@@ -929,7 +929,7 @@ Collapse every duplicate pair of a namespace onto its canonical — no LLM, ever
 | `dry_run` | `bool` | Whether this was a count-only pass, echoed. |
 | `pairs` | `int` | Live `duplicate` rows naming a canonical (bounded by `limit`). |
 | `canonical_live` | `int` | ... whose canonical is a live active row. |
-| `orphans` | `int` | ... whose canonical is not a live active row: gone, conflicted or itself a duplicate. memory.resolve_orphan_duplicates re-activates those that lead to no served row. |
+| `orphans` | `int` | ... whose canonical is not a live active row: gone, conflicted or itself a duplicate. memory.resolve_orphan_duplicates re-activates those whose canonical is gone and those that name one another in a ring. |
 | `mirror_stale` | `int` | Mirror rows of live pairs still carrying a status other than `duplicate`. |
 | `restamped` | `int` | Mirror rows re-emitted as `duplicate` (0 under dry_run). |
 | `truncated` | `bool` | True when `limit` pairs were read, so more may remain: call again. |
@@ -2747,7 +2747,7 @@ Scan (org, namespace) for orphaned duplicate rows and re-activate them.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `limit` | `int` | `500` | Max orphan rows to re-activate per call. |
+| `limit` | `int` | `500` | Max orphan rows to re-activate per call; a ring longer than this is taken whole. |
 | `dry_run` | `bool` | `False` | True lists the orphan candidates without re-activating them. |
 
 | Output field | Type | Meaning |

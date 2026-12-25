@@ -25,10 +25,11 @@ import pytest
 
 from server.core import label_scope
 from server.identity.app import namespace_validate
-from server.memory.app.dedup import duplicate_rings
 from server.memory.store import find_orphan_duplicates
 from server.memory.store.dedup import OrphanDuplicate
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 # --------------------------------------------------------------------------- #
 # Repository scan — SQL shape / argMax-nesting guard
@@ -110,7 +111,8 @@ class FakeMemoryTable:
             and h["status"] in ("active", "conflicted", "duplicate")
         }
 
-    async def chained_duplicates(self, org: str, namespace: str, *, ch: Any = None) -> Any:
+    async def chained_duplicates(self, org: str, label: Any, *, ch: Any = None) -> Any:
+        [namespace] = label.targets
         dups = {
             mid: h["duplicate_of"]
             for mid, h in self._live(org, namespace).items()
@@ -127,7 +129,8 @@ class FakeMemoryTable:
             for mid, h in live.items()
             if h["status"] == "duplicate" and (mid in rings or h["duplicate_of"] not in live)
         ]
-        return [OrphanDuplicate.from_row(x) for x in out[:batch_size]]
+        out.sort(key=lambda x: x["memory_id"] not in rings)
+        return [OrphanDuplicate.from_row(x) for x in out[: max(batch_size, len(rings))]]
 
     async def mark_active_by_ids(
         self, org: str, memory_ids: list[str], *, namespace: str, ch: Any = None
@@ -190,12 +193,14 @@ def _patch(monkeypatch: pytest.MonkeyPatch, fake: FakeMemoryTable) -> None:
     monkeypatch.setattr(conflicts_repo, "mark_active_by_ids", fake.mark_active_by_ids)
 
 
-async def _run(dry_run: bool):
+async def _run(dry_run: bool, limit: int = 500):
     from server.memory.api.models_admin import MemoryResolveOrphanDuplicatesInput
     from server.memory.app.ops import handle_memory_resolve_orphan_duplicates
 
     return await handle_memory_resolve_orphan_duplicates(
-        MemoryResolveOrphanDuplicatesInput(org="clickhouse", namespace="ns", dry_run=dry_run)
+        MemoryResolveOrphanDuplicatesInput(
+            org="clickhouse", namespace="ns", dry_run=dry_run, limit=limit
+        )
     )
 
 
@@ -286,8 +291,9 @@ async def test_only_the_row_that_names_the_missing_end_of_a_chain_comes_back(
 async def test_a_ring_of_duplicates_comes_back_and_the_rows_leading_into_it_stay(
     monkeypatch: pytest.MonkeyPatch, size: int
 ) -> None:
-    """No row of a ring is served and none is gone. Fails when its rows stay hidden, or
-    when a row that only leads into the ring comes back with them."""
+    """No row of a ring is served and none is gone. Fails when its rows stay hidden, when
+    the limit cuts the ring so that the rest of it names a served row, or when a row that
+    only leads into the ring comes back with them."""
     ring = [
         _row(f"r{i}", f"id-r{i}", status="duplicate", duplicate_of=f"id-r{(i + 1) % size}")
         for i in range(size)
@@ -298,8 +304,8 @@ async def test_a_ring_of_duplicates_comes_back_and_the_rows_leading_into_it_stay
     ]
     fake = FakeMemoryTable([*tail, *ring])
     _patch(monkeypatch, fake)
-    assert (await _run(dry_run=False)).memory_ids == [r["memory_id"] for r in ring]
-    assert (await _run(dry_run=False)).memory_ids == []
+    assert (await _run(dry_run=False, limit=1)).memory_ids == [r["memory_id"] for r in ring]
+    assert (await _run(dry_run=False, limit=1)).memory_ids == []
 
 
 # --------------------------------------------------------------------------- #
@@ -327,38 +333,89 @@ _CHAINS: dict[str, tuple[str, str, bool]] = {
     "trio-3": ("duplicate", "trio-1", True),
 }
 _ORPHANS = ["near", "of-none", "of-superseded", "pair-1", "pair-2", "trio-1", "trio-2", "trio-3"]
+_IDS = {key: f"00000000-0000-0000-0000-{n:012d}" for n, key in enumerate(_CHAINS, 1)}
+# What `pair-2` carries: a removal that lapsed for a caller who does not hold it.
+_REMOVAL = "hr#1:public"
+_INSERT = (
+    "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+    "memory_id, version, status, duplicate_of, tombstoned_at, value, reach_removed)"
+)
 
 
 def _chains() -> LocalCH:
-    ids = {key: f"00000000-0000-0000-0000-{n:012d}" for n, key in enumerate(_CHAINS, 1)}
     rows = ", ".join(
-        f"('o', 'n', 'a', '-', '-', '{key}', '{ids[key]}', 1, '{status}', "
-        f"'{ids.get(canonical, '')}', {'NULL' if live else 'now()'}, 'v')"
+        f"('clickhouse', 'ns', 'a', '-', '-', '{key}', '{_IDS[key]}', 1, '{status}', "
+        f"'{_IDS.get(canonical, '')}', {'NULL' if live else 'now()'}, 'v', "
+        f"{[_REMOVAL] if key == 'pair-2' else []})"
         for key, (status, canonical, live) in _CHAINS.items()
     )
-    return LocalCH(
-        ddl("memory"),
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        f"memory_id, version, status, duplicate_of, tombstoned_at, value) VALUES {rows}",
-    )
+    return LocalCH(ddl("memory"), f"{_INSERT} VALUES {rows}")
 
 
-@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
-async def test_the_report_names_the_rows_the_repair_brings_back() -> None:
-    ch = _chains()
-    rings = await duplicate_rings("o", "n", ch=ch)
-    found = await find_orphan_duplicates("o", "n", rings=rings, ch=ch)
-    assert [r.memory_key for r in found] == _ORPHANS
+async def _reported(ch: LocalCH, *keys: str) -> list[dict[str, Any]]:
+    """The rows of the `orphan_duplicates` check of a report scoped to `keys`."""
+    label = label_scope.every_row("ns")
+    params: dict[str, Any] = {"org": "clickhouse", "lim": 50, "keys": list(keys)}
+    sql = label_scope.fill(namespace_validate._CHECKS["orphan_duplicates"][2], label, params)
+    return await namespace_validate._orphan_duplicates(ch, sql, params, label)
 
+
+async def _repaired(monkeypatch: pytest.MonkeyPatch, limit: int = 500) -> list[str]:
+    """The keys the repair would re-activate."""
+    monkeypatch.setattr("server.core.ch.get_client", _chains)
+    keys = {mid: key for key, mid in _IDS.items()}
+    return sorted(keys[mid] for mid in (await _run(dry_run=True, limit=limit)).memory_ids)
+
+
+@needs_clickhouse
+async def test_the_report_names_the_rows_the_repair_brings_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def reported(*keys: str) -> list[str]:
-        params: dict[str, Any] = {"org": "o", "lim": 50, "keys": list(keys), "rings": rings}
-        statement = namespace_validate._CHECKS["orphan_duplicates"][2]
-        sql = label_scope.fill(statement, await label_scope.scope("o", ["n"]), params)
-        rows = await ch.query_all(sql, params)
+        rows = await _reported(_chains(), *keys)
         assert all(int(r["total"]) == len(rows) for r in rows)
         return [r["memory_key"] for r in rows]
 
+    assert await _repaired(monkeypatch) == _ORPHANS
     assert await reported() == _ORPHANS
     # The canonical is a key the caller did not name, and it is there all the same.
     assert await reported("moved", "moved-again", "of-conflicted", "into-pair") == []
     assert await reported("far", "near", "pair-1") == ["near", "pair-1"]
+
+
+@needs_clickhouse
+async def test_the_repair_finds_a_ring_through_a_row_its_caller_may_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the links are read under the caller's label scope: `pair-1` then names a
+    row the scan holds live and the ring is not seen, so both stay hidden."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=targets, unheld={"ns": (_REMOVAL,)})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    assert await _repaired(monkeypatch) == _ORPHANS
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("limit", [1, 4, 5])
+async def test_a_limit_cuts_between_rings(monkeypatch: pytest.MonkeyPatch, limit: int) -> None:
+    """Fails when a pass takes a part of a ring, or stops short of its limit."""
+    taken = set(await _repaired(monkeypatch, limit))
+    rings = [{"pair-1", "pair-2"}, {"trio-1", "trio-2", "trio-3"}]
+    whole = [ring for ring in rings if ring & taken]
+    assert whole
+    assert all(ring <= taken for ring in whole)
+    assert len(taken) == max(limit, len(whole[0]))
+
+
+@needs_clickhouse
+async def test_the_report_counts_more_ring_rows_than_one_parameter_carries() -> None:
+    uuid = "toUUID(concat('00000000-0000-0000-0000-', leftPad(toString({}), 12, '0')))"
+    pairs = LocalCH(
+        ddl("memory"),
+        f"{_INSERT} SELECT 'clickhouse', 'ns', 'a', '-', '-', toString(number), "
+        f"{uuid.format('number')}, 1, 'duplicate', toString({uuid.format('bitXor(number, 1)')}), "
+        "NULL, 'v', [] FROM numbers(2000)",
+    )
+    assert int((await _reported(pairs))[0]["total"]) == 2000
