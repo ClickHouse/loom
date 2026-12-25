@@ -271,7 +271,8 @@ async function main() {
   const started = Date.now();
   // Under Codex and the generic wiring the payload still holds the switch line.
   const prompt = stripSwitch(String(payload.prompt || ""));
-  const lookup = codeLookup(prompt, token);
+  // Memory hooks share the prompt classifier and keep their own recall policy.
+  const lookup = codeLookup(prompt, token, { compact: process.env.LOOM_PROMPT_PLAN === "compact" });
   if (!lookup) {
     scheduleExit(0);
     return;

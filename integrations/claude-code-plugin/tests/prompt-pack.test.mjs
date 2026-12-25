@@ -44,8 +44,12 @@ test("compact code planning leaves memory recall independent for a fenced prompt
   try {
     process.env.LOOM_PROMPT_PLAN = "compact";
     const prompt = "Fix this function in the repo\n```py\nassert func() == 3\n```";
-    assert.equal(codeLookup(prompt), null);
+    assert.equal(codeLookup(prompt, "", { compact: true }), null);
     assert.equal(shouldRecall(prompt, false), true);
+    const report = "Fix a bug causing unhandled errors inside the checkout class at regular intervals";
+    // The memory-only hooks ask the classifier without opting into the code planner.
+    assert.equal(pickAsked(codeLookup(report, ""), ""), true);
+    assert.equal(pickAsked(codeLookup(report, "", { compact: true }), ""), false);
   } finally {
     if (before === undefined) delete process.env.LOOM_PROMPT_PLAN;
     else process.env.LOOM_PROMPT_PLAN = before;
