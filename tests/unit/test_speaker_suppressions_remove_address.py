@@ -2,11 +2,13 @@
 `added_sha256` hash, every other column carried as `entry` read it, written through
 `governed_write` against that row, so exactly one widening record names the hash and the
 guard counts nothing. A limited entry left holding no address ends in the same version.
-A whole-entry Remove is written against the row it read in the same way."""
+A whole-entry Remove is written against the row it read in the same way, and each next
+version is stamped past the row's own."""
 
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import pytest
@@ -49,6 +51,7 @@ def _read(**kw: Any) -> dict[str, Any]:
         "decision_reach": [NS],
         "include_naming_decisions": 1,
         "counts": json.dumps({"emails": 1, "slack_user_ids": 0, "speaker_names": 1}),
+        "version": 1_700_000_000_000_000_000,
         **kw,
     }
 
@@ -103,8 +106,8 @@ async def test_one_hash_goes_and_every_other_column_is_carried(records: Records)
     client = Client()
     await store.remove_address(ORG, NS, read, KEPT, by=BY, ch=client)  # type: ignore[arg-type]
     (new,) = client.inserted
-    assert new["added_sha256"] == [ALSO] and new["version"] > 0
-    carried = read.keys() - {"added_sha256", "erasure_id"}
+    assert new["added_sha256"] == [ALSO] and new["version"] > read["version"]
+    carried = read.keys() - {"added_sha256", "erasure_id", "version"}
     assert {c: new[c] for c in carried} == {c: read[c] for c in carried}
     assert str(new["erasure_id"]) == read["erasure_id"]
     assert (new["org"], new["namespace"], new["state"]) == (ORG, NS, "active")
@@ -150,3 +153,19 @@ async def test_a_whole_entry_remove_is_compared_against_the_row_it_read(
     assert records.effects() == ["widening"]
     assert _fields(records.changes[0]) == {"state": {"old": "active", "new": "removed"}}
     assert governance_journal.bypasses() == []
+
+
+@pytest.mark.parametrize("remove", ["remove_address", "mark_removed"])
+async def test_a_row_written_by_a_server_whose_clock_is_ahead_is_still_replaced(
+    records: Records, remove: str
+) -> None:
+    """Under FINAL the higher version wins: a version built on a server whose clock is
+    behind the writer's is the row's own plus one, never a lower one that loses."""
+    read = _read(version=time.time_ns() + 3_600 * 10**9)
+    client = Client()
+    if remove == "remove_address":
+        await store.remove_address(ORG, NS, read, KEPT, by=BY, ch=client)  # type: ignore[arg-type]
+    else:
+        await store.mark_removed(ORG, NS, read, by=BY, ch=client)  # type: ignore[arg-type]
+    (new,) = client.inserted
+    assert new["version"] == read["version"] + 1

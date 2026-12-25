@@ -210,8 +210,7 @@ async def _let_back(
     if await _active_entry(input) is None:
         return ErasureSuppressionsRemoveOutput(removed=False, returns=LET_BACK)
     address = await _resolved(input.org, input.namespace, given)
-    # The hash the entries hold the document by: a mirrored worker copy's without its suffix.
-    at = address_sha256(source_locate.tested_at(address))
+    at = _held_by(address)
     async with _entry_claim(input):
         # Read again under the claim: the version is built from the entry as it stands
         # after the link's reads, and no other Remove of it writes before this one does.
@@ -237,7 +236,7 @@ async def _let_back(
 @asynccontextmanager
 async def _entry_claim(input: ErasureSuppressionsRemoveInput) -> AsyncIterator[None]:
     """The deployment-wide claim on one entry for a Remove's read and insert, so no two
-    Removes build their versions from the same row: the later insert would win and revive
+    Removes build their versions from the same row: one would replace the other and revive
     a removed entry or keep a let-back's address out. OverloadedError when another Remove
     of the entry holds it past the wait; nothing is written."""
     name = "speaker-suppression:" + json.dumps([input.org, input.namespace, input.entry_id])
@@ -275,18 +274,22 @@ async def _resolved(org: str, namespace: str, given: str) -> str:
     return addresses[0]
 
 
+def _held_by(address: str) -> str:
+    """The hash the entries hold the document at `address` by: the sha256 of the address a
+    write tests, so a mirrored worker copy's without its suffix."""
+    return address_sha256(source_locate.tested_at(address))
+
+
 def remove_audit_subject(
     input: ErasureSuppressionsRemoveInput, response: Mapping[str, Any]
 ) -> dict[str, Any]:
     """What `erasure.suppressions_remove`'s audit row records: the entry id, and for one
-    document the hash the entry held it by (`source_locate.tested_at` of the address as
-    stored), never the address or the link."""
+    document the hash the entry held it by (`_held_by` the address as stored), never the
+    address or the link."""
     subject: dict[str, Any] = {"entry_id": input.entry_id, "removed": response["removed"]}
     if input.address is not None:
         address = str(response.get("address") or "")
-        subject["address_sha256"] = (
-            address_sha256(source_locate.tested_at(address)) if address else ""
-        )
+        subject["address_sha256"] = _held_by(address) if address else ""
     return subject
 
 

@@ -21713,7 +21713,7 @@ in ClickHouse as before.
      wrong confirmation, never that code. N-1 reads an entry N wrote as it reads any
      version. N's Removes of an entry take a claim on it, which N-1's whole-entry Remove
      does not, so while N-1 serves, a let-back on N and a Remove of the same entry on
-     N-1 can still build their versions from one row, the later insert winning. A
+     N-1 can still build their versions from one row, the higher version winning. A
      rollback needs no step. `tests/unit/test_keep_out_remove_address.py` and
      `tests/unit/test_sdk_suppressions_remove.py` check N's side, and the mixed-version
      gate checks the refusal (`one_document_remove_on_the_base`).

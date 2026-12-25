@@ -26,7 +26,8 @@ _ACTIVE = (
     " name_sha256, title_token_sha256, retitled_sha256, selected, kept_titles, retitle_later,"
     " state, created_at, uid_sha256, added_sha256, form_sha256, unit_sha256, limited"
 )
-_EVERY = f"{_ACTIVE}, decision_reach, include_naming_decisions, counts"
+# `version` too: an entry's next version is stamped past the row it is built from.
+_EVERY = f"{_ACTIVE}, decision_reach, include_naming_decisions, counts, version"
 # What a listed entry answers: never a hash of the person, only how many upstream ids, and
 # the address hashes of the documents it keeps out whole, which the list counts.
 _LISTED = (
@@ -296,7 +297,8 @@ def _next_version(
 ) -> dict[str, Any]:
     """The next version of `row` (every column `entry` read, carried as read), its
     identity the namespace's, with `changes` applied: a column a later release reads is
-    carried with no change here."""
+    carried with no change here. Under FINAL the higher version wins, so it passes the
+    row's own even on a server whose clock is behind the one that wrote it."""
     return {
         **row,
         "org": org,
@@ -306,7 +308,7 @@ def _next_version(
         "session_id": "-",
         "erasure_id": uuid.UUID(str(row["erasure_id"])),
         **changes,
-        "version": time.time_ns(),
+        "version": max(time.time_ns(), int(row["version"]) + 1),
     }
 
 

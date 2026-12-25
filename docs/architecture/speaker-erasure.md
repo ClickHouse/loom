@@ -1799,15 +1799,16 @@ otherwise) and writes the entry's next version with every column copied, `state`
 `removed`, `removed_by` and `removed_at`; an entry already removed answers
 `removed: false`. Each Remove of an entry, the one-document Remove below included, reads
 and writes it under a deployment-wide claim on the entry, so no two build their versions
-from the same row; another Remove holding the claim past a 5 s wait answers 503
-`OVERLOADED` (`retry_after_s` 1) and writes nothing. Every suppressor read takes
-`state = 'active'`, so the next discussion write whose gate opens stores the person's
-turns. A document already rewritten stays rewritten: Loom keeps no copy of the turns it
-removed, and only the source can send them again. The release of a legal hold reads an
-entry in any state (`speaker_suppressions.entry`), so a document that waits for the
-erasure is still erased on release. A removed entry no longer counts toward
-`erasure_keep_out_max_entries`. The op is audited with the entry id, and is hidden from
-MCP: a namespace admin removes an entry on the dashboard or the CLI.
+from the same row, and stamps a version past the row it read, which replaces that row
+even when this server's clock is behind the one that wrote it; another Remove holding the
+claim past a 5 s wait answers 503 `OVERLOADED` (`retry_after_s` 1) and writes nothing.
+Every suppressor read takes `state = 'active'`, so the next discussion write whose gate
+opens stores the person's turns. A document already rewritten stays rewritten: Loom keeps
+no copy of the turns it removed, and only the source can send them again. The release of
+a legal hold reads an entry in any state (`speaker_suppressions.entry`), so a document
+that waits for the erasure is still erased on release. A removed entry no longer counts
+toward `erasure_keep_out_max_entries`. The op is audited with the entry id, and is hidden
+from MCP: a namespace admin removes an entry on the dashboard or the CLI.
 
 With `address`, the op lets one document the entry keeps out whole back in instead. The
 confirmation is the address: a build that does not know `address` ignores it and refuses
