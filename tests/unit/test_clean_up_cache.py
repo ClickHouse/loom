@@ -5,15 +5,12 @@ what a page of one serves a reader the report was not read for."""
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 
-from server.core import label_scope
 from server.core.datetimes import naive_utc_now
-from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_clean_up import MemoryCleanUpInput
 from server.memory.app import clean_up
@@ -131,12 +128,11 @@ async def test_a_page_under_a_narrowing_audience_lists_and_counts_only_rows_it_m
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The report, read for every reader of the namespace, holds three memories: one of no
-    one user, one of no one user whose head has since taken a removal entry the request
-    does not hold, and one of a user. Under an audience, which reads the rows of no one
-    user, and a label scope that leaves out that entry, the page lists the first alone and
-    the group counts it alone. Fails when a page serves a head the label condition leaves
-    out, with the text its writer sent, or when the total counts it or another user's
-    memory."""
+    one user, one of no one user whose head has since taken a removal entry, and one of a
+    user. Under an audience, which reads the rows of no one user, the page lists the first
+    alone and the group counts it alone: a head that carries a removal entry is not
+    `cleanable`, whatever entries the request holds. Fails when a page serves such a head,
+    with the text its writer sent, or when the total counts it or another user's memory."""
     entry = "finance#0:default_label"
     heads = {
         key: memory_head(
@@ -175,19 +171,13 @@ async def test_a_page_under_a_narrowing_audience_lists_and_counts_only_rows_it_m
     async def no_window(org: str, namespace: str) -> None:
         return None
 
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return replace(narrowing, targets=targets)
-
-    narrowing = LabelScope(targets=("n",), unheld={"n": (entry,)})
     monkeypatch.setattr(clean_up.store, "group_rows", group_rows)
     monkeypatch.setattr(clean_up, "memory_rows_by_identity_keys", by_keys)
     monkeypatch.setattr(clean_up.past_time, "window_days", no_window)
-    monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(
         clean_up, "request_scope", lambda: ReadFilters("own_user", user_id="-", session_id=None)
     )
     clean_up._kept.clear()
-    assert not label_scope.admits(heads["hidden"], narrowing)
 
     out = await clean_up.handle_memory_clean_up(
         MemoryCleanUpInput(org="o", namespace="n", group="misleading")
@@ -204,19 +194,21 @@ async def test_a_copied_memorys_row_names_its_class_and_its_source_ref_is_fenced
 ) -> None:
     """Each row names the copied class of its memory's head: `imported` and `external` as
     stored, `imported` for a head that names no class, "" for one written in Loom. Over
-    MCP the fence then wraps a copied row's `source_ref` and leaves the others' as they
-    are. Fails when a row names no class, so a copied memory's trace reaches a model
-    unfenced, or when a head that names no class is read as written in Loom."""
+    MCP the fence then wraps a copied row's `source_ref` exactly as written, a link kept as
+    it is in `source_trace`, and leaves the others' as they are. Fails when a row names no
+    class, so a copied memory's trace reaches a model unfenced, when a head that names no
+    class is read as written in Loom, or when the fence rewrites a link the trace holds."""
     from server.memory.domain.prompt_fence import fence_untrusted
 
     classes = {"imported": "imported", "external": "external", "unnamed": "", "own": "asserted"}
+    traces = {"imported": "[notes](https://example.com/notes/imported.md)"}
     heads = {
         key: memory_head(
             org="o",
             namespace="n",
             memory_key=key,
             memory_id=f"6f1c0c1e-5d0b-4d5e-9a57-2a1c8a3f7b1{i}",
-            source_trace=f"notes/{key}.md",
+            source_trace=traces.get(key, f"notes/{key}.md"),
             source_class=stored,
         )
         for i, (key, stored) in enumerate(classes.items())
@@ -263,6 +255,7 @@ async def test_a_copied_memorys_row_names_its_class_and_its_source_ref_is_fenced
     served = {r["memory_key"]: r["source_ref"] for r in fenced["rows"]}
     assert count == 3
     for key in ("imported", "external", "unnamed"):
-        assert served[key] == f"<<data source_ref 0a1b2c3d>>\nnotes/{key}.md\n<</data 0a1b2c3d>>"
+        written = traces.get(key, f"notes/{key}.md")
+        assert served[key] == f"<<data source_ref 0a1b2c3d>>\n{written}\n<</data 0a1b2c3d>>"
     assert served["own"] == "notes/own.md"
     clean_up._kept.clear()
