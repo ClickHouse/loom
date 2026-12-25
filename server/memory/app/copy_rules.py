@@ -765,7 +765,7 @@ async def _evaluate(
                 reason="rule_too_wide",
             )
         rows = await _served(org, source, conditions, rows, now=now, ch=ch)
-        excluded = [source_exclusion(row, now=now) for row in rows]
+        excluded = [source_exclusion(row, now=now, into=namespace) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
         held = await memory_repo.rows_at_keys(
             org, namespace, keys, label=label_scope.every_row(namespace), ch=ch

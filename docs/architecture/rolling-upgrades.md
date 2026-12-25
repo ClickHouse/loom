@@ -19129,17 +19129,16 @@ in ClickHouse as before.
      adds from the request: the clamp of `reply_chars`, the `include_per_item` entry, the
      audience echoed, the request's `degraded` notes, `ignored_args`, the namespace notes
      and the continuation as the listing names it. N-1 counts every null and leaves those
-     additions to the page margin. So over MCP N serves
-     longer pages than N-1, and at the default `mcp_reply_max_chars` it serves a copied
-     meeting of about 435 to 628 participants with no person keys, which N-1 refuses with
-     `reply_budget_too_small`. Each page names the next by the characters served
-     (`reply_offset`) and the digest of the text (`reply_set`), which both builds read
-     alike, so pages that N and N-1 serve in turn join to the same text; a continuation of
-     such a meeting that reaches N-1 is refused there as its first call is, and a retry
-     that reaches N serves it. HTTP (the graph room of a read without text too), each item
-     of a read of several documents and a page of the passages of a past read are measured
-     as dumped on both builds, every null with them, and leave what the reply adds to the
-     margin. Nothing is stored, so a
+     additions to the page margin. So over MCP N serves longer pages than N-1, and at the
+     default `mcp_reply_max_chars` it serves a copied meeting of about 435 to 628
+     participants with no person keys, which N-1 refuses with `reply_budget_too_small`.
+     Each page names the next by the characters served (`reply_offset`) and the digest of
+     the text (`reply_set`), which both builds read alike, so pages that N and N-1 serve in
+     turn join to the same text; a continuation of such a meeting that reaches N-1 is
+     refused there as its first call is, and a retry that reaches N serves it. HTTP (the
+     graph room of a read without text too), each item of a read of several documents and
+     a page of the passages of a past read are measured as dumped on both builds, every
+     null with them, and leave what the reply adds to the margin. Nothing is stored, so a
      rollback needs no step. `tests/unit/test_untrusted_fence.py`,
      `tests/unit/test_item_links_walk.py`, `tests/unit/test_knowledge_get_items.py` and
      `tests/unit/test_mcp_lean_results.py` check N's side; the mixed-version gate does not
@@ -19336,7 +19335,69 @@ in ClickHouse as before.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-807. **`memory.changes` tests a retention window on the head a read by key serves, and a
+807. **A person erasure erases the rows its requester adds from the identifier search
+     once every process runs the step that does** (`406_person_added_rows_gate.sql`, no
+     statement; `scopes.PERSON_ADDED_MIGRATION`). N's `erasure.speaker_preview` takes
+     `added_rows`, `preview_id` and `from_erasure` and writes `preview_person` and
+     `preview_added` rows to the preview record; N's scope carries `added_left_out`,
+     `added_namespaces` and `added_sha256` (only with a kept added row), its saga runs
+     `speaker.added` after `speaker.derived`, and its keep-out entries hold added
+     addresses, form hashes and unit addresses. N-1's saga has no such step and its scope
+     parser refuses the added keys: a run on N-1 of a saga N started would skip the step
+     and pass its census with the rows left, or fail on the stored scope. So N answers a
+     confirmation whose preview record keeps an added row the erasure changes, or whose
+     request leaves one out, with 503 `OVERLOADED`, reason `rollout_incomplete`, the text
+     `machines.ROLLOUT_INCOMPLETE` and a retry in 30 seconds, erasing nothing, until
+     `machines.fleet_at` says every live process runs migration 406 (checked in
+     `prepare`, `speaker_added.require_rollout`); the preview is served meanwhile, and on
+     N a preview with no kept added row is confirmed at once. A confirmation routed to an
+     N-1 replica is refused there instead: N-1 hashes the record without its `+added`
+     part, so for any preview whose record holds an added row, even one whose rows are
+     all `covered_by_selection` or `not_erased_outside`, it answers 422
+     `preview_mismatch` and erases nothing; the same request succeeds on N once the
+     rollout ends, and a preview with no added row is confirmed on either. N-1 ignores
+     `added_rows`, `preview_id` and `from_erasure` and names them in `ignored_args`: N's
+     dashboard and CLI read a call whose `added_rows` came back in `ignored_args`, or a
+     continuation that came back as a fresh preview, as refused, erasing nothing, and the
+     dashboard shows that the server cannot carry an erasure's added rows when
+     `from_erasure` is named, with no Confirm. N-1 reads the new record rows as nothing
+     of its own. After a rollback, N-1's release leg has no runner for the held added
+     documents' wait rows (scope types `speaker_added` and `speaker_added_below`) and
+     leaves them waiting. `tests/unit/test_speaker_added_prepare.py` checks the gate.
+
+808. **A `knowledge.get` page leaves its text the least page, and over MCP its graph's
+     continuations and a past read's passages are measured as sent** (no migration; no
+     stored form, wire field or setting differs). Over MCP N measures each continuation
+     in the graph of a read with `links` as the listing names it, which through
+     `loom_op` is 34 characters longer than its dump, so N cuts a graph with many node
+     cuts shorter than N-1, where N-1, measuring it as dumped, can leave the page too
+     little room and refuse it with `reply_budget_too_small`, and in a read of several
+     documents N holds that much more room for the least graph, so its items take less
+     of the budget than N-1's. A graph-alone continuation (`graph.cut.next`) that N-1
+     named under a tight budget can be refused when it reaches N, which measures each
+     continuation in the graph as rendered, while N-1 serves it. A least budget N names
+     measures every continuation at the widest `reply_chars`, so it is larger than N-1's
+     and serves the call sent back with it. Over MCP N measures a page of the passages
+     of a past read beside the rest of the answer as the reply sends it, and each
+     passage of a copied document as dumped and fenced, so an explained call's page of
+     such passages fits, where N-1's page is cut again by the transport and the passages
+     it leaves out are not served by the next page, and a lean call's page holds fewer
+     passages than N-1's. On both transports N refuses a budget that leaves a page less
+     than 256 characters of room, as the reply escapes the text, unless the rest of the
+     span fits, with `reply_budget_too_small` and the least budget that serves such a
+     page; N-1 serves a page of the few characters left, so at the default
+     `mcp_reply_max_chars` N refuses a copied meeting of about 625 to 628 participants
+     with no person keys, which N-1 serves in pages of fewer than 256 characters. Each
+     page names the next by the characters or passages served (`reply_offset`) and their
+     digest (`reply_set`), which both builds read alike, so the pages N and N-1 serve in
+     turn join; a continuation of a chain N-1 started under a budget that leaves a page
+     less than 256 characters is refused when it reaches N, as its first call is there,
+     and a retry that reaches N-1 serves it. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_item_links_walk.py`, `tests/unit/test_fetch_items_links.py`,
+     `tests/unit/test_knowledge_get_paging.py` and `tests/unit/test_untrusted_fence.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+809. **`memory.changes` tests a retention window on the head a read by key serves, and a
      version that names no class is fenced on `memory.history` and `memory.changes`** (no
      migration; no stored form or wire field changes). Under a retention window, for a
      key with a head in the namespace and one in a shadow the request reads, N's change
