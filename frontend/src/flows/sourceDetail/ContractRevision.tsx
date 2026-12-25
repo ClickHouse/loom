@@ -1,10 +1,11 @@
-import { lazy, Suspense, useId, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { Identity } from "../../api";
 import type { ContractView } from "../../api/catalog";
-import { assignSource } from "../../api/knowledgeSources";
+import { type AssignmentSaved, assignSource } from "../../api/knowledgeSources";
 import { CopyButton } from "../../components/CopyButton";
 import { MetaList, MetaRow, SectionHeading, Unavailable } from "../../components/ui";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { humanizeError } from "../../lib/errorWords";
 import { listTimeTitle } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
@@ -23,7 +24,9 @@ export const NO_REVISION =
 export const KEEPS_SYNCING = "This source keeps syncing with the spec approved before until you approve this one.";
 export const APPROVABLE = "Approvable: Qualify passed under this digest.";
 export const NOT_HELD =
-  "Only the account that assigned this source (a person or a worker token) can approve a revision: it sends the assignment again with this digest (loom knowledge source assign --profile-digest <digest>).";
+  "Only the account that assigned this source (a person or a worker token) can approve a revision: it sends the assignment again with this digest.";
+/** The command that approves the revision `digest`, shown under NOT_HELD. */
+const approveCommand = (digest: string) => `loom knowledge source assign --profile-digest ${digest}`;
 const CHECKING = "Checking the new spec against this source…";
 
 /** The digest as a person reads it: its first 12 hex digits. Every request sends it whole. */
@@ -75,17 +78,33 @@ export function Revision({
   const held = heldAssignment(detail);
   // A wait for a revision the details do not show yet (its request was just recorded).
   const unshown = wait && wait.digest !== rev?.spec_digest ? wait : null;
+  const approveRef = useRef<HTMLButtonElement>(null);
+  const stepRef = useRef<HTMLFieldSetElement>(null);
+  // The focus follows the confirm step: to it when it opens and back to Approve… when it
+  // closes. An approval sends it to the heading instead: the read that follows drops
+  // Approve… with the revision.
+  const moved = useRef(false);
+  useEffect(() => {
+    if (!moved.current) return;
+    moved.current = false;
+    (confirming ? stepRef.current : approveRef.current)?.focus();
+  }, [confirming]);
+  const toggle = (open: boolean) => {
+    moved.current = true;
+    setConfirming(open);
+  };
 
   const approve = async () => {
     if (!rev || !held) return;
     setApproving(true);
     setFailure(null);
+    let out: AssignmentSaved;
     try {
-      await assignSource(scope, { ...held, profile_digest: rev.spec_digest });
+      out = await assignSource(scope, { ...held, profile_digest: rev.spec_digest });
     } catch (e) {
       if (!mounted.current) return;
       setApproving(false);
-      setConfirming(false);
+      toggle(false);
       setFailure(humanizeError(e));
       // The refusal's line then matches what the server holds.
       onReread();
@@ -94,14 +113,21 @@ export function Revision({
     if (!mounted.current) return;
     setApproving(false);
     setConfirming(false);
-    onSaid(`Approved revision ${short(rev.spec_digest)}; the source syncs under it from its next claim.`);
+    document.getElementById(id)?.focus();
+    // The assignment makes a source that is not there: one removed since the read is
+    // assigned again, under a new id, and the answer says so.
+    onSaid(
+      out.created
+        ? `${out.name || name} had been removed since it was read: it is assigned again under revision ${short(rev.spec_digest)}, as a new source.`
+        : `Approved revision ${short(rev.spec_digest)}; the source syncs under it from its next claim.`,
+    );
     onChanged();
   };
 
   const reason = !rev ? null : !rev.approvable ? revisionRefusalLine(rev.refusal) : held ? null : NOT_HELD;
   return (
     <section aria-labelledby={id} className="space-y-2 text-xs">
-      <SectionHeading label="Revision" level={4} id={id} />
+      <SectionHeading label="Revision" level={4} id={id} focusable />
       {rev ? (
         <>
           <div className="flex flex-wrap items-center gap-2">
@@ -130,32 +156,43 @@ export function Revision({
             refusal={refusal?.digest === rev.spec_digest ? refusal : null}
             onReadAgain={() => onReadAgain(rev.spec_digest)}
           />
-          <Unavailable reason={reason}>
-            <Button
-              type="secondary"
-              htmlType="button"
-              disabled={busy || approving || confirming}
-              onClick={() => setConfirming(true)}
-            >
-              Approve…
-            </Button>
-          </Unavailable>
-          {confirming && (
-            <fieldset className="m-0 min-w-0 space-y-2 rounded border border-border p-3">
+          {confirming ? (
+            <fieldset ref={stepRef} tabIndex={-1} className="m-0 min-w-0 space-y-2 rounded border border-border p-3">
               <legend className="px-1 font-medium">Approve this revision?</legend>
               <p className="m-0 break-all">
                 Digest <code className="font-mono">{rev.spec_digest}</code>
               </p>
               <p className="m-0">The source moves to this spec from its next sync.</p>
               <div className="flex flex-wrap gap-2">
-                <Button type="primary" htmlType="button" loading={approving} disabled={approving} onClick={approve}>
+                <BusyButton
+                  type="primary"
+                  htmlType="button"
+                  busy={approving}
+                  disabled={busy}
+                  onClick={() => void approve()}
+                >
                   Approve revision
-                </Button>
-                <Button type="secondary" htmlType="button" disabled={approving} onClick={() => setConfirming(false)}>
+                </BusyButton>
+                <Button type="secondary" htmlType="button" disabled={approving} onClick={() => toggle(false)}>
                   Cancel
                 </Button>
               </div>
             </fieldset>
+          ) : (
+            <Unavailable reason={reason} tip={rev.approvable && !held ? approveCommand(rev.spec_digest) : undefined}>
+              <Button
+                ref={approveRef}
+                type="secondary"
+                htmlType="button"
+                disabled={busy}
+                onClick={() => {
+                  setFailure(null);
+                  toggle(true);
+                }}
+              >
+                Approve…
+              </Button>
+            </Unavailable>
           )}
           {failure && <p className="m-0 text-danger">{failure}</p>}
         </>

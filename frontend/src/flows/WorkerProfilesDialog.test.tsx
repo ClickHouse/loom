@@ -7,6 +7,7 @@ import type { WorkerApprovalResult, WorkerProfileChoice, WorkerProfilesPage } fr
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
+import { listTimeTitle } from "../lib/format";
 import { axeViolations } from "../test/axe";
 import { type ForSource, WorkerProfilesDialog } from "./WorkerProfilesDialog";
 
@@ -780,8 +781,8 @@ describe("the Worker profiles dialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  // Fails when a profile's proven ceiling, a data set's words or the API version is not
-  // shown, or a server that sends no spec reads as a spec with no report.
+  // Fails when a profile's proven ceiling, a data set's words, the API version or when its
+  // report ran is not shown, or a server that sends no spec reads as a spec with no report.
   it("says what each profile's spec is proven to do, as the server reports it", async () => {
     api.listWorkerProfiles.mockResolvedValue(
       page([
@@ -805,6 +806,7 @@ describe("the Worker profiles dialog", () => {
       "documents: rolling (words: listing, list_changes)",
     );
     expect(reported).toHaveTextContent("API version 2024-06 over HTTP");
+    expect(reported).toHaveTextContent(`Qualified ${listTimeTitle("2026-12-01T09:30:00Z")}`);
     expect(await row("b2")).toHaveTextContent(
       "Spec details: no source in this collection holds a qualification report of this digest yet.",
     );

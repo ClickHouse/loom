@@ -85,14 +85,10 @@ def test_the_rung_ladder_is_the_servers() -> None:
 def test_the_rung_amounts_are_the_servers() -> None:
     props = RungChoice.model_json_schema()["properties"]
     for rung, field in (("rolling", "days"), ("cache", "ttl_s")):
-        m = re.search(
-            rf'^  {rung}: {{[^}}]*min: ([\d_]+), max: ([\d_]+), help: "([^"]*)"', CONTRACT_TS, re.M
-        )
+        m = re.search(rf"^  {rung}: {{[^}}]*min: ([\d_]+), max: ([\d_]+),", CONTRACT_TS, re.M)
         assert m, f"RUNG_AMOUNT.{rung} not found in frontend/src/lib/sourceContract.ts"
-        low, high = int(m.group(1)), int(m.group(2))
         bound = next(b for b in props[field]["anyOf"] if b.get("type") == "integer")
-        assert (low, high) == (bound["minimum"], bound["maximum"]), rung
-        assert m.group(3).startswith(f"{low} to {high} "), rung
+        assert (int(m.group(1)), int(m.group(2))) == (bound["minimum"], bound["maximum"]), rung
 
 
 # Fails when the deletion action's help in the Contract section says other words than the

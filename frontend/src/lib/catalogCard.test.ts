@@ -20,6 +20,7 @@ import {
   taggable,
   TIER_WORDS,
   wordLines,
+  wordRows,
   wordsOf,
 } from "./catalogCard";
 import { listTimeTitle } from "./format";
@@ -167,6 +168,22 @@ describe("the admin lines", () => {
       "List changes: declared, not proven (no_report)",
     ]);
     expect(wordLines({ search: { declared: false, proven: false, proven_at: null, reason: "" } })).toEqual([]);
+  });
+
+  // Fails when the card, the Library row and the Contract section could print a source's
+  // words in the server's order, which differs from answer to answer, or drop a word this
+  // build has no label for.
+  it("orders the words by their labels, then a later word under its id", () => {
+    const declared = { declared: true, proven: false, proven_at: null, reason: "" };
+    const words = { tickets: declared, facets: declared, listing: declared };
+    expect(wordLines(words)).toEqual([
+      "Listing: declared, not proven",
+      "Facets: declared, not proven",
+      "tickets: declared, not proven",
+    ]);
+    const { claimed, unclaimed } = wordRows({ ...words, search: { ...declared, declared: false } });
+    expect(claimed.map((row) => row.word)).toEqual(["listing", "facets", "tickets"]);
+    expect(unclaimed).toEqual([{ word: "search", label: "Search", view: { ...declared, declared: false } }]);
   });
 });
 

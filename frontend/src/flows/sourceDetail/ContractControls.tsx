@@ -12,7 +12,7 @@ import { humanizeError } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { useMounted } from "../../lib/hooks";
 import { notAppliedLine, refusedField, requireApplied, type AppliedOpts } from "../../lib/notApplied";
-import { RUNG_AMOUNT, rungChoice, rungsUpTo, rungWords } from "../../lib/sourceContract";
+import { rungAmount, rungChoice, rungsUpTo, rungWords } from "../../lib/sourceContract";
 
 type Scope = Pick<Identity, "org" | "namespace">;
 
@@ -69,12 +69,15 @@ export function ModeChoices({
   scope,
   name,
   dataSets,
+  permissionsS,
   rolling,
   onChanged,
 }: {
   scope: Scope;
   name: string;
   dataSets: DataSetView[];
+  /** The source's permission lag bound: the longest a cache may keep a result. */
+  permissionsS: number;
   /** The source's mode is its rolling window, which the server keeps the rung of. */
   rolling: boolean;
   onChanged: () => void;
@@ -117,6 +120,7 @@ export function ModeChoices({
             scope={scope}
             name={name}
             set={set}
+            permissionsS={permissionsS}
             onChanged={onChanged}
           />
         ))
@@ -131,11 +135,13 @@ function ModeChoice({
   scope,
   name,
   set,
+  permissionsS,
   onChanged,
 }: {
   scope: Scope;
   name: string;
   set: DataSetView;
+  permissionsS: number;
   onChanged: () => void;
 }) {
   const mounted = useMounted();
@@ -151,7 +157,7 @@ function ModeChoice({
   const rungs = rungsUpTo(mode.capability_ceiling.name);
   // A stored choice above the ceiling now stays shown as chosen.
   if (stored && !rungs.includes(stored.name)) rungs.push(stored.name);
-  const bounds = Object.hasOwn(RUNG_AMOUNT, choice) ? RUNG_AMOUNT[choice] : null;
+  const bounds = rungAmount(choice, permissionsS);
   const n = Number(amount);
   const inRange = amount.trim() !== "" && Number.isInteger(n) && bounds !== null && n >= bounds.min && n <= bounds.max;
   // undefined while the amount the rung needs is not a whole number in its range.
