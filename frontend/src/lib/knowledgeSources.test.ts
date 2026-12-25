@@ -2161,7 +2161,7 @@ describe("sourceActions", () => {
 
   // Fails when a place that takes no new source offers a link, or keeps a member or an
   // administrator from ending one.
-  it("a place that takes no new source lists the unlink alone", () => {
+  it("a place that takes no new source lists the unlinks and no link", () => {
     expect(names(team, { ...reader, closed: true })).toEqual(["unlink"]);
     expect(names(team, { ...admin, closed: true })).toEqual(["unlink", "unlink-reader", "retire"]);
     expect(names({ ...team, owned_by_caller: true }, { ...admin, closed: true })).toEqual(["unlink-reader", "retire"]);

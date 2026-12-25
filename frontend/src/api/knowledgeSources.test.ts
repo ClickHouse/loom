@@ -13,6 +13,8 @@ import {
 const SCOPE = { org: "acme", namespace: "docs" };
 const WORKER = "6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10";
 const DIGEST = "a1".repeat(32);
+// A connection of a member's own account, which is no worker's id.
+const CONNECTION = "0d2e4f6a-8b1c-4d3e-9f5a-7b6c5d4e3f2a";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -156,19 +158,22 @@ describe("the worker profile approval client", () => {
 });
 
 describe("the worker enrollment and link client", () => {
-  // Fails when a call is posted to another op or under another key, when the generation
-  // leaves as a number, or when the caller's own unlink carries a reader.
-  it("an enrollment, a link and an unlink each post their op, and a reader only when one is given", async () => {
+  // Fails when a call is posted to another op or under another key, when the worker's id
+  // and the connection's change places, when the generation leaves as a number, when the
+  // caller's own unlink carries a reader, or when an empty reader is left out, which the
+  // server would read as the caller's own unlink.
+  it("an enrollment, a link and an unlink each post their op, and a reader whenever one is given", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ status: "ok" }));
     vi.stubGlobal("fetch", fetchMock);
     const generation = "9223372036854775807";
-    const ids = { workerId: WORKER, profileDigest: DIGEST, connectionId: WORKER, connectionGeneration: generation };
+    const ids = { workerId: WORKER, profileDigest: DIGEST, connectionId: CONNECTION, connectionGeneration: generation };
     await enrollWorkerAccount("org-a", "docs", ids);
-    await linkWorkerSource("org-a", "docs", "wiki", WORKER);
+    await linkWorkerSource("org-a", "docs", "wiki", CONNECTION);
     await unlinkWorkerSource("org-a", "docs", "wiki");
     await unlinkWorkerSource("org-a", "docs", "wiki", "ci@git.example");
+    await unlinkWorkerSource("org-a", "docs", "wiki", "");
     const place = { org: "org-a", namespace: "docs" };
-    const account = { worker_id: WORKER, profile_digest: DIGEST, connection_id: WORKER };
+    const account = { worker_id: WORKER, profile_digest: DIGEST, connection_id: CONNECTION };
     expect(
       fetchMock.mock.calls.map(([url, init]) => {
         const { consumer: _every, ...body } = JSON.parse(String(init?.body));
@@ -176,9 +181,10 @@ describe("the worker enrollment and link client", () => {
       }),
     ).toEqual([
       ["knowledge.source.worker_enroll", { ...place, ...account, connection_generation: generation }],
-      ["knowledge.source.worker_link", { ...place, name: "wiki", connection_id: WORKER }],
+      ["knowledge.source.worker_link", { ...place, name: "wiki", connection_id: CONNECTION }],
       ["knowledge.source.worker_unlink", { ...place, name: "wiki" }],
       ["knowledge.source.worker_unlink", { ...place, name: "wiki", reader: "ci@git.example" }],
+      ["knowledge.source.worker_unlink", { ...place, name: "wiki", reader: "" }],
     ]);
     expect(String(fetchMock.mock.calls[0][1]?.body)).toContain(`"connection_generation":"${generation}"`);
   });

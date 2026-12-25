@@ -4,15 +4,16 @@
  * (`unlink`), and a collection administrator ends the links of one reader they name
  * (`unlink-reader`). Each dialog says what its act does and sends it once, on a press. The
  * server decides every call: only its `ok` closes a dialog, with a toast, and any other
- * answer is said in the dialog, which stays open; a refusal is worded without naming the
- * check that refused. The accounts are read when the link dialog opens, and a typed reader
+ * answer is said in the dialog, which stays open, or in a toast once the person has closed
+ * it; a refusal is worded without naming the check that refused. The accounts are read
+ * when the link dialog opens, and a typed reader
  * is drawn as text and kept nowhere. Loaded on first use, behind `lazy()`.
  */
 import { useId, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { linkWorkerSource, listWorkerAccounts, unlinkWorkerSource } from "../api/knowledgeSources";
-import { toast } from "../components/Toast";
+import { toast, toastErrorLine } from "../components/Toast";
 import { ChoiceGroup, Loading } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -55,7 +56,7 @@ const WORDS: Record<
   unlink: {
     title: (name) => `Stop reading ${name} with my account?`,
     description:
-      "Loom stops reading this source through your account at your next read. Your account stays connected, and you can link it again. If you have no link to this source, nothing changes.",
+      "Loom stops reading this source through your account now; a read in progress stops at its next step. Your account stays connected, and you can link it again. If you have no link to this source, nothing changes.",
     submit: "Stop reading",
     done: (name) => `No link of yours to ${name} is active now.`,
   },
@@ -129,6 +130,13 @@ export function WorkerSourceLinkDialog({
     [org, namespace, verb, nonce],
   );
 
+  // An answer other than `ok` is said in the dialog, or in a toast once the dialog has
+  // closed, with the request id of a failed request under it.
+  const refused = (line: string, err?: unknown) => {
+    if (mounted.current) setSaid(line);
+    else toastErrorLine(line, err);
+  };
+
   const send = async () => {
     setBusy(true);
     setSaid("");
@@ -142,12 +150,10 @@ export function WorkerSourceLinkDialog({
             : await unlinkWorkerSource(org, namespace, name, reader);
       // The server did it, whether or not the dialog is still there to close.
       if (out.status === "ok") toast(words.done(name, reader), "ok");
-      if (!mounted.current) return;
-      if (out.status === "ok") onClose();
-      else setSaid(workerLinkStatusWords(out.status, verb));
+      else refused(workerLinkStatusWords(out.status, verb));
+      if (out.status === "ok" && mounted.current) onClose();
     } catch (e) {
-      if (mounted.current)
-        setSaid(isOpAbsent(e) ? "Linking is not available on this deployment yet." : humanizeError(e));
+      refused(isOpAbsent(e) ? "Linking is not available on this deployment yet." : humanizeError(e), e);
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -184,9 +190,13 @@ export function WorkerSourceLinkDialog({
             }}
           />
         )}
+        {/* The read is one page: with more to come, it says nothing of the profiles past it. */}
         {accounts.kind === "ready" && choices.length === 0 && (
           <p className="m-0">
-            You have no connected worker account in this collection. Connect one under Worker accounts, then come back.
+            {accounts.more
+              ? `None of the first ${ACCOUNTS} profiles holds a connected account of yours.`
+              : "You have no connected worker account in this collection."}{" "}
+            Connect one under Worker accounts, then come back.
           </p>
         )}
         {choices.length > 0 && (
@@ -223,7 +233,7 @@ export function WorkerSourceLinkDialog({
             type={verb === "link" ? "primary" : "danger"}
             htmlType="button"
             loading={busy}
-            disabled={verb === "link" ? !chosen : verb === "unlink-reader" && !reader}
+            disabled={busy || (verb === "link" ? !chosen : verb === "unlink-reader" && !reader)}
             onClick={() => void send()}
           >
             {words.submit}

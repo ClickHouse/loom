@@ -589,9 +589,10 @@ Where the server answers a member's own source worker accounts, the open section
 **Worker accounts**: the worker profiles the collection approves, with **Connect my
 account** and **Disconnect** for the member's account on each
 ([document sources](knowledge.md#document-sources)). A profile an operator provisions
-takes the connection's ID and generation as the operator gave them, and **Enroll
-connection** enrolls it; a refused enrollment is said in the dialog, which keeps what
-was typed. A connected account there, and the
+takes the connection's ID and generation as the operator gave them, unless its worker
+enrolls no account, where the row says to ask the operator, and **Enroll connection**
+enrolls it; a refused enrollment is said in the dialog, which keeps what was typed. A
+connected account there, and the
 row menu of a source worker's registration for its owner, open **What this server
 supports**: eight lines that each read Yes, No or Not known
 ([what a worker account's server supports](knowledge.md#seeing-what-a-worker-accounts-server-supports)).

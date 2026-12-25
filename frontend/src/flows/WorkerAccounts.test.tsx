@@ -4,7 +4,7 @@
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
-import type { WorkerAccountChoice, WorkerAccountsPage } from "../api/knowledgeSources";
+import type { WorkerAccountChoice, WorkerAccountsPage, WorkerEnrollResult } from "../api/knowledgeSources";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ApiError } from "../lib/errors";
 import { WorkerAccountsDialog } from "./WorkerAccounts";
@@ -139,13 +139,21 @@ describe("the Worker accounts dialog", () => {
     profile(pair, { authorization: "operator", enrollment_configured: true, ...over });
   const field = async (pair: string, name: string) => within(await row(pair)).getByRole("textbox", { name });
 
-  /** Type a connection's ID and generation into `pair`'s row, then press Enroll connection. */
-  async function enroll(pair: string, id: string, generation: string) {
+  const enrollButton = async (pair: string) =>
+    within(await row(pair)).getByRole("button", { name: "Enroll connection" });
+
+  /** Type a connection's ID and generation into `pair`'s row. */
+  async function typeInto(pair: string, id: string, generation: string) {
     for (const [name, text] of Object.entries({ "Connection ID": id, Generation: generation })) {
       await userEvent.clear(await field(pair, name));
       await userEvent.type(await field(pair, name), text);
     }
-    await userEvent.click(within(await row(pair)).getByRole("button", { name: "Enroll connection" }));
+  }
+
+  /** Type the two values into `pair`'s row, then press Enroll connection. */
+  async function enroll(pair: string, id: string, generation: string) {
+    await typeInto(pair, id, generation);
+    await userEvent.click(await enrollButton(pair));
   }
 
   // Fails when the row still prints the command, offers a connect the start route refuses,
@@ -161,6 +169,10 @@ describe("the Worker accounts dialog", () => {
     expect(button).toBeDisabled();
     await userEvent.type(await field("b2", "Generation"), "1");
     expect(button).toBeEnabled();
+    // The browser offers neither value again on another visit.
+    for (const name of ["Connection ID", "Generation"]) {
+      expect(await field("b2", name)).toHaveAttribute("autocomplete", "off");
+    }
     expect(item).not.toHaveTextContent("worker-enroll");
     expect(within(item).queryByRole("button", { name: "Copy the enroll command" })).toBeNull();
     expect(within(item).queryByRole("button", { name: "Connect my account" })).toBeNull();
@@ -169,15 +181,20 @@ describe("the Worker accounts dialog", () => {
   });
 
   // Fails when the generation passes through a number, which rounds one above 2^53, when
-  // the ID is sent with the spaces typed around it, when another profile than the row's is
-  // named, or when the page is not read again after the account is connected.
+  // the ID is sent with the spaces typed around it, when values typed into one row show in
+  // another, when another profile than the typed row's is named, or when the page is not
+  // read again after the account is connected.
   it("an enrollment sends the row's profile and the typed values as text", async () => {
     api.listWorkerAccounts
-      .mockResolvedValueOnce(page([operator("b2")]))
-      .mockResolvedValue(page([operator("b2", { account_linked: true, connection_id: PROVISIONED })]));
+      .mockResolvedValueOnce(page([operator("a1"), operator("b2")]))
+      .mockResolvedValue(page([operator("a1"), operator("b2", { account_linked: true, connection_id: PROVISIONED })]));
     api.enrollWorkerAccount.mockResolvedValue({ status: "ok" });
     open();
-    await enroll("b2", `  ${PROVISIONED} `, LARGEST);
+    await typeInto("b2", `  ${PROVISIONED} `, LARGEST);
+    expect(await field("a1", "Connection ID")).toHaveValue("");
+    expect(await field("a1", "Generation")).toHaveValue("");
+    expect(await enrollButton("a1")).toBeDisabled();
+    await userEvent.click(await enrollButton("b2"));
     expect(await screen.findByText("Your account is connected.")).toHaveAttribute("aria-live", "polite");
     expect(api.enrollWorkerAccount.mock.calls).toEqual([
       [
@@ -188,6 +205,34 @@ describe("the Worker accounts dialog", () => {
     ]);
     await waitFor(() => expect(api.listWorkerAccounts).toHaveBeenCalledTimes(2));
     expect(await within(await row("b2")).findByText("Connected")).toBeInTheDocument();
+  });
+
+  // Fails when a press during an unanswered enrollment sends it a second time, or when a
+  // row takes a value or another change meanwhile.
+  it("an unanswered enrollment takes no second press, and no row takes a value or a change", async () => {
+    api.listWorkerAccounts.mockResolvedValue(
+      page([operator("a1"), operator("b2"), profile("c3", { account_linked: true })]),
+    );
+    let answer: (out: WorkerEnrollResult) => void = () => {};
+    api.enrollWorkerAccount.mockReturnValue(
+      new Promise<WorkerEnrollResult>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    open();
+    await typeInto("b2", PROVISIONED, "7");
+    const button = await enrollButton("b2");
+    await userEvent.click(button);
+    expect(button).toBeDisabled();
+    for (const pair of ["a1", "b2"]) {
+      expect(await field(pair, "Connection ID")).toBeDisabled();
+      expect(await field(pair, "Generation")).toBeDisabled();
+    }
+    expect(within(await row("c3")).getByRole("button", { name: "Disconnect" })).toBeDisabled();
+    await userEvent.click(button);
+    answer({ status: "ok" });
+    expect(await screen.findByText("Your account is connected.")).toBeInTheDocument();
+    expect(api.enrollWorkerAccount).toHaveBeenCalledTimes(1);
   });
 
   // Fails when a value the server's input model refuses is sent, or is refused without

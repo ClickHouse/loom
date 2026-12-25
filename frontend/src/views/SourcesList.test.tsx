@@ -719,6 +719,22 @@ describe("SourcesList", () => {
     expect(await screen.findByRole("dialog", { name: "End a reader's link to wiki" })).toBeInTheDocument();
   });
 
+  // Fails when a reader typed on one visit of the dialog is still in its field on the next.
+  it("a reader typed into End a reader's link… is gone once the dialog is closed and opened again", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [TEAM] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    const reader = async () => {
+      await userEvent.click((await wikiItems())[3]);
+      const dialog = await screen.findByRole("dialog", { name: "End a reader's link to wiki" });
+      return within(dialog).getByRole("textbox", { name: "Reader" });
+    };
+    await userEvent.type(await reader(), "u2");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await reader()).toHaveValue("");
+  });
+
   // Fails when the owner's row offers no way to the selection, when the dialog opens on
   // another source than the row's, or when a saved selection leaves the list unread.
   it("Edit selection opens the dialog for the owner's registered source", async () => {
@@ -1815,6 +1831,46 @@ describe("SourcesList", () => {
           expect.anything(),
         ),
       );
+      panel.remove();
+    });
+
+    // Fails when a connection ID or a generation typed on one visit of the dialog is still
+    // in its field on the next.
+    it("the values typed for an enrollment are gone once the dialog is closed and opened again", async () => {
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      sources.listWorkerAccounts.mockResolvedValue({
+        status: "ok",
+        profiles: [
+          {
+            worker_id: "6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10",
+            profile_digest: "b2".repeat(32),
+            approved_modes: ["live"],
+            approved_team_access: false,
+            authorization: "operator",
+            enrollment_configured: true,
+            account_linked: false,
+            connection_id: null,
+            connection_generation: "0",
+          },
+        ],
+      });
+      history.replaceState(null, "", "/documents?namespace=docs&sources=open");
+      const panel = section();
+      const entry = await within(panel).findByRole("button", { name: "Worker accounts" });
+      const fields = async () => {
+        await userEvent.click(entry);
+        const dialog = await screen.findByRole("dialog", { name: "Worker accounts" });
+        return [
+          await within(dialog).findByRole("textbox", { name: "Connection ID" }),
+          within(dialog).getByRole("textbox", { name: "Generation" }),
+        ];
+      };
+      const [id, generation] = await fields();
+      await userEvent.type(id, "0d2e4f6a-8b1c-4d3e-9f5a-7b6c5d4e3f2a");
+      await userEvent.type(generation, "7");
+      await userEvent.click(screen.getByRole("button", { name: "Close" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      for (const field of await fields()) expect(field).toHaveValue("");
       panel.remove();
     });
 

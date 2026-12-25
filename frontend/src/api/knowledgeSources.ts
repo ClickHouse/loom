@@ -845,14 +845,21 @@ export function linkWorkerSource(
 
 /** End the caller's own link to the worker source `name`, or, with `reader`, the links of
  *  that reader, which the server takes from a collection administrator. `ok` says none of
- *  them is active, whether or not this call ended one. */
+ *  them is active, whether or not this call ended one. A reader that is given is sent as
+ *  it is, an empty one included, which the server refuses: only a call that passes no
+ *  reader is the caller's own unlink. */
 export function unlinkWorkerSource(
   org: string,
   namespace: string,
   name: string,
   reader?: string,
 ): Promise<WorkerLinkResult> {
-  return post("/v1/knowledge.source.worker_unlink", { org, namespace, name, ...(reader ? { reader } : {}) });
+  return post("/v1/knowledge.source.worker_unlink", {
+    org,
+    namespace,
+    name,
+    ...(reader === undefined ? {} : { reader }),
+  });
 }
 
 /** One worker profile the operator provisions for the organization, or a stored approval
