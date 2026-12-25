@@ -69,14 +69,16 @@ def _literal(node: Any) -> str:
 
 
 def _boundary(node: Any, name: str, lang: str) -> tuple[str, str]:
-    fn = node.child_by_field_name("function")
-    if fn is None:
-        return "", ""
     args = node.child_by_field_name("arguments")
     values = args.named_children if args is not None else []
-    if name in {"getattr", "getMethod", "getDeclaredMethod"} or fn.text == b"Reflect.get":
-        index = 0 if name in {"getMethod", "getDeclaredMethod"} else 1
-        return "reflection", _literal(values[index]) if len(values) > index else ""
+    fn = node.child_by_field_name("function")
+    # Java method invocations have a name and arguments but no function field.
+    if name in {"getMethod", "getDeclaredMethod"} and (fn is not None or lang == "java"):
+        return "reflection", _literal(values[0]) if values else ""
+    if fn is None:
+        return "", ""
+    if name == "getattr" or fn.text == b"Reflect.get":
+        return "reflection", _literal(values[1]) if len(values) > 1 else ""
     if name in {"__import__", "import_module"} or fn.type == "import":
         return "dynamic_import", _literal(values[0]) if values else ""
     if fn.type in {"subscript", "subscript_expression", "index_expression"}:
@@ -108,8 +110,12 @@ def inspect_body(row: Row, text: str) -> Facts:
     facts = Facts(lines=dict(enumerate(lines, start)))
     source = text.encode()
     parsed = Declarations.parse(row["path"], source)
-    if parsed and parsed.grammar == "java" and parsed.root.has_error:
-        # A standalone constructor needs class scope. Keep the first line fixed.
+    if (
+        parsed
+        and parsed.root.has_error
+        and parsed.grammar in {"java", "javascript", "typescript", "tsx"}
+    ):
+        # Isolated methods and constructors can need class scope. Keep the first line fixed.
         parsed = Declarations.parse(row["path"], b"class Owner {" + source + b"\n}")
     if parsed is None or parsed.root.has_error:
         return facts

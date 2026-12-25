@@ -621,3 +621,33 @@ async def test_external_read_keeps_index_drift_when_shipment_stays_put(graph, mo
 
     monkeypatch.setattr(graph, "state_with_clock", states, raising=False)
     assert await run() == {"status": "drift", "stop": "index_changed"}
+
+
+@pytest.mark.parametrize("method", ["getMethod", "getDeclaredMethod"])
+def test_java_reflection_uses_the_method_name_as_a_boundary(method):
+    row = edit_row("id", "run", "A.java", end_line=10)
+    source = f'void run() {{ Foo.class.{method}("send", int.class).invoke(o, 1); }}'
+    facts = inspect_body(row, source)
+    assert [(s["line"], s["form"], s["key"]) for s in facts.boundaries] == [
+        (10, "reflection", "send")
+    ]
+    assert (10, method) not in facts.calls
+
+
+@pytest.mark.parametrize(
+    ("path", "declaration"),
+    [("A.js", "run"), ("A.ts", "public run"), ("A.tsx", "run"), ("A.ts", "run")],
+)
+def test_method_slices_keep_original_line_numbers(path, declaration):
+    row = edit_row("id", "run", path, end_line=12)
+    source = f"{declaration}() {{ this.first();\n this.sink();\n}}"
+    facts = inspect_body(row, source)
+    assert facts.parsed
+    assert facts.calls == {(10, "first"), (11, "sink")}
+
+
+def test_java_ordinary_method_is_not_a_python_lookup():
+    row = edit_row("id", "run", "A.java", end_line=10)
+    facts = inspect_body(row, 'void run() { client.getattr("name"); }')
+    assert facts.calls == {(10, "getattr")}
+    assert not facts.boundaries
