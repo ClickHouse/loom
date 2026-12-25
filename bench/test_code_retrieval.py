@@ -227,3 +227,18 @@ def test_grep_keeps_partial_hits(field):
     assert result["state"] == "partial" and result["hit@5"]
     steps[0]["reply"]["epistemic"] = "partial"
     assert score(task, steps, "static")["state"] == "partial"
+
+
+def test_an_unindexed_scope_is_different_from_a_covered_miss():
+    task = query_fixture("python")
+    task["followups"] = [
+        {"op": "code.grep", "args": {"pattern": "checkout", "path_prefix": "src/"}}
+    ]
+    steps = task["recorded"]
+    reply = {"matches": [], "as_of": steps[0]["reply"]["as_of"]}
+    steps[1] = dict(op="code.grep", ms=2, reply=reply)
+    assert score(task, steps, "interactive")["state"] == "ok"
+    reply["not_covered"] = True
+    assert score(task, steps, "interactive")["state"] == "partial"
+    steps[0]["reply"].update(abstain=True, abstain_code="not_covered")
+    assert score(task, steps, "static")["state"] == "partial"

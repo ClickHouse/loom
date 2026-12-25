@@ -160,6 +160,8 @@ def score(task, steps, mode):
         if (
             reply.get("partial")
             or reply.get("degraded")
+            or reply.get("not_covered")
+            or reply.get("abstain_code") in ("not_covered", "pattern_too_broad")
             or reply.get("definitions_partial")
             or reply.get("contexts_partial")
             or reply.get("epistemic") == "partial"

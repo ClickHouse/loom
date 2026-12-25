@@ -82,6 +82,6 @@ Group prediction rows by repository and language to compare the same cohorts.
 
 The estimate is compact JSON characters divided by four per reply. Elapsed
 time includes the request and decoding. Scoring stops at a failed, late or
-oversized reply and keeps earlier predictions. The estimate includes JSON object error replies. An empty or undecodable error response has no measurable JSON cost. A degraded search counts as partial.
+oversized reply and keeps earlier predictions. The estimate includes JSON object error replies. An empty or undecodable error response has no measurable JSON cost. Degraded results, incomplete grep excerpts and requests outside index coverage count as partial. The score still includes paths returned in a partial reply.
 The summaries give status counts. An incomplete or partial trace can be shorter
 than a complete answer. Never infer a latency win from that difference.
