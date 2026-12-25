@@ -2612,12 +2612,14 @@ same code for any cause. The exceptions are these:
    namespace: it says whether the namespace's copies are current, and nothing about one
    person's account at the provider. An administrator here is a caller whose admin
    grant on the source's namespace is verified, on a deployment that requires sign-in
-   and on a request that can be marked; a grant that cannot be verified answers no
-   state, and a reader who is no administrator gets `""`.
+   and on a request that can be marked and is not narrowed to an audience; a grant
+   that cannot be verified answers no state, and a reader who is no administrator
+   gets `""`.
 4. A platform admin's view of a mirror's sources (every mirrored source's status, the
    probe's sampled items and their codes, and the oldest listing start), its sync and
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
-   `knowledge.source.inspect` and the erasure ops.
+   `knowledge.source.inspect` on a request that is not narrowed to an audience, and the
+   erasure ops.
 
 The catalogue (`knowledge.catalog`) applies the rule item by item through one function,
 `catalog_card.visible_item`. An item of a mirrored source shows in full to a reader one of
@@ -2631,10 +2633,11 @@ address names has (a chat channel): an item whose copies no address names, such 
 folder, admits no reader and shows only to the two kinds of administrator, while the
 copies a reader may read still count toward the source's total. With sign-in off, or on a
 call that carries no principal, the grant check passes any role, so there no caller is
-such an administrator. The source's counts and clocks are written in its mirror at the end
-of its sync turn and read in the request's private scope once the request is marked; an
-administrator gets the clocks a listing sets as codes, and their times go to a platform
-admin alone.
+such an administrator. A request narrowed to an audience has no administrator of either
+kind ([reading for an audience](sharing.md#reading-for-an-audience)). The source's counts
+and clocks are written in its mirror at the end of its sync turn and read in the request's
+private scope once the request is marked; an administrator gets the clocks a listing sets
+as codes, and their times go to a platform admin alone.
 
 The rule covers Loom's records, application logs, spans, metrics and caller-visible
 answers. Database-native query, error, mutation, text, profile and trace logs remain

@@ -242,3 +242,154 @@ def test_an_unindexed_scope_is_different_from_a_covered_miss():
     assert score(task, steps, "interactive")["state"] == "partial"
     steps[0]["reply"].update(abstain=True, abstain_code="not_covered")
     assert score(task, steps, "static")["state"] == "partial"
+
+
+def ranked_task(**options):
+    task = query_fixture("python")
+    task["ranking"] = options
+    task["recorded"][0]["ranking"] = options.copy()
+    return task
+
+
+@pytest.mark.parametrize("method", ["off", "support", "pagerank", "weighted"])
+def test_ranked_first_request_and_receipt(method, monkeypatch):
+    import httpx
+
+    from bench.code_retrieval import run_task, summary
+
+    monkeypatch.delenv("LOOM_API_KEY", raising=False)
+    paths = ["src/test.py", "src/test.py"]
+    task = ranked_task(connectivity=method, focus_paths=paths)
+
+    def respond(req):
+        args = json.loads(req.content)
+        if req.url.path.endswith("code.symbol"):
+            assert "focus_paths" not in args and "connectivity" not in args
+            return httpx.Response(200, json=task["recorded"][1]["reply"])
+        assert args["fresh"] and args["top_k"] == 10
+        assert args["connectivity"] == method and args["focus_paths"] == paths
+        work = {"stage_ms": "private"}
+        if method == "off":
+            work.update(focus_paths=1, focus_swaps=0)
+        else:
+            work.update({f"connectivity_{method}": 1, "connectivity_candidates": 3})
+        return httpx.Response(200, json=dict(task["recorded"][0]["reply"], retrieval_work=work))
+
+    async def run():
+        async with httpx.AsyncClient(
+            base_url="http://localhost", transport=httpx.MockTransport(respond)
+        ) as client:
+            return await run_task(client, task)
+
+    steps = asyncio.run(run())
+    for mode in ("static", "interactive"):
+        result = score(task, steps, mode)
+        receipt = result["ranking"]
+        assert receipt["connectivity"] == method
+        assert receipt["graph"] == ("off" if method == "off" else "ran")
+        expected = "ran" if method == "off" else "unobserved"
+        assert receipt["focus"] == expected
+        if method == "off":
+            assert receipt["work"]["focus_swaps"] == 0
+        assert "private" not in json.dumps(receipt) and "src/test.py" not in json.dumps(receipt)
+        assert summary([result])["focus_states"] == {expected: 1}
+
+
+@pytest.mark.parametrize(
+    ("work", "expected"),
+    [
+        ({}, "unobserved"),
+        ({"connectivity_partial": 1}, "partial"),
+        (
+            {"connectivity_support": 1, "connectivity_sampled": 1, "connectivity_partial": 1},
+            "sampled",
+        ),
+        ({"connectivity_support": 1}, "no_candidates"),
+        ({"connectivity_support": 1, "connectivity_candidates": 2}, "ran"),
+    ],
+)
+def test_ranking_assignment_does_not_imply_a_complete_walk(work, expected):
+    task = ranked_task(connectivity="support", focus_paths=["near.py"])
+    steps = task["recorded"]
+    steps[0]["reply"]["retrieval_work"] = work
+    result = score(task, steps, "static")
+    assert result["ranking"]["graph"] == expected
+    assert result["ranking"]["focus"] == "unobserved"
+    assert result["ranked_files"] == ["order.py"]
+
+
+def test_replay_requires_matching_assignment_and_counters():
+    task = ranked_task(connectivity="support", focus_paths=["near.py"])
+    steps = task["recorded"]
+    steps[0]["ranking"]["focus_paths"] = ["wrong.py"]
+    with pytest.raises(ValueError, match="ranking"):
+        score(task, steps, "static")
+    del steps[0]["ranking"]
+    with pytest.raises(ValueError, match="ranking"):
+        score(task, steps, "static")
+    steps[0]["ranking"] = task["ranking"]
+    for work in (
+        {"connectivity_weighted": 1},
+        {"focus_paths": 2},
+        {"focus_swaps": True},
+        {"connectivity_support": 2},
+        {
+            "connectivity_support": 1,
+            "connectivity_candidates": 1,
+            "focus_paths": 1,
+            "focus_swaps": 0,
+        },
+    ):
+        steps[0]["reply"]["retrieval_work"] = work
+        with pytest.raises(ValueError, match="ranking"):
+            score(task, steps, "static")
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"namespace": "other"},
+        {"top_k": 1},
+        {"connectivity": "no"},
+        {"focus_paths": ["../file"]},
+        {"focus_paths": ["a"] * 21},
+        None,
+        {},
+    ],
+)
+def test_only_the_two_bounded_ranking_settings_are_accepted(options):
+    with pytest.raises(ValueError):
+        task_from_row(dict(query_fixture("python"), ranking=options))
+
+
+def test_a_mixed_ranking_summary_is_refused():
+    from bench.code_retrieval import summary
+
+    tasks = [ranked_task(connectivity=method) for method in ("off", "pagerank")]
+    rows = [score(t, t["recorded"], "static") for t in tasks]
+    with pytest.raises(ValueError, match="mixed"):
+        summary(rows)
+
+
+@pytest.mark.parametrize("include_assignment", [True, False])
+def test_ranked_followup_cannot_earn_a_hit_in_the_control(include_assignment):
+    task = ranked_task(connectivity="off")
+    task["followups"] = [{"op": "code.search", "args": {"query": "return a cart"}}]
+    steps = task["recorded"]
+    steps[1] = {
+        "op": "code.search",
+        "ms": 2,
+        "reply": dict(
+            steps[0]["reply"],
+            results=[{"path": "cart.py"}],
+            retrieval_work={"connectivity_weighted": 1, "connectivity_candidates": 3},
+        ),
+    }
+    if include_assignment:
+        steps[1]["ranking"] = {"connectivity": "weighted"}
+    assert score(task, steps, "static")["rr"] == 0
+    with pytest.raises(ValueError, match="ranking"):
+        score(task, steps, "interactive")
+    steps[1].pop("ranking", None)
+    del steps[1]["reply"]["retrieval_work"]
+    assert score(task, steps, "interactive")["rr"] == 0.5

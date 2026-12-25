@@ -813,15 +813,7 @@ def _checked(node_id: str) -> str:
 async def document(api_key: Credential, document_id: str, *, max_bytes: int) -> dict[str, Any]:
     """One document's Markdown `content`, `updatedAt` and `url`, its answer read up to
     `max_bytes`; NotFound when the tracker says the key cannot see it."""
-    what = f"document {document_id}"
-    data = await graphql(
-        api_key, _DOCUMENT, {"id": _checked(document_id)}, what, max_bytes=max_bytes
-    )
-    doc = data.get("document")
-    if not isinstance(doc, dict):
-        # Not the tracker's not-found error: no evidence the document is gone.
-        raise LinearError(what, "no_document")
-    return doc
+    return await _document_node(api_key, document_id, _DOCUMENT, max_bytes)
 
 
 async def document_state(
@@ -829,19 +821,21 @@ async def document_state(
 ) -> dict[str, Any]:
     """A document's `trashed`, `archivedAt`, `project`, `updatedAt` and `url`, without
     its content; NotFound when the key cannot see it."""
-    return await _document_state(api_key, document_id, _DOCUMENT_STATE, max_bytes)
+    return await _document_node(api_key, document_id, _DOCUMENT_STATE, max_bytes)
 
 
 async def document_reach(api_key: Credential, document_id: str) -> dict[str, Any]:
     """A document's `trashed`, `archivedAt`, `updatedAt` and `url`, without its content,
     and its project's id and first 50 teams (each team's id and visibility, and whether
     more follow); NotFound when the key cannot see it."""
-    return await _document_state(api_key, document_id, _DOCUMENT_REACH, _PAGE_MAX_BYTES)
+    return await _document_node(api_key, document_id, _DOCUMENT_REACH, _PAGE_MAX_BYTES)
 
 
-async def _document_state(
+async def _document_node(
     api_key: Credential, document_id: str, query: str, max_bytes: int
 ) -> dict[str, Any]:
+    """The `document` node `query` reads for `document_id`, its answer read up to
+    `max_bytes`."""
     what = f"document {document_id}"
     data = await graphql(api_key, query, {"id": _checked(document_id)}, what, max_bytes=max_bytes)
     doc = data.get("document")

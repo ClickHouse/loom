@@ -1205,6 +1205,21 @@ or not it is pinned. Adding a tag or changing the expiry writes the memory's own
 decides nothing; removing `decision:proposed` or `source_role:assistant` in the drawer
 changes the stage the server reads from the tags.
 
+### Share a memory or ask for review
+
+In **Add memory**, use a key such as `billing/howto/check-retries`. On a team, turn
+on **Request review** to ask an admin to accept a new fact. If the [namespace
+rule](memory/writing.md#the-review-rule) requires review for you, the button already
+says **Submit proposal**. Teammates can read the proposal in review. Agents recall it
+only after acceptance. Use **Open proposals** to check its progress.
+
+An exact repeat can reuse an existing memory under a different key. Choose **Open
+existing memory** to read the one Loom kept. For a possible duplicate, check the
+original against the new copy. A conflict means the memories may disagree. Similar
+text can describe two different limits or dates. Check both the key and the value
+before choosing which claim still holds. An admin can compare the records in the
+[Review queue](#the-review-queue).
+
 ### Private notes
 
 **Add memory** has a **Private** switch under **Value**, off by default. A note saved with it
