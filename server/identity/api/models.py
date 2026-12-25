@@ -438,7 +438,12 @@ class NamespaceRegisterInput(BaseModel):
 
 
 class NamespaceRegisterOutput(BaseModel):
-    registered: bool  # False = no change; record already matched
+    # False when the call wrote nothing: a dry run, or a previewed change sent without
+    # `preview_sha256`.
+    registered: bool
+    # Whether this call created the namespace: false when it wrote a registered
+    # namespace's settings and when it wrote nothing.
+    created: bool = False
     namespace: str
     # When the registry row was written (UTC, whole seconds).
     updated_at: datetime
