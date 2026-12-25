@@ -297,13 +297,14 @@ def _text(row: MemoryRow) -> str:
 @dataclass(slots=True)
 class Seat:
     """A candidate the rule kept as the per-key cap reads it (`cap_rows_per_key`): the
-    key it counts, the dates a hit carries and the fused score. On a key's newest row
-    that takes a better-ranked row's place the cap writes that place's score and the
-    components that say so."""
+    key it counts, the status and the dates a hit carries and the fused score. On a key's
+    newest row that takes a better-ranked row's place the cap writes that place's score
+    and the components that say so."""
 
     key: KeyId
     namespace: str
     memory_key: str
+    status: str
     valid_at: str
     temporal_anchor: str
     created_at: str
@@ -327,6 +328,7 @@ def seats(
             key,
             namespace,
             row.memory_key,
+            row.status,
             _iso(row.valid_at),
             _iso(row.temporal_anchor),
             _iso(row.created_at),

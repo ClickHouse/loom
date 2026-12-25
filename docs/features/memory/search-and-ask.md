@@ -479,12 +479,17 @@ everywhere**) call it ([scoped memories](../../architecture/memory-architecture.
 A search serves what holds now. To read what held before, or why it changed, send
 `include_superseded: true` to `memory.search`, `memory.ask`, `memory.list` or
 [`loom_search`](../unified-search.md#replaced-facts): a fact that a later write replaced
-under another key is served too, with `status: superseded`, the key that replaced it in
-`superseded_by` and when in `superseded_at`. A value its writer rewrote under the same key
-leaves no such row: [`memory.history`](./history-and-provenance.md#versions-memoryhistory)
-lists each version of the key. For what held on a day, send `as_of`, with
-`include_superseded: true` when the fact may have been replaced since; `known_as_of`
-answers what Loom served then ([past-time reads](./past-time-reads.md#search-and-ask)).
+under another key is served too, with `status: superseded`. A hit of `loom_search`,
+`memory.search` or `memory.ask` sent with no time field also names the key that replaced
+it in `superseded_by` and when in `superseded_at`; an entry of `memory.list` carries the
+status alone. In a search or an ask with a time field no hit names a successor, and
+`superseded_at` is when the key's next version was committed.
+
+A value its writer rewrote under the same key leaves no such row:
+[`memory.history`](./history-and-provenance.md#versions-memoryhistory) lists each version
+of the key. For what held on a day, send `as_of`, with `include_superseded: true` when the
+fact may have been replaced since; `known_as_of` answers what Loom served then
+([past-time reads](./past-time-reads.md#search-and-ask)).
 
 ### Kinds
 
@@ -700,7 +705,9 @@ ranked list: when `top_k` ends before it, the first page serves the key's better
 rows and the newest is on a later page. Only rows in the search's pool are dated, so a
 newer row that no leg retrieved takes no place, and a row the entity and date anchor
 pool added carries no `created_at`: without the other two dates it counts as undated.
-The key's other rows are on later pages. With `paging=true`, a larger pool is parked and
+The key's other rows are on later pages. Under `include_superseded` the bound counts a
+key's replaced rows apart from those that hold, and a replaced row whose text the key
+still holds is on a later page too. With `paging=true`, a larger pool is parked and
 `next_page` returns a handle to pass as `page=`. The `loom_search` tool always asks, and
 names the memory leg's next page in `memory.cut.next`, the call to send as it is. A page
 serves its rows in their parked rank order and applies

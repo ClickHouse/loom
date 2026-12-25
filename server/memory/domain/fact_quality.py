@@ -42,6 +42,7 @@ from typing import Any, NamedTuple
 
 from server.memory.domain.activity_facts import about_work, is_activity_narration
 from server.memory.domain.memory_stage import is_coding_row, may_be_undecided
+from server.memory.domain.search_types import is_replaced
 from server.memory.domain.transcript_rows import is_hint_key, is_transcript_row
 from server.settings import settings
 
@@ -325,11 +326,6 @@ def facts_first(hits: list[Any], *, margin: float = FACT_LEAD_MARGIN) -> list[An
     return lead + [h for h in hits if id(h) not in lead_ids]
 
 
-def _replaced(h: Any) -> bool:
-    """Whether a later write replaced this fact, served only to a search that asks."""
-    return str(getattr(h, "status", "") or "") == "superseded"
-
-
 def drop_junk_and_restatements(
     hits: list[Any], *, settled_only: bool = False
 ) -> tuple[list[Any], dict[str, int]]:
@@ -373,7 +369,7 @@ def drop_junk_and_restatements(
         if cls:
             dropped[cls] = dropped.get(cls, 0) + 1
             continue
-        if _replaced(h):
+        if is_replaced(h):
             kept.append(h)
             continue
         words = content_words(text)
@@ -410,7 +406,7 @@ def _drop_redundant_evidence(
             continue
         words = content_words(_hit_text(h))
         if src == "fact":
-            if words and not _replaced(h) and not (settled_only and may_be_undecided(h)):
+            if words and not is_replaced(h) and not (settled_only and may_be_undecided(h)):
                 facts.append(words)
             out.append(h)
             continue

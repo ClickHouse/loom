@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.memory.api.models_search import SEARCH_TOP_K_MAX, MemorySearchInput
-from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK
+from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK, is_replaced
 from server.memory.domain.transcript_rows import HINT_KEY_PREFIX
 from server.settings import settings
 
@@ -196,7 +196,7 @@ def key_item(hit: Any, namespace: str) -> tuple[str, str, bool]:
     return (
         str(getattr(hit, "namespace", "") or namespace),
         str(hit.memory_key),
-        getattr(hit, "status", "") == "superseded",
+        is_replaced(hit),
     )
 
 
@@ -217,8 +217,8 @@ def one_per_key(hits: list[Any], namespace: str, top_k: int | None = None) -> li
 
 
 def per_key_fetch(top_k: int) -> int:
-    """How many hits to ask for so `one_per_key` can still return `top_k` keys. It holds
-    under a positive per-key cap; with no cap, or for an aggregational query, one key can
-    fill more of the window."""
+    """How many hits to ask for so `one_per_key` can still return `top_k` items, each a
+    `key_item`: the search caps the rows of each item. It holds under a positive per-key
+    cap; with no cap, or for an aggregational query, one key can fill more of the window."""
     cap = max(1, int(settings.memory_search_per_key_cap))
     return min(SEARCH_TOP_K_MAX, top_k * cap)

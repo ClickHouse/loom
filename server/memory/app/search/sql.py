@@ -281,7 +281,8 @@ def key_match_sql(where_sql: str, names: str) -> str:
         -- the rows of a key tie on strength, and on distance when they hold one value
         ORDER BY strength DESC, cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
                  e.agent, e.user_id, e.session_id, e.memory_key
-        LIMIT {{per_key:UInt32}} BY e.memory_key
+        -- replaced rows apart, as the block caps them (`cap_rows_per_key`)
+        LIMIT {{per_key:UInt32}} BY e.memory_key, e.status = 'superseded'
         LIMIT {{limit:UInt32}}
     """
 

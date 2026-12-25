@@ -203,7 +203,8 @@ here](#why-did-this-rank-here) explains. No committed run compares the same sear
 and without a reranker ([results](../benchmarks/results.md#longmemeval-s)).
 
 After ranking, the served window is shaped: `duplicate` and `superseded` rows are hidden
-unless asked for, at most `LOOM_MEMORY_SEARCH_PER_KEY_CAP` rows per key are kept, and
+unless asked for, at most `LOOM_MEMORY_SEARCH_PER_KEY_CAP` rows per key are kept (a key's
+`superseded` rows are counted apart from those that hold), and
 `exclude_keys` removes rows the caller already holds. The rows kept of a key are its
 best-ranked ones, and with a cap above 1 the newest of the key's rows in the pool is one
 of them: when rank alone leaves it out, it takes the place and the `rank_score` of the

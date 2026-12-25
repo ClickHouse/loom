@@ -51,7 +51,8 @@ async def search_repo_decisions(
         # The fact legs only: session digests do not filter on memory_type.
         legs=["memory"],
         query=mem_input.query,
-        # One item per decision key: ask for enough rows that `top_k` keys survive the trim.
+        # One row per item (`key_item`): ask for enough rows that `top_k` items survive the
+        # trim.
         top_k=per_key_fetch(mem_input.top_k),
         # Kept whole here: the merge elides them as the home search elides its own.
         explain=True,

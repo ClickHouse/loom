@@ -21,6 +21,12 @@ from server.memory.app.loom_search import fanout, repo_decisions
 from server.memory.app.loom_search import plan as loom_plan
 from server.memory.app.loom_search.answer_first import answer_first, cap_chunks_behind_fact
 from server.memory.app.search.scoring import one_per_key
+from server.memory.app.search_pages import split_tail
+from server.memory.domain.context_block import (
+    assemble_context_block,
+    cap_rows_per_key,
+    next_rows,
+)
 from server.memory.domain.fact_quality import drop_junk_and_restatements
 from server.transport import mcp_tools
 from server.transport.lean_results import lean_search_result
@@ -206,3 +212,59 @@ def test_a_replaced_row_takes_no_place_from_the_row_of_its_key() -> None:
     that holds, which one item per key would then leave out."""
     old, new = (SimpleNamespace(memory_key="d", status=s) for s in ("superseded", "active"))
     assert one_per_key([old, new, old], HOME) == [old, new]
+
+
+def _row(text: str, rank: float, status: str = "active", **fields: Any) -> SimpleNamespace:
+    """A stored row of the key `engine`, its session named by its place in the ranking."""
+    row = SimpleNamespace(**_hit("engine", f"{text} (#engine)", rank, status=status, **fields))
+    row._row_identity = ("a", "-", f"s{rank}")
+    return row
+
+
+def test_a_value_its_key_still_holds_is_served_from_the_row_that_holds_it() -> None:
+    """Fails when a value written again from another session is shown as history: the
+    replaced row of the same text ranks first and takes the current row's place. The
+    replaced row is left for a later page, a chunk of the text does not count as the row that
+    holds, and another namespace's row neither."""
+    old, new, other = _row("chDB", 0.9, "superseded"), _row("chDB", 0.8), _row("SQLite", 0.7)
+    pool = [old, new, other]
+    assert assemble_context_block(pool, top_k=1) == [new]
+    block = assemble_context_block(pool, top_k=5)
+    assert block == [new, other]
+    assert split_tail(pool, block)[1] == [old]
+    chunk = _row("chDB", 0.8, "", source="chunk", parent_memory_key="engine")
+    assert old in assemble_context_block([old, chunk], top_k=5)
+    elsewhere = _row("chDB", 0.8, namespace=TEAM)
+    assert assemble_context_block([old, elsewhere], top_k=5) == [old, elsewhere]
+
+
+@pytest.mark.parametrize("source", ["fact", "anchor"])
+@pytest.mark.parametrize(
+    ("before", "now"),
+    [
+        ("旧引擎", "新引擎"),
+        ("the storage engine is sqlite these days", "the storage engine is chdb these days"),
+    ],
+    ids=["no-ascii", "one-word-apart"],
+)
+def test_a_replaced_row_does_not_make_the_current_one_a_repeat(
+    source: str, before: str, now: str
+) -> None:
+    """Fails when the row that holds is dropped as a repeat of the better-ranked row it
+    replaced: values with no ASCII letter compare equal, and a row the key match added is
+    dropped when most of its words were served."""
+    old, new = _row(before, 0.9, "superseded"), _row(now, 0.8, source=source)
+    assert assemble_context_block([old, new], top_k=5) == [old, new]
+
+
+def test_replaced_rows_are_capped_apart_from_the_rows_of_their_key_that_hold() -> None:
+    """Fails when better-ranked replaced rows of a key, or a later-dated one, take the places
+    the cap leaves its current row, or keep it from rising into the page."""
+    old = [
+        _row(f"engine {n}", 0.9 - n / 100, "superseded", valid_at=f"2026-09-0{n}") for n in (1, 2)
+    ]
+    new = _row("chDB", 0.5, valid_at="2026-08-01")
+    assert cap_rows_per_key([*old, new], 1) == [old[0], new]
+    assert cap_rows_per_key([*old, new], 2) == [*old, new]
+    assert next_rows([old[1], new], [old[0]], 2, HOME) == [old[1], new]
+    assert next_rows([old[0]], [new], 1, HOME) == []
