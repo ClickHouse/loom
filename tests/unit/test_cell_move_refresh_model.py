@@ -50,8 +50,11 @@ def _steps(s: Refresh, v: str, out: Steps[Refresh]) -> None:
     if s.pc == "pick":
         for summing in (True, False):
             kind = "a cost or SLI view" if summing else "a memory-side view"
-            out.go(f"{kind}; C2's clock trails C1's", pc="precopy", summing=summing)
-            out.go(f"{kind}; C2's clock leads C1's", pc="precopy", summing=summing, now2=4, hwm2=3)
+            out.go(f"{kind}; C2's clock trails C1's", s._replace(pc="precopy", summing=summing))
+            out.go(
+                f"{kind}; C2's clock leads C1's",
+                s._replace(pc="precopy", summing=summing, now2=4, hwm2=3),
+            )
         return
     if s.pc in ("precopy", "last"):
         # For a summing view a pass copies only the rows C2's mark has passed.
@@ -59,14 +62,14 @@ def _steps(s: Refresh, v: str, out: Steps[Refresh]) -> None:
         if s.summing and v != "copies_above_c2_mark":
             rows = frozenset(r for r in rows if r <= s.hwm2)
         if rows:
-            out.go("a pass copies the source rows", src2=s.src2 | rows)
+            out.go("a pass copies the source rows", s._replace(src2=s.src2 | rows))
     if s.pc == "precopy":
         # The late row's event time is the first row's; its watermark is C1's clock.
         if not s.late and s.now1 + LAG <= CLOCK_MAX:
-            out.go("C1 takes the late row", src1=s.src1 | {s.now1}, late=s.now1)
+            out.go("C1 takes the late row", s._replace(src1=s.src1 | {s.now1}, late=s.now1))
         if s.tgt2 != s.tgt1:
-            out.go("a pass replaces the target units from C1", tgt2=s.tgt1)
-        out.go("the seal: C1 takes no more rows of X", pc="last")
+            out.go("a pass replaces the target units from C1", s._replace(tgt2=s.tgt1))
+        out.go("the seal: C1 takes no more rows of X", s._replace(pc="last"))
     if s.pc == "last" and s.src2 == s.src1:
         # The last pass copies the target units once C1's mark has passed X's newest row by
         # the column the view folds by: the cost and SLI views fold by `ingested_at`.
@@ -74,18 +77,23 @@ def _steps(s: Refresh, v: str, out: Steps[Refresh]) -> None:
         if v == "waits_on_event_time" and s.summing:
             newest = max(1 if r == s.late else r for r in s.src1)
         if s.hwm1 >= newest or (v == "no_c1_refresh_wait" and not s.summing):
-            out.go("the target units replaced from C1; the flip", pc="flipped", tgt2=s.tgt1)
+            out.go(
+                "the target units replaced from C1; the flip", s._replace(pc="flipped", tgt2=s.tgt1)
+            )
     if s.now1 < CLOCK_MAX:
-        out.go("C1's clock advances", now1=s.now1 + 1)
+        out.go("C1's clock advances", s._replace(now1=s.now1 + 1))
     if s.hwm1 < s.now1 - LAG:
         folded = _fold(s.src1, s.hwm1, s.now1)
-        out.go("C1's refresh folds up to its clock", hwm1=s.now1 - LAG, tgt1=s.tgt1 + folded)
+        out.go(
+            "C1's refresh folds up to its clock",
+            s._replace(hwm1=s.now1 - LAG, tgt1=s.tgt1 + folded),
+        )
     if s.now2 < CLOCK_MAX:
-        out.go("C2's clock advances", now2=s.now2 + 1)
+        out.go("C2's clock advances", s._replace(now2=s.now2 + 1))
     if s.hwm2 < s.now2 - LAG:
         folded = _fold(s.src2, s.hwm2, s.now2)
         tgt2 = tuple(sorted(s.tgt2 + folded))
-        out.go("C2's refresh folds up to its clock", hwm2=s.now2 - LAG, tgt2=tgt2)
+        out.go("C2's refresh folds up to its clock", s._replace(hwm2=s.now2 - LAG, tgt2=tgt2))
 
 
 def _check(s: Refresh) -> None:
@@ -99,7 +107,7 @@ def _check(s: Refresh) -> None:
 
 def refresh_model(variant: str = "") -> Outcome:
     def steps(s: Refresh) -> Steps[Refresh]:
-        out = Steps(s)
+        out = Steps[Refresh]()
         _steps(s, variant, out)
         return out
 

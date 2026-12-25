@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Hashable, Iterable
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 
 class Violation(Exception):
@@ -69,7 +69,6 @@ C2_EARLY = "C2 serves X before the flip"
 C2_WORK = "C2 takes an item of X before the flip"
 MOVE_ROWS_LEFT = "move tables: rows of M outlive the move"
 CELLS_TAKEN = "move_cells: another move takes a cell of an unfinished move"
-OTHER_ORG_DROPPED = "other org: an acknowledged write of another org is dropped"
 REVOKED_MISSING = "revocation: one C1 acknowledged is missing at C2 at 9c"
 REVOKED_AFTER_FLIP = "revocation: C1 acknowledges one after the flip"
 REVOKED_WEAKER = "revocation: after a copy C2 accepts a token a cell's revocation refused"
@@ -101,15 +100,11 @@ class Outcome(NamedTuple):
 
 
 class Steps[S](list[tuple[str, S]]):
-    """The labelled successors of state `s`, in the order the actors offer them."""
+    """The labelled successors of a state, in the order the actors offer them."""
 
-    def __init__(self, s: S) -> None:
-        super().__init__()
-        self._s: Any = s  # a NamedTuple
-
-    def go(self, label: str, **changes: Any) -> None:
-        """A step to the state with `changes` applied."""
-        self.append((label, self._s._replace(**changes)))
+    def go(self, label: str, t: S) -> None:
+        """A step to state `t`."""
+        self.append((label, t))
 
 
 def _trace[S: Hashable](parent: dict[S, tuple[S, str] | None], s: S) -> tuple[str, ...]:

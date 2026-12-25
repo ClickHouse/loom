@@ -81,80 +81,90 @@ def _acked(s: Flip, v: str) -> bool:
 def _mover(s: Flip, v: str, out: Steps[Flip]) -> None:
     if s.dir == "open":
         if s.c1 == "held":
-            out.go("precopy: a pass copies C1 to C2", c2_data=s.c1_data)
-            out.go("apply 1: C1 held -> draining", c1="draining")
+            out.go("precopy: a pass copies C1 to C2", s._replace(c2_data=s.c1_data))
+            out.go("apply 1: C1 held -> draining", s._replace(c1="draining"))
         if s.c1 == "draining":
-            out.go("apply 2: C1 draining -> moving", c1="moving", waited=False, copied=False)
+            out.go(
+                "apply 2: C1 draining -> moving",
+                s._replace(c1="moving", waited=False, copied=False),
+            )
         if s.c1 == "moving" and not s.waited and not s.rerun and s.abort == "":
             # The takeover ends only the mover's own sessions: a client write stays open.
-            out.go("apply crashes before its xmax wait returns; a re-run takes over", rerun=True)
+            out.go(
+                "apply crashes before its xmax wait returns; a re-run takes over",
+                s._replace(rerun=True),
+            )
         skips = v == "no_xmax_wait" or (s.rerun and v == "rerun_skips_fence_wait")
         if s.c1 == "moving" and not s.waited and (skips or s.write != "passed"):
             who = "the re-run's" if s.rerun else "the"
-            out.go(f"apply 2: {who} xmax wait returns", waited=True, rerun=False)
+            out.go(f"apply 2: {who} xmax wait returns", s._replace(waited=True, rerun=False))
         if s.c1 == "moving" and s.waited and not s.copied:
-            out.go("apply 5: the delta commits at C2", c2_data=s.c1_data, copied=True)
+            out.go("apply 5: the delta commits at C2", s._replace(c2_data=s.c1_data, copied=True))
         if s.c1 == "moving" and s.copied:
             # An acknowledgement of a seq below the seal's does not count.
-            out.go("apply 7: C1 moving -> sealed", c1="sealed", acked=False, p_ack="")
+            out.go("apply 7: C1 moving -> sealed", s._replace(c1="sealed", acked=False, p_ack=""))
         if s.c1 == "sealed" and not s.acked and _acked(s, v):
-            out.go("apply 7: the seal acknowledgement completes", acked=True, failed_over=False)
+            out.go(
+                "apply 7: the seal acknowledgement completes",
+                s._replace(acked=True, failed_over=False),
+            )
         # 9a refuses while a live process runs a build below `READER_MIGRATION`.
         if s.c1 == "sealed" and s.acked and (not s.e_live or v == "no_reader_migration_check"):
-            out.go("apply 9a: moves open -> flipping", dir="flipping")
+            out.go("apply 9a: moves open -> flipping", s._replace(dir="flipping"))
     if s.dir == "flipping" and s.c2 == "incoming" and s.c2_owner == "r":
         if not s.crashed:
-            out.go("apply crashes after 9a; a re-run starts", crashed=True)
+            out.go("apply crashes after 9a; a re-run starts", s._replace(crashed=True))
         if not (s.crashed and v == "rerun_skips_9c"):
             if s.c2_data != s.c1_data or s.write == "passed":
                 raise Violation(I1_FLIP)
             label = "apply 9c, after reading C2's row not held" if s.crashed else "apply 9c"
-            out.go(f"{label}: C2 incoming -> held", c2="held", crashed=False)
+            out.go(f"{label}: C2 incoming -> held", s._replace(c2="held", crashed=False))
     if s.dir == "flipping" and s.c2 == "held":
-        out.go("apply 9d: moves flipping -> flipped", dir="flipped")
+        out.go("apply 9d: moves flipping -> flipped", s._replace(dir="flipped"))
     if s.dir == "flipped" and s.c1 == "sealed":
-        out.go("apply 10: C1 sealed -> moved", c1="moved")
+        out.go("apply 10: C1 sealed -> moved", s._replace(c1="moved"))
     if s.dir == "flipped" and s.c1 == "moved":
         # Both rows still record M here, so `cell_move_owner` admits the deletes.
         if v == "done_keeps_m_rows":
-            out.go("apply 11: removal; moves flipped -> done", dir="done")
+            out.go("apply 11: removal; moves flipped -> done", s._replace(dir="done"))
         else:
             label = "apply 11: removal; moves flipped -> done; M's move-table rows deleted"
-            out.go(label, dir="done", rows1=False, rows2=False)
+            out.go(label, s._replace(dir="done", rows1=False, rows2=False))
     lifts = s.dir == "open" or (v == "lift_after_9a" and s.dir == "flipping")
     if lifts and s.c1 in ("draining", "moving", "sealed"):
         out.go(
             "lift: C1 -> held",
-            c1="held",
-            waited=False,
-            rerun=False,
-            copied=False,
-            acked=False,
-            failed_over=False,
+            s._replace(
+                c1="held", waited=False, rerun=False, copied=False, acked=False, failed_over=False
+            ),
         )
 
 
 def _abort(s: Flip, v: str, out: Steps[Flip]) -> None:
     if s.abort == "" and s.dir in ("open", "flipping"):
         if s.c2 == "held":
-            out.go("abort 1: the compare-and-set finds C2 held; refused", abort="refused")
+            out.go(
+                "abort 1: the compare-and-set finds C2 held; refused", s._replace(abort="refused")
+            )
         elif v == "abort_without_takeover":
-            out.go("abort 1: reads C2 not held", abort="2", rerun=False)
+            out.go("abort 1: reads C2 not held", s._replace(abort="2", rerun=False))
         elif s.c2 == "incoming":
-            out.go("abort 1: C2's owner -> the abort", c2_owner="a", abort="2", rerun=False)
+            out.go(
+                "abort 1: C2's owner -> the abort", s._replace(c2_owner="a", abort="2", rerun=False)
+            )
     if s.abort == "2" and s.dir in ("open", "flipping"):
-        out.go("abort 2: moves -> aborted", dir="aborted", abort="3")
+        out.go("abort 2: moves -> aborted", s._replace(dir="aborted", abort="3"))
     if s.abort == "3":
-        out.go("abort 3: C2 emptied of X", c2_data=0, abort="4")
+        out.go("abort 3: C2 emptied of X", s._replace(c2_data=0, abort="4"))
     if s.abort == "4":
         # Its session passes `cell_move_owner` while C1's row still records M.
         label = "abort 4: deletes M's C1 move-table rows; C1 -> held, move_id cleared"
-        out.go(label, c1="held", abort="5", rows1=False)
+        out.go(label, s._replace(c1="held", abort="5", rows1=False))
     # A write whose trigger read `draining` or `moving` can commit its dirty mark after step
     # 4; step 5 deletes C1's late rows only after the end waits and C1's xmax wait.
     if s.abort == "5" and (s.write != "passed" or v == "abort_deletes_before_end_waits"):
         label = "abort 5: deletes M's C2 move-table rows, C2 -> moved; then C1's late ones"
-        out.go(label, c2="moved", abort="done", rows1=False, rows2=False)
+        out.go(label, s._replace(c2="moved", abort="done", rows1=False, rows2=False))
 
 
 def _p_read(s: Flip, v: str, out: Steps[Flip]) -> None:
@@ -162,77 +172,82 @@ def _p_read(s: Flip, v: str, out: Steps[Flip]) -> None:
     if s.p_snap:  # its stale bound counts from the read's start
         out.go(
             f"P's state read lands; P applies C1 {s.p_snap}, then acknowledges",
-            p_cache=s.p_snap,
-            p_gated=False,
-            p_snap="",
-            p_ack=s.p_snap,
-            p_old=False,
+            s._replace(p_cache=s.p_snap, p_gated=False, p_snap="", p_ack=s.p_snap, p_old=False),
         )
     elif (s.p_cache, s.p_gated, s.p_ack) != (s.c1, False, s.c1):
         label = f"P enrolls; its state read takes its snapshot: C1 {s.c1}"
         if v == "read_without_enrolling":
-            out.go(f"P's state read takes its snapshot, not enrolled: C1 {s.c1}", p_snap=s.c1)
+            out.go(
+                f"P's state read takes its snapshot, not enrolled: C1 {s.c1}",
+                s._replace(p_snap=s.c1),
+            )
         elif v == "ack_before_apply":
-            out.go(f"{label}; acknowledges it", p_snap=s.c1, p_ack=s.c1, p_old=False)
+            out.go(f"{label}; acknowledges it", s._replace(p_snap=s.c1, p_ack=s.c1, p_old=False))
         else:
-            out.go(label, p_snap=s.c1, p_ack="", p_old=False)
+            out.go(label, s._replace(p_snap=s.c1, p_ack="", p_old=False))
 
 
 def _p_link(s: Flip, v: str, out: Steps[Flip]) -> None:
     if s.p_link == "ok":
         _p_read(s, v, out)
-        out.go("P loses Postgres", p_link="no_pg", p_snap="")
+        out.go("P loses Postgres", s._replace(p_link="no_pg", p_snap=""))
     else:
-        out.go("P reaches Postgres again", p_link="ok")
+        out.go("P reaches Postgres again", s._replace(p_link="ok"))
         if not s.p_gated:
-            out.go("P passes its stale bound: gated cell-wide", p_gated=True)
+            out.go("P passes its stale bound: gated cell-wide", s._replace(p_gated=True))
     if s.p_gated and not s.p_snap and not s.p_old:
-        out.go("P's row's read_at is older than T", p_old=True)
+        out.go("P's row's read_at is older than T", s._replace(p_old=True))
     # Judged by the mover's settings, P's row can age out before P's gate closes.
     if v == "window_from_mover" and s.p_snap and not s.p_gated and not s.p_old:
-        out.go("by the mover's shorter window P's enrolled row is older than T", p_old=True)
+        out.go(
+            "by the mover's shorter window P's enrolled row is older than T", s._replace(p_old=True)
+        )
     # A promoted standby can miss P's latest acknowledgements. The row's age counts from the
     # run's first read on the new timeline, so it still ages only once P is gated.
     if not s.failed_over and s.c1 == "sealed" and not s.acked:
         label = "C1 fails over; P's row shows an older seq and read_at"
         if v == "age_ignores_failover" and not s.p_gated:
-            out.go(f"{label}, already older than T", failed_over=True, p_ack="", p_old=True)
+            out.go(
+                f"{label}, already older than T", s._replace(failed_over=True, p_ack="", p_old=True)
+            )
         else:
-            out.go(label, failed_over=True, p_ack="")
+            out.go(label, s._replace(failed_over=True, p_ack=""))
     if s.p_link == "no_pg":
-        out.go("P loses Keeper too; its ClickHouse reads work", p_link="no_pg_keeper")
+        out.go("P loses Keeper too; its ClickHouse reads work", s._replace(p_link="no_pg_keeper"))
 
 
 def _c1_write(s: Flip, v: str, out: Steps[Flip]) -> None:
     gate = s.p_link == "ok" and not s.p_gated
     if s.write == "" and s.writes < 1 and gate and s.p_cache in ADMITS_WRITES:
-        out.go("P admits a client write", write="admitted", writes=s.writes + 1)
+        out.go("P admits a client write", s._replace(write="admitted", writes=s.writes + 1))
     if s.write == "" and s.writes < 1:  # a CLI consults no gate: only the stores stop it
-        out.go("a C1 CLI starts a write of X", write="admitted", writes=s.writes + 1)
+        out.go("a C1 CLI starts a write of X", s._replace(write="admitted", writes=s.writes + 1))
     if s.write == "admitted":
         passes = s.c1 in ADMITS_WRITES or v == "fence_skips_marked"
         verdict = "passes" if passes else "refuses (ORG_MOVING)"
         mark = passes and s.c1 in ("draining", "moving")
         label = f"its trigger reads C1 {s.c1}: {verdict}"
-        out.go(label, write="passed" if passes else "", mark=mark)
+        out.go(label, s._replace(write="passed" if passes else "", mark=mark))
     if s.write == "passed":
         if s.c2 == "held" or s.c2_first:
             raise Violation(I3_C1_WRITE)
         label = "the write commits at C1" + (", with its dirty mark" if s.mark else "")
-        out.go(label, write="", mark=False, c1_data=s.c1_data + 1, rows1=s.rows1 or s.mark)
-        out.go("the write rolls back", write="", mark=False)
+        out.go(
+            label, s._replace(write="", mark=False, c1_data=s.c1_data + 1, rows1=s.rows1 or s.mark)
+        )
+        out.go("the write rolls back", s._replace(write="", mark=False))
     if not s.e_live and s.dir == "open":
-        out.go("an earlier-build C1 process starts", e_live=True)
+        out.go("an earlier-build C1 process starts", s._replace(e_live=True))
     if s.e_live:
-        out.go("the earlier-build C1 process stops", e_live=False)
+        out.go("the earlier-build C1 process stops", s._replace(e_live=False))
 
 
 def _c2(s: Flip, v: str, out: Steps[Flip]) -> None:
     if s.q_cache != s.c2:
-        out.go(f"Q reads C2 {s.c2}", q_cache=s.c2)
+        out.go(f"Q reads C2 {s.c2}", s._replace(q_cache=s.c2))
     # A call C2 refuses is retried, so once it reaches C2 it stays until C2 admits it.
     if not s.c2_call:
-        out.go("a call of X reaches C2", c2_call=True)
+        out.go("a call of X reaches C2", s._replace(c2_call=True))
         return
     q_admits = s.q_cache == "held" or (v == "c2_gate_serves_incoming" and s.q_cache == "incoming")
     if q_admits and s.c2 != "held":
@@ -244,7 +259,7 @@ def _c2(s: Flip, v: str, out: Steps[Flip]) -> None:
             raise Violation(I3_C2_WRITE)
         if s.c2_data != s.c1_data:
             raise Violation(I1_C2_FIRST)
-        out.go("C2 commits its first client write", c2_first=True)
+        out.go("C2 commits its first client write", s._replace(c2_first=True))
 
 
 def _check(s: Flip) -> None:
@@ -262,7 +277,7 @@ def _check(s: Flip) -> None:
 
 def flip_model(variant: str = "") -> Outcome:
     def steps(s: Flip) -> Steps[Flip]:
-        out = Steps(s)
+        out = Steps[Flip]()
         _mover(s, variant, out)
         _abort(s, variant, out)
         _p_link(s, variant, out)

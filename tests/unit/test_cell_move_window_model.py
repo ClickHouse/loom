@@ -80,50 +80,61 @@ def _window_steps(s: Window, v: str, out: Steps[Window]) -> None:
     if s.stage == "window":
         deadline = s.t >= MAX_WINDOW and v != "no_deadline_lift"
         if deadline and (s.el == 0 or v != "deadline_between_steps"):
-            out.go("--max-window passed: the lift starts", stage="lifting", el=0)
+            out.go("--max-window passed: the lift starts", s._replace(stage="lifting", el=0))
             return
         if s.step < 3:
             if s.el < STEP_MAX:
-                out.go(f"window step {s.step} runs a tick", t=s.t + 1, el=s.el + 1)
-            out.go(f"window step {s.step} ends", step=s.step + 1, el=0)
+                out.go(f"window step {s.step} runs a tick", s._replace(t=s.t + 1, el=s.el + 1))
+            out.go(f"window step {s.step} ends", s._replace(step=s.step + 1, el=0))
         else:
-            out.go("apply 9a: no lift from here", stage="flip", el=0)
+            out.go("apply 9a: no lift from here", s._replace(stage="flip", el=0))
     elif s.stage == "lifting":
         if s.el < LIFT:
-            out.go("the lift runs a tick", t=s.t + 1, el=s.el + 1)
+            out.go("the lift runs a tick", s._replace(t=s.t + 1, el=s.el + 1))
         else:
             _pause(s, LIFT)
-            out.go("the lift ends: C1 held", stage="lifted")
+            out.go("the lift ends: C1 held", s._replace(stage="lifted"))
     elif s.stage == "flip":
         if s.el < FLIP:
-            out.go("apply 9b runs a tick", t=s.t + 1, el=s.el + 1)
+            out.go("apply 9b runs a tick", s._replace(t=s.t + 1, el=s.el + 1))
         if s.el > 0:
             _pause(s, FLIP)
             if v == "anchor_after_9c":
-                out.go("apply 9c: C2 held; the anchor is written next", stage="held")
+                out.go("apply 9c: C2 held; the anchor is written next", s._replace(stage="held"))
             else:
                 out.go(
-                    "apply 9c: C2 held, with the org.move_in anchor", stage="held", anchor_in=True
+                    "apply 9c: C2 held, with the org.move_in anchor",
+                    s._replace(stage="held", anchor_in=True),
                 )
     elif s.stage == "held":
         if v == "anchor_after_9c" and not s.anchor_in:
-            out.go("the org.move_in anchor commits", anchor_in=True)
-            out.go("a crash; the re-run reads C2 held and goes on with 9d", stage="flipped")
+            out.go("the org.move_in anchor commits", s._replace(anchor_in=True))
+            out.go(
+                "a crash; the re-run reads C2 held and goes on with 9d", s._replace(stage="flipped")
+            )
         else:
-            out.go("apply 9d: moves -> flipped", stage="flipped")
+            out.go("apply 9d: moves -> flipped", s._replace(stage="flipped"))
     elif s.stage == "flipped":
-        out.go("10: C1 moved; the release at C1", stage="moved")
+        out.go("10: C1 moved; the release at C1", s._replace(stage="moved"))
     elif s.stage == "moved":
         if not s.anchor_out:
-            out.go("removal or a reverse move's opening writes C1's org.move_out", anchor_out=True)
+            out.go(
+                "removal or a reverse move's opening writes C1's org.move_out",
+                s._replace(anchor_out=True),
+            )
         for end, (label, late) in WINDOW_ENDS.items():
             if s.anchor_out:
-                out.go(label, stage=end)
+                out.go(label, s._replace(stage=end))
             elif v == late:
-                out.go(f"{label}; C1's org.move_out is written next", stage="ending", end=end)
+                out.go(
+                    f"{label}; C1's org.move_out is written next",
+                    s._replace(stage="ending", end=end),
+                )
     elif s.stage == "ending":
-        out.go("C1's org.move_out commits", stage=s.end, end="", anchor_out=True)
-        out.go("a crash; no command of the move runs after it ends", stage=s.end, end="")
+        out.go("C1's org.move_out commits", s._replace(stage=s.end, end="", anchor_out=True))
+        out.go(
+            "a crash; no command of the move runs after it ends", s._replace(stage=s.end, end="")
+        )
 
 
 def _window_check(s: Window) -> None:
@@ -133,7 +144,7 @@ def _window_check(s: Window) -> None:
 
 def window_model(variant: str = "") -> Outcome:
     def steps(s: Window) -> Steps[Window]:
-        out = Steps(s)
+        out = Steps[Window]()
         _window_steps(s, variant, out)
         return out
 
@@ -191,34 +202,44 @@ def _reverse_end(s: Reverse, v: str, out: Steps[Reverse]) -> None:
     if s.m2 == "open" and s.ab == "":
         if s.restores < 2:
             label = "C2 restored to a backup taken before M's copy; X's row sealed"
-            out.go(label, c2="old", restores=s.restores + 1, c2_row="sealed", stopped=True)
+            out.go(
+                label, s._replace(c2="old", restores=s.restores + 1, c2_row="sealed", stopped=True)
+            )
         if s.gate:
             # The recorded backup holds M's move-table rows, which the rule deletes.
             m_rows = s.m_rows or v == "restore_keeps_finished_rows"
             label = "C2 restored to the recorded backup; X's row sealed"
-            out.go(label, c2="whole", m_rows=m_rows, c2_row="sealed", stopped=True)
+            out.go(label, s._replace(c2="whole", m_rows=m_rows, c2_row="sealed", stopped=True))
     # `recover` refuses while a restored C2 store lacks M's copy.
     if s.stopped and (s.c2 == "whole" or v == "recover_ignores_source_point"):
-        out.go("recover takes the rows as an abort of M'", stopped=False, ab="3", m2="aborted")
+        out.go(
+            "recover takes the rows as an abort of M'",
+            s._replace(stopped=False, ab="3", m2="aborted"),
+        )
     if s.ab == "" and not s.stopped and s.m2 == "open" and s.c1_row == "incoming":
         if s.step != "done":
-            out.go("abort 1-2 of M': the rows taken over; M' -> aborted", ab="3", m2="aborted")
+            out.go(
+                "abort 1-2 of M': the rows taken over; M' -> aborted",
+                s._replace(ab="3", m2="aborted"),
+            )
     if s.ab == "3":
         kept = s.kept and v != "abort_deletes_kept"
-        out.go("abort 3: C1 emptied of X's copied classes", ab="4", u1=False, kept=kept)
+        out.go("abort 3: C1 emptied of X's copied classes", s._replace(ab="4", u1=False, kept=kept))
     if s.ab == "4":
-        out.go("abort 4: C2 -> held, move_id cleared", ab="5", c2_row="held")
+        out.go("abort 4: C2 -> held, move_id cleared", s._replace(ab="5", c2_row="held"))
     if s.ab == "5":
         label = "abort 5: loom_in_<m'> dropped at C1; C1 -> moved; move_cells freed"
         # Before step (2), M's rows are still live on both cells, and the abort deletes them.
         m_rows = s.m_rows and s.step not in ("1", "1b", "2")
-        out.go(label, ab="done", lin=False, c1_row="back", cells=("", ""), m_rows=m_rows)
+        out.go(
+            label, s._replace(ab="done", lin=False, c1_row="back", cells=("", ""), m_rows=m_rows)
+        )
     if s.ab == "done" and s.later == "":
         lout = s.lout and v == "open_keeps_finished_constraints"
         label = "M'' opens at C1 and drops the constraints of finished moves"
-        out.go(label, later="open", lout=lout)
+        out.go(label, s._replace(later="open", lout=lout))
     if s.later == "open" and not s.lout:
-        out.go("M'' copies into C1", later="copied")
+        out.go("M'' copies into C1", s._replace(later="copied"))
 
 
 def _reverse_m_recovery(s: Reverse, out: Steps[Reverse]) -> None:
@@ -226,23 +247,28 @@ def _reverse_m_recovery(s: Reverse, out: Steps[Reverse]) -> None:
     # The restore writes the directory row first and can stop there, with C2's row held.
     if s.m == "flipped" and s.step in ("1", "1r") and s.rm == "" and not s.m_restored:
         label = "C2 restored to a point past W; its directory write puts a token on M's row"
-        out.go(label, m_rec="tok", m_restored=True, m_ver=s.m_ver + 1)
+        out.go(label, s._replace(m_rec="tok", m_restored=True, m_ver=s.m_ver + 1))
     if s.m_rec == "tok":
-        out.go("the restore seals C2's row; M's row unchanged", m_rec="restored", c2_row="sealed")
+        out.go(
+            "the restore seals C2's row; M's row unchanged",
+            s._replace(m_rec="restored", c2_row="sealed"),
+        )
     if s.m_rec == "restored":
         label = "M's recover takes the rows, the token listed, and stops before its waits"
-        out.go(label, m_rec="listed", m_ver=s.m_ver + 1)
+        out.go(label, s._replace(m_rec="listed", m_ver=s.m_ver + 1))
     if s.m_rec == "listed":
         label = "M's recover: its waits clear the token; it stops before its 9c"
-        out.go(label, m_rec="cleared", m_ver=s.m_ver + 1)
+        out.go(label, s._replace(m_rec="cleared", m_ver=s.m_ver + 1))
     if s.m_rec and s.m == "flipped":
-        out.go("M's recover ends: C2's row held naming M again", m_rec="", c2_row="held")
+        out.go(
+            "M's recover ends: C2's row held naming M again", s._replace(m_rec="", c2_row="held")
+        )
 
 
 def _reverse_steps(s: Reverse, v: str, out: Steps[Reverse]) -> None:
     # Only a backup taken while C2 holds M's copy can be recorded.
     if not s.gate and s.c2 == "whole" and not s.stopped:
-        out.go("a backup of each C2 store holding M's copy is recorded", gate=True)
+        out.go("a backup of each C2 store holding M's copy is recorded", s._replace(gate=True))
     _reverse_m_recovery(s, out)
     _reverse_end(s, v, out)
     if s.stopped or s.ab:
@@ -254,27 +280,28 @@ def _reverse_steps(s: Reverse, v: str, out: Steps[Reverse]) -> None:
     rows = rows and not token
     if s.step == "1" and s.rm == "" and (s.gate or v == "reverse_without_backup") and rows:
         label = "the opening reads M's owner and list, then C1's and C2's rows"
-        out.go(label, step="1r", seen=s.m_ver)
+        out.go(label, s._replace(step="1r", seen=s.m_ver))
     # (1)'s compare-and-set finds the owner and list the opening read and no removal start.
     same = s.m_ver == s.seen or v == "opening_compares_no_owner"
     passes = s.rm == "" and same
     if s.step == "1r" and not passes:
         out.go(
-            "(1) finds M's row changed since the reads; the opening reads again", step="1", seen=-1
+            "(1) finds M's row changed since the reads; the opening reads again",
+            s._replace(step="1", seen=-1),
         )
     if s.step == "1r" and passes:
         if v == "cells_freed_then_taken":
-            out.go("(1) M -> reversed; move_cells freed", step="1b", m="reversed", cells=("", ""))
+            out.go(
+                "(1) M -> reversed; move_cells freed",
+                s._replace(step="1b", m="reversed", cells=("", "")),
+            )
         else:
             out.go(
                 "(1) M -> reversed, M' open, move_cells handed to M'",
-                step="2",
-                m="reversed",
-                m2="open",
-                cells=("M'", "M'"),
+                s._replace(step="2", m="reversed", m2="open", cells=("M'", "M'")),
             )
     if s.step == "1b" and s.cells == ("", ""):
-        out.go("(1b) M' open takes move_cells", step="2", m2="open", cells=("M'", "M'"))
+        out.go("(1b) M' open takes move_cells", s._replace(step="2", m2="open", cells=("M'", "M'")))
     first, second = ("4", "3") if v == "drop_before_add" else ("3", "4")
     if s.step == "2":
         # Once each cell's row names M', these transactions delete M's rows with
@@ -282,37 +309,47 @@ def _reverse_steps(s: Reverse, v: str, out: Steps[Reverse]) -> None:
         label, m_rows = "(2) C1's row: moved under M -> incoming under M'", s.m_rows
         if v != "reverse_keeps_m_rows":
             label, m_rows = f"{label}; M's move-table rows deleted on both cells", False
-        out.go(label, step="wait", c1_row="incoming", m_rows=m_rows)
+        out.go(label, s._replace(step="wait", c1_row="incoming", m_rows=m_rows))
     if s.step == "wait":
-        out.go("the takeover's waits return on both cells", step=first)
+        out.go("the takeover's waits return on both cells", s._replace(step=first))
     # Removal's start is a compare-and-set on M `flipped` with no M' open.
     if s.rm == "" and s.step in ("1", "1r") and s.m == "flipped" and s.gate and s.m_rec == "":
-        out.go("M's removal records its start on the directory row", rm="started")
+        out.go("M's removal records its start on the directory row", s._replace(rm="started"))
     if s.rm == "started":
-        out.go("M's removal deletes u at C1; moves -> done", rm="done", u1=False, m="done")
+        out.go(
+            "M's removal deletes u at C1; moves -> done", s._replace(rm="done", u1=False, m="done")
+        )
     if s.step == first or s.step == second:
         nxt = second if s.step == first else "copy"
         if s.step == "3":
-            out.go("(3) loom_in_<m'> added to C1's tables, verified", step=nxt, lin=True)
+            out.go(
+                "(3) loom_in_<m'> added to C1's tables, verified", s._replace(step=nxt, lin=True)
+            )
         else:
-            out.go("(4) loom_out_<m> dropped from C1's tables, verified", step=nxt, lout=False)
+            out.go(
+                "(4) loom_out_<m> dropped from C1's tables, verified",
+                s._replace(step=nxt, lout=False),
+            )
     # An insert tagged M' lands once `loom_out_<m>` is gone; an untagged one (a script, an
     # earlier build) must meet a constraint at every step.
     if not s.lout and not s.copied:
-        out.go("an insert tagged M' lands at C1", copied=True)
+        out.go("an insert tagged M' lands at C1", s._replace(copied=True))
     if not s.lout and not s.lin and s.step != "done":
         raise Violation(I7_UNTAGGED)
     if s.other == "" and s.cells[0] == "":
-        out.go("another move takes C1's move_cells row", other="took", cells=("other", s.cells[1]))
+        out.go(
+            "another move takes C1's move_cells row",
+            s._replace(other="took", cells=("other", s.cells[1])),
+        )
     if s.step == "copy" and not s.judged:
         verdict = "equal to M's record, kept" if s.u1 else "missing, copied from C2"
-        out.go(f"M' compares u at C1: {verdict}", judged=True, u1=True)
+        out.go(f"M' compares u at C1: {verdict}", s._replace(judged=True, u1=True))
     if s.step == "copy" and s.copied and s.judged:
         if not s.u1:
             raise Violation(I1_REVERSE)
         if s.m_rows:
             raise Violation(MOVE_ROWS_LEFT)
-        out.go("M' copies and flips", step="done")
+        out.go("M' copies and flips", s._replace(step="done"))
 
 
 def _reverse_check(s: Reverse) -> None:
@@ -330,7 +367,7 @@ def _reverse_check(s: Reverse) -> None:
 
 def reverse_model(variant: str = "") -> Outcome:
     def steps(s: Reverse) -> Steps[Reverse]:
-        out = Steps(s)
+        out = Steps[Reverse]()
         _reverse_steps(s, variant, out)
         return out
 
@@ -389,23 +426,25 @@ def _opening(s: TableSwap, v: str, out: Steps[TableSwap]) -> None:
     step, nxt = order[s.opened], s.opened + 1
     if step == "write" and s.reverse:
         label = "the reverse opening turns C1's row `moved` under M into `incoming`"
-        out.go(label, opened=nxt, row=True, kept=False)
+        out.go(label, s._replace(opened=nxt, row=True, kept=False))
     elif step == "write":
-        out.go("the open writes the cell's tenancy row", opened=nxt, row=True)
+        out.go("the open writes the cell's tenancy row", s._replace(opened=nxt, row=True))
     elif step == "catalog" and not (s.runner_twin or s.tool_twin or s.recon_twin):
         who = "the reverse opening" if s.reverse else "the open"
-        out.go(f"{who} syncs and reads the catalog: no twin stands", opened=nxt)
+        out.go(f"{who} syncs and reads the catalog: no twin stands", s._replace(opened=nxt))
     elif step == "check":
         label = "the open adds the move's check to each table; the passes follow"
         if s.reverse:
             label = "the reverse opening adds `loom_in_<m'>` to each table"
         out.go(
             label,
-            opened=nxt,
-            constrained=True,
-            runner_checked=True,
-            tool_checked=True,
-            recon_checked=True,
+            s._replace(
+                opened=nxt,
+                constrained=True,
+                runner_checked=True,
+                tool_checked=True,
+                recon_checked=True,
+            ),
         )
 
 
@@ -417,15 +456,21 @@ def _runner(s: TableSwap, v: str, out: Steps[TableSwap]) -> None:
         return
     step, nxt = order[s.runner], s.runner + 1
     if step == "create":
-        out.go("the runner creates its twin from the target DDL", runner=nxt, runner_twin=True)
+        out.go(
+            "the runner creates its twin from the target DDL",
+            s._replace(runner=nxt, runner_twin=True),
+        )
     elif step == "read" and s.row:
-        out.go("the runner reads the row, drops its twin and refuses", runner=-1, runner_twin=False)
+        out.go(
+            "the runner reads the row, drops its twin and refuses",
+            s._replace(runner=-1, runner_twin=False),
+        )
     elif step == "read":
-        out.go("the runner reads the tenancy: no row", runner=nxt)
+        out.go("the runner reads the tenancy: no row", s._replace(runner=nxt))
     elif step == "exchange":
-        out.go("the runner exchanges the twin in", runner=nxt, runner_checked=False)
+        out.go("the runner exchanges the twin in", s._replace(runner=nxt, runner_checked=False))
     else:
-        out.go("the runner drops the old table", runner=nxt, runner_twin=False)
+        out.go("the runner drops the old table", s._replace(runner=nxt, runner_twin=False))
 
 
 def _tool(s: TableSwap, v: str, out: Steps[TableSwap]) -> None:
@@ -435,16 +480,25 @@ def _tool(s: TableSwap, v: str, out: Steps[TableSwap]) -> None:
     if 0 <= s.tool < len(order):
         step, nxt = order[s.tool], s.tool + 1
         if step == "create":
-            out.go("the tool creates its twin and copies the table", tool=nxt, tool_twin=True)
+            out.go(
+                "the tool creates its twin and copies the table",
+                s._replace(tool=nxt, tool_twin=True),
+            )
         elif step == "read" and s.row:
-            out.go("the tool reads the row, drops its twin and refuses", tool=-1, tool_twin=False)
+            out.go(
+                "the tool reads the row, drops its twin and refuses",
+                s._replace(tool=-1, tool_twin=False),
+            )
         elif step == "read":
-            out.go("the tool reads the tenancy: no row", tool=nxt)
+            out.go("the tool reads the tenancy: no row", s._replace(tool=nxt))
         else:
             label = "the tool exchanges its twin in and keeps <b>_pre_rebuild"
-            out.go(label, tool=nxt, tool_checked=False)
+            out.go(label, s._replace(tool=nxt, tool_checked=False))
     elif s.tool == len(order) and s.tool_twin:
-        out.go("the operator drops <b>_pre_rebuild with --drop-pre-rebuild", tool_twin=False)
+        out.go(
+            "the operator drops <b>_pre_rebuild with --drop-pre-rebuild",
+            s._replace(tool_twin=False),
+        )
 
 
 def _reconcile(s: TableSwap, v: str, out: Steps[TableSwap]) -> None:
@@ -454,24 +508,24 @@ def _reconcile(s: TableSwap, v: str, out: Steps[TableSwap]) -> None:
     step, nxt = order[s.recon], s.recon + 1
     if step == "create":
         label = "the projection step creates its twin AS the live table"
-        out.go(label, recon=nxt, recon_twin=True, recon_copied=s.recon_checked)
+        out.go(label, s._replace(recon=nxt, recon_twin=True, recon_copied=s.recon_checked))
     elif step == "read" and s.row and not s.kept:
         label = "the projection step reads the row, drops its twin and refuses"
-        out.go(label, recon=-1, recon_twin=False)
+        out.go(label, s._replace(recon=-1, recon_twin=False))
     elif step == "read" and s.kept:
-        out.go("the projection step reads the row M kept and goes on", recon=nxt)
+        out.go("the projection step reads the row M kept and goes on", s._replace(recon=nxt))
     elif step == "read":
-        out.go("the projection step reads the tenancy: no row", recon=nxt)
+        out.go("the projection step reads the tenancy: no row", s._replace(recon=nxt))
     elif step == "exchange":
         label = "the projection step fills its twin and exchanges it in"
-        out.go(label, recon=nxt, recon_checked=s.recon_copied)
+        out.go(label, s._replace(recon=nxt, recon_checked=s.recon_copied))
     else:
-        out.go("the projection step drops the old table", recon=nxt, recon_twin=False)
+        out.go("the projection step drops the old table", s._replace(recon=nxt, recon_twin=False))
 
 
 def table_swap_model(variant: str = "") -> Outcome:
     def steps(s: TableSwap) -> Steps[TableSwap]:
-        out = Steps(s)
+        out = Steps[TableSwap]()
         _opening(s, variant, out)
         _runner(s, variant, out)
         _tool(s, variant, out)

@@ -7,7 +7,7 @@ delta, the final check, the seal and its acknowledgement, step 8a's synced re-ch
 and waited async inserts (`fence_inserts`), a `ch.mutate_org` call, retried, resent by the
 driver and answered late (`fence_mutation`), a row for a table with no constraint
 (`fence_unfenced`), or another org's rows in a fire-and-forget buffer (`fence_other_org`).
-Guarantees: I1, and no other org's acknowledged write is lost.
+Guarantee: I1.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from tests.unit._cell_move_model import (
     ADMITS_WRITES,
     I1_ACK,
     I1_FENCE,
-    OTHER_ORG_DROPPED,
     SERVES_READS,
     Outcome,
     Steps,
@@ -59,9 +58,8 @@ class Fence(NamedTuple):
     s_gated: bool = False
     s_acked: bool = False  # S's `cell_readers` row acknowledges the seal's seq
     ins: str = ""  # S's sync insert of an X row
-    asy: str = (
-        ""  # S's waited async insert: "q_pre" or "q_post" while queued before or after t_verified
-    )
+    # S's waited async insert: "q_pre" or "q_post" while queued before or after t_verified
+    asy: str = ""
     # S's `ch.mutate_org` call: "checked" (an attempt passed the check), "sent", "resend"
     # (the driver resends after a remote close), "retry" (an attempt died and ch.py retries
     # it), "unchecked" (a retry sent without a check), then "reg_early" or "reg_late"
@@ -73,7 +71,7 @@ class Fence(NamedTuple):
     # "queued" or "late" (in the async queue before or after the acknowledgement),
     # "flushed", "dropped"
     req: str = ""
-    off: str = ""  # a fire-and-forget buffer of X's and O's rows: "queued", "flushed", "dropped"
+    off: str = ""  # a fire-and-forget buffer of X's and O's rows: "queued", "flushed"
     stopped: bool = False  # S is recorded retired, so its `cell_readers` row counts as gone
     flipped: bool = False
 
@@ -91,43 +89,49 @@ def _c1(s: Fence) -> tuple[frozenset[str], bool, bool]:
 def _mover(s: Fence, v: str, out: Steps[Fence]) -> None:
     pc = s.pc
     if pc == "add_a":
-        out.go("apply 4: the constraint reaches replica A", con_a=True, pc="add_b")
+        out.go("apply 4: the constraint reaches replica A", s._replace(con_a=True, pc="add_b"))
     elif pc == "add_b":
-        out.go("apply 4: the constraint reaches replica B", con_b=True, pc="verify")
+        out.go("apply 4: the constraint reaches replica B", s._replace(con_b=True, pc="verify"))
     elif pc == "verify":
-        out.go("apply 4: the constraint is verified on every replica (t_verified)", pc="settle")
+        out.go(
+            "apply 4: the constraint is verified on every replica (t_verified)",
+            s._replace(pc="settle"),
+        )
     elif pc == "settle":
         # The settle waits for every async entry present at t_verified, queued or flushing.
         if v == "no_settle" or (
             s.ins not in IN_FLIGHT_INSERT and s.asy not in ("q_pre", *IN_FLIGHT_INSERT)
         ):
-            out.go("apply 4: the settle returns", pc="delta")
+            out.go("apply 4: the settle returns", s._replace(pc="delta"))
     elif pc == "delta":
         out.go(
-            "apply 5: the delta copies replica A; step 6 starts", c2=_c1(s), six=True, pc="check"
+            "apply 5: the delta copies replica A; step 6 starts",
+            s._replace(c2=_c1(s), six=True, pc="check"),
         )
     elif pc == "check":
         if s.c2 != _c1(s):
-            out.go("apply 6: the final check finds a difference; re-copied", c2=_c1(s))
+            out.go("apply 6: the final check finds a difference; re-copied", s._replace(c2=_c1(s)))
         elif s.mut != "reg_early" or v == "final_check_ignores_mutations":
-            out.go("apply 6: the final check passes", pc="seal", rec6=_c1(s))
+            out.go("apply 6: the final check passes", s._replace(pc="seal", rec6=_c1(s)))
     elif pc == "seal":
-        out.go("apply 7: C1 moving -> sealed", pc="ack")
+        out.go("apply 7: C1 moving -> sealed", s._replace(pc="ack"))
     elif pc == "ack":
         _ack(s, v, out)
     elif pc == "8a":
         if v == "no_post_ack_check":
-            out.go("apply 8a skipped", pc="8b")
+            out.go("apply 8a skipped", s._replace(pc="8b"))
         elif v == "post_ack_check_unsynced":
-            out.go("apply 8a: reads replica A unsynced", pc="8a_check")
+            out.go("apply 8a: reads replica A unsynced", s._replace(pc="8a_check"))
         else:
             out.go(
                 "apply 8a: SYSTEM SYNC REPLICA LIGHTWEIGHT on every replica",
-                c1_a=s.c1_a | s.c1_b,
-                c1_b=frozenset(),
-                patched=s.patched or s.patch_b,
-                patch_b=False,
-                pc="8a_check",
+                s._replace(
+                    c1_a=s.c1_a | s.c1_b,
+                    c1_b=frozenset(),
+                    patched=s.patched or s.patch_b,
+                    patch_b=False,
+                    pc="8a_check",
+                ),
             )
     elif pc == "8a_check":
         if s.mut != "reg_late":
@@ -135,26 +139,29 @@ def _mover(s: Fence, v: str, out: Steps[Fence]) -> None:
             patched = s.rec6[2] if v == "patch_part_unmapped" else s.patched
             if (s.c1_a, s.mutated, patched) != s.rec6:
                 label = "apply 8a: mutations since step 6 done; what changed since then re-copied"
-                out.go(label, c2=_c1(s), pc="8b")
+                out.go(label, s._replace(c2=_c1(s), pc="8b"))
             else:
-                out.go("apply 8a: mutations since step 6 done; nothing changed since then", pc="8b")
+                out.go(
+                    "apply 8a: mutations since step 6 done; nothing changed since then",
+                    s._replace(pc="8b"),
+                )
     elif pc == "8b":
         if v == "no_unfenced_flush_wait" or "queued" not in (s.req, s.off):
             label = "apply 8b: entries present at the acknowledgement flushed; unfenced copied"
-            out.go(label, unf2=s.unf1, pc="flip")
+            out.go(label, s._replace(unf2=s.unf1, pc="flip"))
     elif pc == "flip":
         if s.c2 != (s.c1_a | s.c1_b, s.mutated, s.patched or s.patch_b) or s.unf2 != s.unf1:
             raise Violation(I1_FENCE)
-        out.go("apply 9c: the flip", flipped=True, pc="done")
+        out.go("apply 9c: the flip", s._replace(flipped=True, pc="done"))
 
 
 def _ack(s: Fence, v: str, out: Steps[Fence]) -> None:
     if s.s_acked:
-        out.go("apply 7: S has acknowledged the seal", pc="8a")
+        out.go("apply 7: S has acknowledged the seal", s._replace(pc="8a"))
     if s.stopped:
-        out.go("apply 7: S is recorded retired; its row counts as gone", pc="8a")
+        out.go("apply 7: S is recorded retired; its row counts as gone", s._replace(pc="8a"))
     if v == "cli_not_participant":
-        out.go("apply 7: the CLI never wrote a cell_readers row", pc="8a")
+        out.go("apply 7: the CLI never wrote a cell_readers row", s._replace(pc="8a"))
     # A gated participant counts once T has passed since its last read. T covers an attempt
     # S checked before it was gated: it starts within its client deadline of
     # `write_limit_s()` after its check and runs at most `write_limit_s()`.
@@ -166,7 +173,7 @@ def _ack(s: Fence, v: str, out: Steps[Fence]) -> None:
     in_flight = in_flight or (guarded and s.req in req_start)
     sent = guarded and s.req == "sent" and v != "guarded_insert_without_write_limit"
     if s.s_gated and not (in_flight or sent):
-        out.go("apply 7: S's last read is older than T", pc="8a")
+        out.go("apply 7: S's last read is older than T", s._replace(pc="8a"))
 
 
 def _stale_process(s: Fence, v: str, scenario: str, out: Steps[Fence]) -> None:
@@ -181,13 +188,17 @@ def _stale_process(s: Fence, v: str, scenario: str, out: Steps[Fence]) -> None:
         # A process is recorded retired only once no admitted call or tracked sender runs.
         ended = s.mut in CALL_ENDED if scenario == "mutation" else s.req in ROW_ENDED
         if ended or v == "row_deleted_in_flight":
-            out.go("S stops and is recorded retired", stopped=True, s_gated=True, s_read="")
+            out.go(
+                "S stops and is recorded retired", s._replace(stopped=True, s_gated=True, s_read="")
+            )
     # A CLI that is not a participant checks X once at connect and reads no cell state.
     reads = v != "cli_not_participant"
     if reads and s.s_read:
         acked = s.s_acked or (s.s_read == "sealed" and not holds)
         then = "; then acknowledges the seal" if acked and not s.s_acked else ""
-        out.go(f"S applies C1 {s.s_read}{then}", s_cache=s.s_read, s_read="", s_acked=acked)
+        out.go(
+            f"S applies C1 {s.s_read}{then}", s._replace(s_cache=s.s_read, s_read="", s_acked=acked)
+        )
     elif reads and not s.s_gated:
         cache = "sealed" if s.pc in SEALED else "moving"
         if s.s_cache != cache or (cache == "sealed" and not s.s_acked):
@@ -195,8 +206,8 @@ def _stale_process(s: Fence, v: str, scenario: str, out: Steps[Fence]) -> None:
             early = v == "ack_before_apply" and cache == "sealed" and not holds
             then = "; acknowledges the seal" if early and not s.s_acked else ""
             label = f"S's state read takes its snapshot: C1 {cache}{then}"
-            out.go(label, s_read=cache, s_acked=s.s_acked or early)
-        out.go("S loses Postgres; gated at its stale bound", s_gated=True)
+            out.go(label, s._replace(s_read=cache, s_acked=s.s_acked or early))
+        out.go("S loses Postgres; gated at its stale bound", s._replace(s_gated=True))
     writes = not s.s_gated and s.s_cache in ADMITS_WRITES
     if scenario == "inserts":
         _inserts(s, writes, out)
@@ -205,33 +216,42 @@ def _stale_process(s: Fence, v: str, scenario: str, out: Steps[Fence]) -> None:
     if scenario == "unfenced":
         _unfenced(s, guarded, out)
     if scenario == "other_org":
-        _other_org(s, v, writes, out)
+        _other_org(s, writes, out)
 
 
 def _inserts(s: Fence, writes: bool, out: Steps[Fence]) -> None:
     for r, con in (("a", s.con_a), ("b", s.con_b)):
         if s.ins == "" and writes:
-            out.go(f"S's sync insert starts on replica {r.upper()}", ins="refused" if con else r)
+            out.go(
+                f"S's sync insert starts on replica {r.upper()}",
+                s._replace(ins="refused" if con else r),
+            )
         if s.asy in ("q_pre", "q_post"):
-            out.go(f"the async entry flushes on replica {r.upper()}", asy="refused" if con else r)
+            out.go(
+                f"the async entry flushes on replica {r.upper()}",
+                s._replace(asy="refused" if con else r),
+            )
     if s.asy == "" and writes:
-        out.go("S queues a waited async insert", asy="q_pre" if s.pc in BEFORE_VERIFY else "q_post")
+        out.go(
+            "S queues a waited async insert",
+            s._replace(asy="q_pre" if s.pc in BEFORE_VERIFY else "q_post"),
+        )
     if s.ins in IN_FLIGHT_INSERT:
         _after_flip(s)
         label = f"S's sync insert lands on replica {s.ins.upper()}, acknowledged"
         if s.ins == "a":
-            out.go(label, ins="landed", c1_a=s.c1_a | {"i"})
+            out.go(label, s._replace(ins="landed", c1_a=s.c1_a | {"i"}))
         else:
-            out.go(label, ins="landed", c1_b=s.c1_b | {"i"})
+            out.go(label, s._replace(ins="landed", c1_b=s.c1_b | {"i"}))
     if s.asy in IN_FLIGHT_INSERT:
         _after_flip(s)
         label = f"the async entry lands on replica {s.asy.upper()}, acknowledged"
         if s.asy == "a":
-            out.go(label, asy="landed", c1_a=s.c1_a | {"j"})
+            out.go(label, s._replace(asy="landed", c1_a=s.c1_a | {"j"}))
         else:
-            out.go(label, asy="landed", c1_b=s.c1_b | {"j"})
+            out.go(label, s._replace(asy="landed", c1_b=s.c1_b | {"j"}))
     if s.c1_b:
-        out.go("replica A fetches B's part", c1_a=s.c1_a | s.c1_b, c1_b=frozenset())
+        out.go("replica A fetches B's part", s._replace(c1_a=s.c1_a | s.c1_b, c1_b=frozenset()))
 
 
 def _mutation(s: Fence, v: str, writes: bool, out: Steps[Fence]) -> None:
@@ -239,92 +259,107 @@ def _mutation(s: Fence, v: str, writes: bool, out: Steps[Fence]) -> None:
     if s.mut == "":
         for kind, what in MUTATIONS.items():
             if writes:
-                out.go(f"S's {what} of X passes ch.mutate_org's check", mut="checked", kind=kind)
+                out.go(
+                    f"S's {what} of X passes ch.mutate_org's check",
+                    s._replace(mut="checked", kind=kind),
+                )
             elif v == "mutate_org_unguarded" or (
                 kind == "patch" and v == "lightweight_update_unguarded"
             ):
-                out.go(f"S sends its {what} of X outside ch.mutate_org", mut="checked", kind=kind)
+                out.go(
+                    f"S sends its {what} of X outside ch.mutate_org",
+                    s._replace(mut="checked", kind=kind),
+                )
     if s.mut == "checked":
-        out.go("the attempt is sent", mut="sent")
+        out.go("the attempt is sent", s._replace(mut="sent"))
     if s.mut == "resend":
-        out.go("the driver resends the attempt", mut="sent")
+        out.go("the driver resends the attempt", s._replace(mut="sent"))
     if s.mut in ("sent", "unchecked"):
         _after_flip(s)
         if s.kind == "patch":
             label = "the lightweight UPDATE writes its patch part on replica"
-            out.go(f"{label} A; answered", mut="done", patched=True)
-            out.go(f"{label} B; answered", mut="done", patch_b=True)
+            out.go(f"{label} A; answered", s._replace(mut="done", patched=True))
+            out.go(f"{label} B; answered", s._replace(mut="done", patch_b=True))
         else:
             reg = "reg_late" if s.six else "reg_early"
-            out.go("the mutation is registered and answered", mut=reg)
-        out.go("the attempt is abandoned unregistered", mut="gone")
-        out.go("the attempt dies; ch.py retries the call", mut="retry")
+            out.go("the mutation is registered and answered", s._replace(mut=reg))
+        out.go("the attempt is abandoned unregistered", s._replace(mut="gone"))
+        out.go("the attempt dies; ch.py retries the call", s._replace(mut="retry"))
     if s.mut == "sent":
-        out.go("the connection closes remotely; the driver will resend the attempt", mut="resend")
+        out.go(
+            "the connection closes remotely; the driver will resend the attempt",
+            s._replace(mut="resend"),
+        )
     if s.patch_b:
-        out.go("replica A fetches B's patch part", patched=True, patch_b=False)
+        out.go("replica A fetches B's patch part", s._replace(patched=True, patch_b=False))
     if s.mut == "retry":
         if v == "check_once_per_call":
-            out.go("the retry is sent without a check", mut="unchecked")
+            out.go("the retry is sent without a check", s._replace(mut="unchecked"))
         elif writes:
-            out.go("the retry's check passes", mut="checked")
+            out.go("the retry's check passes", s._replace(mut="checked"))
         else:
-            out.go("the retry's check refuses: S lists X sealed or is gated", mut="gone")
+            out.go(
+                "the retry's check refuses: S lists X sealed or is gated", s._replace(mut="gone")
+            )
     if s.mut in ("reg_early", "reg_late"):
         _after_flip(s)
-        out.go("the mutation is done at C1", mut="done", mutated=True)
+        out.go("the mutation is done at C1", s._replace(mut="done", mutated=True))
 
 
 def _unfenced(s: Fence, guarded: bool, out: Steps[Fence]) -> None:
     reads = not s.s_gated and s.s_cache in SERVES_READS
     if s.req == "" and reads:
-        out.go("S admits a read of X", req="admitted")
+        out.go("S admits a read of X", s._replace(req="admitted"))
     if s.req == "admitted":
         if not guarded:
-            out.go("the read sends its fire-and-forget row", req="sent")
+            out.go("the read sends its fire-and-forget row", s._replace(req="sent"))
         elif s.s_gated or s.s_cache not in SERVES_READS:
-            out.go("the guard drops the read's row: S lists X sealed or is gated", req="dropped")
+            out.go(
+                "the guard drops the read's row: S lists X sealed or is gated",
+                s._replace(req="dropped"),
+            )
         else:
-            out.go("the guard passes the read's row and counts it in flight", req="checked")
+            out.go(
+                "the guard passes the read's row and counts it in flight", s._replace(req="checked")
+            )
     if s.req == "checked":
-        out.go("the read sends its fire-and-forget row", req="sent")
+        out.go("the read sends its fire-and-forget row", s._replace(req="sent"))
     if s.req == "resend":
-        out.go("the driver resends the row", req="sent")
+        out.go("the driver resends the row", s._replace(req="sent"))
     if s.req == "sent":
-        out.go("the connection closes remotely; the driver will resend the row", req="resend")
+        out.go(
+            "the connection closes remotely; the driver will resend the row",
+            s._replace(req="resend"),
+        )
         queued = "queued" if s.pc in BEFORE_ACK else "late"
-        out.go("ClickHouse answers: the row is in its async queue", req=queued)
+        out.go("ClickHouse answers: the row is in its async queue", s._replace(req=queued))
     if s.req in ("queued", "late"):
         _after_flip(s)
-        out.go("the unfenced row flushes at C1", req="flushed", unf1=s.unf1 | {"t"})
+        out.go("the unfenced row flushes at C1", s._replace(req="flushed", unf1=s.unf1 | {"t"}))
 
 
-def _other_org(s: Fence, v: str, writes: bool, out: Steps[Fence]) -> None:
+def _other_org(s: Fence, writes: bool, out: Steps[Fence]) -> None:
     if s.off == "" and writes:
-        out.go("an X row and an O row enter a fire-and-forget buffer, both answered", off="queued")
+        out.go(
+            "an X row and an O row enter a fire-and-forget buffer, both answered",
+            s._replace(off="queued"),
+        )
     if s.off == "queued":
-        # A `wait_for_async_insert = 0` table carries no constraint: a refused flush would drop
-        # every row in the buffer and tell no caller.
-        if v == "fire_and_forget_fenced" and s.con_a:
-            out.go("the constraint refuses the buffer's flush; its rows are dropped", off="dropped")
-        else:
-            _after_flip(s)
-            out.go("the buffer flushes", off="flushed", unf1=s.unf1 | {"f"})
-
-
-def _check(s: Fence) -> None:
-    if s.off == "dropped":
-        raise Violation(OTHER_ORG_DROPPED)
+        # A `wait_for_async_insert = 0` table carries no constraint: a refused flush would
+        # drop O's rows with X's and tell no caller. So the buffer flushes whole, and step
+        # 8b waits for it.
+        _after_flip(s)
+        out.go("the buffer flushes", s._replace(off="flushed", unf1=s.unf1 | {"f"}))
 
 
 def _fence_model(scenario: str, variant: str) -> Outcome:
     def steps(s: Fence) -> Steps[Fence]:
-        out = Steps(s)
+        out = Steps[Fence]()
         _mover(s, variant, out)
         _stale_process(s, variant, scenario, out)
         return out
 
-    return explore(Fence(), steps, _check, lambda s: s.pc == "done")
+    return explore(Fence(), steps, lambda s: None, lambda s: s.pc == "done")
 
 
 def fence_inserts_model(variant: str = "") -> Outcome:
@@ -385,13 +420,16 @@ BROKEN = (
     ("fence_unfenced", "unconstrained_insert_unguarded", I1_ACK),
     # a sent row outlasts T
     ("fence_unfenced", "guarded_insert_without_write_limit", I1_ACK),
+    # S acknowledges the seal before it applies it
     ("fence_unfenced", "ack_before_apply", I1_ACK),
     # a resent row starts after T has passed
     ("fence_unfenced", "guarded_insert_without_client_deadline", I1_ACK),
+    # a CLI writes no cell_readers row for the acknowledgement to wait on
     ("fence_unfenced", "cli_not_participant", I1_ACK),
+    # S is recorded retired while its read can still send its row
     ("fence_unfenced", "row_deleted_in_flight", I1_ACK),
-    # a constraint on a fire-and-forget table drops another org's answered rows
-    ("fence_other_org", "fire_and_forget_fenced", OTHER_ORG_DROPPED),
+    # the buffer of X's rows flushes after step 8b's copy
+    ("fence_other_org", "no_unfenced_flush_wait", I1_ACK),
 )
 
 

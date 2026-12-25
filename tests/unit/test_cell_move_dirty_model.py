@@ -71,135 +71,168 @@ def _writer(s: Dirty, v: str, out: Steps[Dirty]) -> None:
         unmarked = s.c1 == "held" or (bookkeeping and v == "bookkeeping_unmarked")
         what = "makes a bookkeeping update of r" if bookkeeping else "updates r"
         label = f"W {what}; its trigger reads {s.c1}"
-        out.go(label, w="unmarked" if unmarked else "mark", writes=s.writes + 1)
+        out.go(label, s._replace(w="unmarked" if unmarked else "mark", writes=s.writes + 1))
     if s.w == "mark":
         if s.mark == "":
-            out.go("W's trigger inserts a dirty row", w="marked", mark="wi")
+            out.go("W's trigger inserts a dirty row", s._replace(w="marked", mark="wi"))
         elif s.mark == "c" and v == "dirty_mark_do_nothing":
-            out.go("W's trigger finds the dirty row: DO NOTHING", w="nolock")
+            out.go("W's trigger finds the dirty row: DO NOTHING", s._replace(w="nolock"))
         elif s.mark == "c":
-            out.go("W's trigger: DO UPDATE takes the dirty row's lock", w="marked", mark="wu")
+            out.go(
+                "W's trigger: DO UPDATE takes the dirty row's lock",
+                s._replace(w="marked", mark="wu"),
+            )
     if s.w in ("unmarked", "marked", "nolock"):
         mark = "c" if s.mark in ("wi", "wu") else s.mark
-        out.go("W commits", w="", v1=s.v1 + 1, mark=mark)
+        out.go("W commits", s._replace(w="", v1=s.v1 + 1, mark=mark))
 
 
 def _claim_pass(s: Dirty, v: str, out: Steps[Dirty]) -> None:
     free = s.whole < 0 or v == "whole_copy_overlaps_batch"
     if s.ps == "" and s.claimed and v != "rerun_skips_claimed" and free:
-        out.go("a run re-copies the claimed key first", ps="claimed")
+        out.go("a run re-copies the claimed key first", s._replace(ps="claimed"))
     elif s.ps == "" and s.mark == "c" and v == "marks_partition_name":
-        out.go("the dirty pass deletes unread a mark that names r's partition", mark="")
+        out.go("the dirty pass deletes unread a mark that names r's partition", s._replace(mark=""))
     elif s.ps == "" and s.mark in ("c", "wu") and free:
         snap = s.v1 if v == "snapshot_before_claim" else -1
-        out.go("a claim transaction starts its DELETE", ps="deleting", snap=snap)
+        out.go("a claim transaction starts its DELETE", s._replace(ps="deleting", snap=snap))
     if s.ps == "deleting" and s.mark == "c":
-        out.go("the claim's DELETE takes the dirty row", ps="claiming", mark="md")
+        out.go("the claim's DELETE takes the dirty row", s._replace(ps="claiming", mark="md"))
     if s.ps == "claiming":
         claimed = v != "claim_without_claimed"
-        out.go("the claim commits", ps="claimed", mark="", claimed=s.claimed or claimed)
+        out.go("the claim commits", s._replace(ps="claimed", mark="", claimed=s.claimed or claimed))
     if s.ps == "claimed":
         snap = s.snap if v == "snapshot_before_claim" and s.snap >= 0 else s.v1
         claimed = s.claimed and v != "unclaim_before_c2"
         label = "the REPEATABLE READ read of the claimed key"
-        out.go(label, ps="read", snap=snap, claimed=claimed)
+        out.go(label, s._replace(ps="read", snap=snap, claimed=claimed))
     if s.ps == "read":
         rec = s.v1 if v == "dirty_pass_records_unit" else s.rec
-        out.go("C2 commits the key", ps="copied", v2=s.snap, rec=rec, kids=_kids(s, v))
+        out.go("C2 commits the key", s._replace(ps="copied", v2=s.snap, rec=rec, kids=_kids(s, v)))
     if s.ps == "copied":
-        out.go("C1 deletes the claimed rows", ps="", claimed=False, snap=-1)
+        out.go("C1 deletes the claimed rows", s._replace(ps="", claimed=False, snap=-1))
         if s.stale == "":
             label = "a takeover supersedes the run before its claimed-row DELETE"
-            out.go(label, ps="", snap=-1, stale="pending")
+            out.go(label, s._replace(ps="", snap=-1, stale="pending"))
     if s.stale == "pending":
         # The DELETE names (move_id, tbl, pk), so it would take a claim the new run made.
         if v == "move_tables_unfenced":
-            out.go("the superseded run deletes the claimed rows", stale="ended", claimed=False)
+            out.go(
+                "the superseded run deletes the claimed rows",
+                s._replace(stale="ended", claimed=False),
+            )
         else:
-            out.go("cell_move_owner refuses the superseded run's DELETE", stale="ended")
+            out.go("cell_move_owner refuses the superseded run's DELETE", s._replace(stale="ended"))
     if s.ps != "" or s.whole >= 0:
         mark = "c" if s.mark == "md" else s.mark
-        out.go("the mover crashes; a re-run starts", ps="", snap=-1, whole=-1, mark=mark)
+        out.go(
+            "the mover crashes; a re-run starts", s._replace(ps="", snap=-1, whole=-1, mark=mark)
+        )
 
 
 def _passes(s: Dirty, v: str, out: Steps[Dirty]) -> None:
     _claim_pass(s, v, out)
     alone = s.ps == "" or v == "whole_copy_overlaps_batch"
     if s.forgotten and s.whole < 0 and alone:
-        out.go("a pass's whole copy of r's unit, which is unrecorded, reads C1", whole=s.v1)
+        out.go(
+            "a pass's whole copy of r's unit, which is unrecorded, reads C1", s._replace(whole=s.v1)
+        )
     if s.whole >= 0:
         label = "C2 commits r's unit whole"
-        out.go(label, v2=s.whole, rec=s.whole, forgotten=False, whole=-1, kids=_kids(s, v))
+        out.go(
+            label, s._replace(v2=s.whole, rec=s.whole, forgotten=False, whole=-1, kids=_kids(s, v))
+        )
     if s.c1 == "draining" and not s.hot:
-        out.go("a drain pass replaces another table's unit; C1 writes it during the read", hot=True)
+        out.go(
+            "a drain pass replaces another table's unit; C1 writes it during the read",
+            s._replace(hot=True),
+        )
     if s.c1 == "draining" and s.dpass < 3 and s.ps == "" and s.whole < 0:
         label = "a drain pass ends"
         if v == "read_change_strikes" and s.hot and s.fails == 2:
             label += "; the unit's third failure in a row stops the run (exit 5); a re-run"
-            out.go(label, dpass=0, fails=0)
+            out.go(label, s._replace(dpass=0, fails=0))
         elif v == "read_change_strikes" and s.hot:
-            out.go(f"{label}, the unit failed again", dpass=s.dpass + 1, fails=s.fails + 1)
+            out.go(
+                f"{label}, the unit failed again", s._replace(dpass=s.dpass + 1, fails=s.fails + 1)
+            )
         else:
-            out.go(label, dpass=s.dpass + 1)
+            out.go(label, s._replace(dpass=s.dpass + 1))
     if s.c1 == "moving" and s.hot:
-        out.go("the delta copies and verifies that unit, C1's writes fenced", hot=False)
+        out.go("the delta copies and verifies that unit, C1's writes fenced", s._replace(hot=False))
     verified = not s.hot or v != "drain_waits_verified"
     waited = not s.slow or s.dpass >= 3
     settled = not s.forgotten and s.whole < 0 and not s.claimed and verified and waited
     if s.c1 == "draining" and s.ps == "" and settled:
-        out.go("apply 2: C1 draining -> moving", c1="moving", phase="wait2", dpass=0, fails=0)
+        out.go(
+            "apply 2: C1 draining -> moving",
+            s._replace(c1="moving", phase="wait2", dpass=0, fails=0),
+        )
     if s.c1 == "moving" and not s.drained and s.w == "":
-        out.go("apply 3: X's delivery rows number 0", drained=True)
+        out.go("apply 3: X's delivery rows number 0", s._replace(drained=True))
     claimed = s.claimed and v != "final_check_ignores_claimed"
     recorded = not s.forgotten and not s.hot
     if s.drained and s.ps == "" and s.mark == "" and not claimed and recorded:
-        out.go("apply 6: the final check passes", phase="done")
+        out.go("apply 6: the final check passes", s._replace(phase="done"))
 
 
 def _mover(s: Dirty, v: str, out: Steps[Dirty]) -> None:
     if s.phase == "drain":
-        out.go("apply 1: C1 held -> draining", c1="draining", phase="wait1", dpass=0, fails=0)
+        out.go(
+            "apply 1: C1 held -> draining",
+            s._replace(c1="draining", phase="wait1", dpass=0, fails=0),
+        )
         if not s.slow:
             label = "the drain's waits outlast three passes on every run, as a compaction's can"
-            out.go(label, slow=True)
+            out.go(label, s._replace(slow=True))
     elif s.phase == "wait1":
         if not s.rerun:
             # The takeover ends only the mover's own sessions: a client write stays open.
-            out.go("apply crashes before its xmax wait returns; a re-run takes over", rerun=True)
+            out.go(
+                "apply crashes before its xmax wait returns; a re-run takes over",
+                s._replace(rerun=True),
+            )
         skips = v == "no_drain_xmax_wait" or (s.rerun and v == "rerun_skips_fence_wait")
         if s.w != "unmarked" or skips:
             who = "the re-run's" if s.rerun else "the"
-            out.go(f"apply 1: {who} xmax wait returns", phase="baseline", rerun=False)
+            out.go(f"apply 1: {who} xmax wait returns", s._replace(phase="baseline", rerun=False))
     elif s.phase == "baseline" and (s.v1 != s.rec or s.forgotten):
         label = "apply 1: the baseline pass copies r's unit"
         kids = _kids(s, v)
-        out.go(label, v2=s.v1, rec=s.v1, forgotten=False, phase="passes", kids=kids, krec=True)
+        out.go(
+            label,
+            s._replace(v2=s.v1, rec=s.v1, forgotten=False, phase="passes", kids=kids, krec=True),
+        )
         if s.rec >= 0 and not s.refused:
             # A refused re-copy marks the unit unrecorded first, so a later pass copies it.
             forgotten = v != "refused_recopy_keeps_record"
             label = "apply 1: the baseline's re-copy of r's unit is refused at C2"
-            out.go(label, forgotten=forgotten, refused=True, phase="passes")
+            out.go(label, s._replace(forgotten=forgotten, refused=True, phase="passes"))
     elif s.phase == "baseline":
-        out.go("apply 1: the baseline pass finds r's unit as last recorded", phase="passes")
+        out.go(
+            "apply 1: the baseline pass finds r's unit as last recorded", s._replace(phase="passes")
+        )
     elif s.phase == "passes":
         _passes(s, v, out)
     elif s.phase == "wait2" and s.w == "":
-        out.go("apply 2: the xmax wait returns", phase="passes")
+        out.go("apply 2: the xmax wait returns", s._replace(phase="passes"))
     # The lift's DELETE of the dirty rows waits for a lock W holds and misses W's
     # uncommitted insert, which commits after it.
     window = s.c1 in ("draining", "moving") and s.phase != "done"
     if window and s.ps == "" and s.whole < 0 and s.mark != "wu" and not s.lifted:
         out.go(
             "lift: C1 -> held; M's dirty and claimed rows deleted",
-            c1="held",
-            phase="drain",
-            mark="" if s.mark == "c" else s.mark,
-            claimed=False,
-            drained=False,
-            lifted=True,
-            rerun=False,
-            dpass=0,
-            fails=0,
+            s._replace(
+                c1="held",
+                phase="drain",
+                mark="" if s.mark == "c" else s.mark,
+                claimed=False,
+                drained=False,
+                lifted=True,
+                rerun=False,
+                dpass=0,
+                fails=0,
+            ),
         )
 
 
@@ -210,7 +243,7 @@ def _check(s: Dirty) -> None:
 
 def dirty_model(variant: str = "") -> Outcome:
     def steps(s: Dirty) -> Steps[Dirty]:
-        out = Steps(s)
+        out = Steps[Dirty]()
         _writer(s, variant, out)
         _mover(s, variant, out)
         return out

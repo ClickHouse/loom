@@ -13,7 +13,7 @@ Guarantee: no lift or abort leaves C1 `held` with a constraint refusing X's inse
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import pytest
 
@@ -103,10 +103,9 @@ class Owners(NamedTuple):
     probe: str = "ok"
 
 
-def _run_go(out: Steps[Owners], s: Owners, r: str, run: Run, label: str, **changes: Any) -> None:
-    """A step of run r to its new record `run`, with `changes` to the shared fields."""
-    new = s._replace(run1=run, **changes) if r == "1" else s._replace(run2=run, **changes)
-    out.append((f"run {r}: {label}", new))
+def _run_go(out: Steps[Owners], r: str, run: Run, label: str, t: Owners) -> None:
+    """A step of run r to its new record `run`, in shared state `t`."""
+    out.go(f"run {r}: {label}", t._replace(run1=run) if r == "1" else t._replace(run2=run))
 
 
 def _listed(s: Owners, me: str, v: str) -> frozenset[str]:
@@ -139,7 +138,7 @@ def _end_sessions(s: Owners, me: str, who: str, v: str, out: Steps[Owners]) -> N
         if r != me and r in s.unwaited and run.pg != "":
             ended = run._replace(pg="")
             new = s._replace(run1=ended) if r == "1" else s._replace(run2=ended)
-            out.append((f"{who}: ends run {r}'s Postgres sessions", new))
+            out.go(f"{who}: ends run {r}'s Postgres sessions", new)
 
 
 def _trigger(s: Owners, r: str, v: str) -> bool:
@@ -157,26 +156,36 @@ def _land(s: Owners) -> None:
 
 def _takeover(s: Owners, r: str, run: Run, v: str, out: Steps[Owners]) -> None:
     if run.phase in ("start", "c1") and s.restored:
-        _run_go(out, s, r, run._replace(phase="stopped"), "finds a recovery's token; refused")
+        _run_go(out, r, run._replace(phase="stopped"), "finds a recovery's token; refused", s)
     elif run.phase == "start" and s.dir in ("open", "flipping", "flipped"):
         label = f"the directory's owner -> {r}"
-        _run_go(out, s, r, run._replace(phase="c1"), label, d_owner=r, unwaited=_listed(s, r, v))
+        _run_go(
+            out,
+            r,
+            run._replace(phase="c1"),
+            label,
+            s._replace(d_owner=r, unwaited=_listed(s, r, v)),
+        )
     elif run.phase == "c1":
-        _run_go(out, s, r, run._replace(phase="c2"), f"C1's owner -> {r}", c1_owner=r)
+        _run_go(out, r, run._replace(phase="c2"), f"C1's owner -> {r}", s._replace(c1_owner=r))
     if run.phase == "c2" and s.c2 in ("incoming", "held"):
         # A run never takes C2's row from an abort, which would let 9c commit before the
         # abort's step 2.
         if s.c2_owner == "a" and v != "run_retakes_c2_from_abort":
             label = "finds an abort holding C2's row; refused"
-            _run_go(out, s, r, run._replace(phase="stopped"), label)
+            _run_go(out, r, run._replace(phase="stopped"), label, s)
         else:
-            _run_go(out, s, r, run._replace(phase="wait"), f"C2's owner -> {r}", c2_owner=r)
+            _run_go(
+                out, r, run._replace(phase="wait"), f"C2's owner -> {r}", s._replace(c2_owner=r)
+            )
     if run.phase == "wait":
         _end_sessions(s, r, f"run {r}", v, out)
         if _waited(s, r, v):
             # Its own token, listed only once another takeover replaced it, stays.
             label = "the takeover's waits return on both cells"
-            _run_go(out, s, r, run._replace(phase="ready"), label, unwaited=s.unwaited & {r})
+            _run_go(
+                out, r, run._replace(phase="ready"), label, s._replace(unwaited=s.unwaited & {r})
+            )
 
 
 def _statements(s: Owners, r: str, run: Run, store: str, v: str, out: Steps[Owners]) -> None:
@@ -184,49 +193,51 @@ def _statements(s: Owners, r: str, run: Run, store: str, v: str, out: Steps[Owne
     if run.pg == "read":
         if _trigger(s, r, v):
             label = "its C2 copy transaction passes the trigger"
-            _run_go(out, s, r, run._replace(pg="written"), label)
+            _run_go(out, r, run._replace(pg="written"), label, s)
         else:
             label = "its C2 copy transaction is refused by the trigger"
-            _run_go(out, s, r, run._replace(pg=""), label)
+            _run_go(out, r, run._replace(pg=""), label, s)
     if run.pg == "written":
         _land(s)
         label = "its C2 copy transaction commits the unit and its record"
-        _run_go(out, s, r, run._replace(pg=""), label, pg=True)
+        _run_go(out, r, run._replace(pg=""), label, s._replace(pg=True))
     bucket = store == "bucket"
     sends = SENDS.get(store, {})
     if run.ch in sends:
         label, sent = sends[run.ch]
-        _run_go(out, s, r, run._replace(ch=sent), label)
+        _run_go(out, r, run._replace(ch=sent), label, s)
         if bucket and v != "bucket_request_without_expiry" and s.probe != "ignores":
             label = "its signed request expires unsent; the bucket refuses it"
-            _run_go(out, s, r, run._replace(ch=""), label)
+            _run_go(out, r, run._replace(ch=""), label, s)
     if run.ch in ("clearing", "deleting", "inserting"):
         _land(s)
     if run.ch == "clearing":
         stray = s.stray and v == "no_clearing"
         ch_rec = s.ch_rec and bucket  # the final check sees a ClickHouse DELETE, not a bucket's
         label = "its clearing DELETE ends at C2"
-        _run_go(out, s, r, run._replace(ch="cleared"), label, ch=0, ch_rec=ch_rec, stray=stray)
+        _run_go(
+            out, r, run._replace(ch="cleared"), label, s._replace(ch=0, ch_rec=ch_rec, stray=stray)
+        )
     if run.ch == "deleting":
         label = "its batched DELETE ends at C2"
-        _run_go(out, s, r, run._replace(ch="deleted"), label, ch=0, ch_rec=False)
+        _run_go(out, r, run._replace(ch="deleted"), label, s._replace(ch=0, ch_rec=False))
     if run.ch == "inserting":
         landed = 1 if bucket else min(s.ch + 1, 2)  # a PUT of one key is idempotent
         label = "its PUT lands at C2" if bucket else "its INSERT lands at C2"
-        _run_go(out, s, r, run._replace(ch="inserted"), label, ch=landed)
+        _run_go(out, r, run._replace(ch="inserted"), label, s._replace(ch=landed))
     if run.ch == "cleared":
         if _trigger(s, r, v):
             label = "sets C2's cleared_by = M"
-            _run_go(out, s, r, run._replace(ch=""), label, cleared=True, pg=True)
+            _run_go(out, r, run._replace(ch=""), label, s._replace(cleared=True, pg=True))
         else:
             _run_go(
-                out, s, r, run._replace(ch=""), "its cleared_by write is refused by the trigger"
+                out, r, run._replace(ch=""), "its cleared_by write is refused by the trigger", s
             )
     if run.ch == "inserted":
         if _trigger(s, r, v):
-            _run_go(out, s, r, run._replace(ch=""), "records the unit at C2", ch_rec=True)
+            _run_go(out, r, run._replace(ch=""), "records the unit at C2", s._replace(ch_rec=True))
         else:
-            _run_go(out, s, r, run._replace(ch=""), "its record write is refused by the trigger")
+            _run_go(out, r, run._replace(ch=""), "its record write is refused by the trigger", s)
 
 
 def _run(s: Owners, r: str, run: Run, store: str, v: str, out: Steps[Owners]) -> None:
@@ -239,41 +250,43 @@ def _run(s: Owners, r: str, run: Run, store: str, v: str, out: Steps[Owners]) ->
         if store == "postgres" and _trigger(s, r, v):
             stray = s.stray and v == "no_clearing"
             label = "the first pass clears X at C2 and sets cleared_by = M"
-            _run_go(out, s, r, run, label, cleared=True, stray=stray, ch=1, ch_rec=True)
+            _run_go(out, r, run, label, s._replace(cleared=True, stray=stray, ch=1, ch_rec=True))
         if store != "postgres" and owner_read:
             label = "reads C2's row naming itself for the clearing"
-            _run_go(out, s, r, run._replace(ch="clear_read"), label)
+            _run_go(out, r, run._replace(ch="clear_read"), label, s)
     if store == "postgres" and s.dir == "open" and s.cleared and not s.pg and run.pg == "":
-        _run_go(out, s, r, run._replace(pg="read"), "reads the Postgres unit at C1")
+        _run_go(out, r, run._replace(pg="read"), "reads the Postgres unit at C1", s)
     if store == "clickhouse" and s.dir == "open" and s.cleared and owner_read:
         if run.ch == "" and (s.ch != 1 or not s.ch_rec):
             label = "reads C2's row naming itself for its batched DELETE"
-            _run_go(out, s, r, run._replace(ch="delete_read"), label)
+            _run_go(out, r, run._replace(ch="delete_read"), label, s)
         if run.ch == "deleted":
             label = "reads C2's row naming itself for its INSERT"
-            _run_go(out, s, r, run._replace(ch="insert_read"), label)
+            _run_go(out, r, run._replace(ch="insert_read"), label, s)
     if store == "bucket" and s.dir == "open" and s.cleared and owner_read:
         if run.ch == "" and not s.ch_rec:
             label = "reads C2's row naming itself; signs the object's PUT"
-            _run_go(out, s, r, run._replace(ch="insert_read"), label)
+            _run_go(out, r, run._replace(ch="insert_read"), label, s)
     if s.dir == "open" and s.c1 == "held" and s.c1_owner == r:
-        _run_go(out, s, r, run, "C1 -> sealed (the window, abstracted)", c1="sealed")
+        _run_go(out, r, run, "C1 -> sealed (the window, abstracted)", s._replace(c1="sealed"))
     # The final check compares the units M recorded: a stray outside them does not show, nor
     # does an object deleted after its copy was verified.
     checked = s.cleared and s.pg and s.ch == 1 and s.ch_rec
     seen = s.cleared and s.pg and s.ch_rec if store == "bucket" else checked
     if s.dir == "open" and s.d_owner == r and s.c1 == "sealed" and seen and run.pg == run.ch == "":
-        _run_go(out, s, r, run, "the final check passes; 9a: moves -> flipping", dir="flipping")
+        _run_go(
+            out, r, run, "the final check passes; 9a: moves -> flipping", s._replace(dir="flipping")
+        )
     if s.dir == "flipping" and s.c2 == "incoming" and s.c2_owner == r:
         if not checked or s.stray:
             raise Violation(I7_FLIP)
-        _run_go(out, s, r, run, "9c: C2 -> held", c2="held")
+        _run_go(out, r, run, "9c: C2 -> held", s._replace(c2="held"))
     if s.dir == "flipping" and s.c2 == "held" and s.d_owner == r:
-        _run_go(out, s, r, run, "9d: moves -> flipped", dir="flipped")
+        _run_go(out, r, run, "9d: moves -> flipped", s._replace(dir="flipped"))
     if s.dir == "flipped" and s.c1 == "sealed" and s.c1_owner == r:
-        _run_go(out, s, r, run, "10: C1 -> moved", c1="moved")
+        _run_go(out, r, run, "10: C1 -> moved", s._replace(c1="moved"))
     if s.dir == "flipped" and s.c1 == "moved" and s.d_owner == r:
-        _run_go(out, s, r, run, "removal; moves -> done", dir="done")
+        _run_go(out, r, run, "removal; moves -> done", s._replace(dir="done"))
 
 
 def _abort(s: Owners, v: str, out: Steps[Owners]) -> None:
@@ -282,39 +295,47 @@ def _abort(s: Owners, v: str, out: Steps[Owners]) -> None:
         _recover(s, v, out)
     elif a in ("start", "failed") and s.dir in ("open", "flipping"):
         if s.c2 == "held":
-            out.go("abort: step 1: the compare-and-set finds C2 held; refused", abort="refused")
+            out.go(
+                "abort: step 1: the compare-and-set finds C2 held; refused",
+                s._replace(abort="refused"),
+            )
         elif s.c2 == "incoming":
-            out.go("abort: step 1: C2's owner -> the abort", abort="c1", c2_owner="a")
+            out.go("abort: step 1: C2's owner -> the abort", s._replace(abort="c1", c2_owner="a"))
     if a == "c1":
-        out.go("abort: C1's owner -> the abort", abort="dir", c1_owner="a")
+        out.go("abort: C1's owner -> the abort", s._replace(abort="dir", c1_owner="a"))
     if a == "dir" and s.dir in ("open", "flipping"):
         label = "abort: the directory's owner -> the abort"
-        out.go(label, abort="wait", d_owner="a", unwaited=_listed(s, "a", v))
+        out.go(label, s._replace(abort="wait", d_owner="a", unwaited=_listed(s, "a", v)))
     if a in ("wait", "w3", "w4", "w5"):
         _end_sessions(s, "a", "abort", v, out)
     if a == "wait" and _waited(s, "a", v):
-        out.go("abort: the takeover waits return", abort="2", unwaited=s.unwaited & {"a"})
+        out.go(
+            "abort: the takeover waits return", s._replace(abort="2", unwaited=s.unwaited & {"a"})
+        )
     if a == "2" and s.dir in ("open", "flipping"):
         if s.d_owner == "a":
-            out.go("abort: step 2: moves -> aborted", abort="3", dir="aborted")
+            out.go("abort: step 2: moves -> aborted", s._replace(abort="3", dir="aborted"))
         else:
             out.go(
-                "abort: step 2: the compare-and-set fails: another run took over", abort="failed"
+                "abort: step 2: the compare-and-set fails: another run took over",
+                s._replace(abort="failed"),
             )
     for step, wait in RERUN_WAIT.items():
         if a == step and (s.c1_owner != "a" or s.c2_owner != "a"):
             label = "abort: a re-run takes C1's and C2's rows back"
-            out.go(label, abort=wait, c1_owner="a", c2_owner="a")
+            out.go(label, s._replace(abort=wait, c1_owner="a", c2_owner="a"))
         if a == wait and _waited(s, "a", v):
             label = "abort: the re-run's takeover waits return"
-            out.go(label, abort=step, unwaited=s.unwaited & {"a"})
+            out.go(label, s._replace(abort=step, unwaited=s.unwaited & {"a"}))
     if a == "3" and s.c2_owner == "a":
         label = "abort: step 3: deletes X at C2"
-        out.go(label, abort="4", stray=False, pg=False, ch=0, ch_rec=False, cleared=False)
+        out.go(
+            label, s._replace(abort="4", stray=False, pg=False, ch=0, ch_rec=False, cleared=False)
+        )
     if a == "4" and s.c1_owner == "a":
-        out.go("abort: step 4: C1 -> held", abort="5", c1="held")
+        out.go("abort: step 4: C1 -> held", s._replace(abort="5", c1="held"))
     if a == "5" and s.c2_owner == "a":
-        out.go("abort: step 5: C2 -> moved", abort="done", c2="moved")
+        out.go("abort: step 5: C2 -> moved", s._replace(abort="done", c2="moved"))
 
 
 def _restore(s: Owners, v: str, out: Steps[Owners]) -> None:
@@ -324,33 +345,40 @@ def _restore(s: Owners, v: str, out: Steps[Owners]) -> None:
         return
     listed = s.unwaited if v == "restore_change_unlisted" else _listed(s, "r", v)
     label = "a restore of C1: the directory's owner -> a recovery's token; C1 sealed under it"
-    out.go(label, restored=True, d_owner="r", unwaited=listed, c1="sealed", c1_owner="r")
+    out.go(
+        label, s._replace(restored=True, d_owner="r", unwaited=listed, c1="sealed", c1_owner="r")
+    )
 
 
 def _recover(s: Owners, v: str, out: Steps[Owners]) -> None:
     """`recover` takes the three rows, then runs the takeover's waits and abort steps 2-5."""
     if s.abort == "start":
         label = "recover: the directory's owner -> recover"
-        out.go(label, abort="rc1", d_owner="a", unwaited=_listed(s, "a", v))
+        out.go(label, s._replace(abort="rc1", d_owner="a", unwaited=_listed(s, "a", v)))
     if s.abort == "rc1":
-        out.go("recover: C1's owner -> recover", abort="rc2", c1_owner="a")
+        out.go("recover: C1's owner -> recover", s._replace(abort="rc2", c1_owner="a"))
     if s.abort == "rc2":
-        out.go("recover: C2's owner -> recover", abort="wait", c2_owner="a")
+        out.go("recover: C2's owner -> recover", s._replace(abort="wait", c2_owner="a"))
 
 
 def _probe(s: Owners, v: str, out: Steps[Owners]) -> None:
     """Plan probes that the bucket refuses an expired request, 1 s past its expiry."""
-    out.go("plan's probe: the bucket refuses expired requests", probe="ok")
+    out.go("plan's probe: the bucket refuses expired requests", s._replace(probe="ok"))
     if v == "no_bucket_probe":
-        out.go("the bucket accepts expired requests; nothing probes it", probe="ignores")
+        out.go(
+            "the bucket accepts expired requests; nothing probes it", s._replace(probe="ignores")
+        )
     else:
-        out.go("the bucket accepts expired requests; plan refuses the move", probe="refused")
+        out.go(
+            "the bucket accepts expired requests; plan refuses the move",
+            s._replace(probe="refused"),
+        )
     # A store that tolerates clock skew accepts a request sent soon after its expiry.
     label = "the bucket accepts requests up to a minute past expiry"
     if v == "probe_long_after_expiry":
-        out.go(f"{label}; a later probe passes", probe="ignores")
+        out.go(f"{label}; a later probe passes", s._replace(probe="ignores"))
     else:
-        out.go(f"{label}; plan's probe, 1 s past expiry, refuses", probe="refused")
+        out.go(f"{label}; plan's probe, 1 s past expiry, refuses", s._replace(probe="refused"))
 
 
 def _check(s: Owners) -> None:
@@ -366,7 +394,7 @@ def _check(s: Owners) -> None:
 
 def _owners_model(store: str, variant: str) -> Outcome:
     def steps(s: Owners) -> Steps[Owners]:
-        out = Steps(s)
+        out = Steps[Owners]()
         if s.probe == "":
             _probe(s, variant, out)
             return out
@@ -481,18 +509,15 @@ def _c1_run1(s: C1Owner, v: str, out: Steps[C1Owner]) -> None:
         return
     if s.run1 == "ddl":
         if s.owner == "1" or v == "c1_ddl_without_owner_read":
-            out.go(f"run 1: reads C1's row naming itself for {what}", run1="read")
+            out.go(f"run 1: reads C1's row naming itself for {what}", s._replace(run1="read"))
         else:
-            out.go("run 1: reads C1's row naming another owner; stops", run1="ended")
+            out.go("run 1: reads C1's row naming another owner; stops", s._replace(run1="ended"))
     elif s.run1 == "read":
         for r in _answering(s):
             entry = _drop_shown(s, r) if s.kind == "drop" else Ddl(True, frozenset({"1"}))
             out.go(
                 f"run 1: sends {what} to replica {r.upper()}; logged as {_entry(entry)}",
-                run1="sent",
-                log=(*s.log, entry),
-                r1_at=len(s.log),
-                r1_via=r,
+                s._replace(run1="sent", log=(*s.log, entry), r1_at=len(s.log), r1_via=r),
             )
     elif s.run1 == "sent" and _at(s, s.r1_via) > s.r1_at:
         if s.kind == "drop" and s.owner == "1":
@@ -501,14 +526,17 @@ def _c1_run1(s: C1Owner, v: str, out: Steps[C1Owner]) -> None:
             if v == "lift_drops_once":
                 done, dropped = f"run 1: {what} ends", True
             if dropped:
-                out.go(f"{done}; C1 -> held, exit 3", run1="ended", c1="held")
+                out.go(f"{done}; C1 -> held, exit 3", s._replace(run1="ended", c1="held"))
             elif dropped is False:
-                out.go(f"run 1: {what} ends; a replica still shows a name, drops again", run1="ddl")
+                out.go(
+                    f"run 1: {what} ends; a replica still shows a name, drops again",
+                    s._replace(run1="ddl"),
+                )
         else:
-            out.go(f"run 1: {what} ends", run1="ended")
+            out.go(f"run 1: {what} ends", s._replace(run1="ended"))
     elif s.run1 == "sent" and s.r1_via == s.down:
         # The entry is in the log, which the other replica applies; the call itself fails.
-        out.go(f"run 1: {what} fails with its replica; it drops again", run1="ddl")
+        out.go(f"run 1: {what} fails with its replica; it drops again", s._replace(run1="ddl"))
 
 
 def _c1_drop(s: C1Owner, who: str, t: str, out: Steps[C1Owner]) -> None:
@@ -516,7 +544,7 @@ def _c1_drop(s: C1Owner, who: str, t: str, out: Steps[C1Owner]) -> None:
     for r in _answering(s):
         entry = _drop_shown(s, r)
         label = f"{who}: drops every loom_out_<m>_* replica {r.upper()} shows; logged as "
-        out.go(label + _entry(entry), t=t, log=(*s.log, entry), a_at=len(s.log))
+        out.go(label + _entry(entry), s._replace(t=t, log=(*s.log, entry), a_at=len(s.log)))
 
 
 def _c1_taker(s: C1Owner, v: str, out: Steps[C1Owner]) -> None:
@@ -524,43 +552,61 @@ def _c1_taker(s: C1Owner, v: str, out: Steps[C1Owner]) -> None:
     name = "1" if v == "reused_constraint_name" else "2"
     every_applied = all(_at(s, r) > s.a_at for r in _answering(s))
     if s.t == "start":
-        out.go(f"{who}: C1's owner -> {s.taker}", t="wait", owner=s.taker)
+        out.go(f"{who}: C1's owner -> {s.taker}", s._replace(t="wait", owner=s.taker))
     elif s.t == "wait":
         waited = ("sent",) if v == "unbounded_c1_ddl_gap" else ("read", "sent")
         if s.run1 not in waited:
-            out.go(f"{who}: the takeover's waits return on both cells", t="ready")
+            out.go(f"{who}: the takeover's waits return on both cells", s._replace(t="ready"))
         if s.taker == "2" and v == "lift_before_takeover_waits":
-            out.go("run 2: past --wait, lifts before the takeover's waits return", t="lift")
+            out.go(
+                "run 2: past --wait, lifts before the takeover's waits return", s._replace(t="lift")
+            )
     elif s.t == "ready" and s.taker == "2":
         again = "apply again, C1 -> moving; " if s.c1 == "held" else ""
         add = Ddl(True, frozenset({name}))
-        out.go(f"run 2: {again}{_entry(add)} logged", t="verify", c1="moving", log=(*s.log, add))
-        out.go("run 2: past --wait, lifts once the takeover's waits have returned", t="lift")
+        out.go(
+            f"run 2: {again}{_entry(add)} logged",
+            s._replace(t="verify", c1="moving", log=(*s.log, add)),
+        )
+        out.go(
+            "run 2: past --wait, lifts once the takeover's waits have returned",
+            s._replace(t="lift"),
+        )
     elif s.t == "lift":
         _c1_drop(s, "run 2's lift", "lifting", out)
     elif s.t == "lifting" and every_applied:
         dropped = _dropped(s, False)
         if dropped:
             done = "run 2's lift: no replica that answers shows a name; C1 -> held, exit 3"
-            out.go(done, t="lifted", c1="held")
+            out.go(done, s._replace(t="lifted", c1="held"))
         elif dropped is False:
-            out.go("run 2's lift: a replica still shows a loom_out_<m>_*; drops again", t="lift")
+            out.go(
+                "run 2's lift: a replica still shows a loom_out_<m>_*; drops again",
+                s._replace(t="lift"),
+            )
     elif s.t == "verify":
         if name in _names(s.log, s.at_a) and name in _names(s.log, s.at_b):
             out.go(
-                f"run 2: loom_out_<m>_{name} on every replica; the last pass reads C1", t="copied"
+                f"run 2: loom_out_<m>_{name} on every replica; the last pass reads C1",
+                s._replace(t="copied"),
             )
     elif s.t == "copied":
-        out.go("run 2: the flip", t="flipped")
+        out.go("run 2: the flip", s._replace(t="flipped"))
     elif s.t == "ready":
         _c1_drop(s, "abort 4", "dropping", out)
     elif s.t == "dropping" and every_applied:
         # A replica that lagged behind an ADD another replica ended shows no name to drop.
         dropped = _dropped(s, v == "abort_waits_on_every_replica")
         if v == "abort_held_without_name_check" or dropped:
-            out.go("abort 4: no loom_out_<m>_* on any replica; C1 -> held", t="done", c1="held")
+            out.go(
+                "abort 4: no loom_out_<m>_* on any replica; C1 -> held",
+                s._replace(t="done", c1="held"),
+            )
         elif dropped is False and v != "drop_once":
-            out.go("abort 4: a replica still shows a loom_out_<m>_*; drops again", t="ready")
+            out.go(
+                "abort 4: a replica still shows a loom_out_<m>_*; drops again",
+                s._replace(t="ready"),
+            )
 
 
 # (run 1's statement, the taker, whether run 1's given-up ADD still runs, the scenario)
@@ -580,14 +626,18 @@ def _c1_steps(s: C1Owner, v: str, out: Steps[C1Owner]) -> None:
         for kind, taker, stray, label in C1_SCENARIOS:
             log, at_b = ((ADD_1,), 0 if taker == "" else 1) if kind == "drop" else ((), 0)
             log = () if stray else log
-            out.go(label, kind=kind, taker=taker, log=log, at_a=len(log), at_b=at_b, stray=stray)
+            out.go(
+                label,
+                s._replace(kind=kind, taker=taker, log=log, at_a=len(log), at_b=at_b, stray=stray),
+            )
         return
     _c1_run1(s, v, out)
     if s.stray:
         out.go(
-            f"run 1's abandoned ADD is logged as {_entry(ADD_1)}", log=(*s.log, ADD_1), stray=False
+            f"run 1's abandoned ADD is logged as {_entry(ADD_1)}",
+            s._replace(log=(*s.log, ADD_1), stray=False),
         )
-        out.go("run 1's abandoned ADD ends unlogged", stray=False)
+        out.go("run 1's abandoned ADD ends unlogged", s._replace(stray=False))
     if s.taker:
         _c1_taker(s, v, out)
     # A replica can stop answering during a lift or an abort's drops; a takeover's waits and
@@ -595,18 +645,19 @@ def _c1_steps(s: C1Owner, v: str, out: Steps[C1Owner]) -> None:
     lifting = s.taker == "2" and s.t in ("lift", "lifting")
     dropping = s.taker == "a" and s.t not in ("start", "wait")
     if s.down == "" and (s.taker == "" or lifting or dropping):
-        out.go("replica A stops answering", down="a")
-        out.go("replica B stops answering", down="b")
+        out.go("replica A stops answering", s._replace(down="a"))
+        out.go("replica B stops answering", s._replace(down="b"))
     for r in _answering(s):
         at = _at(s, r)
         if at < len(s.log):
             label = f"replica {r.upper()} applies {_entry(s.log[at])}"
-            out.append((label, s._replace(at_a=at + 1) if r == "a" else s._replace(at_b=at + 1)))
+            out.go(label, s._replace(at_a=at + 1) if r == "a" else s._replace(at_b=at + 1))
         if not s.landed and not _names(s.log, at):
             if s.t in ("copied", "flipped"):
                 raise Violation(I1_LAST)
             out.go(
-                f"S's untagged insert of X lands on replica {r.upper()}, acknowledged", landed=True
+                f"S's untagged insert of X lands on replica {r.upper()}, acknowledged",
+                s._replace(landed=True),
             )
 
 
@@ -619,7 +670,7 @@ def _c1_check(s: C1Owner) -> None:
 
 def owners_c1_model(variant: str = "") -> Outcome:
     def steps(s: C1Owner) -> Steps[C1Owner]:
-        out = Steps(s)
+        out = Steps[C1Owner]()
         _c1_steps(s, variant, out)
         return out
 
@@ -653,12 +704,15 @@ BROKEN = (
     ("owners_postgres", "run_retakes_c2_from_abort", ABORT_HELD),
     # a superseded run's ClickHouse INSERT lands after the abort's step 3
     ("owners_clickhouse", "takeover_without_statement_wait", I7_ABORTED),
+    # a takeover unlists an owner an earlier, stopped takeover never waited out
     ("owners_clickhouse", "takeover_waits_only_replaced", I7_ABORTED),
     # a run that no longer owns the move still sends its statements
     ("owners_clickhouse", "no_owner_read", I7_ABORTED),
+    # a run takes C2's row back from an abort and commits 9c before the abort's step 2
     ("owners_clickhouse", "run_retakes_c2_from_abort", ABORT_HELD),
     # a retried bucket request, signed when sent, lands after the abort's step 3
     ("owners_bucket", "bucket_request_without_expiry", I7_ABORTED),
+    # a run that no longer owns the move still sends its bucket requests
     ("owners_bucket", "no_owner_read", I7_ABORTED),
     # a store that accepts expired requests goes unnoticed
     ("owners_bucket", "no_bucket_probe", I7_ABORTED),

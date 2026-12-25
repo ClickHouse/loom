@@ -103,62 +103,68 @@ def _pass(s: Erase, v: str, out: Steps[Erase]) -> None:
     if s.ps == -1 and s.dir == "open" and s.c1 in SERVES_READS:
         e1 = "wait1" if s.e1 == "wait0" and counts else s.e1
         label = "a pass increments pass_started and reads the unit at C1"
-        out.go(label, ps=0, rd=s.rows1, e1=e1, dm=s.c1 == "moving")
+        out.go(label, s._replace(ps=0, rd=s.rows1, e1=e1, dm=s.c1 == "moving"))
         return
     if s.ps == -1:
         return
-    out.go("the mover crashes mid-pass", ps=-1)
+    out.go("the mover crashes mid-pass", s._replace(ps=-1))
     step, nxt = order[s.ps], s.ps + 1 if s.ps + 1 < len(order) else -1
     # pass_done set: the holds it ends are released after the commit
     e1_done = "ready" if s.e1 == "wait1" and counts else s.e1
     delta_done = s.delta or s.dm
     if s.ps == 0 and s.rd == s.rec:
         out.go(
-            "the unit is unchanged; pass_done set", ps=-1, e1=e1_done, rel1=True, delta=delta_done
+            "the unit is unchanged; pass_done set",
+            s._replace(ps=-1, e1=e1_done, rel1=True, delta=delta_done),
         )
     elif step == "keys":
         label = "object step (1) the keys the new rows reference recorded"
-        out.go(label, ps=nxt, keys=s.keys | s.rd)
+        out.go(label, s._replace(ps=nxt, keys=s.keys | s.rd))
     elif step == "copy":
-        out.go("object step (2) objects copied", ps=nxt, objs2=s.objs2 | (s.rd & s.objs1))
+        out.go(
+            "object step (2) objects copied", s._replace(ps=nxt, objs2=s.objs2 | (s.rd & s.objs1))
+        )
     elif step == "rows":
-        out.go("object step (3) the unit's rows replaced", ps=nxt, rows2=s.rd)
+        out.go("object step (3) the unit's rows replaced", s._replace(ps=nxt, rows2=s.rd))
         label = "object step (3) the unit's rows replaced; C2 keeps rows the read did not write"
-        out.go(label, ps=nxt, rows2=s.rows2 | s.rd)
+        out.go(label, s._replace(ps=nxt, rows2=s.rows2 | s.rd))
         # A refused replacement leaves the unit unrecorded and the pass without pass_done.
         if v == "refused_recopy_sets_done":
             label = "object step (3) refused at C2; the pass goes on to set pass_done"
-            out.go(label, ps=order.index("complete"), rec=None)
+            out.go(label, s._replace(ps=order.index("complete"), rec=None))
         else:
             label = "object step (3) refused at C2; the unit stays unrecorded, no pass_done"
-            out.go(label, ps=-1, rec=None)
+            out.go(label, s._replace(ps=-1, rec=None))
     elif step == "prune":
         out.go(
             "object step (4) recorded keys the rows do not reference deleted",
-            ps=nxt,
-            objs2=s.objs2 - (s.keys - s.rd),
-            keys=s.keys & s.rd,
+            s._replace(ps=nxt, objs2=s.objs2 - (s.keys - s.rd), keys=s.keys & s.rd),
         )
     elif step == "record" and s.rows2 != s.rd:
         # C2 kept rows: F2's count is not the rows written, whether or not C1 also changed
         # during the read, and the pass sets no pass_done.
         label = "object step (5) verification fails, F2's count is not the rows written"
         if v == "c2_mismatch_sets_done":
-            out.go(f"{label}; the pass goes on to set pass_done", ps=nxt, rec=None)
+            out.go(f"{label}; the pass goes on to set pass_done", s._replace(ps=nxt, rec=None))
         else:
-            out.go(f"{label}: unrecorded, no pass_done", ps=-1, rec=None)
+            out.go(f"{label}: unrecorded, no pass_done", s._replace(ps=-1, rec=None))
         label = "object step (5) verification fails, C1 also changed during the read (F1 != F3)"
         if v == "read_change_judged_first":
-            out.go(f"{label}: judged first, unrecorded, holds nothing", ps=nxt, rec=None)
+            out.go(
+                f"{label}: judged first, unrecorded, holds nothing", s._replace(ps=nxt, rec=None)
+            )
         else:
-            out.go(f"{label}; F2's count is not the rows written: no pass_done", ps=-1, rec=None)
+            out.go(
+                f"{label}; F2's count is not the rows written: no pass_done",
+                s._replace(ps=-1, rec=None),
+            )
     elif step == "record":
-        out.go("object step (5) the unit recorded", ps=nxt, rec=s.rd)
+        out.go("object step (5) the unit recorded", s._replace(ps=nxt, rec=s.rd))
         # C2 holds only the rows the pass read, so pass_done may still end holds.
         label = "object step (5) verification fails, C1 changed during the read: unrecorded"
-        out.go(label, ps=nxt, rec=None)
+        out.go(label, s._replace(ps=nxt, rec=None))
     elif step == "complete":
-        out.go("pass_done set", ps=nxt, e1=e1_done, rel1=True, delta=delta_done)
+        out.go("pass_done set", s._replace(ps=nxt, e1=e1_done, rel1=True, delta=delta_done))
 
 
 def _released(s: Erase, cell: str, e: str, pend: bool, rel_ran: bool) -> Erase:
@@ -178,19 +184,19 @@ def _release(s: Erase, cell: str, v: str, out: Steps[Erase], who: str = "the rel
     at = f"{who} at C{cell}"
     if e == "ready" and v == "release_clears_first":
         label = f"{at} clears the move_pass of the hold that ended"
-        out.append((label, _released(s, cell, "cleared", True, False)))
+        out.go(label, _released(s, cell, "cleared", True, False))
     elif e == "ready":
         label = f"{at} writes the audit row of the hold that ended"
-        out.append((label, _released(s, cell, "written", False, False)))
+        out.go(label, _released(s, cell, "written", False, False))
     elif e == "written":
-        out.append((f"{at} clears its move_pass", _released(s, cell, "done", False, ran)))
+        out.go(f"{at} clears its move_pass", _released(s, cell, "done", False, ran))
     elif e == "cleared" and pend:
         label = f"{at} writes the audit row of the hold it cleared"
-        out.append((label, _released(s, cell, "done", False, ran)))
+        out.go(label, _released(s, cell, "done", False, ran))
     elif ran:
-        out.append((f"{at} finds no hold that ended", _released(s, cell, e, pend, True)))
+        out.go(f"{at} finds no hold that ended", _released(s, cell, e, pend, True))
     if pend:
-        out.append((f"{who} crashes after its clear", _released(s, cell, e, False, False)))
+        out.go(f"{who} crashes after its clear", _released(s, cell, e, False, False))
 
 
 def _worker(s: Erase, v: str, out: Steps[Erase]) -> None:
@@ -218,25 +224,34 @@ def _mover(s: Erase, v: str, out: Steps[Erase]) -> None:
     if s.rel1 and s.c1 not in ("moving", "sealed") and active:
         _release(s, "1", v, out)
     if s.dir == "":
-        out.go("precopy opens M: C1's row records M with C1 the source", dir="open", c1_move=True)
+        out.go(
+            "precopy opens M: C1's row records M with C1 the source",
+            s._replace(dir="open", c1_move=True),
+        )
     if s.dir == "open":
         if s.c1 == "held":
-            out.go("apply 1: C1 held -> draining", c1="draining")
+            out.go("apply 1: C1 held -> draining", s._replace(c1="draining"))
         if s.c1 == "draining" and s.e1 not in RUNNING:
-            out.go("apply 2: every erasure completed; C1 -> moving", c1="moving")
+            out.go("apply 2: every erasure completed; C1 -> moving", s._replace(c1="moving"))
         if s.c1 == "moving" and s.ps == -1 and s.delta and s.rows2 == s.rows1 == s.rec:
-            out.go("apply 5-7: the delta ran; the final check passes; C1 -> sealed", c1="sealed")
+            out.go(
+                "apply 5-7: the delta ran; the final check passes; C1 -> sealed",
+                s._replace(c1="sealed"),
+            )
         if s.c1 == "sealed":
-            out.go("apply 9-10: the flip; C1 -> moved", dir="flipped", c1="moved", residue=True)
+            out.go(
+                "apply 9-10: the flip; C1 -> moved",
+                s._replace(dir="flipped", c1="moved", residue=True),
+            )
     if s.dir != "flipped":
         return
     if not s.removing:
         label = "removal records its start on the directory row (at any time after the flip)"
-        out.go(label, removing=True)
+        out.go(label, s._replace(removing=True))
     elif s.rows1:
-        out.go("removal deletes X's rows at C1", rows1=frozenset())
+        out.go("removal deletes X's rows at C1", s._replace(rows1=frozenset()))
     elif s.objs1:
-        out.go("removal deletes X's objects at C1", objs1=frozenset())
+        out.go("removal deletes X's objects at C1", s._replace(objs1=frozenset()))
     elif s.residue:
         # Removal writes the audit rows C1 still owes before it deletes X's ledger rows,
         # which `backfill` needs to write them.
@@ -244,17 +259,17 @@ def _mover(s: Erase, v: str, out: Steps[Erase]) -> None:
         end = "C2's source_residue = false, its move_id kept"
         if s.e1 == "lost" and v == "removal_skips_owed_receipts":
             label = f"removal deletes X's ledger rows at C1 with an audit row owed; {end}"
-            out.go(label, residue=False, e2=e2, rel2=True, e1="dropped")
+            out.go(label, s._replace(residue=False, e2=e2, rel2=True, e1="dropped"))
         elif s.e1 == "lost":
             label = f"removal writes the audit row C1 owes, deletes its ledger rows; {end}"
-            out.go(label, residue=False, e2=e2, rel2=True, e1="done")
+            out.go(label, s._replace(residue=False, e2=e2, rel2=True, e1="done"))
         else:
             label = f"removal deletes X's ledger rows at C1; {end}"
-            out.go(label, residue=False, e2=e2, rel2=True)
+            out.go(label, s._replace(residue=False, e2=e2, rel2=True))
     elif _all_released(s):
-        out.go("moves -> done, the release having cleared every hold", dir="done")
+        out.go("moves -> done, the release having cleared every hold", s._replace(dir="done"))
     elif v == "done_before_release":
-        out.go("moves -> done while a hold awaits the release", dir="done")
+        out.go("moves -> done while a hold awaits the release", s._replace(dir="done"))
 
 
 def _reverse(s: Erase, v: str, out: Steps[Erase]) -> None:
@@ -268,34 +283,36 @@ def _reverse(s: Erase, v: str, out: Steps[Erase]) -> None:
         if e1 != s.e1:
             opened += "; the audit row C1 owes written"
         if v == "reverse_skips_c1_keys":
-            out.go(opened, dir="reversed", e1=e1)
+            out.go(opened, s._replace(dir="reversed", e1=e1))
         else:
             label = f"{opened}; C1 records the keys its rows reference"
-            out.go(label, dir="reversed", keys1=s.rows1, e1=e1)
+            out.go(label, s._replace(dir="reversed", keys1=s.rows1, e1=e1))
     if s.dir == "reversed" and not s.c2_move:
         if v != "residue_cleared_before_move_id":
             label = "reverse 2: C2's row takes M' and clears source_residue"
-            out.go(label, c2_move=True, residue=False)
+            out.go(label, s._replace(c2_move=True, residue=False))
         elif s.residue:
             e2 = "ready" if s.e2 in ("wait0", "wait1") else s.e2  # no move recorded: released
             label = "reverse 2: C2's source_residue cleared"
-            out.go(label, residue=False, e2=e2, rel2=True)
+            out.go(label, s._replace(residue=False, e2=e2, rel2=True))
         else:
-            out.go("reverse 2: C2's row takes M'", c2_move=True)
+            out.go("reverse 2: C2's row takes M'", s._replace(c2_move=True))
     if s.c2_move and not s.back:
         e2 = "wait1" if s.e2 == "wait0" else s.e2
         label = "a pass of M' increments pass_started at C2 and reads C2"
-        out.go(label, back=True, rd=s.rows2, e2=e2)
+        out.go(label, s._replace(back=True, rd=s.rows2, e2=e2))
     if s.back:
         out.go(
             "the pass replaces C1's copy, pruning recorded keys its rows do not reference",
-            back=False,
-            rows1=s.rd,
-            objs1=(s.objs1 | (s.rd & s.objs2)) - (s.keys1 - s.rd),
-            keys1=s.keys1 & s.rd,
-            e1="dropped" if s.e1 == "lost" else s.e1,
-            e2="ready" if s.e2 == "wait1" else s.e2,
-            rel2=True,
+            s._replace(
+                back=False,
+                rows1=s.rd,
+                objs1=(s.objs1 | (s.rd & s.objs2)) - (s.keys1 - s.rd),
+                keys1=s.keys1 & s.rd,
+                e1="dropped" if s.e1 == "lost" else s.e1,
+                e2="ready" if s.e2 == "wait1" else s.e2,
+                rel2=True,
+            ),
         )
 
 
@@ -304,25 +321,28 @@ def _abort(s: Erase, v: str, out: Steps[Erase]) -> None:
     if s.abort == "" and s.dir == "open":
         # Its takeover's waits outlast the running pass.
         label = "abort 1-2: takes over; its waits outlast the running pass; moves -> aborted"
-        out.go(label, abort=first, ps=-1, dir="aborted")
+        out.go(label, s._replace(abort=first, ps=-1, dir="aborted"))
     for step, nxt in ((first, second), (second, "5")):
         if s.abort == step == "3":
             out.go(
                 "abort 3: C2 emptied of X",
-                abort=nxt,
-                rows2=frozenset(),
-                objs2=frozenset(),
-                keys=frozenset(),
-                rec=None,
+                s._replace(
+                    abort=nxt, rows2=frozenset(), objs2=frozenset(), keys=frozenset(), rec=None
+                ),
             )
         if s.abort == step == "4":
             e1 = "ready" if s.e1 in ("wait0", "wait1") else s.e1
             label = "abort 4: C1 -> held, move_id cleared"
-            out.go(label, abort=nxt, c1="held", c1_move=False, e1=e1, rel1=True)
+            out.go(label, s._replace(abort=nxt, c1="held", c1_move=False, e1=e1, rel1=True))
     if s.abort == "5" and _all_released(s):
-        out.go("abort 5: move_cells freed, the release having cleared every hold", abort="done")
+        out.go(
+            "abort 5: move_cells freed, the release having cleared every hold",
+            s._replace(abort="done"),
+        )
     elif s.abort == "5" and v == "done_before_release":
-        out.go("abort 5: move_cells freed while a hold awaits the release", abort="done")
+        out.go(
+            "abort 5: move_cells freed while a hold awaits the release", s._replace(abort="done")
+        )
 
 
 def _complete1(s: Erase, held: bool, v: str) -> tuple[str, Erase]:
@@ -349,27 +369,33 @@ def _complete1(s: Erase, held: bool, v: str) -> tuple[str, Erase]:
 
 def _requests(s: Erase, v: str, out: Steps[Erase]) -> None:
     if s.e1 == "" and s.c1 in ADMITS_WRITES and s.dir in ("", "open", "aborted"):
-        out.go("an erasure of d1 at C1 deletes its row", e1="objects", rows1=s.rows1 - {"d1"})
+        out.go(
+            "an erasure of d1 at C1 deletes its row",
+            s._replace(e1="objects", rows1=s.rows1 - {"d1"}),
+        )
     if s.e1 == "objects":
-        out.go("the erasure deletes d1's object at C1", e1="census", objs1=s.objs1 - {"d1"})
+        out.go(
+            "the erasure deletes d1's object at C1", s._replace(e1="census", objs1=s.objs1 - {"d1"})
+        )
     held = s.c1_move and v != "no_receipt_hold"
     if s.e1 == "census":
         label = "the census reads zero; the completion statement reads C1's row"
-        out.go(label, e1="read_held" if held else "read_free")
+        out.go(label, s._replace(e1="read_held" if held else "read_free"))
     if s.e1 == "read_free":
-        out.go("the erasure's completion commits, records no hold; no try answers", e1="lost")
+        out.go(
+            "the erasure's completion commits, records no hold; no try answers",
+            s._replace(e1="lost"),
+        )
     # `backfill`'s audit rule writes no Postgres row, so no state of C1's row stops it.
     if s.e1 == "lost" and v != "backfill_fills_open_rows_only":
         label = "a recovery pass's backfill writes the audit row of a row completed with no hold"
-        out.go(label, e1="done")
+        out.go(label, s._replace(e1="done"))
     if s.e1 in ("read_held", "read_free"):
         out.append(_complete1(s, s.e1 == "read_held", v))
     if s.e2 == "" and s.dir in ("flipped", "done", "reversed"):
         out.go(
             "an erasure of d2 at C2 deletes its row and object",
-            e2="census",
-            rows2=s.rows2 - {"d2"},
-            objs2=s.objs2 - {"d2"},
+            s._replace(e2="census", rows2=s.rows2 - {"d2"}, objs2=s.objs2 - {"d2"}),
         )
     # C2's row records a hold: M' with C2 its source, or the residue, or, in
     # `source_role_ignores_cleared_by`, M itself, read as its source.
@@ -377,20 +403,23 @@ def _requests(s: Erase, v: str, out: Steps[Erase]) -> None:
     held2 = s.c2_move or (s.residue and v != "no_residue_hold") or named
     if s.e2 == "census":
         label = "the census of d2 reads zero; the completion statement reads C2's row"
-        out.go(label, e2="read_held" if held2 else "read_free")
+        out.go(label, s._replace(e2="read_held" if held2 else "read_free"))
     commit = "the completion of d2 commits"
     told = v == "answer_ignores_hold"  # a held erasure's answer reads in progress
     if s.e2 == "read_held" and held2:
         label = f"{commit} and records pass_started (held until C2's row ends it)"
-        out.go(label, e2="wait0", told2=told)
+        out.go(label, s._replace(e2="wait0", told2=told))
     elif s.e2 == "read_held":
         label = f"{commit} with the hold it read, which removal's end has ended"
-        out.go(label, e2="ready", told2=told)
+        out.go(label, s._replace(e2="ready", told2=told))
     if s.e2 == "read_free":
         label = f"{commit}, records no hold, answers completed and writes its audit row"
-        out.go(label, e2="done", told2=True)
+        out.go(label, s._replace(e2="done", told2=True))
     if s.e2 in ("wait0", "wait1") and v == "floor_ends_at_flip":
-        out.go("a C2 process of an earlier build answers e2 from the ledger alone", e2="ready")
+        out.go(
+            "a C2 process of an earlier build answers e2 from the ledger alone",
+            s._replace(e2="ready"),
+        )
     if s.rel2 and s.dir in ("flipped", "reversed"):  # a command of M or M' runs it at C2
         _release(s, "2", v, out)
 
@@ -411,7 +440,7 @@ def _check(s: Erase) -> None:
 
 def erasure_model(variant: str = "") -> Outcome:
     def steps(s: Erase) -> Steps[Erase]:
-        out = Steps(s)
+        out = Steps[Erase]()
         _pass(s, variant, out)
         _mover(s, variant, out)
         _reverse(s, variant, out)
@@ -461,18 +490,23 @@ def _scrubs(s: Drain, by_prefix: bool, skips: bool) -> tuple[bool, bool, str]:
 
 def drain_model(variant: str = "") -> Outcome:
     def steps(s: Drain) -> Steps[Drain]:
-        out = Steps(s)
+        out = Steps[Drain]()
         if s.owed:
-            out.go("the first claim clears X's delivery and deletes its row", owed=False)
+            out.go(
+                "the first claim clears X's delivery and deletes its row", s._replace(owed=False)
+            )
             label = "a later claim clears X's delivery; the row stays settled"
-            out.go(label, owed=False, settled=True)
+            out.go(label, s._replace(owed=False, settled=True))
         counted = s.owed or (s.settled and variant == "drain_counts_settled")
         if s.c1 == "moving" and not counted:
-            out.go("step 3: X owes no delivery; steps 4-10 flip", c1="flipped")
+            out.go("step 3: X owes no delivery; steps 4-10 flip", s._replace(c1="flipped"))
         if s.c1 == "flipped":
             if not s.erasure:
-                out.go("C2 erases X's content; it completes, its receipt held", erasure="held")
-            out.go("removal records its start", c1="removing")
+                out.go(
+                    "C2 erases X's content; it completes, its receipt held",
+                    s._replace(erasure="held"),
+                )
+            out.go("removal records its start", s._replace(c1="removing"))
             label = "reverse 1-2: M' opens; C1's transaction deletes X's rows M' does not copy"
             if variant == "reverse_keeps_drained":
                 label = "reverse 1-2: M' opens; C1 keeps the rows of the drained tables"
@@ -480,19 +514,19 @@ def drain_model(variant: str = "") -> Outcome:
             own, shared, what = _scrubs(s, by_prefix, variant == "reverse_keeps_orgless_keys")
             settled = s.settled and variant == "reverse_keeps_drained"
             label = f"{label}; step (2) {what}"
-            out.go(label, c1="reversed", settled=settled, own=own, shared=shared)
+            out.go(label, s._replace(c1="reversed", settled=settled, own=own, shared=shared))
         if s.c1 == "removing" and s.settled and variant != "removal_keeps_drained":
-            out.go("removal deletes X's rows of the drained tables too", settled=False)
+            out.go("removal deletes X's rows of the drained tables too", s._replace(settled=False))
         if s.c1 == "removing" and not s.settled:
             by_prefix = variant == "removal_deletes_by_prefix"
             own, shared, what = _scrubs(s, by_prefix, variant == "removal_skips_orgless_keys")
             label = f"removal {what}; the census at C1, which counts by org, reads zero; done"
-            out.go(label, c1="done", own=own, shared=shared)
+            out.go(label, s._replace(c1="done", own=own, shared=shared))
         if s.c1 == "done" and s.erasure == "held":
-            out.go("C2's erasure receipt reads completed", erasure="done")
+            out.go("C2's erasure receipt reads completed", s._replace(erasure="done"))
         if s.c1 == "reversed" and s.erasure == "held":
             label = "a pass of M' replaces C1's copy; C2's erasure receipt reads completed"
-            out.go(label, erasure="done")
+            out.go(label, s._replace(erasure="done"))
         return out
 
     def check(s: Drain) -> None:
@@ -564,8 +598,9 @@ BROKEN = (
     ("drain", "removal_skips_orgless_keys", I2_C1),
     # the reverse move leaves X's keys under org '' at C1
     ("drain", "reverse_keeps_orgless_keys", I2_C1),
-    # deleting X's own keys by prefix leaves the shared ones naming X
+    # removal deletes X's own keys by prefix and leaves the shared ones naming X
     ("drain", "removal_deletes_by_prefix", I2_C1),
+    # the reverse move deletes X's own keys by prefix and leaves the shared ones naming X
     ("drain", "reverse_deletes_by_prefix", I2_C1),
 )
 
