@@ -151,8 +151,8 @@ async def fill_verified_ranges(
     *,
     expected_revisions: dict[str, str] | None = None,
     max_source_bytes: int | None = None,
-) -> None:
-    """Fill source ranges after one file metadata lookup and one blob read per path."""
+) -> int:
+    """Fill verified ranges once per path and return the bytes spent reading blobs."""
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg is not None else ()
     by_path: dict[str, list[CodeReadRange]] = defaultdict(list)
@@ -164,10 +164,11 @@ async def fill_verified_ranges(
         ):
             by_path[result.path].append(result)
     if not by_path:
-        return
+        return 0
     files, git_dir = await asyncio.gather(
         repo.file_rows_for_paths(org, ns, list(by_path)), present_dir(cfg)
     )
+    bytes_read = 0
     remaining = gitrepo.SOURCE_BYTES_PER_REQUEST
     for path, ranges in by_path.items():
         # Git may read a short preview of an oversized blob before refusing it.
@@ -196,10 +197,12 @@ async def fill_verified_ranges(
             raw, spent = await _verified_blob(
                 git_dir, path, commit, file["blob_sha"], max_bytes=blob_limit
             )
+            bytes_read += spent
             if max_source_bytes is not None:
                 max_source_bytes -= spent
             if raw is not None:
                 remaining = _fill_ranges(raw, ranges, remaining)
+    return bytes_read
 
 
 async def handle_code_read(input: CodeReadInput) -> CodeReadOutput:

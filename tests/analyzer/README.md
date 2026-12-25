@@ -30,7 +30,8 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      checked sources: mirror access reads, chunk and search-candidate
                      statements, document reads and discovery, source history,
                      item link end and alias reads, field-class declarations and the
-                     values items hold under a hidden field
+                     values items hold under a hidden field, and the one-column card
+                     reads
   workers.py         pure *_sql builders and constants, recall builder, worker passes,
                      admin readers, boot reads, the instance export's shadow probe
   tracker.py         tracker links, daily roll-up, backport report and record-vector

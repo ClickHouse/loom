@@ -16,7 +16,8 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
+from server.auth import machines, reach
+from server.auth.authz import Role
 from server.core import ch
 from server.core.errors import (
     BadConfigError,
@@ -1060,3 +1061,24 @@ def test_the_audit_names_the_store_check_and_the_switch_asked(world: World) -> N
     subject = source_controls.set_retention_audit_subject(dry, out.model_dump(mode="json"))
     assert subject["action"] == "preview" and subject["after"]["follow_store"] is True
     assert subject["before"]["follow_store"] is False
+
+
+def test_a_request_narrowed_to_an_audience_is_no_admin_of_a_source_s_governance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request narrowed to an audience reads a source's governance as an
+    admin of its namespace, or asks the gate for the admin role to decide it, or when a
+    request for the caller alone that the gate passes does not."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def row_reach(*args: Any) -> bool:
+        asked.append(args)
+        return True
+
+    monkeypatch.setattr(source_controls.authz, "row_reach", row_reach)
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        assert asyncio.run(source_controls.is_admin(ORG, NS)) is False
+    assert asked == []
+    assert asyncio.run(source_controls.is_admin(ORG, NS)) is True
+    assert asked == [(ORG, NS, Role.ADMIN)]

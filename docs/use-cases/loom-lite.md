@@ -58,9 +58,26 @@ Python 3.12 or 3.13, and at least 4 GiB, are the design's floor. Platforms and b
 
 ## Moving to the full server
 
-Live memories, and documents with their originals, move from Loom Lite to the full server with `loom instance export` and `loom instance import`. Run the export with Lite stopped, under Lite's settings (`LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH`, and `LOOM_ENV_FILE` for the data directory's `loom.env`), as a [restore](../operations/backup-and-recovery.md#restoring-lite) does for other commands on that directory. It writes the selected orgs into a new or empty directory:
+Live memories, and documents with their originals, move from Loom Lite to the full server with `loom instance export` and `loom instance import`. Run the export with Lite stopped, under Lite's settings (`LOOM_STORAGE=chdb`, `LOOM_CHDB_PATH`, and `LOOM_ENV_FILE` for the data directory's `loom.env`), as a [restore](../operations/backup-and-recovery.md#restoring-lite) does for other commands on that directory. It also takes the sealing root Lite starts with, which opens the model settings saved in the dashboard. Once model settings are saved there, a command without that root stops. That root is the one Lite is given, `LOOM_SEALING_SECRET` or a key manager's `LOOM_SEALING_KMS_KEY` with its `LOOM_SEALING_KMS_COMMAND`, from Lite's environment or else `loom.env`. With sign-in off and none given, it is [Lite's root secret](../architecture/loom-lite.md#process-model), `LOOM_JWT_SECRET`, else the directory's `loom.key`: pass that value as `LOOM_SEALING_SECRET`.
+
+The export reads a sealing root that `loom.env` sets and Lite's environment does not override. Set any other in this shell first, running the line that applies on its own. For the directory's `loom.key`:
 
 ```bash
+export LOOM_SEALING_SECRET="$(cat ~/.loom/lite/loom.key)"
+```
+
+For a value you type, such as Lite's `LOOM_JWT_SECRET` or a `LOOM_SEALING_SECRET` its environment gives, `read -s` keeps it off the screen and out of the shell's history:
+
+```bash
+read -rs LOOM_SEALING_SECRET && export LOOM_SEALING_SECRET
+```
+
+A key manager's pair from Lite's environment is exported as that environment sets it. Then the export writes the selected orgs into a new or empty directory:
+
+```bash
+export LOOM_STORAGE=chdb
+export LOOM_CHDB_PATH=~/.loom/lite
+export LOOM_ENV_FILE=~/.loom/lite/loom.env
 loom instance export --org <org> --out ./loom-bundle
 ```
 

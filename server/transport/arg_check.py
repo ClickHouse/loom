@@ -18,7 +18,8 @@ it would have made is not the one it asked for. Its message writes the key as a
 quoted name (`quoted_name`), or as `(name not shown)` when the quoted form is past
 the bound on a listed name. It also refuses ``dry_run`` and ``preview_sha256`` when it
 has no field for them (`DRY_RUN_KEYS`): the caller asked for nothing to change, which
-an op that does not know the key would ignore. Every other unknown key is
+an op that does not know the key would ignore. A memory update with ``pinned``
+also stops before it rewrites a row without changing the pin. Every other unknown key is
 served and reported — a client a release behind the server keeps working.
 
 The names a call may carry (`known_fields`, `TRANSPORT_KEYS`, `IDENTITY_KEYS`) and the
@@ -253,7 +254,7 @@ DRY_RUN_KEYS: Final = frozenset({"dry_run", "preview_sha256"})
 
 def refusal(op: Any, block: dict[str, Any]) -> dict[str, Any] | None:
     """The 422 detail for a write sent a key of `DRY_RUN_KEYS` it has no field for, or
-    whose unknown key is a close match for a field it has, else None (the call is served
+    a memory update sent `pinned`, or a near miss for a field, else None (the call is served
     and the block reported). The message writes each such key as a quoted name
     (`quoted_name`); `ignored_args` and `did_you_mean` hold the keys as sent."""
     if op.read_only:
@@ -269,18 +270,31 @@ def refusal(op: Any, block: dict[str, Any]) -> dict[str, Any] | None:
             ),
             "ignored_args": block["ignored_args"],
         }
+    pin = "pinned" in (block.get("ignored_args") or ()) and op.name in (
+        "memory.update",
+        "memory.update_by_id",
+    )
     guesses = block.get("did_you_mean") or {}
-    if not guesses:
+    if not guesses and not pin:
         return None
-    pairs = ", ".join(f"{quoted_name(k)} → {v!r}" for k, v in sorted(guesses.items()))
+    names = sorted(set(guesses) | ({"pinned"} if pin else set()))
+    message = f"{op.name} has no argument {', '.join(quoted_name(k) for k in names)}"
+    if guesses:
+        pairs = ", ".join(f"{quoted_name(k)} → {v!r}" for k, v in sorted(guesses.items()))
+        message += f"; did you mean {pairs}?"
+    else:
+        message += "."
+    message += " Nothing was written."
+    if pin:
+        message += (
+            " Use memory.pin with the row identity, value, fields to keep and "
+            "content_sha256 as if_match_sha256. An admin can remove the pin with memory.unpin."
+        )
     return {
         "code": "UNKNOWN_ARGUMENT",
-        "message": (
-            f"{op.name} has no argument {', '.join(quoted_name(k) for k in sorted(guesses))}; "
-            f"did you mean {pairs}? Nothing was written."
-        ),
+        "message": message,
         "ignored_args": block["ignored_args"],
-        "did_you_mean": guesses,
+        **({"did_you_mean": guesses} if guesses else {}),
     }
 
 
