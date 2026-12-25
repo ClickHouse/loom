@@ -19,22 +19,24 @@ from typing import Any, Final
 # The copy's metadata keys of the kept entries.
 ENTRY_LINKS_KEY: Final = "entry_links"
 ENTRY_FACETS_KEY: Final = "entry_facets"
-# Not settings: the put's bounds on one upload's entries.
-ENTRY_LINKS_MAX: Final = 200
-ENTRY_FACETS_MAX: Final = 32  # fields an upload names
-ENTRY_FACET_VALUES_MAX: Final = 50  # values a field keeps
-RELATION_CHARS_MAX: Final = 64
-TARGET_CHARS_MAX: Final = 2048
-ATTRIBUTES_MAX: Final = 16
-ATTRIBUTE_KEY_CHARS_MAX: Final = 64
-ATTRIBUTE_VALUE_CHARS_MAX: Final = 512
-FACET_NAME_CHARS_MAX: Final = 64
-FACET_VALUE_CHARS_MAX: Final = 256
-# Not settings: the characters a copy's kept links, and its kept facets, take as its
-# metadata stores them (ASCII JSON), each entry's text counted, so the entries stay
-# small beside the row's own fields. The entries past them, in order, are not kept.
-ENTRY_LINKS_CHARS_MAX: Final = 65_536
-ENTRY_FACETS_CHARS_MAX: Final = 16_384
+# The put's bounds on one upload's entries. The put model states the link and field counts,
+# the table reader trims a row to the link and facet ones (`test_worker_put_bounds_parity.py`)
+# and two replicas keep the same entries of one upload, so every build holds the same numbers.
+ENTRY_LINKS_MAX: Final = 200  # not a setting: the put wire's bound, in links
+ENTRY_FACETS_MAX: Final = 32  # not a setting: the same bound, in fields an upload names
+ENTRY_FACET_VALUES_MAX: Final = 50  # not a setting: the same bound, in values a field keeps
+RELATION_CHARS_MAX: Final = 64  # not a setting: the same bound, in a relation's characters
+TARGET_CHARS_MAX: Final = 2048  # not a setting: the same bound, in a target's characters
+ATTRIBUTES_MAX: Final = 16  # not a setting: the same bound, in attributes of one link
+ATTRIBUTE_KEY_CHARS_MAX: Final = 64  # not a setting: the same bound, in a key's characters
+ATTRIBUTE_VALUE_CHARS_MAX: Final = 512  # not a setting: the same bound, in a value's characters
+FACET_NAME_CHARS_MAX: Final = 64  # not a setting: the same bound, in a field name's characters
+FACET_VALUE_CHARS_MAX: Final = 256  # not a setting: the same bound, in a value's characters
+# The characters a copy's kept links, and its kept facets, take as its metadata stores
+# them (ASCII JSON), each entry's text counted, so the entries stay small beside the row's
+# own fields. The entries past them, in order, are not kept.
+ENTRY_LINKS_CHARS_MAX: Final = 65_536  # not a setting: the stored copy's bound, in characters
+ENTRY_FACETS_CHARS_MAX: Final = 16_384  # not a setting: the same bound, for the facets
 # The metadata keys a copy's document row alone keeps: no chunk row needs them.
 DOCUMENT_ONLY_KEYS: Final = frozenset({ENTRY_LINKS_KEY, ENTRY_FACETS_KEY})
 
