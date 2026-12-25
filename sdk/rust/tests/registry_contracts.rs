@@ -4791,6 +4791,11 @@ fn memory_record_write() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.record.write:finding"
     );
+    assert_eq!(
+        encoded["source_class"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.record.write:source_class"
+    );
 }
 #[test]
 fn memory_record_query() {
@@ -6674,6 +6679,21 @@ fn knowledge_source_worker_put() {
         encoded["budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker.put:budget"
+    );
+}
+#[test]
+fn knowledge_source_worker_put_batch() {
+    let value: clickhouse_loom::KnowledgeSourceWorkerPutBatchInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"claim\":\"sample\",\"entries\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceWorkerPutBatchOutput =
+        serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["results"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker.put_batch:results"
     );
 }
 #[test]
@@ -13414,6 +13434,21 @@ fn namespace_register_category() {
     );
 }
 #[test]
+fn namespace_remove_category() {
+    let value: clickhouse_loom::NamespaceRemoveCategoryInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"if_match_sha256\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceRemoveCategoryOutput =
+        serde_json::from_str("{\"removed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["category_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.remove_category:category_id"
+    );
+}
+#[test]
 fn namespace_list_categories() {
     let value: clickhouse_loom::NamespaceListCategoriesInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
@@ -14029,6 +14064,24 @@ fn namespace_ontology_verbs() {
         encoded["skipped"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.ontology_verbs:skipped"
+    );
+}
+#[test]
+fn namespace_export_ontology() {
+    let value: clickhouse_loom::NamespaceExportOntologyInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::NamespaceExportOntologyOutput = serde_json::from_str(
+        "{\"document\":\"sample\",\"format\":\"yaml\",\"terms\":1,\"partial\":{}}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.export_ontology:audience"
     );
 }
 #[test]
@@ -17904,6 +17957,11 @@ fn code_symbol() {
         "code.symbol:summary"
     );
     assert_eq!(
+        encoded["edit_budget"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.symbol:edit_budget"
+    );
+    assert_eq!(
         encoded["edit_targets"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "code.symbol:edit_targets"
@@ -18077,6 +18135,11 @@ fn code_edit_context() {
         encoded["summary"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "code.edit_context:summary"
+    );
+    assert_eq!(
+        encoded["edit_budget"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.edit_context:edit_budget"
     );
     assert_eq!(
         encoded["edit_targets"],

@@ -201,7 +201,11 @@ GENERIC_SQL_EXCLUSIONS = {
         ("create_table", "CREATE TABLE IF NOT EXISTS", "{name}"): 1
     },
     "server/cli/cell_prepare.py": {("write_nonces", "INSERT INTO", "{leases.LOCK_TABLE}"): 1},
-    "server/code/store/index/prefix_twin.py": {("fill_sql", "INSERT INTO", "{table}"): 1},
+    "server/code/store/index/prefix_twin.py": {
+        ("fill_sql", "INSERT INTO", "{table}"): 1,
+        ("purge_sql", "INSERT INTO", "{table}"): 1,
+        ("purge_sql", "DELETE FROM", "{table}"): 1,
+    },
     # The one-time move of an entry's pull request history deletes its rows of the six tables.
     "server/code/store/index/pr_history.py": {
         ("PrHistoryMixin.delete_pr_history", "DELETE FROM", "{table}"): 1

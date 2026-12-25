@@ -450,6 +450,8 @@ async def _write_decision(
                 session_id=session_id or "-",
                 fields=svc.record_fields(payload),  # type: ignore[arg-type]
                 valid_at=valid_at,
+                # The record stores the class its row does: the same downgrade, if any.
+                source_class=source_class,
             ),
             # Under Postgres the write retires the record when the writer's row was deleted
             # before it, and a failed send is the publish loop's: the edges still follow.

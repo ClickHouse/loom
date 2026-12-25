@@ -737,6 +737,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "the description read to replace only that; without it a "
         "registered name is replaced."
     ),
+    "namespace.remove_category": (
+        "Remove a registered category that no memory is filed under. **Call "
+        "this only after a person asked for the category to be removed.** "
+        "Send the name and, as `if_match_sha256`, the SHA-256 of the "
+        "description read. It removes no memory and no link, and is refused "
+        "(409) while a memory is filed under the category or when its "
+        "description changed since it was read. Registering the name again "
+        "brings the category back."
+    ),
     "namespace.list_categories": (
         "Enumerate registered categories with item counts. **Call this "
         "if you're unsure which categories exist in the namespace** — "
@@ -2047,10 +2056,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
     # the bundle is how a session reads a directory.
     "code.read": (
-        "Read indexed lines. Ranges take path:start-end or path + [[start,end]]. "
-        "`prefix` reads a directory as one bundle within `token_budget`: whole files when "
-        "they fit, else every file's outline plus the most-called bodies; `count_only` "
-        "sizes it first."
+        "Read path:start-end or path + [[start,end]]. Pin ranges with `expected_commit`. "
+        "`prefix` reads one bundle within `token_budget`, whole files or outlines with top bodies. "
+        "`count_only` sizes it."
     ),
     "code.files": (
         "Indexed files by NAME: an rg-style glob "
@@ -2869,6 +2877,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.ontology_verbs": (
         "Verbs stored in this namespace's facts that its vocabulary does not hold, with their "
         "counts."
+    ),
+    "namespace.export_ontology": (
+        "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs "
+        "you cannot read are counted, never named."
     ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "

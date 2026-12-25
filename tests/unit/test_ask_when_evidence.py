@@ -156,6 +156,7 @@ async def test_source_evidence_rows_take_the_message_day_then_the_observation_da
         session_id="s1",
         run_id="-",
         extra_tags=[],
+        source_class=None,
     )
     msgs = [
         {"role": "user", "content": "stamped", "timestamp": "2023-03-13T16:33"},

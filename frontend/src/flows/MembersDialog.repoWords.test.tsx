@@ -38,8 +38,14 @@ const row = (subject: string, role: string, extra: object = {}) => ({
   ...extra,
 });
 
-const signIn = (subject: string, roles: string[]) =>
-  useStore.setState({ whoami: { authenticated: true, subject, org: "dev", roles } });
+// An admin claim here is a `*` claim, which the server admits past what the token names
+// (`reads_org`).
+const signIn = (subject: string, roles: string[]) => {
+  const star = roles.includes("ADMIN");
+  useStore.setState({
+    whoami: { authenticated: true, subject, org: "dev", roles, namespaces: star ? ["*"] : undefined, reads_org: star },
+  });
+};
 
 const dialog = () => <MembersDialog open onOpenChange={() => {}} org="dev" namespace="code-api" kind="code" />;
 

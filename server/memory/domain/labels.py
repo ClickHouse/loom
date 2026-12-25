@@ -42,7 +42,7 @@ from server.core.label_scope import (
 )
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
-from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, SERVICE_ACCOUNT
+from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, bot_of
 
 WriterRule = Literal["bot", "person"]
 WriterKind = Literal[
@@ -106,16 +106,9 @@ class Principal:
 
     @property
     def bot_name(self) -> str:
-        """The registered name of the bot whose family this is; '' for none."""
-        return bot_name_of(self.family)
-
-
-def bot_name_of(family: str) -> str:
-    """The registered name of the bot a run family is (`x` for `sa:x` and its agents
-    `sa:x:<agent>`); '' for a family that is no bot."""
-    if not family.startswith(SERVICE_ACCOUNT):
-        return ""
-    return family.removeprefix(SERVICE_ACCOUNT).partition(":")[0]
+        """The registered name of the bot whose family this is (`x` for `sa:x` and its
+        agents `sa:x:<agent>`); '' for a family that is no bot."""
+        return bot_of(self.family)
 
 
 def writer_of(claims: Claims | None) -> tuple[WriterRule, WriterKind]:

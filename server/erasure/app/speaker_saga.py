@@ -125,7 +125,12 @@ from server.knowledge.app import (
     suppression,
 )
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.app.speaker_documents import LoadedDoc, OwedHeadsTooMany, Rewritten
+from server.knowledge.app.speaker_documents import (
+    LoadedDoc,
+    OwedHeadsTooMany,
+    Rewritten,
+    SpeakerHeadsUnpublished,
+)
 from server.knowledge.domain import speaker_text
 from server.knowledge.domain.discussion import (
     DiscussionItem,
@@ -265,13 +270,6 @@ class SpeakerPurgeIncomplete(Exception):
 
 class SpeakerDeliveriesOwed(Exception):
     """More documents of a namespace wait for delivery to ClickHouse than one read lists."""
-
-
-class SpeakerHeadsUnpublished(Exception):
-    """Listed documents of a namespace have a head ClickHouse does not hold at its
-    version: the step waits for the reconcile after a ClickHouse restore to publish them
-    or, for a document whose privacy removal is purged, for the reconcile after a Postgres
-    restore to delete its head."""
 
 
 # ============================================================
@@ -2028,12 +2026,7 @@ async def _refuse_unpublished(run: SpeakerRun, ns: str, uris: Sequence[str]) -> 
         return
     waiting = await speaker_documents.unpublished_heads(run.org, ns, uris)
     if waiting:
-        raise SpeakerHeadsUnpublished(
-            f"{len(waiting):,} documents of {quoted_name(ns)} have a head ClickHouse does not "
-            "hold; `loom reconcile --restored clickhouse --point <time> --apply` publishes them "
-            "or, for a document whose privacy removal is purged, "
-            "`loom reconcile --restored postgres --point <time> --apply` deletes its head"
-        )
+        raise SpeakerHeadsUnpublished(ns, len(waiting))
 
 
 async def _remove_deleted(

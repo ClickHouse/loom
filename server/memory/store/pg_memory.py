@@ -3357,18 +3357,23 @@ async def served_key_heads(
 
 
 async def label_heads_by_identity_keys(
-    keys: Sequence[IdentityKey],
+    keys: Sequence[IdentityKey], *, include_tombstoned: bool = False
 ) -> dict[IdentityKey, dict[str, Any]]:
     """`reads.label_heads_by_identity_keys` from the authority: the live head of each exact
     key, expired ones included, with its identity, `version`, `input_namespaces` and label
-    columns alone; a key with none is absent."""
+    columns alone, opening no sealed content; with `include_tombstoned` a deleted head
+    too, with its `tombstoned_at`. A key with none is absent."""
     keys = [k for k in keys if not pg.unstorable(k)]
     if not keys:
         return {}
+    tail = (
+        ", row->>'tombstoned_at' AS tombstoned_at " + _EXACT_KEYS
+        if include_tombstoned
+        else f" {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL"
+    )
     rows = await pg.fetch(
         "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
-        f"c.version, {_LABEL_FIELDS} "
-        f"{_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        f"c.version, {_LABEL_FIELDS}{tail}",
         *_key_arrays(keys),
     )
     return {identity_key(r): dict(r) for r in rows}

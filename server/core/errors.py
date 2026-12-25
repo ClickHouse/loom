@@ -402,8 +402,9 @@ class DerivationRequiredError(ValidationError):
 
 class DerivationUnknownError(ValidationError):
     """422 VALIDATION_FAILED, reason `derivation_unknown`: `derived_from_run` names no run
-    the writer may cite. An unknown run, another org's, one past retention and another
-    writer's share one body, `namespaces: []`."""
+    the writer may cite. An unknown run, another org's, one past retention, and another
+    writer's, unless that writer named this one its companion writer and the run recorded
+    a read, share one body, `namespaces: []`."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message, reason="derivation_unknown", namespaces=[])
@@ -1292,6 +1293,10 @@ class PreconditionFailedError(LoomServerError):
     no longer stored);
     `current_sha256` holds the digest now: show what changed, then send it to save over the
     change.
+    `namespace.remove_category` answers it, with nothing written, to an `if_match_sha256`
+    that is not the digest of the category's description now (`reason: "category_moved"`:
+    read the categories again), and for a category a live memory link points at (`reason:
+    "category_in_use"`, with `item_count`: rescind each link, then remove it).
     `delegation.grant` answers it with `reason: "link_expired"` for a consent link past its
     expiry and `reason: "link_spent"` for one used already, by an approval, a denial or an
     approval that may not have been recorded: nothing was recorded now; ask the bot for a
@@ -2315,6 +2320,8 @@ class BackendUnavailableError(LoomServerError):
     `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
     repository registry or a grant that decides whether the caller reads a stale ref's
     repository could not be read: nothing was written; resend the call.
+    `namespace.export_ontology` answers it the same way when such a read failed and the
+    export would leave a code ref out: no document was written; resend the call.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s

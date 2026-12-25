@@ -334,7 +334,14 @@ describe("HealthTab: Refresh now by role", () => {
   it("keeps Refresh now unavailable for an admin claim's `*` token on a restricted repository", async () => {
     seed("admin");
     useStore.setState({
-      whoami: { authenticated: true, subject: "a@example.com", org: "dev", roles: ["ADMIN"], namespaces: ["*"] },
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        roles: ["ADMIN"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
       myNamespaces: [],
     });
     const restricted = { ...REPO, classification: "restricted" } as CodeRepoSummary;
@@ -354,7 +361,16 @@ describe("HealthTab: Refresh now by role", () => {
     let answer: (rows: MyNamespaceEntry[]) => void = () => undefined;
     listMine.mockReturnValueOnce(new Promise((r) => (answer = r)));
     useStore.setState({
-      whoami: { authenticated: true, subject: "a@example.com", org: "dev", roles: ["ADMIN"], namespaces: ["code-app"] },
+      // An org admin's own token that names the repository: its claim reads as admin on every
+      // namespace, so only the restricted gate asks for list_mine.
+      whoami: {
+        authenticated: true,
+        subject: "a@example.com",
+        org: "dev",
+        roles: ["ORG_ADMIN"],
+        namespaces: ["code-app"],
+        reads_org: true,
+      },
       myNamespaces: null,
     });
     const restricted = { ...REPO, classification: "restricted" } as CodeRepoSummary;

@@ -173,19 +173,29 @@ class FilesMixin(CodeRepoBase):
                 out.setdefault(str(r.pop("path")), []).append(r)
         return out
 
-    async def live_paths_named(self, org: str, ns: str, name: str, limit: int = 4000) -> list[str]:
-        """Every live file path whose basename is `name` (the `go.mod` files
-        of a multi-module repository, read once per namespace
-        for the module index), sorted, capped."""
+    async def live_paths_named(
+        self, org: str, ns: str, name: str, limit: int = 4000, *, prefix: str = ""
+    ) -> list[str]:
+        """Every live file path under `prefix` that is `name` or ends in `/name`, capped:
+        `name` itself first, then sorted. The `go.mod` files of a multi-module repository,
+        or the files a search names."""
         rows = await self._ch.query_all(
             """
             SELECT path FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND (path = {name:String} OR endsWith(path, {suffix:String}))
+              AND startsWith(path, {prefix:String})
               AND tombstoned_at IS NULL
-            ORDER BY path LIMIT {limit:UInt32}
+            ORDER BY path != {name:String}, path LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "name": name, "suffix": "/" + name, "limit": int(limit)},
+            {
+                "org": org,
+                "ns": ns,
+                "name": name,
+                "suffix": "/" + name,
+                "prefix": prefix,
+                "limit": int(limit),
+            },
         )
         return [str(r["path"]) for r in rows]
 

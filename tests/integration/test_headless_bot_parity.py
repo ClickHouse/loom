@@ -30,17 +30,17 @@ from tests.integration._delegation import (
     World,
     add_grant,
     add_namespace,
+    approved_code,
     call_op,
+    redeem,
     stored_now,
 )
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration._resources import register_rows
 from tests.integration.test_delegation_tokens import (
     ISSUER,
-    _approved_code,
     _grant_ada,
     _operator,
-    _redeem,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -229,7 +229,7 @@ async def _own_token(p: Parity) -> str:
 
 async def _delegated_token(p: Parity) -> str:
     """The bot's token that reads as ada, who approved it on the consent page."""
-    r = await _redeem(p.w, p.bot, p.key, await _approved_code(p.w, p.bot))
+    r = await redeem(p.w, p.bot, p.key, await approved_code(p.w, p.bot))
     assert r.status_code == 200, r.text[:400]
     return str(r.json()["access_token"])
 

@@ -11,8 +11,8 @@ were. A token narrowed to one user and a token for another namespace are refused
 namespace.tune_apply then applies the drafts a person selected, by id: the guide and the
 category are written once, a repeat changes nothing, a write to the namespace between the
 preview and the apply leaves the guide draft applicable, the answer's undo puts the guide
-back, no stored memory or document is rewritten, and two parallel applies of one plan
-write each draft once.
+back and its category undo removes the category, no stored memory or document is
+rewritten, and two parallel applies of one plan write each draft once.
 
 A relation three rows state through memory.bulk_set drafts a relation verb under the name
 facts.list serves for it; the draft's reject, sent as written, keeps the next tune from
@@ -24,6 +24,7 @@ is stored of the accept lands once and its repeat writes nothing.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sys
 import uuid
@@ -442,7 +443,9 @@ async def test_selected_drafts_apply_and_a_repeat_changes_nothing(
         assert (out["applied"], out["not_proposed"], out["failed"]) == (2, 0, 0)
         applied_category, applied_guide = out["results"]
         assert (applied_category["revision"], applied_category["undo"]) == (None, None)
-        assert applied_category["detail"].startswith("Corrected by registering the category again")
+        assert applied_category["detail"].startswith("Undone by removing the category")
+        assert applied_category["undo_category"]["op"] == "namespace.remove_category"
+        assert applied_guide["undo_category"] is None
         assert applied_guide["revision"] == 1
         assert applied_guide["undo"] == {
             "op": "namespace.guide_set",
@@ -555,6 +558,72 @@ async def test_an_applied_guide_draft_is_undone_by_the_write_its_answer_points_a
         )
         assert undone["written"]
         assert (await bare.post("namespace.guide_get"))["found"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_partly_applied_plan_is_undone_draft_by_draft(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A guide draft and two category drafts, one of whose names another call registers
+    before the apply. Each of the two drafts applied answers the write that takes it
+    back, and those two writes leave the guide at its earlier text and the list with the
+    other call's category alone. Fails when an applied category draft answers no removal,
+    when the removal takes the category the other call registered, or when an apply or an
+    undo rewrites a memory row."""
+    org = unique_org("tune-undo")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        ns = _Namespace(c, mint_test_token, org)
+        written = "# Notes\n\nWritten by hand: one row per invoice.\n"
+        first = await ns.post("namespace.guide_set", {"content": written, "expected_revision": 0})
+        assert first["written"] and first["revision"] == 1
+        await ns.write_rows("billing", 6)
+        await ns.write_rows("alerts", 6, tag="alerts")
+        proposals = (await ns.post("namespace.tune", {"sample_limit": 1}))["proposals"]
+        guide = next(p for p in proposals if p["target"] == "namespace.guide")
+        category = {p["proposed"]: p for p in proposals if p["target"] == "namespace.category"}
+        assert sorted(category) == ["alerts", "billing"]
+        before = memory_rows(ch_client, org)
+        assert len(before) == 12
+
+        # Another call registers one of the two names after the drafts were read.
+        theirs = {"name": "alerts", "description": "Pages and their follow-up."}
+        assert (await ns.post("namespace.register_category", theirs))["written"] is True
+
+        selected = _selected(guide, category["billing"], category["alerts"])
+        out = await ns.post("namespace.tune_apply", {"proposals": selected})
+        assert _statuses(out) == ["applied", "applied", "not_proposed"], out
+        applied_guide, applied_category, not_proposed = out["results"]
+        assert applied_guide["undo_category"] is None and not_proposed["undo_category"] is None
+        assert applied_category["undo"] is None and not_proposed["undo"] is None
+        registered = category["billing"]["apply"]["args"]["description"]
+        removal = applied_category["undo_category"]
+        assert removal == {
+            "op": "namespace.remove_category",
+            "if_match_sha256": hashlib.sha256(registered.encode()).hexdigest(),
+        }
+        listed = (await ns.post("namespace.list_categories"))["categories"]
+        assert sorted(x["name"] for x in listed) == ["alerts", "billing"]
+
+        undo = applied_guide["undo"]
+        earlier = await ns.post("namespace.guide_get", {"revision": undo["restore_revision"]})
+        undone = await ns.post(
+            undo["op"],
+            {"content": earlier["content"], "expected_revision": undo["expected_revision"]},
+        )
+        assert undone["written"]
+        removed = await ns.post(
+            removal["op"],
+            {
+                "name": category["billing"]["proposed"],
+                "if_match_sha256": removal["if_match_sha256"],
+            },
+        )
+        assert removed["removed"] is True
+
+        assert (await ns.post("namespace.guide_get"))["content"] == written
+        (kept,) = (await ns.post("namespace.list_categories"))["categories"]
+        assert (kept["name"], kept["description"]) == (theirs["name"], theirs["description"])
+        assert memory_rows(ch_client, org) == before
 
 
 @pytest.mark.asyncio

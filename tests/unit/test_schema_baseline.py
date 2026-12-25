@@ -509,7 +509,8 @@ def test_the_journal_files() -> None:
         "409_ontology_types.sql",
         "410_write_trace.sql",
         "411_writer_proposals.sql",
-        "412_pr_history_source_gate.sql",
+        "412_record_turn_source_class.sql",
+        "413_pr_history_source_gate.sql",
     ]
 
 

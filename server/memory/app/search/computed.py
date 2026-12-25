@@ -297,6 +297,7 @@ async def _floor_and_computed_evidence(
         _noise_floor(input, run.ns_calibration),
         top_k=int(input.top_k),
         mode=_floor_mode(input),
+        chosen=input.min_similarity is not None,
     )
     # Computed-evidence injection: a computed scalar rides results[] as the
     # first row, before the abstain/calibration block so confidence accounts
