@@ -23,10 +23,11 @@ from server.core import (
     content_placement,
     leases,
     namespace_creation,
+    naming,
     pg,
     pg_registry,
 )
-from server.core.content_directory import ShardRefused
+from server.core.content_directory import NamespaceNotPlaced, ShardRefused
 from server.core.errors import ErasureRunningError
 from server.knowledge.store import pg_knowledge_mirrors
 from server.settings import settings
@@ -113,6 +114,26 @@ async def test_each_creation_commits_one_row_and_released_leases_and_a_rollback_
     assert sorted((p.namespace, p.org, p.state, p.generation, p.cell) for p in found.values()) == [
         (n, org, "active", 1, 0) for n in names
     ]
+
+
+async def test_a_created_name_with_no_row_raises_and_a_name_never_created_answers_empty(
+    shards: Shards,
+) -> None:
+    """With no creation hook, a registry row and a mirror row make no directory row: each
+    name raises NamespaceNotPlaced, the mirror's found by its mirror row alone. A name with
+    neither answers empty, as does one that only a mirror row of another form names, which
+    no mirror has."""
+    org = unique_org("cd-unplaced")
+    mirror = naming.new_mirror_name()
+    await pg_registry.write([{"org": org, "namespace": "team"}])
+    await pg_knowledge_mirrors.write(org, {mirror: "team", "acl-team": "team"}, deleted=False)
+    registered = await shards.fetch("SELECT namespace FROM loom.namespaces WHERE org = $1", org)
+    assert [r["namespace"] for r in registered] == ["team"]
+    for name in ("team", mirror):
+        with pytest.raises(NamespaceNotPlaced):
+            await content_directory.resolve(org, [name])
+    found = await content_directory.resolve(org, ["never", "acl-team"])
+    assert (dict(found.placed), found.left_out) == ({}, ())
 
 
 async def test_a_released_lease_row_is_taken_over(shards: Shards) -> None:

@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from server.core import content_directory, content_placement, grant_cache
+from server.core import content_directory, content_placement, grant_cache, naming
 from server.core.content_directory import (
     KIND,
     Entry,
@@ -83,8 +83,9 @@ class _Directory:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert sql == content_directory._READ_ORG
-        org, names, kind = args
+        org, names, kind, mirrors = args
         assert kind == KIND
+        assert mirrors == [n for n in names if naming.is_mirror_name(n)]
         self.reads.append(org)
         self.asked.append(list(names))
         head = {"g": self.generations.get(org, 0), "org_id": 7}
@@ -252,8 +253,11 @@ async def test_resolution_reads_only_the_tokens_org(directory: _Directory) -> No
 async def test_a_never_created_name_answers_empty_and_a_created_one_with_no_row_raises(
     directory: _Directory,
 ) -> None:
-    found = await content_directory.resolve("acme", ["never"])
+    # A name of a mirror's form is the one the read looks a mirror row up for.
+    mirror = naming.new_mirror_name()
+    found = await content_directory.resolve("acme", ["never", mirror])
     assert (dict(found.placed), found.left_out, found.coverage()) == ({}, (), None)
+    assert directory.asked[-1] == sorted(["never", mirror])
     directory.created.add(("acme", "never"))
     with pytest.raises(NamespaceNotPlaced):
         await content_directory.resolve("acme", ["never"])
@@ -312,6 +316,11 @@ def test_writer_buckets_take_up_to_16_on_one_shard_and_64_spread() -> None:
         content_directory.check_ranges(content_directory.one_entry(5, 17), 17)
     with pytest.raises(ShardRefused):
         content_directory.check_ranges((ShardRange(0, 64, 5), ShardRange(65, 65, 6)), 66)
+    # Entries that split the buckets on one shard count as one shard.
+    with pytest.raises(ShardRefused, match="on 1 shard"):
+        content_directory.check_ranges((ShardRange(0, 31, 5), ShardRange(32, 63, 5)), 64)
+    content_directory.check_ranges((ShardRange(0, 7, 5), ShardRange(8, 15, 5)), 16)
+    content_directory.check_ranges((ShardRange(0, 31, 5), ShardRange(32, 63, 6)), 64)
     with pytest.raises(ShardRefused, match="once, in order"):
         content_directory.check_ranges((ShardRange(0, 3, 5), ShardRange(5, 7, 6)), 8)
     with pytest.raises(ShardRefused, match="every writer bucket"):
@@ -606,7 +615,7 @@ async def test_a_restoring_placement_row_is_left_out_and_named(shards: _Shards) 
     assert coverage is not None and coverage.reason == "namespace_unavailable"
 
 
-async def test_a_dropping_id_is_read_again_then_left_out(shards: _Shards) -> None:
+async def test_a_dropping_id_is_read_again_then_answers_empty(shards: _Shards) -> None:
     shards.rows[(7, 11)] = _placed(shards.entries[0], "dropping", generation=2)
     served = await content_placement.served("acme", ["team"])
     assert (dict(served.placed), served.left_out, served.empty) == ({}, (), ("team",))

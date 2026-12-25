@@ -43,7 +43,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import ch, grant_cache, leases, pg, pg_generations
+from server.core import ch, grant_cache, leases, naming, pg, pg_generations
 from server.core.errors import BackendUnavailableError, ErasureRunningError
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
@@ -209,9 +209,10 @@ def one_entry(shard: int, writer_buckets: int) -> tuple[ShardRange, ...]:
 def check_ranges(ranges: Sequence[ShardRange], writer_buckets: int) -> None:
     """Refuse a shard list that does not cover buckets 0 to `writer_buckets - 1` once, in
     order, or a bucket count past its bound (16 on one shard, 64 spread)."""
-    bound = ONE_SHARD_BUCKETS if len(ranges) == 1 else SPREAD_BUCKETS
+    shards = len({r.shard for r in ranges})
+    bound = ONE_SHARD_BUCKETS if shards == 1 else SPREAD_BUCKETS
     if not 1 <= writer_buckets <= bound:
-        raise ShardRefused(f"a namespace on {len(ranges)} shard(s) takes 1 to {bound} buckets")
+        raise ShardRefused(f"a namespace on {shards} shard(s) takes 1 to {bound} buckets")
     following = 0
     for r in ranges:
         if r.first != following or r.last < r.first:
@@ -589,13 +590,16 @@ async def forget_leases(w: Writing, org_id: int, ns_id: int) -> None:
 
 # One snapshot: the org's cache generation and id beside each name of `$2`, with its row
 # when it has one and, when it has none, whether it was created (a registry or mirror row).
+# `loom.knowledge_mirrors` has no index by mirror name, so only a name of a mirror's form
+# (`$4`) looks one up: every mirror is named so (`naming.new_mirror_name`).
 _READ_ORG = (
     "SELECT (SELECT generation FROM loom.cache_generations WHERE org = $1 AND kind = $3) AS g, "
     "(SELECT org_id FROM loom.content_orgs WHERE org = $1) AS org_id, "
     "w.name AS namespace, n.ns_id, n.shard, n.target, n.state, n.generation, "
     "n.writer_buckets, CASE WHEN n.ns_id IS NULL THEN "
     "EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1 AND namespace = w.name) "
-    "OR EXISTS (SELECT 1 FROM loom.knowledge_mirrors WHERE org = $1 AND mirror = w.name) "
+    "OR EXISTS (SELECT 1 FROM loom.knowledge_mirrors "
+    "WHERE org = $1 AND mirror = w.name AND w.name = ANY($4::text[])) "
     "END AS created "
     "FROM unnest($2::text[]) AS w(name) "
     "LEFT JOIN loom.content_namespaces AS n ON n.org = $1 AND n.namespace = w.name"
@@ -641,7 +645,8 @@ _orgs: TtlCache[str, _Org] = TtlCache(math.inf, name="content.directory", maxsiz
 async def _read_org(org: str, names: Sequence[str]) -> tuple[_Org, list[str]]:
     """The rows `names` of `org` have, at the org's cache generation, and the names that
     were created yet have no row (only a bug leaves one)."""
-    rows = await pg.fetch(_READ_ORG, org, list(names), KIND)
+    mirrors = [n for n in names if naming.is_mirror_name(n)]
+    rows = await pg.fetch(_READ_ORG, org, list(names), KIND, mirrors)
     first = rows[0]
     org_id = None if first["org_id"] is None else int(first["org_id"])
     entries: dict[str, Entry] = {}
