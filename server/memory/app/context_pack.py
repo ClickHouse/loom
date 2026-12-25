@@ -762,14 +762,16 @@ async def _pack_memory_stack(st: _PackState, plan: ReadPlan) -> CheckedStack | N
 _SLOT_STACK_LAYERS = frozenset({"pinned", "recent_recall"})
 
 
-def _claim_item(claim: DisputeItem, read: bool) -> str:
+def _claim_item(claim: DisputeItem, read: bool, writer: Callable[[Any], str] = author_label) -> str:
     """Another claim of a disputed definition as a section that lists rows prints it: an
     item of its own after its definition's, as the section of a search prints it. Its
     body is whole, and `one_item` indents the body's later lines under the item, so a
     line of a stored value, which is indented too, cannot pass as a claim. The body
     loses the space it ends with: a line break there would put what ends the item, the
-    read or the closing note, on a line of its own."""
-    return dispute_item_line(replace(claim, body=claim.body.rstrip()), body_chars=None, read=read)
+    read or the closing note, on a line of its own. `writer` labels the claim's writer
+    as the section labels its rows'."""
+    whole = replace(claim, body=claim.body.rstrip())
+    return dispute_item_line(whole, body_chars=None, read=read, writer=writer)
 
 
 def _stored_item(text: str) -> int:
@@ -1044,11 +1046,13 @@ def _with_disputes(
     are the ones the list prints with no dispute to show: the other claims' items are
     printed in the room those rows left, the first that holds copied text with the
     section's fence (`fence`). A claim's item follows its definition's in the list and
-    its citations (`EvidenceItem.follows`), labelled with its citation as the section's
-    item of a search is, with no guidance or kind of its own."""
+    its citations (`EvidenceItem.follows`), labelled with its citation and its writer
+    as the section's item of a search is (`_writer_label`: no `by=` on the caller's own
+    write), with no guidance or kind of its own."""
 
     def cited_item(claim: DisputeItem, read: bool) -> str:
-        return _claim_item(replace(claim, memory_key=f"memory:{home}/{claim.memory_key}"), read)
+        cited = replace(claim, memory_key=f"memory:{home}/{claim.memory_key}")
+        return _claim_item(cited, read, writer=_writer_label)
 
     rows = [row_of[item.citation] for item in packed.kept]
     listed = listed_disputes(

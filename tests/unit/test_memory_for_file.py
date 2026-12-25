@@ -2993,3 +2993,45 @@ async def test_a_narrower_row_under_a_claims_key_is_not_that_claim_in_the_block(
     assert second == other
     assert third.startswith(f"- definition/b: {mark_tests.LEAD_A} ")
     assert DISPUTE_READ not in three.rendered and DISPUTE_UNSHOWN not in three.rendered
+
+
+@pytest.mark.asyncio
+async def test_a_narrower_row_under_a_disputed_definitions_own_key_ends_with_no_note_in_the_block(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row saved for one agent under the key of a disputed definition is another
+    memory than that definition. Fails when the closing note of an incomplete dispute
+    object ends that row's line, and not the last line printed for the definition's
+    other definitions."""
+    a, b, c = mark_tests.A, mark_tests.B, "definition/c"
+    mark_tests._put(namespace, (a, THIRTY), (b, NINETY))
+    # A third definition that was located and is gone at its head: the object is incomplete.
+    mark_tests._put(namespace, (c, {**NINETY, "body": "Signed in this year."}))
+    namespace["located"] = [mark_tests._located(h) for h in namespace["heads"].values()]
+    del namespace["heads"][c]
+    narrower = _row(a, json.dumps("A note of one agent."), memory_id="id-of-a-narrower-row")
+    out = await _block(monkeypatch, [_definition(namespace, a), narrower])
+    _, row, claim, other = out.rendered.split("\n")
+    assert row == _THIRTY_ROW
+    assert claim == (
+        f"  - [definition/b by=agent:b] {mark_tests.LEAD_A} {NINETY['body']}"
+        f"{DISPUTE_READ}{DISPUTE_UNSHOWN}"
+    )
+    assert other == "- definition/a: A note of one agent."
+
+
+@pytest.mark.asyncio
+async def test_a_claim_whose_text_the_block_cut_ends_with_the_cut_mark(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the block cuts the text of another claim and its line does not say so,
+    as a row's own cut text does with `…`, when the cut text and its mark pass the 220
+    characters a row's text is held to, or when a text that fits whole is marked."""
+    a, b = mark_tests.A, mark_tests.B
+    label = f"  - [definition/b by=agent:b] {mark_tests.LEAD_A} "
+    mark_tests._put(namespace, (a, THIRTY), (b, {**NINETY, "body": "n" * 221}))
+    out = await _block(monkeypatch, [_definition(namespace, a)])
+    assert out.rendered.split("\n")[2] == f"{label}{'n' * 219}…{DISPUTE_READ}"
+    mark_tests._put(namespace, (b, {**NINETY, "body": "n" * 220}), version=2)
+    out = await _block(monkeypatch, [_definition(namespace, a)])
+    assert out.rendered.split("\n")[2] == f"{label}{'n' * 220}{DISPUTE_READ}"

@@ -843,3 +843,29 @@ async def test_a_narrower_row_under_a_claims_key_is_not_that_claim_in_a_pack_wit
     assert out._served_rows == [("n", a), ("n", b)]
     [guided] = [g for g in out.use_guidance if g.citation == f"memory:n/{b}"]
     assert guided.item_index == 2 and guided.use_guidance.definition_dispute is None
+
+
+async def test_a_claim_the_caller_wrote_names_no_writer_in_a_pack_with_no_query(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the `memories` section a line with no `by=` is the caller's own write. Fails
+    when the item of another claim that the caller wrote prints `by=`, which no row of
+    the section the caller wrote does, or when the item of a claim another principal
+    wrote names no writer."""
+    from tests.unit.principals import acting_as, principal
+
+    a, b = mark_tests.A, mark_tests.B
+    me = principal(
+        "writer", org="o", namespaces=("n",), subject="alice@example.com", service_account=False
+    )
+    mark_tests._put(namespace, (a, THIRTY))
+    mark_tests._put(namespace, (b, NINETY), actor="human:alice@example.com")
+    claim = f"{mark_tests.LEAD_A} {NINETY['body']}{DISPUTE_READ}"
+    with acting_as(me):
+        mine = await _listed_pack(monkeypatch, namespace, a)
+    assert mine.sections["memories"].split("\n") == [_THIRTY_ITEM, f"- [memory:n/{b}] {claim}"]
+    theirs = await _listed_pack(monkeypatch, namespace, a)
+    assert theirs.sections["memories"].split("\n") == [
+        _THIRTY_ITEM,
+        f"- [memory:n/{b} by=human:alice@example.com] {claim}",
+    ]

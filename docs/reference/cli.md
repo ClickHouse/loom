@@ -362,9 +362,10 @@ nobody decided or `(out of date: PR #4127 merged 2026-12-09)`, and a section wit
 opens with one legend line that explains it. Under a definition whose name
 another live definition of the namespace holds with different text it prints each
 other definition as an item with its own writer, `- [<other key> by=<writer>] <lead> <text>`,
-the text on one line cut at 160 characters. When a disputed definition's dispute object
-reads `incomplete`, the last printed of the definitions that share a key with it ends
-with `(disputed: the definitions of this name may not all be shown in full)`
+the text on one line of at most 160 characters, ending with `…` when it was cut. When a
+disputed definition's dispute object reads `incomplete`, the last printed of the
+definitions that share a key with it ends with
+`(disputed: the definitions of this name may not all be shown in full)`
 ([reading the memory section](../features/unified-search.md#reading-the-memory-section)).
 The excerpt of a memory whose linked code changed, is gone or moved ends with a note, such
 as `(its code changed since it was written, commit 4be1c22d0e: check before relying on it)`,

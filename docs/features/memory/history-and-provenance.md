@@ -130,7 +130,8 @@ line ends with `(every claim: memory.definitions.disputes)`. A row is the other
 definition only when it is that definition's memory: a row saved for one agent, user or
 session under the same key takes no lead, and the other definition is still printed after
 the definition that lists it. `memory.for_file` prints that line indented under the
-definition's row, with the other definition's text on one line, cut at 220 characters.
+definition's row, with the other definition's text on one line of at most 220
+characters, ending with `…` when it was cut, as a row's own text does.
 The two pack sections print it as an item of its own after the definition's item, with
 the text whole and its later lines indented under the item, as the later lines of every
 stored value are, so no line of a stored value can pass as another definition. The

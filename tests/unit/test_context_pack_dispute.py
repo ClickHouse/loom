@@ -696,7 +696,8 @@ def test_a_listing_tells_a_claim_by_its_memory_and_not_by_its_key() -> None:
     """A dispute object names each other claim by its memory id. Fails when a row that
     is another memory stored under the key of a claim starts with the lead, when the
     claim is then not placed under the definition that lists it, or when the closing
-    note of an incomplete object is printed after that row."""
+    note of an incomplete object is printed after that row, or after such a row stored
+    under the disputed definition's own key."""
     from server.memory.domain.context_layout import ListedDispute, listed_disputes
 
     def listed(hits: list[tuple[str, Any]], *ids: str) -> list[Any]:
@@ -725,6 +726,11 @@ def test_a_listing_tells_a_claim_by_its_memory_and_not_by_its_key() -> None:
     cut = [(A, _detail(_other(B), incomplete=True)), (B, None)]
     noted = listed(cut, "id-definition/a", "id-of-a-narrower-row")
     assert noted == [ListedDispute(items=(b + DISPUTE_UNSHOWN,), keys=(B,)), ListedDispute()]
+    # A row that is another memory stored under the disputed definition's own key is
+    # not that definition: the note ends the claim's line, whichever row comes first.
+    own = [(A, _detail(_other(B), incomplete=True)), (A, None)]
+    assert listed(own, "id-definition/a", "id-of-a-narrower-row") == noted
+    assert listed(own[::-1], "id-of-a-narrower-row", "id-definition/a") == noted[::-1]
 
 
 def test_a_cut_never_falls_between_a_definition_and_the_claims_printed_after_it() -> None:
@@ -782,3 +788,19 @@ def test_a_cut_never_falls_between_a_definition_and_the_claims_printed_after_it(
     # An item that names another definition than the one above it is no claim of it.
     apart = "\n".join(["- [memory:n/definition/x by=agent:x] ten days", b])
     assert item_safe_cut(apart, apart.index("ninety")) == apart.index("ninety")
+
+
+def test_a_cut_keeps_a_definition_cited_with_its_source_beside_its_claims() -> None:
+    """A hit that names a source resource is cited `memory:<namespace>/<key>#<resource>`.
+    Fails when a cut in the item of another claim, or in the definition's own, keeps the
+    line of a definition cited so, which would read as undisputed, or when an item
+    under a longer key is taken for the definition."""
+    row = "- [memory:n/note by=agent:n] a note"
+    definition = "- [memory:n/definition/a#doc-7 by=agent:a] thirty days"
+    b = f"- [memory:n/definition/b by=agent:b] {_LEAD} ninety days{DISPUTE_READ}"
+    text = "\n".join([row, definition, b])
+    start = text.index(definition)
+    for cut in (start + 5, text.index(b), text.index("ninety")):
+        assert item_safe_cut(text, cut) == start, cut
+    longer = text.replace("definition/a#doc-7", "definition/ab#doc-7")
+    assert item_safe_cut(longer, longer.index("ninety")) == longer.index("ninety")

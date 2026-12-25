@@ -275,19 +275,29 @@ def unshown_note(*, read: bool) -> str:
 
 
 def dispute_item_line(
-    item: DisputeItem, *, body_chars: int | None, read: bool, nonce: str | None = None
+    item: DisputeItem,
+    *,
+    body_chars: int | None,
+    read: bool,
+    nonce: str | None = None,
+    writer: Callable[[Any], str] = author_label,
 ) -> str:
     """`- [<key> by=<actor>] <lead> <body>` for a search text. With `body_chars` the
-    body is on one line, its whitespace runs single spaces, and cut at that length;
-    with None it is whole, as written, for a caller that indents its lines (`one_item`).
-    `read` ends the item with the read that lists every claim (`DISPUTE_READ`). With
-    `nonce`, for a text a model reads, a copied body (`DisputeItem.copied`) is fenced as
-    data under it (`prompt_fence.fence_data`), on the body's one line with `body_chars`."""
-    body = item.body if body_chars is None else " ".join(item.body.split())[:body_chars]
+    body is on one line, its whitespace runs single spaces, and held to that length, a
+    cut one ending with `…`; with None it is whole, as written, for a caller that
+    indents its lines (`one_item`). `read` ends the item with the read that lists every
+    claim (`DISPUTE_READ`). With `nonce`, for a text a model reads, a copied body
+    (`DisputeItem.copied`) is fenced as data under it (`prompt_fence.fence_data`), on
+    the body's one line with `body_chars`. `writer` labels the claim's writer, for a
+    text that labels the writers of its rows otherwise than `author_label` does."""
+    body = item.body
+    if body_chars is not None:
+        flat = " ".join(body.split())
+        body = flat if len(flat) <= body_chars else flat[: body_chars - 1].rstrip() + "…"
     if nonce is not None and item.copied:
         body = prompt_fence.fence_data("body", body, nonce)
         body = body if body_chars is None else body.replace("\n", " ")
-    label = f"{label_part(item.memory_key)}{author_label([item.actor])}"
+    label = f"{label_part(item.memory_key)}{writer([item.actor])}"
     return f"- [{label}] {item.lead} {body}{DISPUTE_READ if read else ''}"
 
 
@@ -324,13 +334,19 @@ def _listed_notes(
 
 def _claims_alone(hits: Sequence[tuple[str, Any]], ids: Sequence[str]) -> list[tuple[str, Any]]:
     """`hits` with the key "" for each row that is another memory than the claim its key
-    names. `ids` holds each row's memory id, and a dispute object names each other claim
-    by its own (`OtherClaim.memory_id`): a namespace has one claim a key, so a row saved
-    for one agent, user or session under that key is no claim of the namespace."""
+    names. `ids` holds each row's memory id. A dispute object names each other claim by
+    its own (`OtherClaim.memory_id`), and the row that carries a dispute object is the
+    claim under its own key: a namespace has one claim a key, so a row saved for one
+    agent, user or session under that key is no claim of the namespace, and no closing
+    note ends its line (`unshown_notes`)."""
     claims = {
         str(_of(other, "memory_key")): str(_of(other, "memory_id"))
         for _, detail in hits
         for other in (_of(detail, "others") or [] if detail else [])
+    }
+    # The key of each disputed definition itself, by the row that carries its object.
+    claims |= {
+        key: row_id for (key, detail), row_id in zip(hits, ids, strict=True) if key and detail
     }
     return [
         (key if claims.get(key, row_id) == row_id else "", detail)
@@ -532,20 +548,28 @@ def _checks_end(text: str, start: int) -> int:
 
 def _claim_of(text: str, start: int) -> str:
     """The key the item whose `- [` line starts at `start` names in the lead its text
-    starts with (`_CLAIM_LINE`); "" for an item whose text starts with none."""
+    starts with (`_CLAIM_LINE`); "" for an item whose text starts with none. This reads
+    the printed text, so in a section that prints a stored value bare, as `memories`
+    does, a row whose value starts with the lead's words, printed directly after an item
+    that is labelled with the key they name and holds no lead, is taken for a claim of
+    that item: a cut inside such a row drops the item before it as well, so the mistake
+    costs a whole item and never leaves one cut in two."""
     named = _CLAIM_LINE.match(text, start)
     return named[1] if named else ""
 
 
 def _says_nothing(text: str, start: int, key: str) -> bool:
     """Whether the item whose `- [` line starts at `start` is the definition under `key`
-    and that line says nothing of a dispute: it is labelled with `key`, alone or after
-    its namespace or layer, and holds no lead. A definition whose line holds a lead names
-    another definition itself, so a cut after it leaves that word."""
+    and that line says nothing of a dispute: it is labelled with `key`, alone, after its
+    namespace or layer, or before the `#` of the source resource a citation names
+    (`memory:<namespace>/<key>#<resource>`), and holds no lead. A definition whose line
+    holds a lead names another definition itself, so a cut after it leaves that word."""
     name = _ITEM_NAME.match(text, start)
     end = text.find("\n", start)
     line = text[start : len(text) if end == -1 else end]
-    labelled = name is not None and (name[1] == key or name[1].endswith(f"/{key}"))
+    labelled = name is not None and (
+        name[1] == key or name[1].endswith(f"/{key}") or f"/{key}#" in name[1]
+    )
     return labelled and _DISPUTED_WITH not in line
 
 

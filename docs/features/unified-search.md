@@ -379,9 +379,9 @@ it, after the last of them it prints, and names `memory.definitions.disputes` be
 yet. Another definition that is itself a hit is printed once, in its own place, and its text starts with the lead. A
 definition whose other definition is already printed under an earlier hit starts with the lead that names it. In the
 block each line of an item's text is indented under the item, so a line of it starts neither an item nor a paragraph;
-on the plain hit lines of a later page the text is on one line, cut at 200 characters. A token narrowed to one user or
-session is served no dispute object and so no item, and a definition whose dispute was not read (`dispute: unknown`)
-has none. The structured result keeps the object on the hit.
+on the plain hit lines of a later page the text is on one line of at most 200 characters, and a text that was cut ends
+with `…`. A token narrowed to one user or session is served no dispute object and so no item, and a definition whose
+dispute was not read (`dispute: unknown`) has none. The structured result keeps the object on the hit.
 
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client that
 sends no session id). A reply whose [reply budget](../reference/read-envelope.md#reply-budget) left out or clipped a

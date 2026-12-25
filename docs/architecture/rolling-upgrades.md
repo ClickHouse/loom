@@ -18809,9 +18809,9 @@ in ClickHouse as before.
      N-1's name the served rows alone, as its answers carry no other claim.
      The text those reads print (the `rendered` block of `memory.for_file`, the
      `memory_stack` section of `context.pack` and the `memories` section of a pack with
-     no query) says a disputed definition's lead, other claims and closing note on a
-     build that prints them and the definition alone on an older build, each for the
-     read it serves, as the text is derived on each read and parked nowhere.
+     no query) says a disputed definition's lead, other claims and closing note on N
+     and the definition alone on N-1, each for the read it serves, as the text is
+     derived on each read and parked nowhere.
      Nothing runs after the rollout, and a rollback needs no step.
      `tests/unit/test_dispute_mark.py`, `tests/unit/test_memory_for_file.py`,
      `tests/unit/test_memory_stack.py`, `tests/unit/test_context_pack_startup.py` and

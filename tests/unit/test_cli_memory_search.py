@@ -483,16 +483,16 @@ def test_the_human_output_prints_the_dispute_items(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a disputed definition is printed alone, when another claim is printed
-    without its writer or the lead, when its body spans lines, passes 160 characters or
-    carries a control character to the terminal, or when the read that lists every
-    claim is named on no item or on more than the first."""
+    without its writer or the lead, when its body spans lines, passes 160 characters,
+    is cut with no mark of the cut or carries a control character to the terminal, or
+    when the read that lists every claim is named on no item or on more than the first."""
     lead = (
         'DISPUTED with definition/a (name "active%20user"): none is preferred, so show '
         "both or ask which applies."
     )
     _answering(monkeypatch, {"results": [_disputed_hit()]})
     assert shell._cmd_memory_search(_search_args()) == 0
-    body = ("ninety days [2J " + "x" * 300)[:160]
+    body = ("ninety days [2J " + "x" * 300)[:159] + "…"
     assert capsys.readouterr().out.splitlines() == [
         "  1 hit(s) for 'secret query text':",
         "   1. definition/a  (sim=0.900)",

@@ -656,6 +656,10 @@ def _whole_left_out_line(left: list[dict[str, Any]], home: str) -> str:
     )
 
 
+# What the block prints of the dispute of a row that has none to show.
+_NO_DISPUTE = ListedDispute()
+
+
 def _row_line(
     h: dict[str, Any],
     now: datetime,
@@ -665,13 +669,13 @@ def _row_line(
     whole: bool = True,
     fence: bool,
     text_chars: int | None = None,
-    dispute: ListedDispute | None = None,
+    dispute: ListedDispute = _NO_DISPUTE,
 ) -> str:
     """A row's line in the block; `fence` fences a copied row's text and `text_chars` cuts
-    it (`_body`). With `dispute`, what the block prints of a disputed definition's
-    dispute (`_disputes`): its text starts with the lead, its line ends with the note,
-    and the other claims' lines follow its check lines. Only a row of the caller's
-    namespace has one, so a team line takes none."""
+    it (`_body`). `dispute` is what the block prints of a disputed definition's dispute
+    (`_disputes`): its text starts with the lead, its line ends with the note, and the
+    other claims' lines follow its check lines. Only a row of the caller's namespace
+    has one, so a team line takes none."""
     decision = _is_decision(h)
     if _is_team(h, home):
         return _team_line(h, now, st, decision=decision, fence=fence, text_chars=text_chars)
@@ -683,19 +687,25 @@ def _row_line(
         marks += f" (superseded by {_key_named(newer)})"
     # An out-of-date row the caller did not write names its writer: it is theirs to fix.
     by = author_label([writer]) if (writer := _event(h).get("writer")) else ""
-    own = dispute or ListedDispute()
     body = _body(
-        h, st, decision=decision, whole=whole, fence=fence, text_chars=text_chars, dispute=own.lead
+        h,
+        st,
+        decision=decision,
+        whole=whole,
+        fence=fence,
+        text_chars=text_chars,
+        dispute=dispute.lead,
     )
-    line = _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}{own.note}", h)
-    return "\n".join([line, *own.items])
+    line = _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}{dispute.note}", h)
+    return "\n".join([line, *dispute.items])
 
 
 def _claim_line(claim: DisputeItem, read: bool) -> str:
     """Another claim of a disputed definition as the block prints it under that
     definition's row (`dispute_item_line`): indented as a check line is, its body on one
-    line and cut as a row's text is. A body copied from outside Loom is fenced as data
-    under a nonce drawn from it, as a copied row's text is (`_fenced_on_line`)."""
+    line and cut as a row's text is, a cut one ending with `…`. A body copied from
+    outside Loom is fenced as data under a nonce drawn from it, as a copied row's text
+    is (`_fenced_on_line`)."""
     nonce = prompt_fence.new_nonce(claim.body) if claim.copied else None
     return "  " + dispute_item_line(claim, body_chars=_LINE_CHARS, read=read, nonce=nonce)
 
@@ -1083,7 +1093,7 @@ def _laid_out(
     listed, opening = _disputes([hits[i] for i in kept], home, room, opening)
     lines = [
         _row_line(hits[i], now, home, stages[i], whole=i < first, fence=True, dispute=dispute)
-        if dispute != ListedDispute()
+        if dispute != _NO_DISPUTE
         else rows[i]
         for i, dispute in zip(kept, listed, strict=True)
     ]
