@@ -1,17 +1,20 @@
 """A namespace's default answer set: stored as its admin wrote it (stripped, without
 repeats or the namespace itself, bounded with the home by `assistant_max_namespaces`), a
 change waits for every live replica to keep the column while a resend of the stored set
-waits for nothing, and a reader who does not administer the namespace is served only the
-members they reach."""
+waits for nothing, and a reader who does not administer the namespace, or an admin under
+a narrowed audience, is served only the members they reach; a list whose read of the sets
+fails answers without them."""
 
 from __future__ import annotations
 
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.auth import machines
+from server.auth.reach import Audience, Reach, bound
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.api.models_collections import CollectionSettingsSetInput
@@ -19,12 +22,16 @@ from server.identity.app import answer_defaults, namespace_lifecycle
 from server.identity.app import namespace as h
 from server.identity.domain.answer_defaults import ANSWER_DEFAULTS_MIGRATION, normalized
 from server.identity.store import namespaces as namespaces_repo
+from server.observability import degradations
+from server.operations.base import Role
 from server.settings import settings
+from tests.unit._fleet import heartbeats
 
 NOW = datetime(2026, 9, 28, 12, 0, 0)
 STORED = ["docs-public", "docs-restricted"]
 # What a registry row needs besides the set for `registry_row` to rebuild it.
 ROW = {"tags": [], "conversation_logging_enabled": False}
+GROUP = Reach(org="o", audience=Audience("group", name="g", sent="group:g"))
 
 
 def test_a_set_is_stored_stripped_without_repeats_or_the_namespace_itself() -> None:
@@ -49,34 +56,20 @@ def test_the_bound_is_the_servers_setting(monkeypatch: pytest.MonkeyPatch) -> No
     inp = NamespaceRegisterInput(
         org="o", namespace="docs", owner_email="o@x", assistant_default_namespaces=STORED
     )
-    assert answer_defaults.sent(inp, "docs") == STORED
+    assert answer_defaults.sent(inp) == STORED
     with pytest.raises(ValidationError):
         answer_defaults.sent(
-            inp.model_copy(update={"assistant_default_namespaces": [*STORED, "x"]}), "docs"
+            inp.model_copy(update={"assistant_default_namespaces": [*STORED, "x"]})
         )
     assert (
-        answer_defaults.sent(inp.model_copy(update={"assistant_default_namespaces": None}), "docs")
-        is None
+        answer_defaults.sent(inp.model_copy(update={"assistant_default_namespaces": None})) is None
     )
 
 
 @pytest.fixture
 def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The live fleet's heartbeats, read through `machines.fleet_at`: every replica at the
-    migration unless `fleet[0]` is 0, unreadable when it is -1. Returns the reads, after
-    the state entry."""
-    from server.core import instances
-
-    state = [ANSWER_DEFAULTS_MIGRATION]
-
-    async def read_live(_ch: Any, **_: Any) -> list[dict[str, Any]]:
-        state.append(state[0])
-        if state[0] < 0:
-            raise ConnectionError("heartbeats unreadable")
-        return [{"schema_version": state[0]}]
-
-    monkeypatch.setattr(instances, "read_live", read_live)
-    return state
+    """The live fleet's heartbeats at the set's migration (`_fleet.heartbeats`)."""
+    return heartbeats(monkeypatch, ANSWER_DEFAULTS_MIGRATION)
 
 
 @pytest.mark.parametrize("version", [0, -1])
@@ -130,7 +123,7 @@ def test_the_collection_call_takes_the_set_as_register_does() -> None:
     inp = CollectionSettingsSetInput(
         org="o", namespace="col-docs", assistant_default_namespaces=["col-docs", "wiki"]
     )
-    assert answer_defaults.sent(inp, "col-docs") == ["wiki"]
+    assert answer_defaults.sent(inp) == ["wiki"]
 
 
 @pytest.fixture
@@ -201,6 +194,88 @@ async def test_a_page_of_collections_reaches_each_member_once(
         "col-c": ["docs-restricted"],
     }
     assert sorted(reach) == ["docs-public", "docs-restricted", "wiki"]
+
+
+async def test_an_admin_under_a_narrowed_audience_is_served_only_the_members_reached(
+    reach: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an admin's read for an audience names a member that audience cannot
+    read: under a narrowed audience the set is served as to any reader, through the reach
+    that carries the audience."""
+    stored = ["docs-restricted", "docs-public"]
+    with bound(GROUP):
+        served = await answer_defaults.served(stored, namespace_lifecycle.reach_of("o"), admin=True)
+    assert served == ["docs-public"] and sorted(reach) == sorted(stored)
+
+    async def rows(_org: str, names: list[str], **_: Any) -> dict[str, list[str]]:
+        return dict.fromkeys(names, stored)
+
+    monkeypatch.setattr(namespaces_repo, "answer_defaults", rows)
+    with bound(GROUP):
+        page = await answer_defaults.served_rows("o", ["col-a", "col-b"], ["col-a"])
+    assert page == {"col-a": ["docs-public"], "col-b": ["docs-public"]}
+
+
+@pytest.fixture
+def listed(monkeypatch: pytest.MonkeyPatch, reach: list[str]) -> dict[str, Any]:
+    """A `collection.list` page of `col-a`, which the caller administers, and `col-b`,
+    which it reads, each holding `docs-restricted` and `wiki`; a value set under `"error"`
+    is raised by the read of the sets."""
+    from server.identity.app import collections
+
+    page = {"col-a": Role.ADMIN, "col-b": Role.VIEWER}
+    held: dict[str, Any] = {
+        "col-a": ["docs-restricted", "wiki"],
+        "col-b": ["docs-restricted", "wiki"],
+    }
+
+    async def tree(_org: str) -> Any:
+        return SimpleNamespace(parent=dict.fromkeys(page, ""))
+
+    async def readable(*_a: Any) -> list[str]:
+        return list(page)
+
+    async def roles(_auth: Any, _org: str, names: list[str]) -> dict[str, Role | None]:
+        return {n: page[n] for n in names}
+
+    async def labels(_org: str, _names: list[str]) -> dict[str, Any]:
+        return {}
+
+    async def stored(_org: str, names: list[str], **_: Any) -> dict[str, list[str]]:
+        if "error" in held:
+            raise held["error"]
+        return {n: held[n] for n in names if n in held}
+
+    monkeypatch.setattr(collections, "current_auth", lambda: object())
+    monkeypatch.setattr(collections.sharing, "tree", tree)
+    monkeypatch.setattr(collections.sharing, "readable", readable)
+    monkeypatch.setattr(collections.sharing, "roles", roles)
+    monkeypatch.setattr(collections.namespaces_repo, "labels", labels)
+    monkeypatch.setattr(namespaces_repo, "answer_defaults", stored)
+    return held
+
+
+async def _listed_sets() -> dict[str, list[str]]:
+    from server.identity.api.models_collections import CollectionListInput
+    from server.identity.app import collections
+
+    out = await collections.handle_collection_list(CollectionListInput(org="o"))
+    return {c.namespace: c.assistant_default_namespaces for c in out.collections}
+
+
+async def test_a_collection_list_serves_each_set_by_the_callers_role(
+    listed: dict[str, Any],
+) -> None:
+    assert await _listed_sets() == {"col-a": ["docs-restricted", "wiki"], "col-b": ["wiki"]}
+
+
+async def test_a_failed_read_of_the_sets_answers_a_partial_page(listed: dict[str, Any]) -> None:
+    """Fails when the list fails with the read of the sets, answers a set it did not
+    read, or carries no note."""
+    listed["error"] = ConnectionError("the registry could not be read")
+    degradations.begin()
+    assert await _listed_sets() == {"col-a": [], "col-b": []}
+    assert "collection.list: answer_defaults_unread (ConnectionError)" in degradations.current()
 
 
 async def test_an_answer_reads_the_stored_set_and_none_for_a_namespace_without_one(

@@ -41,7 +41,7 @@ async def handle_collection_settings_set(
     call without the dry run's `preview_sha256`, answers the previews and writes nothing."""
     org, namespace = input.org, input.namespace
     patch = namespace_lifecycle.patch_of(input)
-    if (defaults := answer_defaults.sent(input, namespace)) is not None:
+    if (defaults := answer_defaults.sent(input)) is not None:
         patch[answer_defaults.FIELD] = defaults
     sent = attribution_settings.changes(input) or bool(label_settings.sent(input))
     if not patch and not sent and not input.dry_run:

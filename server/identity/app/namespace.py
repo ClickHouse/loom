@@ -378,7 +378,7 @@ def registry_row(
         **namespace_lifecycle.patch_of(input),
         # An omitted set keeps the stored one; [] clears it.
         answer_defaults.FIELD: _set_or_stored(
-            answer_defaults.sent(input, input.namespace), existing, answer_defaults.FIELD, []
+            answer_defaults.sent(input), existing, answer_defaults.FIELD, []
         ),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
@@ -1486,8 +1486,9 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
 
 async def _caller_administers(org: str, namespace: str) -> bool:
     """Whether the caller administers the namespace, which shows them its attribution
-    opt-out list and its whole default answer set; False when that cannot be read. A
-    refusal decides only those fields, so it never marks the answer unverified."""
+    opt-out list and, outside a narrowed audience, its whole default answer set; False
+    when that cannot be read. A refusal decides only those fields, so it never marks the
+    answer unverified."""
     from server.auth.context import current_auth
 
     try:

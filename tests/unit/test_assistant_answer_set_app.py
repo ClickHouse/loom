@@ -20,6 +20,7 @@ from server.auth.context import set_current_auth
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
 from server.identity.app import answer_defaults
 from server.settings import settings
+from tests.unit._fleet import heartbeats
 from tests.unit.test_assistant_authorization import HEADERS, NS, ORG, QUESTION, ROUTE, _caller
 from tests.unit.test_assistant_authorization import client as client  # the fixture
 from tests.unit.test_assistant_authorization import native_model as native_model  # the fixture
@@ -105,7 +106,7 @@ def test_more_names_than_the_limit_are_refused_with_the_count(gate: list[str]) -
 
 
 @pytest.fixture
-def defaults(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str] | None]:
+def defaults(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The stored default answer sets, by namespace; `defaults[NS] = None` makes the
     read fail, and an exception there is raised as it is. Each read is counted under the
     key `"reads"`."""
@@ -210,22 +211,9 @@ def test_the_chat_route_reads_the_default_set_when_it_names_no_namespaces(
 
 @pytest.fixture
 def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """The live fleet's heartbeats, read through `machines.fleet_at`: every replica at
-    the audience migration unless `fleet[0]` is 0, unreadable when it is -1. Returns
-    the reads, after the state entry."""
-    from server.core import instances
-
-    state = [reach.AUDIENCE_MIGRATION]
-
-    async def read_live(_ch: Any, **_: Any) -> list[dict[str, Any]]:
-        state.append(state[0])
-        if state[0] < 0:
-            raise ConnectionError("heartbeats unreadable")
-        return [{"schema_version": state[0]}]
-
-    monkeypatch.setattr(instances, "read_live", read_live)
+    """The live fleet's heartbeats at the audience migration (`_fleet.heartbeats`)."""
     monkeypatch.setattr(answer_set, "get_client", lambda: object())
-    return state
+    return heartbeats(monkeypatch, reach.AUDIENCE_MIGRATION)
 
 
 @pytest.mark.parametrize("version", [0, -1])

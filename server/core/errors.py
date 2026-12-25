@@ -85,9 +85,14 @@ class ValidationError(LoomServerError):
     `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
-    for a question over 20,000 characters, and `namespaces_over_limit` (with `count` and
+    for a question over 20,000 characters, `namespaces_over_limit` (with `count` and
     `limit`) for a request naming more namespaces, the home namespace included, than
-    `assistant_max_namespaces`. `delegation.grant` answers it with `reason`
+    `assistant_max_namespaces`, and `default_namespaces_over_limit` (with `count` and
+    `limit`) for a request naming none whose home namespace's default answer set is
+    longer than that with it: an admin must shorten the set. `namespace.register` and
+    `collection.settings_set` answer it with `reason` `namespaces_over_limit` (with `count`
+    and `limit`) for a default answer set longer than `assistant_max_namespaces` counted
+    with the namespace, and nothing was written. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot reads no namespace the person can read, and nothing
     was written; `delegation.consent_link` with `field` `return_url` and `reason`
     `link_too_long` for a `platform_user_hint`, return URL and client state that make a

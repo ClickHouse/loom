@@ -2,18 +2,20 @@
 `namespace.register` and `collection.settings_set`, served by `namespace.get` and
 `collection.list`, and read by an assistant answer whose request names no namespaces.
 
-The set is stored as its admin wrote it. A reader who does not administer the namespace
-is served only the members they reach, so the setting names to them no namespace they
-cannot read; an answer applies its asker's reach itself (`server.assistant.app.answer_set`).
-An older build's `namespace.register` writes the registry row without the column, which
-resets it, so a change waits for every live replica to run the migration (`admit`)."""
+The set is stored as its admin wrote it. A reader who does not administer the namespace,
+and an admin under an audience that narrows the request (`server.auth.reach`), is served
+only the members they reach, so the setting names to them no namespace they cannot read;
+an answer applies its asker's reach itself (`server.assistant.app.answer_set`). Under the
+ClickHouse authority an older build's `namespace.register` writes the registry row without
+the column, which resets it (the Postgres authority's upsert keeps a column the build does
+not name), so a change waits for every live replica to run the migration (`admit`)."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
-from server.auth import machines
+from server.auth import machines, reach
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.api.models_collections import CollectionSettingsSetInput
 from server.identity.app import namespace_lifecycle
@@ -24,15 +26,14 @@ from server.settings import settings
 FIELD: Final = "assistant_default_namespaces"
 
 
-def sent(
-    request: NamespaceRegisterInput | CollectionSettingsSetInput, namespace: str
-) -> list[str] | None:
-    """The set `request` sends for `namespace`, as stored (`normalized`, bounded by
+def sent(request: NamespaceRegisterInput | CollectionSettingsSetInput) -> list[str] | None:
+    """The set `request` sends for its namespace, as stored (`normalized`, bounded by
     `assistant_max_namespaces`); None when it sends none, which keeps the stored set."""
     value = request.assistant_default_namespaces
     if value is None:
         return None
-    return normalized(value, namespace=namespace, limit=int(settings.assistant_max_namespaces))
+    limit = int(settings.assistant_max_namespaces)
+    return normalized(value, namespace=request.namespace, limit=limit)
 
 
 def stored_of(row: Mapping[str, Any] | None) -> list[str]:
@@ -50,27 +51,29 @@ async def admit(written: list[str] | None, existing: Mapping[str, Any] | None, c
 
 
 async def served(
-    stored: Sequence[str], reach: namespace_lifecycle.Reach, *, admin: bool
+    stored: Sequence[str], caller_reach: namespace_lifecycle.Reach, *, admin: bool
 ) -> list[str]:
     """`stored` as the caller is served it: whole to an admin of the namespace, else only
-    the members `reach` admits, in order."""
-    if admin or not stored:
+    the members `caller_reach` admits, in order. Under a narrowed audience an admin is
+    served as any reader: the audience reads only the members it reaches too."""
+    if (admin and not reach.narrowed()) or not stored:
         return list(stored)
-    reachable = await namespace_lifecycle.reached_names(stored, reach)
+    reachable = await namespace_lifecycle.reached_names(stored, caller_reach)
     return [n for n in stored if n in reachable]
 
 
 async def served_rows(
-    org: str, namespaces: Sequence[str], administered: Collection[str]
+    org: str, namespaces: Sequence[str], administered: Iterable[str]
 ) -> dict[str, list[str]]:
     """{namespace: its set as the caller is served it} of each of `namespaces` that has a
-    registry row, whole for those in `administered`; one read, and each member reached
-    once."""
+    registry row, whole for those in `administered` but under a narrowed audience (as
+    `served`); one read, and each member reached once."""
     rows = await namespaces_repo.answer_defaults(org, namespaces)
-    others = (n for ns, held in rows.items() if ns not in administered for n in held)
+    whole = frozenset() if reach.narrowed() else frozenset(administered)
+    others = (n for ns, held in rows.items() if ns not in whole for n in held)
     reachable = await namespace_lifecycle.reached_names(others, namespace_lifecycle.reach_of(org))
     return {
-        ns: held if ns in administered else [n for n in held if n in reachable]
+        ns: held if ns in whole else [n for n in held if n in reachable]
         for ns, held in rows.items()
     }
 
