@@ -829,6 +829,9 @@ class PreconditionFailedError(LoomServerError):
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
     contributor saves the revision again without those entries.
+    `task.wont_do` and `run.progress` answer it with `reason: "kept_for_another"` when
+    their text would join text another author's write kept private: replace every text
+    field of the line in one write, or ask that author to.
     `curator.opinions_request` answers it for a prerequisite of the curator that does
     not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
     `setup`: the role named changes it; and while the namespace's newest request is

@@ -1190,6 +1190,51 @@ upload, which store no content of their own, refuse a label that names a mirror,
 its item set is stored, and each refusal past `kept_label_max_items` as it is refused,
 unless the write is a dry run (`loom.write.derived_from_mirror`).
 
+## Tasks and the run board
+
+A task outcome and a run board line are not memory rows, and the task plane does not read
+through the label condition, so a write that stores one keeps its outcome on the row
+itself: the ops that store a line (`stores_lines`: `task.complete`, `task.fail`,
+`task.wont_do`, `task.progress` and `run.progress`) take `per_item_outcome` and answer
+`withheld`, `withheld_from_readers` and `applied` as an op that stores content does.
+`labels.line_label` settles the write over the item reads that attribute it, as a memory
+write is settled, and the line is stored as two columns: `item_set_id`, the line's item
+set (0 for none), and `kept_person`, the one identity that reads its text: the person for
+a kept line, the writer identity for a withheld one, '' for a labelled one.
+
+A task's line covers its reason and outcome: `task.complete` and `task.fail` replace both
+and store their own line, and `task.wont_do`, which replaces the reason and keeps the
+outcome, joins the stored outcome's line. A task event carries the line of the note,
+reason and patch it records (`task.progress` sets the event's line and leaves the row's).
+A run's line covers `doing` and `last_action`: a report that leaves one of them in place
+joins that text's line, and a report that writes neither keeps the row's. A joined line
+carries both item sets and stays kept for its holder; one whose two sides are kept for
+different holders is refused 409, and a write that drew on no item keeps the stored line.
+A question's rows carry no line: a write that would store one on a question is refused 422.
+
+- kept or withheld: the line's text is served to its holder alone; every other reader
+  sees the row's state, times and owner, and `kept private by its author` in place of
+  each text field (`label_scope.KEPT_PRIVATE_TEXT`), and the row is counted.
+- labelled: a request whose check refuses an item of the line
+  (`namespace_labels.items_admitted`, over the item sets `namespace_labels.item_sets`
+  reads) is not served the task or event and does not count it; a run board line's text
+  reads as ''. A set whose items cannot be read refuses.
+
+The reads take the rule in the store (`server/tasks/app/per_item.py`): a list or a pull
+reads its candidates with `item_set_id` and `kept_person`, checks the distinct sets of
+the labelled lines, and reads again with the refused sets left out
+(`rows.per_item_candidates`) until a read holds none, so a page is never short; past three
+reads or `TASK_COUNT_SETS_MAX` (1,000) sets it leaves out every labelled line. A pull
+under the Postgres memory authority reads the labelled todo lines of the inbox first and
+claims with the refused sets left out. `task.counts` keeps its statement and subtracts, per
+group, the labelled lines the caller's check refuses, read by one statement of at most
+`TASK_COUNT_SETS_MAX` + 1 (group, item set) pairs; past the bound it subtracts every
+labelled line of each group. `task.updates`, `task.watch` and `task.history` drop the
+events whose labelled line the reader's check refuses, and a webhook notice, whose
+receiver is checked against no list, drops every labelled event. Each statement that reads
+`loom.tasks` or `loom.task_events` takes the filter or has an exemption with its reason
+(`tests/unit/test_task_per_item_reads.py`).
+
 ## One current version per key
 
 A memory key, a record key and a memory id are each one logical row across a target and
@@ -1509,6 +1554,14 @@ each write over it (`PER_ITEM_WRITE_MIGRATION`, a migration with no statement), 
 marks of separate migrations (`labels.per_item_ready`): until all three hold, it is
 refused 503 `OVERLOADED`, reason `rollout_incomplete`, and nothing is stored. A build before this one names `per_item_outcome` in `ignored_args`, on the
 bulk ops too, where it is a top-level field.
+
+A build before `label_scope.LINE_PER_ITEM_MIGRATION` (migration 409) reads a task row,
+a task event and a run board row without their line, so it would serve a kept line's
+text and copy a row forward without its line: a task or run board write whose line
+carries an item is refused 503 `OVERLOADED`, reason `rollout_incomplete`, until every live
+process runs it, and nothing is stored. `loom doctor --rollback-to` refuses a rollback
+below it while a task, task event or run board row carries a line with items
+(`rollback_task_lines`).
 
 A build that does not label working-memory blocks reads and writes a block under its
 target alone and serves no shadow row: its write over a block stored in the shadow starts

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import time
 
 from server.code.app.call_identity import own_actor_spellings
@@ -20,6 +21,7 @@ from server.tasks.api.models_task import (
     TaskUpdatesInput,
     TaskUpdatesOutput,
 )
+from server.tasks.app import per_item
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
     _caller_subject,
@@ -52,34 +54,42 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
         subject = _caller_subject()
         if not subject:
             return TaskListOutput(tasks=[], truncated=False)
-        rows = await repo.list_tasks(
+        rows = await per_item.listed(
             input.org,
-            from_subject=subject,
-            statuses=list(input.statuses) or None,
-            kinds=input.kinds or None,
-            # A reminder has no poster side, whatever the token's subject is.
-            exclude_kinds=sorted({REMINDER_KIND, *(_hidden_kinds() or ())}),
-            limit=input.limit + 1,
-            fields=input.fields or None,
-            newest_first=input.newest_first,
-            for_me=me,
+            lambda left: repo.list_tasks(
+                input.org,
+                from_subject=subject,
+                statuses=list(input.statuses) or None,
+                kinds=input.kinds or None,
+                # A reminder has no poster side, whatever the token's subject is.
+                exclude_kinds=sorted({REMINDER_KIND, *(_hidden_kinds() or ())}),
+                limit=input.limit + 1,
+                fields=input.fields or None,
+                newest_first=input.newest_first,
+                for_me=me,
+                left_out=left,
+            ),
         )
     else:
         if not input.inbox:
             raise _invalid("name an inbox or set posted_by_me")
         await _load_readable_inbox(input.org, input.inbox)
-        rows = await repo.list_tasks(
+        rows = await per_item.listed(
             input.org,
-            inbox=input.inbox,
-            statuses=list(input.statuses) or None,
-            kinds=input.kinds or None,
-            exclude_kinds=_hidden_kinds(),
-            posted_by=input.posted_by,
-            owner=input.owner,
-            limit=input.limit + 1,
-            fields=input.fields or None,
-            newest_first=input.newest_first,
-            for_me=me,
+            lambda left: repo.list_tasks(
+                input.org,
+                inbox=input.inbox,
+                statuses=list(input.statuses) or None,
+                kinds=input.kinds or None,
+                exclude_kinds=_hidden_kinds(),
+                posted_by=input.posted_by,
+                owner=input.owner,
+                limit=input.limit + 1,
+                fields=input.fields or None,
+                newest_first=input.newest_first,
+                for_me=me,
+                left_out=left,
+            ),
         )
     truncated = len(rows) > input.limit
     rows = rows[: input.limit]
@@ -90,6 +100,14 @@ async def handle_task_list(input: TaskListInput) -> TaskListOutput:
             for k in ("brief", "outcome"):
                 if k in d:
                     d[k] = _loads(d[k], {})
+            # The line's text as the caller reads it; its columns are the server's own.
+            reason, outcome = per_item.task_text(r, d.get("outcome"))
+            if "reason" in d:
+                d["reason"] = reason
+            if "outcome" in d:
+                d["outcome"] = outcome
+            for k in ("item_set_id", "kept_person"):
+                d.pop(k, None)
             d["task_id"] = str(d.get("task_id", ""))
             out.append(d)
         else:
@@ -106,8 +124,10 @@ async def handle_task_counts(input: TaskCountsInput) -> TaskCountsOutput:
     if input.inbox:
         await _load_readable_inbox(input.org, input.inbox)
         rows = await repo.inbox_counts(input.org, inbox=input.inbox, me=me)
+        rows = await per_item.counted(input.org, rows, inbox=input.inbox, me=me)
     else:
         rows = await repo.inbox_counts(input.org, namespace=input.namespace, me=me)
+        rows = await per_item.counted(input.org, rows, namespace=input.namespace, me=me)
     questions: list[QuestionCount] = []
     read: list[str] = []
     if input.question_namespaces:
@@ -148,7 +168,9 @@ async def handle_task_history(input: TaskHistoryInput) -> TaskHistoryOutput:
     task = await repo.fetch_task(input.org, input.task_id)
     if task is None or not await _readable(task):
         return TaskHistoryOutput(found=False, events=[])
-    rows = await repo.task_history(input.org, input.task_id, limit=input.limit)
+    rows = await per_item.served(
+        input.org, await repo.task_history(input.org, input.task_id, limit=input.limit)
+    )
     return TaskHistoryOutput(found=True, events=[_event_payload(r) for r in rows])
 
 
@@ -175,6 +197,7 @@ async def handle_task_updates(input: TaskUpdatesInput) -> TaskUpdatesOutput:
             from_subject=subject,
             warning_scope=warning_scope,
             limit=input.limit,
+            keep=functools.partial(per_item.served, input.org),
         )
         remaining = deadline - time.monotonic()
         if rows or remaining <= 0:

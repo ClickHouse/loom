@@ -29,6 +29,7 @@ from server.core.webhook_secrets import (
     webhook_secret_ref_ok,
 )
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.operations.reply_shape import ReplyChars
 from server.tasks.domain.states import BlockedOn, Disclosure, PolicyMode, TaskStatus
 
@@ -357,7 +358,8 @@ class TaskAcceptInput(_Caller, AudienceInput):
     note: str = Field(default="", max_length=4000)
 
 
-class TaskOutput(AudienceEcho):
+# The per-item fields are set only by the writes that store a line; null on the rest.
+class TaskOutput(AudienceEcho, PerItemRow, PerItemApplied):
     # The task after the transition.
     task: TaskPayload
     # The seq of the event this call wrote.
@@ -422,7 +424,7 @@ class TaskHeartbeatInput(TaskFenceInput, AudienceInput):
     lease_seconds: int | None = Field(default=None, ge=30, le=86_400)
 
 
-class TaskProgressInput(TaskFenceInput, AudienceInput):
+class TaskProgressInput(TaskFenceInput, AudienceInput, PerItemOutcomeField):
     # Progress text recorded on a `progress` event; the lease is not extended.
     note: str = Field(min_length=1, max_length=8000)
 
@@ -441,14 +443,14 @@ class TaskBlockInput(TaskFenceInput, AudienceInput):
     blocked_on: BlockedOn = "human"
 
 
-class TaskCompleteInput(TaskFenceInput, AudienceInput):
+class TaskCompleteInput(TaskFenceInput, AudienceInput, PerItemOutcomeField):
     # The result as a JSON object, stored on the task.
     outcome: dict[str, Any] = Field(default_factory=dict)
     # Free text stored on the `done` event.
     note: str = Field(default="", max_length=8000)
 
 
-class TaskFailInput(TaskFenceInput, AudienceInput):
+class TaskFailInput(TaskFenceInput, AudienceInput, PerItemOutcomeField):
     # Why it failed; stored on the row and the event.
     reason: str = Field(min_length=1, max_length=2000)
     # Any partial result as a JSON object, stored on the task.
@@ -472,6 +474,13 @@ class TaskReasonInput(_Caller, AudienceInput):
     # The claim's fence, checked against an `in_progress` task when given; None skips
     # the check.
     fence: int | None = None
+
+
+# `task.wont_do` alone stores a line, so it takes the option `task.cancel` and
+# `task.reopen` do not.
+class TaskWontDoInput(TaskReasonInput, PerItemOutcomeField):
+    """A transition anyone entitled may make, with a reason; ``fence`` is
+    required only when the caller is the current owner of an in_progress task."""
 
 
 class TaskResumeInput(_Caller, AudienceInput):

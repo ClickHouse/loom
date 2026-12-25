@@ -74,6 +74,12 @@ PER_ITEM_MIGRATION: Final = 400
 # drawn from per-item reads is stored with its items only once every live build runs it,
 # since every build at or above it keeps a row's items on each write over that row.
 PER_ITEM_WRITE_MIGRATION: Final = 402
+# The migration that gives task rows, task events and run board rows their line
+# (schemas/migrations/409_task_per_item.sql): a task outcome or run board line carries an
+# item once every live build serves a kept line's placeholder and leaves out a refused one.
+LINE_PER_ITEM_MIGRATION: Final = 409
+# What every reader but its holder reads in place of a kept task or run board line's text.
+KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 
 # The head tables: those a write that stores content writes.
 LABELLED_TABLES: Final = frozenset(

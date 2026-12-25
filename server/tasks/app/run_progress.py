@@ -21,7 +21,7 @@ import logging
 import time
 from collections.abc import Awaitable, Mapping, Sequence
 from datetime import datetime, timedelta
-from typing import Any, NamedTuple, TypedDict
+from typing import Any, NamedTuple, TypedDict, cast
 
 from pydantic import TypeAdapter
 
@@ -32,7 +32,9 @@ from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import iso_utc_ms, naive_utc_now_ms, to_naive_utc
 from server.core.errors import RunChecksLimitError
 from server.memory.api.models_decision import DecisionRow
+from server.memory.app import labels
 from server.memory.app.decision import decisions_for_runs
+from server.memory.app.labels import NO_LINE, Line
 from server.memory.app.provenance import label_actor
 from server.memory.domain.provenance import source_class_for
 from server.memory.domain.trust import HUMAN_PREFIX
@@ -56,7 +58,7 @@ from server.tasks.api.models_run import (
     RunSummary,
     VisibleTo,
 )
-from server.tasks.app import repo_ref, run_text, run_visibility
+from server.tasks.app import per_item, repo_ref, run_text, run_visibility
 from server.tasks.app.common import _readable
 from server.tasks.app.linked_runs import stored_summary
 from server.tasks.app.questions import questions_for_run
@@ -175,7 +177,14 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     checks, blacklisted = await check_rows(run, drafts, now)
     if checks:
         metrics.record_run_progress(part="check", accepted=True)
-    row, skipped = await _state_row(input, run, stored, checked=bool(checks))
+    row, skipped, line = await _state_row(input, run, stored, checked=bool(checks))
+    if line is not None:
+        out.applied = labels.per_item_applied([line.label])
+        fields = labels.per_item_fields(line.label)
+        out.withheld, out.withheld_from_readers = (
+            fields["withheld"],
+            fields["withheld_from_readers"],
+        )
     try:
         async with asyncio.TaskGroup() as tg:
             if row is not None:
@@ -210,29 +219,60 @@ async def _state_row(
     stored: RunStateRow | None,
     *,
     checked: bool,
-) -> tuple[dict[str, Any] | None, list[str]]:
-    """The live-state row the report writes, or None, and each field it does not apply,
-    as `skipped` names it. A report of checks alone writes the run's activity when it
-    comes from the run's own person on an active run with a state row; from anyone else
-    (a CI job) it writes none."""
+) -> tuple[dict[str, Any] | None, list[str], Line | None]:
+    """The live-state row the report writes, or None, each field it does not apply, as
+    `skipped` names it, and the line its text was stored with (None when it wrote none).
+    A report of checks alone writes the run's activity when it comes from the run's own
+    person on an active run with a state row; from anyone else (a CI job) it writes none."""
     org, status = input.org, str(run.get("status") or "")
     reported = {f: v for f in STATE_FIELDS if (v := getattr(input, f)) is not None}
     if not reported:
         if checked and stored is not None and status == "active":
             if await _reports_own_run(org, stored):
                 # The run row's status, as a report's merge takes it.
-                return {**touched(stored, naive_utc_now_ms()), "status": status}, []
-        return None, []
+                return {**touched(stored, naive_utc_now_ms()), "status": status}, [], None
+        return None, [], None
     refusal = await _refusal(org, status, stored)
     metrics.record_run_progress(part="state", accepted=not refusal)
     if refusal:
-        return None, [f"{f}: {refusal}" for f in reported]
+        return None, [f"{f}: {refusal}" for f in reported], None
     now = naive_utc_now_ms()
     base = stored if stored is not None else _seed(run, now)
     changes, skipped = await _changes(org, input.namespace, reported, base)
+    line = await _board_line(input, base, changes)
     row, older = merge_progress(base, changes, now, signal_seq=input.signal_seq)
     row["status"] = status
-    return row, skipped + older
+    if line is not None and (line.item_set_id or "item_set_id" in row):
+        row["item_set_id"], row["kept_person"] = line.item_set_id, line.kept_person
+    return row, skipped + older, line
+
+
+async def _board_line(
+    input: RunProgressInput, base: Mapping[str, Any], changes: Mapping[str, Any]
+) -> Line | None:
+    """The line `doing` and `last_action` are stored with once `changes` apply to `base`
+    (`labels.line_label`), None when the report writes neither: the row keeps its line. A
+    text the report leaves in place keeps its line, which joins the written text's; a
+    report that clears every text it writes stores the line of what is left."""
+    written = {f: changes[f] for f in _TEXT_LIMITS if f in changes}
+    if not written:
+        return None
+    left = any(base.get(f) for f in _TEXT_LIMITS if f not in written)
+    stored = (
+        Line(int(base.get("item_set_id") or 0), str(base.get("kept_person") or ""))
+        if left
+        else NO_LINE
+    )
+    if not any(written.values()):
+        return stored
+    ctx = labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        "run.progress",
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+    )
+    return await labels.line_label(ctx, stored=stored)
 
 
 async def _refusal(org: str, status: str, stored: RunStateRow | None) -> str:
@@ -950,6 +990,10 @@ async def _live(ch: Any, run: RunLedgerRow, checks: Awaitable[RunChecks]) -> _Li
         return _NO_LIVE
     org, ns, run_id = str(run["org"]), str(run["namespace"]), str(run["run_id"])
     stored: RunStateRow = await state_store.fetch_state(ch, org, ns, run_id) or {}
+    # Its text as the caller reads its line (`per_item.board_row`).
+    stored = cast(
+        "RunStateRow", per_item.board_row(stored, await per_item.refused_sets(org, [stored]))
+    )
     row = {**stored, "namespace": ns, "run_id": run_id}
     own, intents, waits = await asyncio.gather(
         RunCaller(org).owns(str(stored.get("actor") or "")),

@@ -48,6 +48,7 @@ from server.tasks.api.models_task import (
     TaskUpdateOutput,
     TaskUpdatesInput,
     TaskUpdatesOutput,
+    TaskWontDoInput,
 )
 from server.tasks.app.inboxes import (
     handle_inbox_list,
@@ -97,6 +98,7 @@ def _op(
     role: Role,
     idempotent: bool,
     audit: bool = False,
+    stores_lines: bool = False,
 ) -> Operation:
     return Operation(
         name=name,
@@ -107,6 +109,7 @@ def _op(
         idempotent=idempotent,
         required_role=role,
         audit=audit,
+        stores_lines=stores_lines,
     )
 
 
@@ -204,6 +207,7 @@ task_progress = _op(
     handle_task_progress,
     role=Role.WRITER,
     idempotent=False,
+    stores_lines=True,
 )
 task_defer = _op(
     "task.defer",
@@ -244,6 +248,7 @@ task_complete = _op(
     handle_task_complete,
     role=Role.WRITER,
     idempotent=False,
+    stores_lines=True,
 )
 task_fail = _op(
     "task.fail",
@@ -252,14 +257,16 @@ task_fail = _op(
     handle_task_fail,
     role=Role.WRITER,
     idempotent=False,
+    stores_lines=True,
 )
 task_wont_do = _op(
     "task.wont_do",
-    TaskReasonInput,
+    TaskWontDoInput,
     TaskOutput,
     handle_task_wont_do,
     role=Role.WRITER,
     idempotent=False,
+    stores_lines=True,
 )
 task_cancel = _op(
     "task.cancel",

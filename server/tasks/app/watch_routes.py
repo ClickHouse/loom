@@ -25,6 +25,7 @@ as the op gate does for the namespace a request names.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import time
@@ -39,6 +40,7 @@ from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
 from server.operations.base import Role
 from server.settings import settings
+from server.tasks.app import per_item
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import _err, _role_refused, _warning_read_filters
 from server.tasks.domain import cursors as task_cursors
@@ -248,6 +250,7 @@ async def task_watch(
             from_subject=subject,
             warning_scope=warning_scope,
             limit=READ_LIMIT,
+            keep=functools.partial(per_item.served, org),
         )
 
     frames = event_stream(

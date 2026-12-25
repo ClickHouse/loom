@@ -7774,8 +7774,8 @@ OPS: dict[str, OpSpec] = {
     ),
     "task.wont_do": OpSpec(
         "task.wont_do",
-        "TaskReasonInput",
-        "TaskReasonBody",
+        "TaskWontDoInput",
+        "TaskWontDoBody",
         "TaskOutput",
         False,
         "writer",
@@ -8693,6 +8693,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "run.get": {"audience": "audience"},
     "run.intent": {"audience": "audience"},
     "run.list": {"audience": "audience"},
+    "run.progress": {"per_item_outcome": ""},
     "run.reliance": {"audience": "audience"},
     "search.query": {
         "contains": "",
@@ -8733,16 +8734,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.block": {"audience": "audience"},
     "task.cancel": {"audience": "audience"},
     "task.claim": {"audience": "audience"},
-    "task.complete": {"audience": "audience"},
+    "task.complete": {"per_item_outcome": "", "audience": "audience"},
     "task.counts": {"question_namespaces": ""},
     "task.create": {"audience": "audience"},
     "task.defer": {"audience": "audience"},
-    "task.fail": {"audience": "audience"},
+    "task.fail": {"per_item_outcome": "", "audience": "audience"},
     "task.get": {"audience": "audience"},
     "task.heartbeat": {"audience": "audience"},
     "task.history": {"audience": "audience"},
     "task.list": {"for_me": "", "audience": "audience"},
-    "task.progress": {"audience": "audience"},
+    "task.progress": {"per_item_outcome": "", "audience": "audience"},
     "task.pull": {"audience": "audience"},
     "task.reassign": {"audience": "audience"},
     "task.reopen": {"audience": "audience"},
@@ -8750,7 +8751,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.unblock": {"audience": "audience"},
     "task.update": {"audience": "audience"},
     "task.updates": {"audience": "audience"},
-    "task.wont_do": {"audience": "audience"},
+    "task.wont_do": {"per_item_outcome": "", "audience": "audience"},
     "tracker.answer": {"audience": "audience"},
     "tracker.component": {"audience": "audience"},
     "tracker.contract": {"audience": "audience"},
@@ -37970,6 +37971,7 @@ class RunListOutput(TypedDict, total=False):
 
 
 class RunProgressInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: Required[str]
     namespace: Required[str]
     user_id: NotRequired[str]
@@ -37991,6 +37993,7 @@ class RunProgressInput(TypedDict, total=False):
 
 
 class RunProgressBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     user_id: NotRequired[str]
@@ -38012,6 +38015,9 @@ class RunProgressBody(TypedDict, total=False):
 
 
 class RunProgressOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     run_id: Required[str]
     state_recorded: NotRequired[bool]
     checks_recorded: NotRequired[int]
@@ -39448,6 +39454,9 @@ class TaskAcceptBody(TypedDict, total=False):
 
 
 class TaskOutput(TypedDict, total=False):
+    applied: NotRequired[Optional[list["Applied"]]]
+    withheld: NotRequired[Optional["Withheld"]]
+    withheld_from_readers: NotRequired[Optional[int]]
     audience: NotRequired[Optional[str]]
     task: Required["TaskPayload"]
     seq: NotRequired[int]
@@ -39562,6 +39571,7 @@ class TaskClaimBody(TypedDict, total=False):
 
 
 class TaskCompleteInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -39573,6 +39583,7 @@ class TaskCompleteInput(TypedDict, total=False):
 
 
 class TaskCompleteBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -39697,6 +39708,7 @@ class TaskDeferBody(TypedDict, total=False):
 
 
 class TaskFailInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -39708,6 +39720,7 @@ class TaskFailInput(TypedDict, total=False):
 
 
 class TaskFailBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -39880,6 +39893,7 @@ class TaskListOutput(TypedDict, total=False):
 
 
 class TaskProgressInput(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -39890,6 +39904,7 @@ class TaskProgressInput(TypedDict, total=False):
 
 
 class TaskProgressBody(TypedDict, total=False):
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -40083,6 +40098,32 @@ class TaskUpdatesOutput(TypedDict, total=False):
     events: Required[list["TaskEventPayload"]]
     next_seq: Required[int]
     waited_ms: Required[int]
+
+
+class TaskWontDoInput(TypedDict, total=False):
+    "A transition anyone entitled may make, with a reason; ``fence`` is"
+
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    agent: NotRequired[str]
+    task_id: Required[str]
+    reason: Required[str]
+    fence: NotRequired[Optional[int]]
+
+
+class TaskWontDoBody(TypedDict, total=False):
+    "A transition anyone entitled may make, with a reason; ``fence`` is"
+
+    per_item_outcome: NotRequired[Literal["auto", "labelled", "kept"]]
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    task_id: Required[str]
+    reason: Required[str]
+    fence: NotRequired[Optional[int]]
 
 
 class TrackerAnswerInput(TypedDict, total=False):

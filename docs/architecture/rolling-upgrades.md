@@ -13213,6 +13213,22 @@ in ClickHouse as before.
      `derived_from_mirror`. `tests/unit/test_per_item_ready.py`,
      `tests/unit/test_doctor_rollback.py` and `tests/integration/test_per_item_rollout.py`
      check N's side; the mixed-version gate does not check this rule.
+604. **A task outcome or run board line carries an item only once every live build
+     serves its line** (migration 409; `label_scope.LINE_PER_ITEM_MIGRATION`). Migration
+     409 adds `item_set_id` and `kept_person` to `loom.tasks`, `loom.task_events` and
+     `loom.run_state`, and Postgres migration 162 to its `loom.tasks`. N-1 reads those rows
+     without the columns, so it would serve a kept line's text to every reader and write
+     the next version of a row without its line. N stores a line that carries an item
+     only once `machines.fleet_at` says every live process runs migration 409, as well as
+     rule 603's three; before that the write is refused 503 `OVERLOADED`, reason
+     `rollout_incomplete`, and nothing is stored, so no such line exists while N-1 serves.
+     A rollback below migration 409 is refused by `loom doctor --rollback-to` while a
+     task, task event or run board row carries a line with items (`rollback_task_lines`).
+     N-1 ignores `per_item_outcome` on `task.complete`, `task.fail`, `task.wont_do`,
+     `task.progress` and `run.progress` and names it in `ignored_args`; an event's line
+     rides the Postgres outbox's JSON row, so no outbox column is needed.
+     `tests/unit/test_task_lines.py` and `tests/unit/test_doctor_rollback.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

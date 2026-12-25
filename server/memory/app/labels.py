@@ -63,6 +63,7 @@ from server.core.errors import (
     LabelTooWideError,
     LoomServerError,
     PerItemLabelOverLimitError,
+    PreconditionFailedError,
     ValidationError,
 )
 from server.core.label_scope import ItemRef, LapseReason, Removal, RemovalRule
@@ -787,6 +788,112 @@ def _writer_identity(ctx: WriteContext) -> str:
     """The writer identity a withheld write is kept for: the one its request's item reads
     are recorded under (`run_reads.writer_key`)."""
     return run_reads.writer_key(ctx.principal, ctx.auth).removeprefix(WRITER_KEY_PREFIX)
+
+
+# --- Task and run board lines ----------------------------------------------------------------
+
+LINE_KEPT_FOR_ANOTHER_TEXT: Final = (
+    "This text would join text kept for another author that this write leaves in place, so "
+    "nothing was stored. Replace every text field of the line in one write, or ask its "
+    "author to."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Line:
+    """The per-item outcome a task or run board line is stored with: its item set (0 for
+    none) and the one identity that reads its text ('' for every reader its items admit),
+    with the label the answer reports (None when the write drew on no item)."""
+
+    item_set_id: int = 0
+    kept_person: str = ""
+    label: LabelSet | None = None
+
+
+NO_LINE: Final = Line()
+
+
+async def line_label(ctx: WriteContext, *, stored: Line = NO_LINE) -> Line:
+    """The line a task or run board text write stores: its own outcome (`resolve_outcome`
+    over the item reads that attribute it), joined with `stored`, the line of the text the
+    write leaves in place, and its item set stored first (`record_items`). A write that
+    drew on no item keeps `stored`. A joined line carries both item sets and is kept for
+    the holder of either side; 409 when both sides are kept, for different holders. 503
+    `derivation_pending` when the reads could not be read, `rollout_incomplete` for an
+    attributed line before every live build serves lines
+    (`label_scope.LINE_PER_ITEM_MIGRATION`); 422 past `kept_label_max_items`."""
+    own = await _own_line(ctx)
+    if own.label is None:
+        return dataclasses.replace(stored, label=None)
+    label = own.label
+    if stored.item_set_id:
+        if stored.kept_person and own.kept_person and stored.kept_person != own.kept_person:
+            raise PreconditionFailedError(LINE_KEPT_FOR_ANOTHER_TEXT, reason="kept_for_another")
+        try:
+            sets = await namespace_labels.item_sets(ctx.org, (stored.item_set_id,))
+        except Exception as e:  # any failure: a line whose items are unknown is not joined
+            raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+        kept_items = sets.get(stored.item_set_id, ())
+        if not kept_items:
+            # A purge retired the stored set: its items are unknown, so nothing joins it.
+            raise DerivationPendingError(DERIVATION_PENDING_TEXT)
+        items = tuple(sorted({*kept_items, *label.items}))
+        if len(items) > int(settings.kept_label_max_items):
+            raise PerItemLabelOverLimitError(cause="kept_limit")
+        set_id = (
+            label_scope.item_set_id(items) if ctx.dry_run else await item_set_for(ctx.org, items)
+        )
+        label = dataclasses.replace(label, items=items, item_set_id=set_id)
+    if not ctx.dry_run:
+        await record_items(ctx.org, label)
+    return Line(label.item_set_id, stored.kept_person or own.kept_person, label)
+
+
+async def _own_line(ctx: WriteContext) -> Line:
+    """`line_label`'s outcome of the write itself, with no stored line."""
+    p = ctx.principal
+    if p is None:
+        return NO_LINE
+    try:
+        (read, _), token = await asyncio.gather(
+            _once(
+                ("run", ctx.org, run_reads.request_run(), p.family, "False", "True"),
+                lambda: _run_reads(ctx, p, labels_run=False, items=True),
+            ),
+            _once(("token", ctx.org, p.token_id, ctx.audience), lambda: _token_reads(ctx, p)),
+        )
+        found = await item_evidence(ctx, read, token)
+    except (run_reads.RunReadsUnavailable, LabelStateUnavailable) as e:
+        raise DerivationPendingError(DERIVATION_PENDING_TEXT) from e
+    if found.truncated:
+        raise LabelTooWideError(TOO_MANY_READS_TEXT, namespaces=(), limit=READS_MAX, cause="reads")
+    resolved = await resolve_outcome(ctx, found, requested=ctx.requested)
+    if resolved.outcome == "none":
+        return NO_LINE
+    if resolved.outcome != "refused" and not await machines.fleet_at_cached(
+        label_scope.LINE_PER_ITEM_MIGRATION
+    ):
+        raise run_reads.rollout_incomplete()
+    label = await _settled_label(ctx, LabelSet((), (), p.rule, p.kind), resolved)
+    holder = {"kept": resolved.person, "withheld": _writer_identity(ctx)}.get(resolved.outcome, "")
+    return Line(label.item_set_id, holder, label)
+
+
+def holds_line(kept_person: str) -> bool:
+    """Whether the bound request reads the text of a line kept for `kept_person`: a line
+    kept for no one, the request's person (lower-cased, as a kept line stores it) or its
+    writer identity, and every request with auth off."""
+    if not kept_person or not settings.auth_actually_required():
+        return True
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    if auth is None:
+        return False
+    if run_reads.person_read_as(auth).lower() == kept_person:
+        return True
+    writer = run_reads.writer_key(run_reads.principal(auth), auth)
+    return writer.removeprefix(WRITER_KEY_PREFIX) == kept_person
 
 
 async def revised_row(org: str, row: Any) -> RevisedRow:

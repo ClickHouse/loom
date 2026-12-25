@@ -29,7 +29,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
@@ -44,11 +44,15 @@ from server.settings import settings
 from server.tasks.domain.cursors import BACKFILLED
 from server.tasks.store import pg_service_accounts, pg_task_outbox, pg_tasks
 from server.tasks.store.rows import (
+    NONE_LEFT_OUT,
     TASK_COLS,
+    TASK_COUNT_SETS_MAX,
     TASK_FIELDS,
     GrantSubjectRow,
     InboxCountRow,
     InboxRow,
+    LabelledCountRow,
+    LeftOut,
     MissingLeaseRow,
     PolicyRow,
     ServiceAccountRow,
@@ -62,6 +66,7 @@ from server.tasks.store.rows import (
     WebhookInboxRow,
     canonical_task_id,
     is_uuid,
+    per_item_candidates,
 )
 
 log = logging.getLogger(__name__)
@@ -83,7 +88,7 @@ POLICY_COLS = (
 EVENT_COLS = (
     "org, inbox, namespace, task_id, seq, event, from_status, to_status, actor, "
     "agent, from_subject, fence, version, reason, patch, note, ts, "
-    "user_id, session_id, source_class"
+    "user_id, session_id, source_class, item_set_id, kept_person"
 )
 
 # The rows a `task_waits` slice answers, one a pair: a slice holds at most about 1,400
@@ -143,7 +148,8 @@ def _projection(fields: list[str] | None, all_cols: str, allowed: tuple[str, ...
     if not fields:
         return all_cols
     keep = [f for f in fields if f in allowed and _SAFE_IDENT.match(f)]
-    for must in ("org", "inbox", "task_id", "status", "version"):
+    # The line's columns too: a reader's check reads them (`per_item`).
+    for must in ("org", "inbox", "task_id", "status", "version", "item_set_id", "kept_person"):
         if must in allowed and must not in keep:
             keep.append(must)
     return ", ".join(keep) if keep else all_cols
@@ -503,12 +509,14 @@ async def list_tasks(
     fields: list[str] | None = None,
     newest_first: bool = False,
     for_me: Sequence[str] | None = None,
+    left_out: LeftOut = NONE_LEFT_OUT,
     ch: _CHClient | None = None,
 ) -> list[TaskRow]:
     """`posted_by` matches a task's poster subject or its agent label, for a caller that may
     read `inbox`; `from_subject` matches the poster subject alone, as a token answers for it.
     `exclude_kinds` leaves out the tasks of those kinds. `for_me` (the caller's principal
-    spellings) leaves out the questions addressed to another person."""
+    spellings) leaves out the questions addressed to another person; `left_out` the
+    labelled lines the caller's check refuses (`rows.per_item_candidates`)."""
     if pg.enabled():
         return await pg_tasks.list_tasks(
             org,
@@ -524,10 +532,13 @@ async def list_tasks(
             fields=fields,
             newest_first=newest_first,
             for_me=for_me,
+            left_out=left_out,
         )
     ch = ch or _default_client()
     where = ["org = {org:String}", "is_deleted = 0"]
     params: dict[str, Any] = {"org": org, "limit": int(limit)}
+    if candidates := per_item_candidates(left_out, params):
+        where.append(candidates)
     if inbox:
         where.append("inbox = {inbox:String}")
         params["inbox"] = inbox
@@ -582,12 +593,13 @@ async def claimable_candidates(
     now: datetime,
     limit: int,
     exclude_kinds: list[str] | None = None,
+    left_out: LeftOut = NONE_LEFT_OUT,
     ch: _CHClient | None = None,
 ) -> list[TaskRow]:
     """``todo`` rows a pull may try to claim: ``not_before`` passed, ordered
-    by priority then age, without the tasks of ``exclude_kinds``. Read with
-    sequential consistency so a task created a moment ago on another replica
-    is offered."""
+    by priority then age, without the tasks of ``exclude_kinds`` or the labelled lines
+    of ``left_out``. Read with sequential consistency so a task created a moment ago on
+    another replica is offered."""
     ch = ch or _default_client()
     where = [
         "org = {org:String}",
@@ -603,6 +615,8 @@ async def claimable_candidates(
     if exclude_kinds:
         where.append("kind NOT IN {exclude_kinds:Array(String)}")
         params["exclude_kinds"] = list(exclude_kinds)
+    if candidates := per_item_candidates(left_out, params):
+        where.append(candidates)
     return cast(
         "list[TaskRow]",
         await ch.query_all(
@@ -765,6 +779,45 @@ async def inbox_counts(
     )
 
 
+async def labelled_counts(
+    org: str,
+    *,
+    namespace: str | None = None,
+    inbox: str | None = None,
+    me: Sequence[str] = (),
+    per_set: bool = True,
+    ch: _CHClient | None = None,
+) -> list[LabelledCountRow]:
+    """The labelled lines (an item set and no holder) of `inbox_counts`' groups, per group
+    and item set, at most `TASK_COUNT_SETS_MAX` + 1 pairs; with `per_set` False, per group
+    alone (`item_set_id` 0). A count subtracts those its caller's check refuses."""
+    if pg.enabled():
+        return await pg_tasks.labelled_counts(
+            org, namespace=namespace, inbox=inbox, me=me, per_set=per_set
+        )
+    ch = ch or _default_client()
+    where = ["org = {org:String}", "is_deleted = 0", "item_set_id != 0", "kept_person = ''"]
+    params: dict[str, Any] = {"org": org, "me": list(me), "lim": TASK_COUNT_SETS_MAX + 1}
+    if namespace:
+        where.append("namespace = {ns:String}")
+        params["ns"] = namespace
+    if inbox:
+        where.append("inbox = {inbox:String}")
+        params["inbox"] = inbox
+    by_set = "item_set_id" if per_set else "toUInt64(0)"
+    return cast(
+        "list[LabelledCountRow]",
+        await ch.query_all(
+            "SELECT inbox, status, blocked_on, (kind != 'question' OR status != 'blocked' "
+            "OR q_addressed_to = '' OR has({me:Array(String)}, q_addressed_to))"
+            f" AS for_me, {by_set} AS item_set_id, count() AS n "
+            f"FROM loom.tasks FINAL WHERE {' AND '.join(where)} "
+            "GROUP BY inbox, status, blocked_on, for_me, item_set_id LIMIT {lim:UInt32}",
+            params=params,
+        ),
+    )
+
+
 # ---------------------------------------------------------------- events
 
 
@@ -898,6 +951,7 @@ async def events_since(
     inbox: str | None = None,
     from_subject: str | None = None,
     limit: int = 200,
+    keep: Callable[[list[TaskEventRow]], Awaitable[list[TaskEventRow]]] | None = None,
     ch: _CHClient | None = None,
 ) -> list[TaskEventRow]:
     """The cursor read. ``seq`` and ``ts`` are stamped from the server's clock
@@ -909,7 +963,8 @@ async def events_since(
 
     Under the Postgres authority a page stops before the scope's oldest event the send
     pass has not sent (`pg_task_outbox.page_end`), read first, and drops a second copy of
-    an event; a read names an inbox or a poster."""
+    an event; a read names an inbox or a poster. `keep` drops the events its reader is
+    not served (`per_item.served`), read on as a dropped second creation is."""
     ch = ch or _default_client()
     end = None
     if pg.enabled():
@@ -946,13 +1001,15 @@ async def events_since(
         f"SELECT {EVENT_COLS} FROM loom.task_events WHERE {' AND '.join(where)} "
         "ORDER BY seq LIMIT {limit:UInt32} SETTINGS select_sequential_consistency = 1"
     )
-    # A dropped second creation is read but not returned. A page that lost rows to it
-    # is read on from its last seq, so a cursor that sits before one moves past it:
-    # callers advance to the last row returned.
+    # A dropped second creation, or an event `keep` drops, is read but not returned. A
+    # page that lost rows to them is read on from its last seq, so a cursor that sits
+    # before one moves past it: callers advance to the last row returned.
     kept: list[TaskEventRow] = []
     while True:
         rows = cast("list[TaskEventRow]", await ch.query_all(sql, params=params))
         page = await _drop_second_creations(org, rows, ch=ch)
+        if keep is not None:
+            page = await keep(page)
         kept += _first_copies(page) if pg.enabled() else page
         if len(rows) < int(limit) or len(kept) >= int(limit):
             return kept[: int(limit)]

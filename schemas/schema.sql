@@ -6959,6 +6959,8 @@ CREATE TABLE IF NOT EXISTS loom.run_state
     `started_at` DateTime64(3) DEFAULT now64(3),
     `updated_at` DateTime64(3) DEFAULT now64(3),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     INDEX repo_id_bloom_idx repo_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
@@ -7527,6 +7529,8 @@ CREATE TABLE IF NOT EXISTS loom.task_events
     `user_id` String DEFAULT '-',
     `session_id` String DEFAULT '-',
     `source_class` LowCardinality(String) DEFAULT '',
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     INDEX idx_from_subject from_subject TYPE bloom_filter GRANULARITY 4
 )
 ENGINE = MergeTree
@@ -7649,6 +7653,8 @@ CREATE TABLE IF NOT EXISTS loom.tasks
     `q_run_namespace` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'run_namespace'), ''),
     `q_run_id` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'run_id'), ''),
     `q_addressed_to` String MATERIALIZED if(kind = 'question', JSONExtractString(brief, 'addressed_to'), ''),
+    `item_set_id` UInt64 DEFAULT 0,
+    `kept_person` String DEFAULT '',
     INDEX q_run_id_bloom_idx q_run_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)

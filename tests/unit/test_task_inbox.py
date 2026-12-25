@@ -23,7 +23,7 @@ from fastapi import HTTPException
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.tasks.api import models_task as wire
 from server.tasks.api import ops_task
-from server.tasks.app import common, inboxes, reads, sweep, transitions, trust
+from server.tasks.app import common, inboxes, per_item, reads, sweep, transitions, trust
 from server.tasks.store import repo as repo
 from server.tasks.store import rows
 from server.tasks.store.repo import ClaimResult, KeeperLeases, resolve_policy
@@ -34,7 +34,7 @@ ORG = "acme"
 
 # The modules the handlers live in. A name a test replaces is replaced in
 # each module that binds it, so every caller sees the replacement.
-HANDLER_MODULES = (common, trust, inboxes, transitions, reads, sweep)
+HANDLER_MODULES = (common, trust, inboxes, transitions, reads, sweep, per_item)
 
 
 def patch_handlers(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
@@ -101,6 +101,13 @@ class FakeLeases:
         if row is not None and row["owner"] == holder and row["fence"] == fence:
             await self.delete(task_id)
         return task_id not in self.rows
+
+
+def _left_out(row: dict, left: Any) -> bool:
+    """Whether `left` (`rows.LeftOut`) leaves the row out, as `rows.per_item_candidates`."""
+    set_id = int(row.get("item_set_id") or 0)
+    labelled = bool(set_id) and not row.get("kept_person")
+    return labelled and (left.every or set_id in left.sets)
 
 
 def _addressed_to(row: dict) -> str:
@@ -216,8 +223,11 @@ class FakeRepo:
         fields=None,
         newest_first=False,
         for_me=None,
+        left_out=None,
     ):
         rows = [r for r in self.tasks.values() if r["org"] == org and not r.get("is_deleted")]
+        if left_out:
+            rows = [r for r in rows if not _left_out(r, left_out)]
         if for_me is not None:
             rows = [r for r in rows if _addressed_to(r) in ("", *for_me)]
         if inbox:
@@ -244,7 +254,9 @@ class FakeRepo:
             out = [{k: v for k, v in r.items() if k in keep} for r in out]
         return out
 
-    async def claimable_candidates(self, org, inbox, *, kinds, now, limit, exclude_kinds=None):
+    async def claimable_candidates(
+        self, org, inbox, *, kinds, now, limit, exclude_kinds=None, left_out=None
+    ):
         rows = await self.list_tasks(
             org,
             inbox=inbox,
@@ -252,6 +264,7 @@ class FakeRepo:
             kinds=kinds,
             exclude_kinds=exclude_kinds,
             limit=limit,
+            left_out=left_out,
         )
         return [r for r in rows if r.get("not_before") is None or r["not_before"] <= now]
 
@@ -304,6 +317,22 @@ class FakeRepo:
             for (i, s, b, f), n in out.items()
         ]
 
+    async def labelled_counts(self, org, *, namespace=None, inbox=None, me=(), per_set=True):
+        out: dict[tuple[str, str, str, int, int], int] = {}
+        for r in self.tasks.values():
+            if r["org"] != org or not r.get("item_set_id") or r.get("kept_person"):
+                continue
+            if (inbox and r["inbox"] != inbox) or (namespace and r["namespace"] != namespace):
+                continue
+            for_me = int(r["status"] != "blocked" or _addressed_to(r) in ("", *me))
+            set_id = int(r["item_set_id"]) if per_set else 0
+            key = (r["inbox"], r["status"], r.get("blocked_on") or "", for_me, set_id)
+            out[key] = out.get(key, 0) + 1
+        return [
+            {"inbox": i, "status": s, "blocked_on": b, "for_me": f, "item_set_id": k, "n": n}
+            for (i, s, b, f, k), n in out.items()
+        ]
+
     # events
     async def insert_event(self, row):
         self.events.append(dict(row))
@@ -321,12 +350,15 @@ class FakeRepo:
         inbox=None,
         from_subject=None,
         limit=200,
+        keep=None,
     ):
         rows = [e for e in self.events if e["org"] == org and e["seq"] > since_seq]
         if inbox:
             rows = [e for e in rows if e["inbox"] == inbox]
         if from_subject:
             rows = [e for e in rows if e["from_subject"] == from_subject]
+        if keep is not None:
+            rows = await keep(rows)
         return rows[:limit]
 
     # principals
@@ -459,7 +491,7 @@ def test_resolve_policy_prefers_the_most_specific_row() -> None:
 
 def test_projection_keeps_identity_columns_and_drops_unknown_names() -> None:
     cols = repo._projection(["title", "drop table", "nope"], rows.TASK_COLS, rows.TASK_FIELDS)
-    assert cols == "title, org, inbox, task_id, status, version"
+    assert cols == "title, org, inbox, task_id, status, version, item_set_id, kept_person"
     assert repo._projection(None, rows.TASK_COLS, rows.TASK_FIELDS) == rows.TASK_COLS
 
 
@@ -912,7 +944,7 @@ async def test_defer_block_unblock_wont_do_reopen_carry_reasons(fake: FakeRepo) 
     )
     assert b.task.status == "blocked" and b.task.blocked_on == "sender"
     w = await transitions.handle_task_wont_do(
-        wire.TaskReasonInput(**_caller("private", "alice"), task_id=t.task_id, reason="not a bug")
+        wire.TaskWontDoInput(**_caller("private", "alice"), task_id=t.task_id, reason="not a bug")
     )
     assert w.task.status == "wont_do" and w.task.reason == "not a bug"
     with pytest.raises(HTTPException) as e:

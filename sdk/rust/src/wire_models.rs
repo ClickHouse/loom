@@ -3490,6 +3490,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("run.get", &[("audience", "audience")]),
     ("run.intent", &[("audience", "audience")]),
     ("run.list", &[("audience", "audience")]),
+    ("run.progress", &[("per_item_outcome", "")]),
     ("run.reliance", &[("audience", "audience")]),
     (
         "search.query",
@@ -3539,16 +3540,25 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("task.block", &[("audience", "audience")]),
     ("task.cancel", &[("audience", "audience")]),
     ("task.claim", &[("audience", "audience")]),
-    ("task.complete", &[("audience", "audience")]),
+    (
+        "task.complete",
+        &[("per_item_outcome", ""), ("audience", "audience")],
+    ),
     ("task.counts", &[("question_namespaces", "")]),
     ("task.create", &[("audience", "audience")]),
     ("task.defer", &[("audience", "audience")]),
-    ("task.fail", &[("audience", "audience")]),
+    (
+        "task.fail",
+        &[("per_item_outcome", ""), ("audience", "audience")],
+    ),
     ("task.get", &[("audience", "audience")]),
     ("task.heartbeat", &[("audience", "audience")]),
     ("task.history", &[("audience", "audience")]),
     ("task.list", &[("for_me", ""), ("audience", "audience")]),
-    ("task.progress", &[("audience", "audience")]),
+    (
+        "task.progress",
+        &[("per_item_outcome", ""), ("audience", "audience")],
+    ),
     ("task.pull", &[("audience", "audience")]),
     ("task.reassign", &[("audience", "audience")]),
     ("task.reopen", &[("audience", "audience")]),
@@ -3556,7 +3566,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("task.unblock", &[("audience", "audience")]),
     ("task.update", &[("audience", "audience")]),
     ("task.updates", &[("audience", "audience")]),
-    ("task.wont_do", &[("audience", "audience")]),
+    (
+        "task.wont_do",
+        &[("per_item_outcome", ""), ("audience", "audience")],
+    ),
     ("tracker.answer", &[("audience", "audience")]),
     ("tracker.component", &[("audience", "audience")]),
     ("tracker.contract", &[("audience", "audience")]),
@@ -108243,6 +108256,12 @@ impl RunListInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunProgressOutput {
+    #[serde(default = "default_run_progress_output_applied")]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(default = "default_run_progress_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_run_progress_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     pub run_id: String,
     #[serde(default = "default_run_progress_output_state_recorded")]
     pub state_recorded: bool,
@@ -108254,6 +108273,17 @@ pub struct RunProgressOutput {
     pub live_signal_at: String,
     #[serde(default = "default_run_progress_output_skipped")]
     pub skipped: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunProgressInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108270,6 +108300,12 @@ pub enum RunProgressInputWaiting {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunProgressInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<RunProgressInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -108377,6 +108413,7 @@ pub struct RunProgressInput {
 impl RunProgressInput {
     pub fn new(run_id: impl Into<String>) -> Self {
         Self {
+            per_item_outcome: None,
             org: None,
             namespace: None,
             user_id: None,
@@ -108396,6 +108433,10 @@ impl RunProgressInput {
             commits: None,
             pr_number: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: RunProgressInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
@@ -113864,6 +113905,12 @@ pub struct TaskPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TaskOutput {
+    #[serde(default = "default_task_output_applied")]
+    pub applied: Option<Vec<Applied>>,
+    #[serde(default = "default_task_output_withheld")]
+    pub withheld: Option<Withheld>,
+    #[serde(default = "default_task_output_withheld_from_readers")]
+    pub withheld_from_readers: Option<Integer>,
     #[serde(default = "default_task_output_audience")]
     pub audience: Option<String>,
     pub task: TaskPayload,
@@ -114080,7 +114127,7 @@ impl TaskBlockInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct TaskCancelInput {
+pub struct TaskReasonInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -114114,7 +114161,7 @@ pub struct TaskCancelInput {
     )]
     pub fence: Option<Option<Integer>>,
 }
-impl TaskCancelInput {
+impl TaskReasonInput {
     pub fn new(task_id: impl Into<String>, reason: impl Into<String>) -> Self {
         Self {
             audience: None,
@@ -114246,9 +114293,26 @@ impl TaskClaimInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TaskCompleteInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TaskCompleteInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<TaskCompleteInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -114291,6 +114355,7 @@ pub struct TaskCompleteInput {
 impl TaskCompleteInput {
     pub fn new(task_id: impl Into<String>, fence: impl Into<Integer>) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -114300,6 +114365,10 @@ impl TaskCompleteInput {
             outcome: None,
             note: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: TaskCompleteInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -114774,9 +114843,26 @@ impl TaskDeferInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TaskFailInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TaskFailInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<TaskFailInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -114818,6 +114904,7 @@ impl TaskFailInput {
         reason: impl Into<String>,
     ) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -114827,6 +114914,10 @@ impl TaskFailInput {
             reason: reason.into(),
             outcome: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: TaskFailInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -115410,9 +115501,26 @@ impl TaskListInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TaskProgressInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TaskProgressInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<TaskProgressInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -115448,6 +115556,7 @@ impl TaskProgressInput {
         note: impl Into<String>,
     ) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -115456,6 +115565,10 @@ impl TaskProgressInput {
             fence: fence.into(),
             note: note.into(),
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: TaskProgressInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -116306,9 +116419,26 @@ impl TaskUpdatesInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TaskWontDoInputPerItemOutcome {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "labelled")]
+    Labelled,
+    #[serde(rename = "kept")]
+    Kept,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct TaskReasonInput {
+pub struct TaskWontDoInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub per_item_outcome: Option<TaskWontDoInputPerItemOutcome>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -116342,9 +116472,10 @@ pub struct TaskReasonInput {
     )]
     pub fence: Option<Option<Integer>>,
 }
-impl TaskReasonInput {
+impl TaskWontDoInput {
     pub fn new(task_id: impl Into<String>, reason: impl Into<String>) -> Self {
         Self {
+            per_item_outcome: None,
             audience: None,
             org: None,
             namespace: None,
@@ -116353,6 +116484,10 @@ impl TaskReasonInput {
             reason: reason.into(),
             fence: None,
         }
+    }
+    pub fn per_item_outcome(mut self, per_item_outcome: TaskWontDoInputPerItemOutcome) -> Self {
+        self.per_item_outcome = Some(per_item_outcome);
+        self
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
         self.audience = Some(Some(audience.into()));
@@ -138301,6 +138436,15 @@ fn default_run_list_output_total() -> Option<Integer> {
 fn default_run_list_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_run_progress_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_progress_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_progress_output_withheld_from_readers() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_run_progress_output_state_recorded() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -139256,6 +139400,15 @@ fn default_stewardship_list_output_fallback_problem() -> Option<StewardshipListO
     serde_json::from_str("null").expect("schema default")
 }
 fn default_stewardship_review_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_task_output_applied() -> Option<Vec<Applied>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_task_output_withheld() -> Option<Withheld> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_task_output_withheld_from_readers() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_task_output_audience() -> Option<String> {

@@ -2357,6 +2357,13 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
   bot there with `loom bot create --replace`, which ends its earlier tokens. After the
   roll-forward, where `loom bot list` no longer shows the flag, re-create the bot with the
   command the line prints plus the trust flags it was made with.
+- `rollback_task_lines`, below the release that stores task and run board lines with their
+  per-item entries (migration 409), fails while a task, a task event or a run board row
+  carries such a line: the older build reads no line, so it serves a task outcome, reason,
+  progress note or run board line kept for its author, or labelled for the readers its
+  items admit, to every reader of the inbox or run. Under the Postgres memory authority it
+  also reads the tasks Postgres holds. Erase those tasks and runs first, or roll forward
+  instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

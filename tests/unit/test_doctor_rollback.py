@@ -18,6 +18,7 @@ from server.core.label_scope import (
     LABEL_MIGRATION,
     LABEL_READER_MIGRATION,
     LABELLED_TABLES,
+    LINE_PER_ITEM_MIGRATION,
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
@@ -44,6 +45,7 @@ class FakeCH:
         per_item: int = 0,
         item_sets: bool = False,
         item_reads: bool = False,
+        task_lines: int = 0,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -51,7 +53,7 @@ class FakeCH:
         # Rows of label set 7, which carries items, in each table's shadows; label set 9
         # carries none, and 8 carries items no row names any more.
         self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
-        self.item_reads = item_reads
+        self.item_reads, self.task_lines = item_reads, task_lines
         self.tables: list[str] = []
         self.by_set: list[str] = []
 
@@ -60,6 +62,8 @@ class FakeCH:
             raise ConnectionError("connection refused")
         if "FROM loom.run_reads" in sql:
             return [{"1": 1}] if self.item_reads else []
+        if "FROM loom.run_state" in sql:
+            return [{"n": self.task_lines}]
         if "FROM loom.label_sets" in sql:
             return [{"label_set_id": "7"}, {"label_set_id": "8"}] if self.item_sets else []
         if "GROUP BY label_set_id" in sql:
@@ -99,11 +103,37 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_whose_writes_keep_items_checks_nothing_more() -> None:
-    ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True)
-    lines = _lines(PER_ITEM_WRITE_MIGRATION, ch)
+def test_a_target_that_serves_lines_checks_nothing_more() -> None:
+    ch = FakeCH(bots=[_bot("x")], per_item=1, item_reads=True, task_lines=1)
+    lines = _lines(LINE_PER_ITEM_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
+
+
+@pytest.mark.parametrize("target", [PER_ITEM_WRITE_MIGRATION, LINE_PER_ITEM_MIGRATION - 1])
+def test_below_the_line_release_a_line_that_carries_items_fails(target: int) -> None:
+    """A build that reads no task line serves a kept or labelled line's text to every
+    reader of its inbox or run board."""
+    lines = _lines(target, FakeCH(bots=[_bot("x")], per_item=1, item_reads=True, task_lines=2))
+    assert list(lines) == ["rollback_target", "rollback_task_lines"]
+    grade, detail = lines["rollback_task_lines"]
+    assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
+    assert _lines(target, FakeCH())["rollback_task_lines"][0] == PASS
+    unread = _lines(target, FakeCH(broken="FROM loom.run_state"))["rollback_task_lines"]
+    assert unread[0] == FAIL and unread[1].startswith("could not read")
+
+
+def test_under_postgres_a_task_line_postgres_holds_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ClickHouse may not yet hold a task Postgres committed, so the twin is read too."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"?column?": 1}] if sql == doctor_rollback._PG_TASK_LINE else []
+
+    out = doctor_rollback.rollback_checks(
+        PER_ITEM_WRITE_MIGRATION, query=FakeCH(), pg_query=twin, now_ms=NOW_MS
+    )
+    assert {n: g for n, g, _ in out}["rollback_task_lines"] == FAIL
 
 
 @pytest.mark.parametrize("target", [PER_ITEM_MIGRATION, PER_ITEM_WRITE_MIGRATION - 1])
@@ -111,7 +141,7 @@ def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int)
     """A build that reads such rows but writes over them without their items would store a
     revision, consolidation, declassification or copy for every reader of the target."""
     lines = _lines(target, FakeCH(bots=[_bot("x")], per_item=1, item_reads=True))
-    assert list(lines) == ["rollback_target", "rollback_per_item_rows"]
+    assert list(lines) == ["rollback_target", "rollback_per_item_rows", "rollback_task_lines"]
     grade, detail = lines["rollback_per_item_rows"]
     assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
     assert f"below migration {PER_ITEM_WRITE_MIGRATION}" in detail
@@ -126,6 +156,7 @@ def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_f
         "rollback_per_item_rows",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_task_lines",
     ]
     assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
@@ -139,6 +170,7 @@ def test_a_target_that_writes_labels_checks_only_the_per_item_rows_reads_and_fla
         "rollback_per_item_rows",
         "rollback_per_item_reads",
         "rollback_isolating_bots",
+        "rollback_task_lines",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 
@@ -229,6 +261,7 @@ def test_under_postgres_any_label_set_that_carries_items_fails(
         doctor_rollback._PG_ITEM_LABEL_SET,
         doctor_rollback._PG_ITEM_READS,
         doctor_rollback._PG_ISOLATING_BOTS,
+        doctor_rollback._PG_TASK_LINE,
     ]
     assert ch.by_set == []
     if held:

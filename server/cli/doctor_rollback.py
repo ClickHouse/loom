@@ -22,7 +22,11 @@ tokens of a bot that keeps contexts apart, so the check names each such bot with
 commands that restore it. Every line reads ClickHouse with the deployment's credentials,
 except the label sets, the item reads and the bots that keep contexts apart, which it
 reads from Postgres under that memory authority; none needs a running server
-(docs/operations/upgrades.md).
+(docs/operations/upgrades.md). Below the release that stores a task or run board line with
+its items (`label_scope.LINE_PER_ITEM_MIGRATION`) a build would serve a line's text to every
+reader of its inbox or run board, so the check refuses while a task, a task event or a run
+board row carries a line with items, read from Postgres too for the tasks it holds under
+its memory authority.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ from server.core.label_scope import (
     LABEL_MIGRATION,
     LABEL_READER_MIGRATION,
     LABELLED_TABLES,
+    LINE_PER_ITEM_MIGRATION,
     PER_ITEM_LABEL_MIGRATION,
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
@@ -117,6 +122,15 @@ _PG_ITEM_LABEL_SET = "SELECT 1 FROM loom.label_sets WHERE item_set_id != 0 LIMIT
 _ITEM_READS = "SELECT 1 FROM loom.run_reads WHERE kind = 'item' AND expires_at > now() LIMIT 1"
 # The same, in the Postgres twin.
 _PG_ITEM_READS = "SELECT 1 FROM loom.run_read_items LIMIT 1"
+
+# Whether a task, a task event or a run board row carries a line with items: row metadata
+# alone. Any version counts, since an older build would serve the text of each.
+_TASK_LINES = """
+SELECT (SELECT count() FROM loom.tasks WHERE item_set_id != 0)
+     + (SELECT count() FROM loom.task_events WHERE item_set_id != 0)
+     + (SELECT count() FROM loom.run_state WHERE item_set_id != 0) AS n"""
+# The same for the tasks the Postgres twin holds.
+_PG_TASK_LINE = "SELECT 1 FROM loom.tasks WHERE item_set_id <> 0 LIMIT 1"
 
 # The shadow rows of one labelled table by label set: row metadata alone.
 _SHADOW_ROWS_BY_SET = """
@@ -322,6 +336,28 @@ def _per_item_line(query: Query, pg_query: Query | None, target_schema: int) -> 
     )
 
 
+def _task_lines_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a task, a task event or a run board row carries a line with items: a
+    build below `LINE_PER_ITEM_MIGRATION` reads no line, so it serves a kept line's text and
+    a labelled one to every reader. Under the Postgres memory authority (`pg_query`) the
+    tasks are read there as well, since ClickHouse may not yet hold a row Postgres
+    committed."""
+    try:
+        rows = int(query(_TASK_LINES, {})[0]["n"])
+        held = rows > 0 or (pg_query is not None and bool(pg_query(_PG_TASK_LINE, {})))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_task_lines", FAIL, f"could not read the task lines: {e}")
+    if not held:
+        return ("rollback_task_lines", PASS, "no task or run board line carries items")
+    return (
+        "rollback_task_lines",
+        FAIL,
+        "task or run board lines carry per-item entries, and a build below migration "
+        f"{LINE_PER_ITEM_MIGRATION} serves their text to every reader of the inbox or run "
+        "board. Erase those tasks and runs first, or roll forward instead.",
+    )
+
+
 def _item_reads_line(query: Query, pg_query: Query | None) -> Line:
     """WARN while per-item reads are held. An older build's document purge leaves those of
     a purged document, which ClickHouse drops once they expire; under the Postgres memory
@@ -404,7 +440,7 @@ def rollback_checks(
     pg_read = (pg_query or _pg_rows) if pg.enabled() else None
     now = int(time.time() * 1000) if now_ms is None else now_ms
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= PER_ITEM_WRITE_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= LINE_PER_ITEM_MIGRATION:
         return lines
     with sequential_reads():
         if target_schema < LABEL_MIGRATION:
@@ -412,8 +448,10 @@ def rollback_checks(
             lines.append(_registered_line(run))
         if target_schema < LABEL_READER_MIGRATION:
             lines.append(_label_state_line(run))
-        lines.append(_per_item_line(run, pg_read, target_schema))
+        if target_schema < PER_ITEM_WRITE_MIGRATION:
+            lines.append(_per_item_line(run, pg_read, target_schema))
         if target_schema < PER_ITEM_MIGRATION:
             lines.append(_item_reads_line(run, pg_read))
             lines.append(_isolating_line(run, pg_read))
+        lines.append(_task_lines_line(run, pg_read))
     return lines

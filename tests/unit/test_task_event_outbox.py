@@ -120,6 +120,18 @@ def test_an_event_round_trips_whole_with_the_defaults_task_events_fills() -> Non
         assert row[column] == event[column], column  # type: ignore[literal-required]
 
 
+def test_an_events_line_reaches_task_events_whole() -> None:
+    """A kept line's event keeps its holder through the outbox, so the watch stream and a
+    notice read it as kept; an event without a line takes the defaults, so the rows of one
+    send carry the same columns."""
+    lined = {**_event(7), "item_set_id": 2**63 + 5, "kept_person": "x@example.com"}
+    row = pg_task_outbox.decode(pg_task_outbox.encode(lined))  # type: ignore[arg-type]
+    assert (row["item_set_id"], row["kept_person"]) == (2**63 + 5, "x@example.com")
+    plain = pg_task_outbox.decode(pg_task_outbox.encode(_event(8)))
+    assert (plain["item_set_id"], plain["kept_person"]) == (0, "")
+    assert set(plain) == set(row)
+
+
 def test_an_event_reads_with_the_milliseconds_task_events_keeps() -> None:
     stamped = TS.replace(microsecond=678901)  # a seq's microseconds
     row = pg_task_outbox.decode(pg_task_outbox.encode(_event(7, ts=stamped)))

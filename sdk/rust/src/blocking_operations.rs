@@ -8997,7 +8997,7 @@ impl crate::blocking::Client {
     /// Call `task.wont_do`.
     pub fn task_wont_do(
         &self,
-        request: crate::TaskReasonInput,
+        request: crate::TaskWontDoInput,
     ) -> Result<crate::TaskOutput, crate::Error> {
         self.task_wont_do_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
@@ -9006,7 +9006,7 @@ impl crate::blocking::Client {
     /// Call `task.wont_do` with per-request options and metadata.
     pub fn task_wont_do_with_options(
         &self,
-        request: crate::TaskReasonInput,
+        request: crate::TaskWontDoInput,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::TaskOutput>, crate::CallFailure> {
         self.call("task.wont_do", &request, options)
@@ -9014,7 +9014,7 @@ impl crate::blocking::Client {
     /// Call `task.cancel`.
     pub fn task_cancel(
         &self,
-        request: crate::TaskCancelInput,
+        request: crate::TaskReasonInput,
     ) -> Result<crate::TaskOutput, crate::Error> {
         self.task_cancel_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
@@ -9023,7 +9023,7 @@ impl crate::blocking::Client {
     /// Call `task.cancel` with per-request options and metadata.
     pub fn task_cancel_with_options(
         &self,
-        request: crate::TaskCancelInput,
+        request: crate::TaskReasonInput,
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::TaskOutput>, crate::CallFailure> {
         self.call("task.cancel", &request, options)

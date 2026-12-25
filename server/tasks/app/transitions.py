@@ -23,6 +23,8 @@ from server.core import leases, pg, readiness
 from server.core.datetimes import utc_now as _now
 from server.core.errors import PreconditionFailedError
 from server.core.nesting import ANSWER_CUT, cut_copy
+from server.memory.app import labels
+from server.memory.app.labels import NO_LINE, Line
 from server.observability.metrics import record_question_event
 from server.tasks.api.models_task import (
     TaskAcceptInput,
@@ -45,7 +47,9 @@ from server.tasks.api.models_task import (
     TaskUnblockInput,
     TaskUpdateInput,
     TaskUpdateOutput,
+    TaskWontDoInput,
 )
+from server.tasks.app import per_item
 from server.tasks.app import wakeups as task_wakeups
 from server.tasks.app.common import (
     EDITABLE,
@@ -142,7 +146,11 @@ async def _prior_task(prior: TaskRow, *, backfill: bool = True) -> TaskCreateOut
         backfill = False
     if backfill and prior["status"] in ("todo", "triage") and int(prior["fence"]) == 0:
         await _backfill_created_event(prior)
-    return TaskCreateOutput(task=_payload(prior), created=False, seq=int(prior["version"]))
+    task = _payload(prior)
+    if await per_item.left_out(prior["org"], prior):
+        # The poster's own task, whose line its check refuses: its state, not that text.
+        task = task.model_copy(update=per_item.PRIVATE_FIELDS)
+    return TaskCreateOutput(task=task, created=False, seq=int(prior["version"]))
 
 
 async def _backfill_created_event(
@@ -473,25 +481,33 @@ async def _pull(
     hidden_kinds = _hidden_kinds()
     while True:
         if input.status == "triage":
-            rows = await repo.list_tasks(
+            rows = await per_item.listed(
                 input.org,
-                inbox=input.inbox,
-                statuses=["triage"],
-                kinds=input.kinds or None,
-                exclude_kinds=hidden_kinds,
-                limit=input.limit,
+                lambda left: repo.list_tasks(
+                    input.org,
+                    inbox=input.inbox,
+                    statuses=["triage"],
+                    kinds=input.kinds or None,
+                    exclude_kinds=hidden_kinds,
+                    limit=input.limit,
+                    left_out=left,
+                ),
             )
             claimed = rows
         elif pg.enabled():
             await _pull_pg(input, claimed, claimant, actor, lease_seconds, hidden_kinds)
         else:
-            cands = await repo.claimable_candidates(
+            cands = await per_item.listed(
                 input.org,
-                input.inbox,
-                kinds=input.kinds or None,
-                exclude_kinds=hidden_kinds,
-                now=_naive(_now()) or _now(),
-                limit=max(input.limit * 2, input.limit),
+                lambda left: repo.claimable_candidates(
+                    input.org,
+                    input.inbox,
+                    kinds=input.kinds or None,
+                    exclude_kinds=hidden_kinds,
+                    now=_naive(_now()) or _now(),
+                    limit=max(input.limit * 2, input.limit),
+                    left_out=left,
+                ),
             )
             for cand in cands:
                 # A claim that won its compare-and-set lands in `claimed` even
@@ -533,7 +549,9 @@ async def _pull_pg(
 ) -> None:
     """The pull under the Postgres authority: one UPDATE claims up to the limit, skipping
     the rows other pulls hold, committed with the claimed events. The claimed rows are in
-    `claimed` before the commit, so a pull cancelled from then on returns them."""
+    `claimed` before the commit, so a pull cancelled from then on returns them. The
+    labelled lines the caller's check refuses are read first and left out."""
+    left = await per_item.pull_left_out(input.org, input.inbox)
     async with pg_tasks.writing() as w:
         rows = await pg_tasks.pull(
             w,
@@ -545,6 +563,7 @@ async def _pull_pg(
             actor=actor,
             kinds=input.kinds or None,
             exclude_kinds=hidden_kinds,
+            left_out=left,
         )
         claimed += rows
         await pg_task_outbox.insert(
@@ -658,11 +677,41 @@ async def _heartbeat_pg(
     return row, seq
 
 
+async def _line(input: Any, task: TaskRow, op: str, *, keeps_outcome: bool = False) -> Line:
+    """The line `op`'s text is stored with (`labels.line_label`), written into the task's
+    namespace. `keeps_outcome`: the write leaves the row's outcome in place, so a stored
+    outcome's line joins its own. A question's rows carry no line, since the question
+    reads serve them unchecked: a write that would store one answers 422."""
+    ctx = labels.WriteContext.current(
+        input.org, str(task["namespace"]), op, requested=input.per_item_outcome
+    )
+    stored = NO_LINE
+    if keeps_outcome and _loads(task.get("outcome"), {}):
+        stored = Line(int(task.get("item_set_id") or 0), str(task.get("kept_person") or ""))
+    line = await labels.line_label(ctx, stored=stored)
+    if line.item_set_id and is_question(task):
+        raise _invalid(_QUESTION_ONLY)
+    return line
+
+
+def _line_output(row: TaskRow, seq: int, line: Line) -> TaskOutput:
+    """The answer of a write that stored `line`: how its text was stored, as a memory
+    write answers it."""
+    return TaskOutput(
+        task=_payload(row),
+        seq=seq,
+        applied=labels.per_item_applied([line.label]),
+        **labels.per_item_fields(line.label),
+    )
+
+
 @task_write
 async def handle_task_progress(input: TaskProgressInput) -> TaskOutput:
-    """Record a progress note on a claimed task without extending its lease."""
+    """Record a progress note on a claimed task without extending its lease. The note's
+    line goes on its event; the row's is unchanged."""
 
     task = await _load_owned(input.org, input.task_id, agent=input.agent, fence=input.fence)
+    line = await _line(input, task, "task.progress")
     row, seq = await _record(
         task,
         event="progress",
@@ -670,8 +719,9 @@ async def handle_task_progress(input: TaskProgressInput) -> TaskOutput:
         agent=input.agent,
         note=input.note,
         owned=(input.agent, input.fence),
+        line=line,
     )
-    return TaskOutput(task=_payload(row), seq=seq)
+    return _line_output(row, seq, line)
 
 
 async def _load_for_park(
@@ -822,7 +872,10 @@ async def handle_task_resume(input: TaskResumeInput) -> TaskOutput:
 async def _finish(
     input: Any, *, status: str, event: str, reason: str, outcome: dict[str, Any], note: str = ""
 ) -> TaskOutput:
+    """Complete or fail: the write replaces the row's reason and outcome, so the row takes
+    the write's own line, as its event does."""
     task = await _load_owned(input.org, input.task_id, agent=input.agent, fence=input.fence)
+    line = await _line(input, task, f"task.{'complete' if status == 'done' else 'fail'}")
     await _drop_lease(task)
     row, seq = await _record(
         task,
@@ -833,12 +886,15 @@ async def _finish(
         note=note,
         patch={"outcome_keys": sorted(outcome.keys())},
         owned=(input.agent, int(input.fence)),
+        line=line,
         status=status,
         owner="",
         lease_until=None,
         outcome=json.dumps(outcome, sort_keys=True, default=str),
+        item_set_id=line.item_set_id,
+        kept_person=line.kept_person,
     )
-    return TaskOutput(task=_payload(row), seq=seq)
+    return _line_output(row, seq, line)
 
 
 @task_write
@@ -881,13 +937,15 @@ async def _load_for_reason_op(input: TaskReasonInput) -> tuple[TaskRow, bool, bo
 
 
 @task_write
-async def handle_task_wont_do(input: TaskReasonInput) -> TaskOutput:
-    """Owner side (an approver from triage, the owner from anywhere)."""
+async def handle_task_wont_do(input: TaskWontDoInput) -> TaskOutput:
+    """Owner side (an approver from triage, the owner from anywhere). The reason replaces
+    the row's and its outcome stays, so the row's line joins the reason's."""
 
     task, owner_side, unverified = await _load_for_reason_op(input)
     if not owner_side:
         _owner_refusal(unverified)
         raise _not_found()
+    line = await _line(input, task, "task.wont_do", keeps_outcome=True)
     # The lease goes before the status row, so a claim racing this one finds none.
     await _drop_lease(task)
     row, seq = await _record(
@@ -896,11 +954,14 @@ async def handle_task_wont_do(input: TaskReasonInput) -> TaskOutput:
         actor=_actor(f"process:{input.agent}"),
         agent=input.agent,
         reason=input.reason,
+        line=line,
         status="wont_do",
         owner="",
         lease_until=None,
+        item_set_id=line.item_set_id,
+        kept_person=line.kept_person,
     )
-    return TaskOutput(task=_payload(row), seq=seq)
+    return _line_output(row, seq, line)
 
 
 @task_write

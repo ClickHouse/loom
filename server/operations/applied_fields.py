@@ -322,6 +322,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind opens the run without linking it to the run it continues,
     # and names `parent_run` in `ignored_args`; one that links it echoes it.
     "run.begin": {"parent_run": "parent_run"},
+    # A server a release behind stores the run board line for every reader and names
+    # `per_item_outcome` in `ignored_args`; so do the task writes that store a line.
+    "run.progress": {**_PER_ITEM_FIELDS},
     # A window and the tag fields, as for memory.search; `include_turns` as for
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
@@ -355,8 +358,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "skill.decide": {"dry_run": "dry_run"},
     # A server a release behind lists every question, another person's too, and counts no
     # fleet's questions; `ignored_args` alone tells.
+    "task.complete": {**_PER_ITEM_FIELDS},
     "task.counts": {"question_namespaces": ""},
+    "task.fail": {**_PER_ITEM_FIELDS},
     "task.list": {"for_me": ""},
+    "task.progress": {**_PER_ITEM_FIELDS},
+    "task.wont_do": {**_PER_ITEM_FIELDS},
     # A server that labels working-memory blocks answers `label_checked`; one a release
     # behind names these fields in `ignored_args` and stores the block unlabelled.
     "working_memory.append": {**_RUN_LABEL_FIELDS, **_PER_ITEM_FIELDS},

@@ -35,6 +35,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import IdentityName, version_number
 from server.memory.api.models_decision import DecisionRow
+from server.memory.api.models_labels import PerItemApplied, PerItemOutcomeField, PerItemRow
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyChars
@@ -617,7 +618,7 @@ class RunCompleteOutput(BaseModel):
     commits_recorded: int = 0
 
 
-class RunProgressInput(BaseModel):
+class RunProgressInput(PerItemOutcomeField):
     org: str
     namespace: str
     # The run's user and conversation, as run.begin took them (empty reads as `-`): a
@@ -672,7 +673,8 @@ class RunProgressInput(BaseModel):
         return v
 
 
-class RunProgressOutput(BaseModel):
+# The per-item fields describe the line `doing` and `last_action` were stored with.
+class RunProgressOutput(PerItemRow, PerItemApplied):
     # The run the report named.
     run_id: str
     # Whether the run's live state was written.

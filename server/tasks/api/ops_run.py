@@ -71,6 +71,8 @@ run_progress = Operation(
     maturity="experimental",
     # Hooks send the reply's first sentence and the commands they chose, as run.begin does.
     session_content=True,
+    # `doing` and `last_action` are the run board's line.
+    stores_lines=True,
     input_model=RunProgressInput,
     output_model=RunProgressOutput,
     handler=handle_run_progress,

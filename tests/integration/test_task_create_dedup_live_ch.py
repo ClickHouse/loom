@@ -806,7 +806,7 @@ async def test_a_create_retry_racing_an_end_leaves_no_lease_row(
     monkeypatch.setattr(transitions, "_drop_lease", drop_then_retry)
     end = transitions.handle_task_cancel if op == "cancel" else transitions.handle_task_wont_do
     out = await end(
-        wire.TaskReasonInput(
+        wire.TaskWontDoInput(
             org=org,
             namespace=body["namespace"],
             agent="poster" if op == "cancel" else "bot",
