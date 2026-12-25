@@ -21,12 +21,14 @@ live call is run once (`entity_fresh`), and its leg's audit row is the one recor
 
 from __future__ import annotations
 
+import asyncio
 import bisect
 from collections.abc import Iterable, Mapping
 from itertools import batched
 
 from server.auth.context import current_auth
 from server.core import request_work
+from server.core.fresh import Fresh
 from server.knowledge.api.models_knowledge import EntityOut, KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.api.models_links import LinksRequest
 from server.knowledge.app import (
@@ -54,13 +56,13 @@ async def fetch_entity(
 ) -> KnowledgeGetOutput:
     """The answer of a read of the entity address `input.source_uri`, projected to
     `keep`: the record in `entity_record` where `keep` holds it (`_entity_out`), labelled
-    by its namespace, with `fresh` what its live call reads now (`_fresh`), and with
-    `graph` the links `input.links` names, else the items that mention the record
-    (`_mentions`), in what the reply budget leaves beside the rest. A field of a
-    document's read is refused before anything is read (422 `entity_option`). An `item`
-    of a call of several answers its record alone: the call refused the item's own fields
-    before reading any, its other fields are meant for its documents, and its one graph
-    holds the links."""
+    by its namespace, with `fresh` what its live call reads now (`_live`), run beside the
+    walk, and with `graph` the links `input.links` names, else the items that mention the
+    record (`_mentions`), each in what the reply budget leaves beside the rest
+    (`_fit_fresh`, `_graph`). A field of a document's read is refused before anything is
+    read (422 `entity_option`). An `item` of a call of several answers its record alone:
+    the call refused the item's own fields before reading any, its other fields are meant
+    for its documents, and its one graph holds the links."""
     if not item:
         refuse_document_fields(input)
     served = await _served(input)
@@ -76,9 +78,18 @@ async def fetch_entity(
         out.entity_record = await _entity_out(input.org, served)
     await item_labels.label_answer(input.org, out, r.namespace)
     out._projection = keep  # before the fresh rows and the graph are measured
-    walk = None if item else await _mentions(input, served, out)
-    if input.fresh:
-        await _fresh(input, served, out, walk)
+    # The live call starts before the walk, which it does not wait on, so it has the whole
+    # fresh deadline; the walk runs in the request's own context, where it notes its shape.
+    live = asyncio.ensure_future(_live(input, served)) if input.fresh else None
+    try:
+        walk = None if item else await _mentions(input, served, out)
+    except BaseException:
+        if live is not None:
+            live.cancel()
+            await asyncio.gather(live, return_exceptions=True)
+        raise
+    if live is not None:
+        _fit_fresh(input, out, await live, walk)
     if walk is not None:
         await _graph(input, out, walk)
     metrics.record_entity_fetch("found")
@@ -116,19 +127,25 @@ async def _served(input: KnowledgeGetInput) -> Served | None:
     return records.get(input.source_uri)
 
 
-async def _fresh(
-    input: KnowledgeGetInput, served: Served, out: KnowledgeGetOutput, walk: LinkWalk | None
-) -> None:
-    """`out.fresh`: the rows the live call of the record's kind reads now
-    (`entity_fresh`), for the request's live reach and until the fetch's fresh deadline,
-    the leading ones that fit the reply budget beside the rest of `out` and the least
-    graph `walk` serves (`_fits`), `rows_cut` set when any is left out; or why it read
-    none, in `fresh_unavailable`. Rows make the answer's `source_class` `external`: its
-    label says so, and over MCP they are fenced."""
+async def _live(input: KnowledgeGetInput, served: Served) -> entity_fresh.EntityFresh:
+    """What the live call of the record's kind reads now (`entity_fresh`), for the
+    request's live reach and until the fetch's fresh deadline."""
     reach = broker.request_reach(current_auth())
-    got = await entity_fresh.run_entity_fresh(
+    return await entity_fresh.run_entity_fresh(
         input.org, served, reach, deadline=fresh_reads.fresh_deadline()
     )
+
+
+def _fit_fresh(
+    input: KnowledgeGetInput,
+    out: KnowledgeGetOutput,
+    got: entity_fresh.EntityFresh,
+    walk: LinkWalk | None,
+) -> None:
+    """`out.fresh`: the leading rows of `got` that fit the reply budget beside the rest of
+    `out` and the least graph `walk` serves (`_fits`), `rows_cut` set when any is left
+    out; or why none were read, in `fresh_unavailable`. Rows make the answer's
+    `source_class` `external`: its label says so, and over MCP their text is fenced."""
     out._fresh_leg = got.leg
     metrics.record_fetch_fresh(outcome=got.outcome)
     read = got.fresh
@@ -138,15 +155,19 @@ async def _fresh(
     out.source_class = "external"
     rows = read.rows
 
-    def fits(n: int) -> bool:
-        out.fresh = read.model_copy(
+    def first(n: int) -> Fresh:
+        return read.model_copy(
             update={"rows": rows[:n], "rows_cut": read.rows_cut or n < len(rows)}
         )
-        return _fits(input, out, walk)
 
-    if not fits(len(rows)):
-        over = bisect.bisect_left(range(len(rows)), True, key=lambda n: not fits(n))
-        fits(max(over - 1, 0))
+    def fits(n: int) -> bool:
+        return _fits(input, out.model_copy(update={"fresh": first(n)}), walk)
+
+    n = len(rows)
+    if not fits(n):
+        # The most leading rows that fit: each row more makes the answer longer.
+        n = bisect.bisect_left(range(n), True, key=lambda k: not fits(k + 1))
+    out.fresh = first(n)
 
 
 def _fits(input: KnowledgeGetInput, out: KnowledgeGetOutput, walk: LinkWalk | None) -> bool:

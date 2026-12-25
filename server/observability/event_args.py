@@ -1500,9 +1500,9 @@ def _fresh_column(result: dict[str, Any]) -> dict[str, str]:
     """`out_fresh`: how many documents a `knowledge.get` with `fresh` served each outcome
     of a source's read now counts, as `unchanged=2,changed=1,no_binding=1`: labelled as
     `loom.fetch.fresh_total` labels them (`server.core.fresh.outcome`), or by why the
-    source was not read; an entity address's as `entity:ok` when its live call read rows,
-    else `entity:` and why it did not. Counts only, never a value the source sent; nothing
-    for a read without `fresh`."""
+    source was not read; an entity address's as `entity:ok` when its live call answered,
+    rows or none, else `entity:` and why it did not. Counts only, never a value the source
+    sent; nothing for a read without `fresh`."""
     items = result.get("items")
     answers = items if isinstance(items, list) else [result]
     counts: dict[str, int] = {}

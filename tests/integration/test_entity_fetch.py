@@ -14,13 +14,16 @@ With `fresh`, the fetch runs that call once and answers its rows beside the reco
 one `live.leg` audit row naming the source, its credential mode and the address; a record
 of `site`, a kind with no binding, answers `no_binding` and runs nothing. An agent on the
 `coding+context` listing follows the item's mention to the record, reads its current
-state with `fresh`, then runs the source's other operation with the call's parameters.
+state with `fresh`, then runs the source's other operation with the call's parameters. A
+call whose upstream does not answer answers `deadline` within the fetch's fresh deadline.
 
 Skips without LOOM_CH_HOST."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
+import time
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from typing import Any
@@ -362,6 +365,44 @@ async def test_a_kind_with_no_binding_answers_no_binding_and_runs_nothing(
     assert (out["found"], out["entity_record"]["names"]) == (True, ["HQ"]), out
     assert out["fresh_unavailable"] == "no_binding" and "fresh" not in out, out
     assert fetched.runs == [] and audited == []
+
+
+async def test_a_live_call_past_the_fresh_deadline_answers_deadline_in_time(
+    fetched: Fetched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upstream that does not answer holds the fresh read past the fetch's
+    fresh deadline and a short unwind, or when the read answers other than `deadline`
+    beside the record."""
+    from server.knowledge.app import entity_fresh
+    from server.live.app import engines
+    from server.settings import settings
+
+    timeout_s = 1.0
+    monkeypatch.setattr(settings, "knowledge_live_search_timeout_s", timeout_s)
+
+    async def stalled(*_: Any, **__: Any) -> Any:
+        await asyncio.sleep(30)
+        raise AssertionError("the leg outlived the fetch's fresh deadline")
+
+    stuck = dataclasses.replace(engines.ENGINES["clickhouse"], runner=stalled)
+    monkeypatch.setitem(engines.ENGINES, "clickhouse", stuck)
+    took: list[float] = []
+    real = entity_fresh.run_entity_fresh
+
+    async def timed(*args: Any, **kw: Any) -> Any:
+        began = time.monotonic()
+        try:
+            return await real(*args, **kw)
+        finally:
+            took.append(time.monotonic() - began)
+
+    monkeypatch.setattr(entity_fresh, "run_entity_fresh", timed)
+    out = await fetched.get(fetched.both, ADDRESS, fresh=True)
+
+    assert (out["found"], out["entity_record"]["live"]) == (True, LIVE), out
+    assert out["fresh_unavailable"] == "deadline" and "fresh" not in out, out
+    [elapsed] = took
+    assert elapsed <= timeout_s + 0.25, elapsed
 
 
 async def test_an_agent_follows_a_mention_to_the_entitys_live_state(fetched: Fetched) -> None:

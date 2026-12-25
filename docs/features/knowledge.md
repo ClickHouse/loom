@@ -8336,8 +8336,8 @@ loom call knowledge.get source_uri=entity:service/billing fresh=true
   compare. The answer's `source_class` is then `external`. When it does not read,
   `fresh_unavailable` says why: `no_binding` (the kind binds no live operation, or its
   registration or operation is gone or refuses the key), `not_permitted` (you may read the
-  record but not run its operation), `rate_limited`, `deadline` or `unavailable`. The
-  record is served either way.
+  record but not run its operation), `rate_limited`, `deadline` or `unavailable` (also a
+  call over the operation's cost ceiling). The record is served either way.
 - The read stores nothing of the record: no row, and no read receipt, since a record is
   no document. A record held in a restricted namespace leaves that namespace's audit row,
   as a read that names the namespace does. With `fresh`, the live call's audit row names
@@ -8980,8 +8980,9 @@ loom docs cat https://docs.example.com/d/plan --fresh
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
 it with `fresh=True`, and `loom docs cat --fresh` prints, after the text, one line per
-document on standard error: `<address>: fresh: read <time>, changed`. A server a release behind serves the copy
-alone and names `fresh` in `ignored_args`, which the clients raise as not applied
+document on standard error: `<address>: fresh: read <time>, changed`, or for an entity
+address `<address>: fresh: read <time>, rows: 2`, whose rows `--json` prints. A server a
+release behind serves the copy alone and names `fresh` in `ignored_args`, which the clients raise as not applied
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines

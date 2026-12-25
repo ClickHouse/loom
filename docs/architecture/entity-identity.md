@@ -596,9 +596,9 @@ is the `entity_record.namespace` a `knowledge.get` of the node's address answers
 
 A fetch of an entity address with `fresh` runs the record's `live` call once, in the same call
 (`server/knowledge/app/entity_fresh.py`), after `describe` served the record and its namespace
-passed the call's gate: an address no readable record answers runs nothing, writes no audit row
-and answers as an unknown one does. The
-call is one leg of the [live broker](live-broker.md), built from the binding's registration and
+passed the call's gate, and beside the walk of the items that mention it: an address no readable
+record answers runs nothing, writes no audit row and answers as an unknown one does. The call is
+one leg of the [live broker](live-broker.md), built from the binding's registration and
 operation in the record's namespace with the record's key as its one parameter, read from the
 upstream rather than the broker's cache, and cut at the fetch's fresh deadline:
 `knowledge_live_search_timeout_s`, or what is left of the request's latency budget when that ends
@@ -613,11 +613,12 @@ the broker served them to the caller (field classes masked, within the registrat
 cut to what the reply budget leaves beside the record with `rows_cut` set, before the mentions take
 the rest. `state` is `present` when there are rows and `unknown` when there are none, and `changed`
 is false: there is no stored copy to compare. Rows make the answer's `source_class` `external`, so
-its label says the answer holds upstream text and MCP fences every value. A call that does not read
-answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a binding
-whose registration or operation is gone, or an operation that refuses the key; `not_permitted`;
-`rate_limited`; `deadline`; or `unavailable` (a breaker open, an upstream error, a reach or registry
-that cannot be read). The rows are stored nowhere: the leg's `live.leg` audit row, which names the
+its label says the answer holds upstream text and MCP fences every text value. A call that does
+not read answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a
+binding whose registration or operation is gone, or an operation that refuses the key before the
+call starts; `not_permitted`; `rate_limited`; `deadline`; or `unavailable` (a breaker open, an
+upstream error, a call the engine refuses once started, such as one over the operation's cost
+ceiling, or a reach or registry that cannot be read). The rows are stored nowhere: the leg's `live.leg` audit row, which names the
 source, its credential mode and the entity's address in `locators`, holds counts and digests only,
 and the ledger's `out_fresh` counts the outcome as `entity:<outcome>`. Each entity item of a read of
 several counts against `knowledge_fetch_fresh_max_items` as a document does.

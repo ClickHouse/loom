@@ -1988,7 +1988,7 @@ def _init_live_instruments(meter: Any) -> None:
         unit="1",
     )
     # Each document a knowledge.get with `fresh` served, by what its source said now, and
-    # each entity, by whether its live call read rows. Beside `loom.live.verifies`, which
+    # each entity, by whether its live call answered. Beside `loom.live.verifies`, which
     # counts the reads, it says how often an agent's stored copy had changed, and counts
     # the documents and entities no read was made for.
     _fetch_fresh = meter.create_counter(
@@ -1996,7 +1996,7 @@ def _init_live_instruments(meter: Any) -> None:
         description=(
             "Documents and entities a knowledge.get with fresh served, by outcome: changed or"
             " unchanged, the state of one no longer present upstream, ok for an entity whose"
-            " live call read rows, or why the source was not read"
+            " live call answered, or why the source was not read"
         ),
         unit="1",
     )
@@ -3194,7 +3194,7 @@ def record_fetch_fresh(*, outcome: str) -> None:
     """One tick of `loom.fetch.fresh_total` for a document a `knowledge.get` with `fresh`
     served: `changed` or `unchanged` against its copy while present upstream, else its
     state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`; for an
-    entity, `ok` when its live call read rows, or a `FreshUnavailableReason`. A mirrored
+    entity, `ok` when its live call answered, or a `FreshUnavailableReason`. A mirrored
     copy is private work, and is not counted. Never raises."""
     if _fetch_fresh is None:
         return

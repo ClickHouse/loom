@@ -8,6 +8,7 @@ anything is read."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime
 from typing import Any
@@ -35,6 +36,7 @@ from server.knowledge.app import (
     field_masking,
     fresh_reads,
     item_labels,
+    item_links_read,
 )
 from server.knowledge.domain.catalogue_declaration import CatalogueColumns
 from server.live.app import broker, catalogues
@@ -474,6 +476,70 @@ async def test_an_entity_item_of_several_reads_its_rows(
     assert (found["fresh"]["rows"], found["source_class"]) == (ROWS, "external")
     assert missing["found"] is False and "fresh" not in missing
     assert [served.record.address for _, served, _, _ in runs.calls] == [ADDRESS]
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+async def test_an_entity_item_beside_a_document_cuts_its_rows_to_the_room_it_is_granted(
+    world: LinkWorld,
+    records: Records,
+    ch: RecordingCH,
+    runs: FreshRuns,
+    monkeypatch: pytest.MonkeyPatch,
+    mcp: bool,
+) -> None:
+    """Fails when the room an entity item's fresh read fits its rows in and the room the
+    call grants that read disagree: the call would then refuse a first item it can serve
+    with its rows cut."""
+
+    async def document(inp: KnowledgeGetInput, keep: Any) -> KnowledgeGetOutput:
+        return KnowledgeGetOutput(found=True, source_uri=inp.source_uri, namespace=inp.namespace)
+
+    monkeypatch.setattr(document_reads, "_current_answer", document)
+    runs.rows = [{"id": f"abc-{n:03d}", "status": "running " * 4} for n in range(300)]
+    inp = KnowledgeGetInput(
+        org=ORG,
+        namespace="pub",
+        items=[{"source_uri": ADDRESS}, {"source_uri": "docs/a.md"}],
+        fresh=True,
+    )
+
+    with bind_budget(ReplyBudget(6_000, "call", fences_copied_text=mcp)):
+        out = await document_reads.handle_knowledge_get(inp)
+
+    assert out.items is not None
+    rows = out.items[0].fresh.rows if out.items[0].fresh is not None else None
+    assert rows and len(rows) < 300 and rows == runs.rows[: len(rows)]
+    assert out.items[0].fresh is not None and out.items[0].fresh.rows_cut is True
+
+
+async def test_the_live_call_runs_beside_the_walk_of_the_mentions(
+    world: LinkWorld,
+    records: Records,
+    ch: RecordingCH,
+    runs: FreshRuns,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the live call waits for the walk: the walk here ends only once the live
+    call has started."""
+    started = asyncio.Event()
+    answer = runs.answer
+
+    def live() -> entity_fresh.EntityFresh:
+        started.set()
+        return answer()
+
+    walk = item_links_read.read_links
+
+    async def read_links(*args: Any, **kw: Any) -> Any:
+        await started.wait()
+        return await walk(*args, **kw)
+
+    runs.answer = live
+    monkeypatch.setattr(item_links_read, "read_links", read_links)
+
+    out = await asyncio.wait_for(_get(fresh=True), 5)
+
+    assert out["fresh"]["rows"] == ROWS and out["graph"]["nodes"]
 
 
 async def test_the_fetch_counts_found_and_missing(

@@ -1578,8 +1578,9 @@ class KnowledgeGetInput(ReplyResume, PerItemInput, AudienceInput):
     # `source_uri` alone reads the graph alone, and any other names read the document. An
     # unknown name is refused (reason `unknown_field`). Unset = every field.
     fields: list[FieldName] | None = Field(default=None, max_length=FIELDS_MAX)
-    # Also read each document served from its source now, answered in `fresh` or
-    # `fresh_unavailable` and never stored; false serves the stored copy alone.
+    # Also read each document served from its source now, and on an entity address run
+    # the live operation its kind binds, answered in `fresh` or `fresh_unavailable` and
+    # never stored; false serves the stored copy or record alone.
     fresh: bool = False
     # Hidden text
     # Also return the passages the original hid, each listed in hidden_passages. A
@@ -2262,7 +2263,8 @@ class DocumentAnswer(FetchEvidence):
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
     # The coverage leg of an entity's fresh read: the live source it read and its state,
-    # or why none was read (`entity_fresh`); None for any other answer. Not served.
+    # or why none was read (`entity_fresh`); None for any other answer. Not served: the
+    # later contract that makes `coverage` the shared coverage block names it there.
     _fresh_leg: LegCoverage | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only

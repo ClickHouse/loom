@@ -17,8 +17,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import authz, delegation, tenancy
+from server.auth import reach as auth_reach
 from server.core.fresh import Fresh
-from server.core.read_envelope import LegCoverage
+from server.core.read_envelope import LEG_CHARS, LegCoverage
 from server.knowledge.app import entity_fresh
 from server.live.app import broker, engines, registrations
 from server.live.app.reach import LiveReach
@@ -33,14 +35,16 @@ from server.live.domain.model import (
     ResultTable,
     Spec,
 )
-from server.memory.app.entity_read import RecordView
+from server.memory.app.entity_read import Served
 from server.memory.domain.entity_kinds import LiveCall
+from server.operations.base import Role
+from tests.unit.principals import acting_as, principal
+from tests.unit.test_entity_read import _record as _stored
 
 ORG, NS = "acme", "cat"
 ADDRESS = "entity:instance/abc"
 CALL = LiveCall("inventory", "instance_by_id", {"id": "abc"})
 LEG = "live:cat/inventory"
-AT = datetime(2026, 3, 1, tzinfo=UTC)
 READ_AT = datetime(2026, 3, 1, 12, tzinfo=UTC)
 DEADLINE = 1234.5
 COLUMNS = (("id", "String"), ("status", "String"))
@@ -65,23 +69,8 @@ REG = Registration(
 )
 
 
-def _view(live: LiveCall | None = CALL) -> RecordView:
-    return RecordView(
-        address=ADDRESS,
-        kind="instance",
-        key="abc",
-        namespace=NS,
-        names=("abc-01",),
-        partition="",
-        attributes={"region": "eu-west"},
-        state="live",
-        retired_at=None,
-        origin="catalog:inventory/instances",
-        joined=(),
-        first_seen=AT,
-        last_seen=AT,
-        live=live,
-    )
+def _served(live: LiveCall | None = CALL) -> Served:
+    return Served(_stored(NS, "abc", kind="instance", origin="catalog:inventory/instances"), live)
 
 
 def _reach(admitted: bool | None = True, *, org: str = ORG) -> LiveReach:
@@ -160,10 +149,10 @@ def runs(monkeypatch: pytest.MonkeyPatch) -> Runs:
 
 
 async def _fresh(
-    view: RecordView | None = None, reach: LiveReach | None = None
+    served: Served | None = None, reach: LiveReach | None = None
 ) -> entity_fresh.EntityFresh:
     return await entity_fresh.run_entity_fresh(
-        ORG, view or _view(), reach or _reach(), deadline=DEADLINE
+        ORG, served or _served(), reach or _reach(), deadline=DEADLINE
     )
 
 
@@ -259,12 +248,14 @@ async def test_a_call_that_read_no_row_answers_unknown(registry: Registry, runs:
             "unavailable",
             LegCoverage(leg=LEG, state="skipped", reason="budget", ms=40),
         ),
+        # A call the engine refuses once started (its estimate over the operation's cost
+        # ceiling) is no refusal of the key: the binding reads records of this kind.
         (
             "refused",
-            "param_invalid",
+            "estimate_over_budget",
             None,
-            "no_binding",
-            LegCoverage(leg=LEG, state="refused", reason="param_invalid", ms=40),
+            "unavailable",
+            LegCoverage(leg=LEG, state="refused", reason="estimate_over_budget", ms=40),
         ),
         *(
             (
@@ -302,7 +293,7 @@ async def test_each_way_a_leg_ends_without_rows_maps_onto_the_answer_and_its_leg
 async def test_a_kind_with_no_binding_runs_nothing(registry: Registry, runs: Runs) -> None:
     reach = _reach()
 
-    got = await _fresh(_view(live=None), reach)
+    got = await _fresh(_served(live=None), reach)
 
     assert (got.fresh, got.unavailable) == (None, "no_binding")
     assert got.leg == LegCoverage(leg="live", state="skipped", reason="not_configured")
@@ -337,6 +328,61 @@ async def test_a_reach_that_does_not_admit_the_namespace_reads_no_registry(
 
     assert (got.fresh, got.unavailable, got.leg) == (None, outcome, leg)
     assert runs.calls == [] and registry.heads == []
+
+
+@pytest.mark.parametrize(("grant", "outcome"), [(None, "not_permitted"), (Role.VIEWER, "ok")])
+async def test_a_delegated_reach_reads_as_far_as_the_delegators_grant(
+    registry: Registry,
+    runs: Runs,
+    monkeypatch: pytest.MonkeyPatch,
+    grant: Role | None,
+    outcome: str,
+) -> None:
+    """Fails when the reach is the token's own and not the request's effective one
+    (`broker.request_reach`): a delegated token whose claim holds the namespace reads it
+    only where its delegator's live grant does too, so where the delegator holds none the
+    read answers `not_permitted` before the registry is read."""
+    asked: list[tuple[str, str]] = []
+
+    async def creator_grant(org: str, namespace: str, creator: str) -> Role | None:
+        asked.append((namespace, creator))
+        return grant
+
+    monkeypatch.setattr(authz, "creator_grant", creator_grant)
+    monkeypatch.setattr(authz, "may_be_restricted", AsyncMock(return_value=False))
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", AsyncMock(return_value=False))
+    monkeypatch.setattr(tenancy, "acted_for_and_held", AsyncMock())
+    monkeypatch.setattr(delegation, "creator_account_active", AsyncMock(return_value=True))
+    auth = principal("viewer", org=ORG, namespaces=(NS,), subject="sa:helper", creator="ana")
+    bound = auth_reach.Reach(
+        org=ORG,
+        mode="delegated",
+        bot="sa:helper",
+        person="ana",
+        audience=auth_reach.Audience("user", "ana", "user:ana"),
+        delegation_id="d-1",
+    )
+
+    with acting_as(auth), auth_reach.bound(bound):
+        reach = broker.request_reach(auth)
+        got = await _fresh(reach=reach)
+
+    assert (reach.delegation_id, reach.narrowed) == ("d-1", False)
+    assert asked == [(NS, "ana")] and got.outcome == outcome
+    if grant is None:
+        assert got.leg == LegCoverage(leg=LEG, state="skipped", reason="not_permitted")
+        assert runs.calls == [] and registry.heads == []
+    else:
+        [(_, _, ran_for)] = runs.calls
+        assert ran_for is reach
+
+
+def test_a_long_namespace_is_cut_from_the_left_in_the_leg_name() -> None:
+    namespace = "team-" + "x" * 120
+
+    name = entity_fresh._leg_name(namespace, "inventory")
+
+    assert len(name) == LEG_CHARS and name.startswith("live:x") and name.endswith("x/inventory")
 
 
 @pytest.mark.parametrize("gone", ["registration", "operation"])

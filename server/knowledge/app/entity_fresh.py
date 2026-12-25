@@ -11,8 +11,10 @@ one (`broker.request_reach`), never the token's own. The registry is read only o
 role is known, so a refusal says nothing of the source. The leg's `live.leg` audit row,
 which names the source, its credential mode and the entity's address, is the read's one
 record: the rows are stored nowhere. A binding whose source or operation is gone, or
-whose operation refuses the key, answers `no_binding`, as a record of a kind that binds
-none does; a registry that cannot be read answers `unavailable`.
+whose operation refuses the key before the call starts, answers `no_binding`, as a record
+of a kind that binds none does; a registry that cannot be read, and a call the engine
+refuses once started (an estimate over the operation's cost ceiling), answer
+`unavailable`.
 """
 
 from __future__ import annotations
@@ -63,7 +65,7 @@ async def run_entity_fresh(
     call, record = served.live, served.record
     if call is None:
         return EntityFresh(None, "no_binding", _UNBOUND)
-    name = f"live:{record.namespace}/{call.registration}"[:LEG_CHARS]
+    name = _leg_name(record.namespace, call.registration)
     # A reach that cannot be read answers `unavailable` whatever its org, as a leg's does.
     admitted = (
         await reach.admits(record.namespace) if reach.unreadable or reach.org == org else False
@@ -88,8 +90,20 @@ async def run_entity_fresh(
     except Exception as e:  # noqa: BLE001 — a registry that cannot be read fails the fresh read, never the fetch
         log.warning("entity fresh read: the live source could not be read: %s", type(e).__name__)
         return _missed(name, "unavailable", "unavailable", None)
-    result = leg if isinstance(leg, LegResult) else (await broker.run([leg], deadline, reach))[0]
+    if isinstance(leg, LegResult):
+        if leg.state == "refused":
+            # Not started: the operation refuses the key, so it reads no record of this kind.
+            return _missed(name, "no_binding", "refused", leg.reason)
+        return _answer(name, leg)
+    [result] = await broker.run([leg], deadline, reach)
     return _answer(name, result)
+
+
+def _leg_name(namespace: str, registration: str) -> str:
+    """`live:<namespace>/<registration>`, the namespace cut from the left to fit the leg
+    name's bound, as a search names a live leg it qualifies."""
+    room = LEG_CHARS - len("live:/") - len(registration)
+    return f"live:{namespace[-room:] if room > 0 else ''}/{registration}"[:LEG_CHARS]
 
 
 def _answer(name: str, r: LegResult) -> EntityFresh:
@@ -109,10 +123,6 @@ def _answer(name: str, r: LegResult) -> EntityFresh:
         return EntityFresh(
             got, None, LegCoverage(leg=name, state=r.state, reason=r.reason, hits=len(rows), ms=ms)
         )
-    if r.state == "refused":
-        # The operation refuses the key, or a call it would make for it: it reads no
-        # record of this kind.
-        return _missed(name, "no_binding", "refused", r.reason, ms=ms)
     reason = fresh.unavailable_of(r).reason
     if reason == "not_permitted":
         return _missed(name, reason, "skipped", "not_permitted")
@@ -123,11 +133,6 @@ def _answer(name: str, r: LegResult) -> EntityFresh:
 
 
 def _missed(
-    name: str,
-    why: FreshUnavailableReason,
-    state: LegState,
-    reason: str | None,
-    *,
-    ms: int | None = None,
+    name: str, why: FreshUnavailableReason, state: LegState, reason: str | None
 ) -> EntityFresh:
-    return EntityFresh(None, why, LegCoverage(leg=name, state=state, reason=reason, ms=ms))
+    return EntityFresh(None, why, LegCoverage(leg=name, state=state, reason=reason))

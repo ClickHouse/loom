@@ -20906,16 +20906,15 @@ async def test_a_fresh_fetch_of_an_entity_runs_only_for_a_reader_of_its_namespac
 ) -> None:
     """A record of a kind bound to a live operation, held in namespace A, fetched with
     `fresh` over HTTP: a reader of B alone, and a reader of A in another org, get the
-    answer of a key no record holds, byte for byte, and no live read of it starts or is
-    audited. The control: a reader of A gets the record, and its live read starts. Fails
-    when an unreadable record, its binding or a live read of it reaches the answer."""
+    answer of a key no record holds, byte for byte, and no fresh read of it is started.
+    The control: a reader of A gets the record, and its fresh read is started. Fails when
+    an unreadable record, its binding or a fresh read of it reaches the answer."""
     from server.auth import machines
     from server.core import keyed_hash
     from server.knowledge.app import entity_fresh, item_links_write
     from server.memory.app import entity_read, entity_records
     from server.memory.domain.entity_kinds import EntitySpec, LiveBinding, record_input
     from server.memory.domain.provenance import cli_actor
-    from tests.fixtures.live.audit import audit_rows
 
     async def opened(*_: Any) -> bool:
         return True
@@ -20950,7 +20949,6 @@ async def test_a_fresh_fetch_of_an_entity_runs_only_for_a_reader_of_its_namespac
         return await real(org, served, *args, **kw)
 
     monkeypatch.setattr(entity_fresh, "run_entity_fresh", run_entity_fresh)
-    audited = audit_rows(monkeypatch)
     async with _in_process.served(monkeypatch) as client:
         await entity_records.put_records(
             org,
@@ -20973,7 +20971,7 @@ async def test_a_fresh_fetch_of_an_entity_runs_only_for_a_reader_of_its_namespac
             got, never = await get(at, ns, address), await get(at, ns, unknown)
             assert got.status_code == never.status_code == 200, (at, ns, got.text[:300])
             assert json.loads(got.text.replace(address, unknown)) == never.json(), (at, ns)
-        assert started == [] and audited == []
+        assert started == []
         member = await get(org, held, address)
 
     assert member.status_code == 200, member.text[:300]

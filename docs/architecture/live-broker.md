@@ -767,8 +767,9 @@ the entity's kind binds (`server/knowledge/app/entity_fresh.py`,
 the entity's key as its parameter, `max_age_s` 0 so the cache never answers it, and the
 entity's address as its locator. It runs through `run` under the request's reach, as a
 `live.query` call does, cut at the same fresh deadline, and leaves one `live.leg` row. Its
-outcome maps onto the same reasons (`fresh.unavailable_of`), and an operation that refuses
-the key reads `no_binding`.
+outcome maps onto the same reasons (`fresh.unavailable_of`), a `refused` leg, such as one
+over the operation's cost ceiling, reading `unavailable`; an operation whose parameters
+refuse the key starts no leg and reads `no_binding`.
 
 ## Registrations
 
