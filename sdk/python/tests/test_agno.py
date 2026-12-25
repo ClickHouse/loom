@@ -221,8 +221,8 @@ _INHERITED_HELPERS = {
 
 
 def test_every_other_inherited_default_raises_not_implemented():
-    """A BaseDb default that quietly does nothing would hide a missing store, so a method
-    a newer Agno adds fails here until the adapter refuses it or it is reviewed."""
+    """A BaseDb default that quietly does nothing would hide a missing store, so a method a
+    newer Agno adds fails here until the adapter refuses it or it is reviewed."""
     # The loop reads BaseDb's own methods, so a new base class's defaults would pass unseen.
     assert BaseDb.__bases__ == (ABC,)
     for name, member in vars(BaseDb).items():
