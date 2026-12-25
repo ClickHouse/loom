@@ -37,6 +37,7 @@ from server.core.errors import (
     ValidationError,
     caller_text,
 )
+from server.core.grant_sql import UNENDED_GRANT
 from server.core.listed_names import quoted_name
 from server.core.logging_config import request_id_var
 from server.core.secrets_at_rest import SealingUnavailable, root_names
@@ -174,7 +175,7 @@ async def _caller_grants(org: str, subject: str, names: list[str]) -> dict[str, 
         rows = await pg.fetch_rows(
             "SELECT namespace, role, status, coalesce(pending_role, '') AS pending_role"
             " FROM loom.namespace_grants WHERE org = $1 AND subject = ANY($2)"
-            " AND namespace = ANY($3) AND revoked_at IS NULL",
+            f" AND namespace = ANY($3) AND {UNENDED_GRANT}",
             org,
             subs,
             names,
@@ -186,8 +187,8 @@ async def _caller_grants(org: str, subject: str, names: list[str]) -> dict[str, 
                toString(ifNull(pending_role, '')) AS pending_role
         FROM loom.namespace_grants FINAL
         WHERE org = {org:String} AND subject IN {subs:Array(String)}
-          AND namespace IN {names:Array(String)} AND revoked_at IS NULL
-        """,
+          AND namespace IN {names:Array(String)} AND {unended}
+        """.replace("{unended}", UNENDED_GRANT),
             params={"org": org, "sub": subject, "subs": subs, "names": names},
         )
     out: dict[str, dict[str, str]] = {}

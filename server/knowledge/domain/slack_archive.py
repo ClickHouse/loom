@@ -96,6 +96,8 @@ SkipReason = Literal[
     "opted_out",
     "retention",
     "answer_app_post",
+    # A thread no person wrote in, which the source's bot thread rule leaves out.
+    "bot_thread",
     "secret_refused",
     "member_too_large",
     "too_large",
