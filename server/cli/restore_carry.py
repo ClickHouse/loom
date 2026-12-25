@@ -436,8 +436,9 @@ _REDACTIONS = (
 # text's): with its text, or marked again since (another row names it, or its text ends
 # with another actor) by an actor its own text ends with. Of those it takes the first whose
 # actor its text ends with, then the first naming it, then one whose version holds its
-# text, then one of its very hash. So it takes no row of a call on another value, nor of
-# one with another text, as one whose own call stopped before its row would. The rows
+# text, then one of its very hash. So it takes no row of a call on another value. One with
+# another text it takes only for a version marked again: when its own call stopped before
+# its row, that may be another call of its actor on that version. The rows
 # that name each version are read first, since an apply writes one for every version it
 # marks: of the versions of a key that share a mark, only those without their own are then
 # compared with every row of it. A row names its
@@ -2834,6 +2835,7 @@ def _uncarried_erasures(path: Path, run: _Apply) -> tuple[int, set[tuple[str, st
         print(
             f"  an erasure of the {kind} of {org} at line {n} of {path} is not carried: its "
             "request is older than the record's erasures; send `erasure.request` for it again"
+            f"{_ties_first(kind)}"
         )
     shown, count = set(lines), len(lines)
     for n, e in _numbered(path, LATE):
@@ -2845,7 +2847,7 @@ def _uncarried_erasures(path: Path, run: _Apply) -> tuple[int, set[tuple[str, st
             again = (
                 _PREVIEW_AGAIN
                 if e["scope_type"] == "speaker"
-                else "send `erasure.request` for it again"
+                else f"send `erasure.request` for it again{_ties_first(str(e['scope_type']))}"
             )
             print(
                 f"  an erasure of the {e['scope_type']} of {e['org']} completed at line {n} "
@@ -3003,9 +3005,22 @@ _PREVIEW_AGAIN = (
 _SCOPE_OF = "the copy's `loom.erasure_requests` row of the id holds its scope"
 
 
+def _ties_first(scope: str) -> str:
+    """What the line of an erasure the record does not carry adds to its request for a
+    user: the record pins none of its spellings that the apply could compare, and the
+    request deletes by those the copy's directory ties to the user."""
+    if scope != "user_id":
+        return ""
+    return (
+        ", once the copy's directory ties the user the spellings the store's did, since it "
+        f"deletes by those ({SPELLINGS_DOC})"
+    )
+
+
 def _to_finish(row: dict[str, Any]) -> str:
     """What an unfinished erasure of the copy that the record does not carry holds up:
     requested before the live ledger, no command runs it again."""
+    ties = _ties_first(str(row["scope_type"]))
     if row["scope_type"] == "session":
         return (
             "a session's erasure fences no write and the session's turns are in the copy: "
@@ -3018,11 +3033,11 @@ def _to_finish(row: dict[str, Any]) -> str:
     if _abandoned(row):
         return (
             "abandoned, which `loom erasure-re-verify --resume` may have finished in the "
-            f"store since: send `erasure.request` for its scope again ({_SCOPE_OF})"
+            f"store since: send `erasure.request` for its scope again ({_SCOPE_OF}){ties}"
         )
     return (
         "a carried delete in its scope fails while it runs, and no command runs it again: "
-        f"send `erasure.request` for its scope again ({_SCOPE_OF}), and run the apply "
+        f"send `erasure.request` for its scope again ({_SCOPE_OF}){ties}, and run the apply "
         "again once the ledger's TTL drops it, 90 days after its request"
     )
 

@@ -2370,15 +2370,25 @@ server and worker still stopped:
 
 4. When the line counts only spellings the copy does not tie, and the copy holds no
    account to tie them to, as when the account was made after the backup, the apply cannot
-   carry the erasure. Send it again in the copy: start the server with its workers off
-   (`LOOM_BACKGROUND_WORKERS=off`) at an address no client is configured for, send
-   `erasure.request` for the user, and another with each missing spelling as its
-   `user_id`, and stop it. Each deletes every row of its scope that the copy holds, those
-   written since the erasure too. The apply still names the erasure when it is run again.
+   carry the erasure. Send it again in the copy, by a request for the user and one for each
+   missing spelling as its `user_id`. Each deletes every row of its scope that the copy
+   holds, those written since the erasure too, and one for a spelling reaches further than
+   the store's erasure did:
+   - It takes the memories and records filed under the spelling itself as a user id, which
+     the store's erasure of the user left. When those must stay, do not send it: the rows
+     of the user under that spelling, such as search misses, then stay too.
+   - It takes the rows of any other account the copy ties the spelling to. Run step 1's
+     query with the spelling as `<user id>`, and release each account it lists that the
+     store had released. When it lists one the store kept, do not send the request.
+
+   Start the server with its workers off (`LOOM_BACKGROUND_WORKERS=off`) at an address no
+   client is configured for, send the requests, and stop it. The apply still names the
+   erasure when it is run again.
 
 A record that pins no spellings, from an older build's saga, is carried by the copy's
 directory as it is, and its line counts the spellings the copy ties beside the user id. Take
-steps 1 and 2 before `--apply` when the store tied others.
+steps 1 and 2 before `--apply` when the store tied others. For a user's erasure the apply
+names since its request is older than the file's, take them before its `erasure.request`.
 
 ## Governance journal store
 

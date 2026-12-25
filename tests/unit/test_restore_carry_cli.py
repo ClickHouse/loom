@@ -3651,6 +3651,11 @@ _SEND_AGAIN = (
     f"send `erasure.request` for its scope again ({_SCOPE_OF}), and run the apply again "
     "once the ledger's TTL drops it"
 )
+# What a user's adds, whose request deletes by the spellings the copy's directory ties.
+_TIED = (
+    ", once the copy's directory ties the user the spellings the store's did, since it "
+    f"deletes by those ({restore_carry.SPELLINGS_DOC})"
+)
 
 
 @pytest.mark.parametrize(
@@ -3665,6 +3670,15 @@ _SEND_AGAIN = (
             "does not carry: abandoned, which `loom erasure-re-verify --resume` may have "
             f"finished in the store since: send `erasure.request` for its scope again "
             f"({_SCOPE_OF})\n",
+        ),
+        ({"scope_type": "user_id"}, f"({_SCOPE_OF}){_TIED}, and run the apply again"),
+        (
+            {
+                "scope_type": "user_id",
+                "status": "failed",
+                "failure_reason": "max_attempts (5): verify.residue",
+            },
+            f"for its scope again ({_SCOPE_OF}){_TIED}\n",
         ),
     ],
 )
@@ -3695,6 +3709,7 @@ def test_an_unfinished_erasure_a_line_names_is_counted_once_and_another_orgs_not
     assert _run(record, apply=False, ch=copy.ch) == restore_carry.UNCARRIED_EXIT
     captured = capsys.readouterr()
     assert "an erasure of the user_id of o at line 2 of" in captured.out
+    assert f"send `erasure.request` for it again{_TIED}\n" in captured.out
     assert "the copy holds erasure e-open (o user_id, in_progress)" in captured.out
     assert "1 erasures are not carried" in captured.err
     # A list's refusals name each of its namespaces.
@@ -3730,7 +3745,7 @@ def test_an_unfinished_erasure_the_store_finished_after_the_backup_exits_3(
     assert rc == restore_carry.UNCARRIED_EXIT
     captured = capsys.readouterr()
     assert "the copy holds erasure e-open (o user_id, in_progress)" in captured.out
-    assert _SEND_AGAIN in captured.out
+    assert f"({_SCOPE_OF}){_TIED}, and run the apply again once the ledger's" in captured.out
     assert "1 erasures are not carried" in captured.err
 
 
@@ -3904,6 +3919,7 @@ def test_an_erasure_the_store_completed_after_the_point_is_named_with_no_ledger_
     assert rc == restore_carry.UNCARRIED_EXIT
     captured = capsys.readouterr()
     assert "an erasure of the user_id of o completed at line 3 of" in captured.out
+    assert f"erasures; send `erasure.request` for it again{_TIED}\n" in captured.out
     assert "1 erasures are not carried" in captured.err
     # A refusal line of its scope, and the copy's row of it, name the same erasure.
     copy.open = [{"id": "e-old", "org": "o", "scope_type": "user_id", "scope_value": "u1"}]
@@ -6738,6 +6754,7 @@ def test_a_point_past_the_erasure_window_names_the_erasures_it_cannot_carry(
     captured = capsys.readouterr()
     assert f"an erasure of the user_id of o at line 2 of {path} is not carried" in captured.out
     assert f"an erasure of the namespace of o at line 3 of {path} is not carried" in captured.out
+    assert "erasures; send `erasure.request` for it again\n" in captured.out  # the namespace's
     assert "u7" not in captured.out and "n9" not in captured.out
     assert " u1 " not in captured.out and " u0 " not in captured.out
     assert "2 erasures are not carried" in captured.err
