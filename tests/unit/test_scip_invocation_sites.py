@@ -1,0 +1,258 @@
+"""A compiler reference becomes a call only at an invocation inside the bound body."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from scripts.scip_harness import scip_to_delta as converter
+
+pb = converter._ensure_scip_pb2()
+_HEAD = {
+    "py": "scip-python python demo 1 main/",
+    "ts": "scip-typescript npm demo 1 `main.ts`/",
+    "tsx": "scip-typescript npm demo 1 `main.tsx`/",
+    "js": "scip-typescript npm demo 1 `main.js`/",
+    "go": "scip-go gomod demo 1 demo/",
+    "java": "scip-java maven demo 1 Main#",
+    "kt": "scip-java maven demo 1 Main#",
+    "scala": "scip maven demo 1 Main#",
+}
+
+
+def _index(root: Path, ext: str, source: str, encoding: int = 0):
+    """The pinned Go producer counts bytes, Python and TS count UTF-16 units."""
+    (root / "package.json").write_text('{"name":"demo","version":"1"}')
+    (root / "go.mod").write_text("module demo\n")
+    path = "main." + ext
+    (root / path).write_bytes(source.encode())
+    idx = pb.Index()
+    doc = idx.documents.add(relative_path=path, position_encoding=encoding)
+    units = encoding or (1 if ext == "go" else 2)
+    seen = set()
+    for m in re.finditer(r"\b(target|run|next)\b", source):
+        token = m[0]
+        prefix = source[: m.start()]
+        before = prefix.rsplit("\n", 1)[-1]
+        col = {1: len(before.encode()), 2: len(before.encode("utf-16-le")) // 2, 3: len(before)}[
+            units
+        ]
+        row = prefix.count("\n")
+        occ = doc.occurrences.add(
+            symbol=_HEAD[ext] + token + "().", range=[row, col, col + len(token)]
+        )
+        if token not in seen:
+            seen.add(token)
+            occ.symbol_roles = pb.SymbolRole.Definition
+    return idx
+
+
+def _delta(root: Path, idx):
+    path = root / "index.scip"
+    path.write_bytes(idx.SerializeToString())
+    return converter.convert(str(path), None, [], "a" * 40, "", source_root=str(root))
+
+
+def _entry(root: Path, idx):
+    (entry,) = _delta(root, idx)["files"]
+    return entry
+
+
+def _sites(entry: dict, source: str, field: str = "edges") -> list[tuple[str, str, int, list[str]]]:
+    def name(q: str) -> str:
+        return q.split("::")[-1].split(".")[-1]
+
+    return [
+        (
+            name(e["from_qualified_name"]),
+            name(e["to_qualified_name"]),
+            e["line"],
+            [source.encode()[a:b].decode() for a, b in e.get("site_ranges", [])],
+        )
+        for e in entry.get(field, [])
+        if e["edge_kind"] == "calls"
+    ]
+
+
+_BODIES = {
+    "py": "def target(): pass\ndef run():\n    use(target); use(lambda: target())\n    ",
+    "ts": "function target() {}\nfunction run() {\n    use(target); use(() => target());\n    ",
+    "js": "function target() {}\nfunction run() {\n    use(target); use(() => target());\n    ",
+    "go": "package main\nfunc target() {}\nfunc run() { use(target); use(func(){target()})\n    ",
+    "java": "class Main { void target() {}\nvoid run() {\n    use(this::target); use(() -> target());\n    ",
+    "kt": "class Main { fun target() {}\nfun run() {\n    use(::target); use { target() }\n    ",
+    "scala": "object Main { def target() = {}\ndef run() = {\n    use(target _); use(() => target());\n    ",
+}
+
+
+@pytest.mark.parametrize("ext", sorted(_BODIES))
+def test_direct_recursive_and_repeated_calls_exclude_values_and_closures(tmp_path: Path, ext: str):
+    body = _BODIES[ext] + 'log("🚀"); target(); target(); run();\n'
+    if ext != "py":
+        body += "}\n"
+    if ext in {"java", "kt", "scala"}:
+        body += "}\n"
+    source = body.replace("\n", "\r\n")
+    idx = _index(tmp_path, ext, source, 2 if ext in {"java", "kt", "scala"} else 0)
+    doc = idx.documents[0]
+    # Compiler order cannot change the owner or count the same occurrence twice.
+    doc.occurrences.add().CopyFrom(doc.occurrences[-2])
+    doc.occurrences.reverse()
+    entry = _entry(tmp_path, idx)
+    assert sorted(_sites(entry, source)) == [
+        ("run", "run", 4, ["run()"]),
+        ("run", "target", 4, ["target()", "target()"]),
+    ]
+    edge = next(e for e in entry["edges"] if e["to_qualified_name"].endswith("target"))
+    assert [a for a, _ in edge["site_ranges"]] == [
+        m.start() for m in re.finditer(rb"target\(\)", source.encode())
+    ][-2:]
+
+
+@pytest.mark.parametrize("encoding", [1, 2, 3])
+def test_callable_child_and_typed_enclosing_span(tmp_path: Path, encoding: int):
+    source = (
+        "def target(): pass\r\ndef run():\r\n"
+        '    log("🚀"); (obj.target)(); target.attr(); dispatch(target)\r\n'
+        "    target()\r\n"
+    )
+    idx = _index(tmp_path, "py", source, encoding)
+    occ = idx.documents[0].occurrences[1]
+    occ.enclosing_range.extend([1, 0, 3, 12])
+    span = occ.multi_line_enclosing_range
+    span.start_line, span.end_line, span.end_character = 1, 3, 6
+    assert _sites(_entry(tmp_path, idx), source) == [("run", "target", 3, ["(obj.target)()"])]
+
+
+def test_same_line_arrows_exclude_global_and_unindexed_bodies(tmp_path: Path):
+    source = (
+        "function target() {}\n"
+        "const run = () => target(); const next = () => { target(); }; target();\n"
+        "function other() { target(); }\n"
+    )
+    idx = _index(tmp_path, "ts", source)
+    for occ in idx.documents[0].occurrences[1:]:
+        if occ.symbol_roles:
+            occ.symbol = occ.symbol.replace("().", ".")
+            occ.enclosing_range.extend([1, 0, len(source.splitlines()[1])])
+    assert _sites(_entry(tmp_path, idx), source) == [
+        ("run", "target", 2, ["target()"]),
+        ("next", "target", 2, ["target()"]),
+    ]
+
+
+def test_held_terms_keep_invocations_and_type_queries_separate(tmp_path: Path):
+    source = (
+        "function run() {\n"
+        "    use(target); target(); target();\n"
+        "    type T = typeof ns.target;\n"
+        "    return <target onClick={target} />;\n"
+        "}\n"
+    )
+    idx = _index(tmp_path, "tsx", source)
+    doc = idx.documents[0]
+    doc.occurrences[0].enclosing_range.extend([0, 0, 4, 1])
+    for occ in doc.occurrences[1:]:
+        occ.symbol = "scip-typescript npm demo 1 `other.ts`/target."
+        occ.symbol_roles = 0
+    entry = _entry(tmp_path, idx)
+    assert _sites(entry, source, "held_edges") == [("run", "target", 2, ["target()", "target()"])]
+    assert [(e["edge_kind"], e["line"]) for e in entry["held_edges"]] == [
+        ("calls", 2),
+        ("uses_type", 3),
+    ]
+
+
+def test_missing_mismatched_and_embedded_source(tmp_path: Path):
+    source = "def target(): pass\ndef run(): target()\n"
+    idx = _index(tmp_path, "py", source)
+    doc = idx.documents[0]
+    doc.occurrences[1].enclosing_range.extend([1, 0, 19])
+    path = tmp_path / doc.relative_path
+    path.unlink()
+    unavailable = _delta(tmp_path, idx)
+    assert unavailable["files"][0]["edges"] == []
+    assert unavailable["stats"]["documents_without_source"] == 1
+    doc.text = source
+    assert _sites(_entry(tmp_path, idx), source) == [("run", "target", 2, ["target()"])]
+    path.write_text(source.replace("target()", "change()"))
+    assert _delta(tmp_path, idx)["skipped_files"] == ["main.py"]
+
+
+def test_conflicting_bindings_and_inexact_token_ends_emit_no_call(tmp_path: Path):
+    source = "def target(): pass\ndef run(): target(); target(); target()\n"
+    idx = _index(tmp_path, "py", source)
+    doc = idx.documents[0]
+    doc.occurrences[1].enclosing_range.extend([1, 0, len(source.splitlines()[1])])
+    doc.occurrences[2].range[-1] += 1
+    doc.occurrences[3].range[-1] -= 1
+    conflict = doc.occurrences.add()
+    conflict.CopyFrom(doc.occurrences[-2])
+    conflict.symbol = "scip-python python dep 2 other/target()."
+    result = _delta(tmp_path, idx)
+    assert result["files"][0]["edges"] == []
+    assert result["stats"]["binding_conflicts"] == 1
+    assert result["stats"]["unmapped_references"] == 2
+
+
+def test_shadowed_and_nested_python_calls_keep_the_compiler_identity(tmp_path: Path):
+    source = (
+        "def target(): pass\n"
+        "def run(value=target()):\n"
+        "    def next(): target()\n"
+        "    use(target)\n"
+        "    target()\n"
+        "    return next()\n"
+    )
+    idx = _index(tmp_path, "py", source)
+    doc = idx.documents[0]
+    doc.occurrences[6].symbol = "local 1"
+    assert _sites(_entry(tmp_path, idx), source) == [
+        ("next", "target", 3, ["target()"]),
+        ("run", "next", 6, ["next()"]),
+    ]
+
+
+def test_go_interface_dispatch_only_calls_the_selected_method(tmp_path: Path):
+    source = (
+        "package main\n"
+        "type Worker interface { target() }\n"
+        "func run(w Worker) { use(w.target); w.target() }\n"
+    )
+    idx = _index(tmp_path, "go", source)
+    doc = idx.documents[0]
+    symbol = _HEAD["go"] + "Worker#target."
+    doc.symbols.add(symbol=symbol, kind=pb.SymbolInformation.Kind.MethodSpecification)
+    for occ in doc.occurrences:
+        if occ.symbol.endswith("target()."):
+            occ.symbol = symbol
+    assert _sites(_entry(tmp_path, idx), source) == [("run", "target", 3, ["w.target()"])]
+
+
+def test_no_offset_inside_an_encoded_character():
+    from scripts.scip_harness.scip_sites import Sites
+
+    for encoding, width in [(1, 4), (2, 2)]:
+        sites = Sites(["🚀target()"], "python", encoding)
+        assert sites.span([0, 1, width + 6]) is None
+        assert sites.span([0, 0, 1]) is None
+        assert sites.span([0, width, width + 6]) == (4, 10)
+        assert sites.span([0, width, width + 9]) is None
+
+
+def test_wrapper_name_alone_cannot_claim_a_callback(tmp_path: Path):
+    source = (
+        "function target() {}\n"
+        "const run = memo(() => target());\n"
+        "const next = registry.memo(() => target());\n"
+    )
+    idx = _index(tmp_path, "ts", source)
+    for occ in idx.documents[0].occurrences[1:]:
+        if occ.symbol_roles:
+            occ.symbol = occ.symbol.replace("().", ".")
+            if occ.range[0] == 1:
+                line = source.splitlines()[1]
+                occ.enclosing_range.extend([1, line.index("() =>"), line.rindex(")")])
+    assert _sites(_entry(tmp_path, idx), source) == [("run", "target", 2, ["target()"])]
