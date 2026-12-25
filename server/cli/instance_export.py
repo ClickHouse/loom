@@ -187,28 +187,46 @@ def select_namespaces(
     email is the contact of the account it links). A stored owner or subject is folded as
     the gate folds it (`gate_fold`), and matched to each spelling the gate holds for an
     account (`gate_keys`)."""
-    from server.cli.instance_plan import exported_namespace, gate_fold, gate_keys, is_account
+    from server.cli.instance_plan import exported_namespace
 
     out: dict[str, set[str]] = {}
     for r in rows:
         if exported_namespace(r) and (wanted is None or r["namespace"] in wanted):
             out.setdefault(str(r["org"]), set()).add(str(r["namespace"]))
     if wanted is not None:
-        named: dict[str, set[str]] = {}
-        for r in rows:
-            if r["namespace"] in out.get(str(r["org"]), set()):
-                named.setdefault(str(r["org"]), set()).add(
-                    gate_fold(str(r.get("owner_email") or ""))
-                )
-        for g in grants:
-            if g["namespace"] in out.get(str(g["org"]), set()):
-                named.setdefault(str(g["org"]), set()).add(gate_fold(str(g["subject"])))
-        for r in rows:
-            org, name = str(r["org"]), str(r["namespace"])
-            spelled = gate_keys(name) | gate_keys(str(r.get("contact_email") or ""))
-            if is_account(r) and exported_namespace(r) and (spelled - {""}) & named.get(org, set()):
-                out.setdefault(org, set()).add(name)
+        for org, accounts in _accounts_named(rows, grants, out).items():
+            out.setdefault(org, set()).update(accounts)
     return {org: sorted(names) for org, names in out.items()}
+
+
+def _accounts_named(
+    rows: list[dict[str, Any]],
+    grants: list[dict[str, Any]],
+    chosen: Mapping[str, Collection[str]],
+) -> dict[str, dict[str, list[str]]]:
+    """Per org, each account that owns a namespace of `chosen` or holds a grant on one, by
+    handle or by contact email, with those namespaces, sorted (`select_namespaces`)."""
+    from server.cli.instance_plan import exported_namespace, gate_fold, gate_keys, is_account
+
+    named: dict[str, dict[str, set[str]]] = {}  # org → folded subject → namespaces
+    for r in rows:
+        if r["namespace"] in chosen.get(str(r["org"]), ()):
+            subject = gate_fold(str(r.get("owner_email") or ""))
+            named.setdefault(str(r["org"]), {}).setdefault(subject, set()).add(r["namespace"])
+    for g in grants:
+        if g["namespace"] in chosen.get(str(g["org"]), ()):
+            subject = gate_fold(str(g["subject"]))
+            named.setdefault(str(g["org"]), {}).setdefault(subject, set()).add(g["namespace"])
+    out: dict[str, dict[str, list[str]]] = {}
+    for r in rows:
+        org, name = str(r["org"]), str(r["namespace"])
+        if not (is_account(r) and exported_namespace(r)):
+            continue
+        spelled = gate_keys(name) | gate_keys(str(r.get("contact_email") or ""))
+        by = {n for key in spelled - {""} for n in named.get(org, {}).get(key, ())}
+        if by:
+            out.setdefault(org, {})[name] = sorted(by)
+    return out
 
 
 def _write(w: BundleWriter, section: str, rows: Iterable[dict[str, Any]]) -> None:
@@ -569,17 +587,31 @@ def refuse_labelled(row: Mapping[str, Any], org: str, ns: str, kind: str) -> Non
         )
 
 
-async def refuse_label_settings(selected: Mapping[str, Sequence[str]]) -> None:
+async def refuse_label_settings(
+    selected: Mapping[str, Sequence[str]],
+    content: Mapping[str, Sequence[str]],
+    rows: list[dict[str, Any]],
+    grants: list[dict[str, Any]],
+) -> None:
     """A selected namespace with label settings refuses the export: the bundle carries no
     setting, so the target would serve to every reader a namespace with a default label,
-    which the source's gate refuses to every caller."""
+    which the source's gate refuses to every caller. An account selected only because it
+    owns or holds a grant on a namespace of `content` lands too: its refusal names those
+    namespaces, since an export that names one refuses while the account keeps its settings."""
     for org, names in selected.items():
         configured = set(await namespace_labels.configured_names(org))
-        if held := [ns for ns in names if ns in configured]:
-            raise TransferRefused(
-                f"{org}/{held[0]} holds label settings, which a bundle of this release does "
-                f"not carry. {_LEAVE_IT}"
-            )
+        if not (held := [ns for ns in names if ns in configured]):
+            continue
+        ns = held[0]
+        said = f"{org}/{ns} holds label settings, which a bundle of this release does not carry"
+        if ns in content.get(org, ()):
+            raise TransferRefused(f"{said}. {_LEAVE_IT}")
+        by = _accounts_named(rows, grants, content)[org][ns]
+        raise TransferRefused(
+            f"{said}, and the export brings that account because it owns or holds a grant on "
+            f"a namespace to export. Export any others by name {_BY_NAME} and leave these on "
+            f"the source: {', '.join(f'{org}/{n}' for n in by)}."
+        )
 
 
 # The scopes a write into a namespace checks besides its users' org-wide ones
@@ -1046,7 +1078,7 @@ async def _export(
     missing = sorted(set(orgs) - set(content)) + sorted(set(namespaces or ()) - found)
     if missing:
         raise TransferRefused(f"no memory namespace to export: {', '.join(missing)}")
-    await refuse_label_settings(selected)
+    await refuse_label_settings(selected, content, rows, grants)
     await refuse_labelled_shadows(ch, content)
     await refuse_unpublished_documents(content)
     async with BundleWriter(out) as w:
