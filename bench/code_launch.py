@@ -262,8 +262,12 @@ def preflight(assignment: Row, info: Row, env: dict[str, str]) -> None:
             )
     except (httpx.HTTPError, ValueError):
         raise ValueError("cannot verify the task index") from None
+    coverage = status.get("commit_coverage") if isinstance(status, dict) else None
     if (
         not isinstance(status, dict)
+        or not isinstance(coverage, dict)
+        or coverage.get("commit") != task.revision
+        or coverage.get("ready") is not True
         or status.get("namespace") != task.namespace
         or status.get("repo") != info["issue"]["repo"]
         or status.get("git_head") != task.revision

@@ -152,7 +152,10 @@ def spec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fixtur
             assert self.headers["Authorization"].startswith("Bearer private-")
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert request["brief"] is True and request["commit"] == sha
-            payload = json.dumps(dict(namespace="cart", repo="team/cart", git_head=sha)).encode()
+            coverage = dict(commit=sha, fast=True, ready=True)
+            payload = json.dumps(
+                dict(namespace="cart", repo="team/cart", git_head=sha, commit_coverage=coverage)
+            ).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -443,6 +446,26 @@ def test_index_mismatch_stops_every_arm(tmp_path: Path, spec: Row) -> None:
     spec["tasks"][0]["namespace"] = "wrong"
     study = Study.model_validate(spec)
     plan, _ = freeze(study)
+    with pytest.raises(ValueError, match="index differs"):
+        live.run(study, tmp_path / "out", plan["protocol"], Decimal(1))
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("failure", ["shipment", "compiler", "other_revision", "missing"])
+def test_unverified_coverage_blocks_before_launch(
+    tmp_path: Path, spec: Row, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    study = Study.model_validate(spec)
+    plan, _ = freeze(study)
+    revision = study.tasks[0].revision
+    coverage = {
+        "shipment": dict(commit=revision, fast=None, ready=False),
+        "compiler": dict(commit=revision, fast=True, ready=False),
+        "other_revision": dict(commit="0" * 40, fast=True, ready=True),
+        "missing": None,
+    }[failure]
+    reply = dict(namespace="cart", repo="team/cart", git_head=revision, commit_coverage=coverage)
+    monkeypatch.setattr(live, "post_json", lambda *a, **kw: reply)
     with pytest.raises(ValueError, match="index differs"):
         live.run(study, tmp_path / "out", plan["protocol"], Decimal(1))
     assert not (tmp_path / "out").exists()

@@ -143,7 +143,10 @@ Number the plan's cells from 1. Set `BENCH_1_MODEL` for the first client,
 server. Other server arms get `LOOM_API_KEY` and `LOOM_BASE_URL`. Scope each
 grant to the task index and a separate memory namespace. The launcher checks
 `code.index_status` for the repository, namespace and commit before the run
-and after each Loom session. Freeze all indexes and disable refresh. Configure
+and after each Loom session. The indexed head must match exactly. Commit
+coverage must confirm that the fast tier and all compiler tiers with watermarks
+are ready. An unfinished shipment blocks the run even if the old head matches.
+Freeze all indexes and disable refresh. Configure
 server names reachable from both the launcher and the container.
 
 Only after approval, set `APPROVED_PLAN` to the reviewed digest and `MAX_USD` to
