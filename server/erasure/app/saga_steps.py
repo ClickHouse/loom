@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any
 
 from server.auth import alias_rows, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -726,9 +726,6 @@ def _dependents(
     )
 
 
-# The key of a user saga's ledger row `detail` that pins the person hashes of the user's
-# verified emails (`pin_person_hashes`).
-PINNED_PERSON_HASHES: Final = "person_hashes"
 # The ledger row of the user saga whose steps or census run (`pinning_in`); None outside one.
 _PIN_ROW: contextvars.ContextVar[Mapping[str, Any] | None] = contextvars.ContextVar(
     "loom_erasure_pin_row", default=None
@@ -741,21 +738,12 @@ async def pin_person_hashes(org: str, user_id: str, row: RequestRow) -> None:
     `detail`, which each checkpoint writes, and under Postgres in the saga's Postgres ledger
     row too, which keeps the first pin and which a replay after a ClickHouse restore reads.
     Each run writes the pin there again. Raises when the directory cannot be read."""
-    hashes = pinned_person_hashes(row)
+    hashes = receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
-        row["detail"] = pin_detail(hashes, str(row.get("detail") or ""))
+        row["detail"] = receipts.pin_detail(hashes, str(row.get("detail") or ""))
     if pg.enabled():
         await erasure_pg_ledger.pin_person_hashes(org, str(row["id"]), hashes)
-
-
-def pin_detail(hashes: Sequence[str] | None, detail: str = "") -> str:
-    """The ledger row `detail` of a user saga that pins `hashes`, with every other key of
-    `detail` kept (`receipts.with_key`), such as a run's record of the copies it reached;
-    `detail` as it is for None, no pin, and for one that is no JSON object."""
-    if hashes is None:
-        return detail
-    return receipts.with_key(detail, PINNED_PERSON_HASHES, list(hashes))
 
 
 @contextmanager
@@ -769,13 +757,6 @@ def pinning_in(row: Mapping[str, Any]) -> Iterator[None]:
         _PIN_ROW.reset(token)
 
 
-def pinned_person_hashes(row: Mapping[str, Any]) -> list[str] | None:
-    """The person hashes a user saga's ledger row pins in its `detail`; None while it
-    pins none, as a row an older build wrote."""
-    hashes = receipts.key_of(str(row.get("detail") or ""), PINNED_PERSON_HASHES)
-    return [str(h) for h in hashes] if isinstance(hashes, list) else None
-
-
 async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     """The entity person keys of the user's verified emails (`aliases.verified_spellings`):
     an address the account only claims reaches no one's entity rows, since a tie to
@@ -786,7 +767,7 @@ async def verified_contact_keys(org: str, user_id: str) -> list[str]:
     email and the entity hash key cannot be loaded: the step fails closed and the saga
     runs it again."""
     row = _PIN_ROW.get()
-    hashes = None if row is None else pinned_person_hashes(row)
+    hashes = None if row is None else receipts.pinned_person_hashes(row)
     if hashes is None:
         hashes = await _verified_person_hashes(org, user_id)
     if not hashes:

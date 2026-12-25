@@ -3750,7 +3750,7 @@ def test_the_postgres_ledger_row_keeps_the_detail_its_saga_registered(
 
     async def execute(sql: str, *args: Any) -> str:
         assert "detail" in sql.split("VALUES")[0]
-        stored["detail"] = args[-1]
+        stored["detail"] = args[9]
         return "INSERT 0 1"
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
@@ -3810,10 +3810,67 @@ def test_a_ledger_row_copied_before_its_saga_recorded_it_keeps_the_plan(
     assert args[11] == [plan, ""]
     asyncio.run(pg_ledger.record({**copied, "scope_type": "namespace", "detail": plan}))
     asyncio.run(pg_ledger.record({**copied, "scope_type": "speaker", "detail": progress}))
-    assert [a[-1] for _sql, a in sent[1:]] == [plan, ""]
+    assert [a[9] for _sql, a in sent[1:]] == [plan, ""]
     # Either write, meeting a stored row with no detail, fills it, and keeps one stored.
     fill = "detail = CASE WHEN l.detail = '' THEN EXCLUDED.detail ELSE l.detail END"
     when = "(l.detail = '' AND EXCLUDED.detail <> '')"
+    assert all(fill in sql and when in sql for sql, _a in sent)
+
+
+def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user saga only ClickHouse recorded (one run under the ClickHouse authority, before
+    the deployment moved to Postgres) pins its person hashes in its row's `detail` alone.
+    The recovery pass's copy carries the pin into `person_hashes`, an empty one too, as a
+    record does, so a replay after a later ClickHouse restore keys the hashes its saga
+    pinned once the directory no longer ties the user's emails. Another scope's `detail`
+    pins nothing, and a stored pin is kept, as `pin_person_hashes` keeps the first."""
+    from server.core import pg
+    from server.erasure.domain.receipts import pin_detail
+    from server.erasure.store import pg_ledger
+
+    copied = {
+        **_completed(completed_at=None, abandoned_at=None),
+        "purge": True,
+        "requester": "ops",
+        "urgency": "normal",
+        "mirror_marked": False,
+    }
+    pinned = {**copied, "detail": pin_detail(["h1", "h2"])}
+    rows = [
+        pinned,
+        {**copied, "detail": pin_detail([])},
+        {**copied, "detail": ""},
+        {**pinned, "scope_type": "namespace"},
+    ]
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            return rows
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append((sql, args))
+        return "INSERT 0 4"
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return []  # no row left open here
+
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_ledger, "_cursor", None)
+    asyncio.run(pg_ledger.backfill(10, ch=_ClickHouse()))  # type: ignore[arg-type]
+    ((sql, args),) = sent
+    assert args[12] == ['["h1", "h2"]', "[]", None, None]
+    # A user saga's detail is its run's progress; a namespace erasure's, its plan, is kept.
+    assert args[11] == ["", "", "", pinned["detail"]]
+    assert "jsonb_array_elements_text(ph::jsonb)" in sql
+    for row in rows:
+        asyncio.run(pg_ledger.record(row))
+    assert [a[10] for _sql, a in sent[1:]] == [["h1", "h2"], [], None, None]
+    fill = "person_hashes = COALESCE(l.person_hashes, EXCLUDED.person_hashes)"
+    when = "(l.person_hashes IS NULL AND EXCLUDED.person_hashes IS NOT NULL)"
     assert all(fill in sql and when in sql for sql, _a in sent)
 
 

@@ -193,13 +193,13 @@ from server.erasure.app.saga_steps import (
     erased_scope,
     folded_spellings,
     held_by_address,
-    pin_detail,
     pinning_in,
     record_held_waits,
     scrub_pg_document_people_beside_holds,
     steps_for,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.domain.receipts import pin_detail
 from server.erasure.domain.scopes import (
     census_scope_type,
     parse_namespace_list,

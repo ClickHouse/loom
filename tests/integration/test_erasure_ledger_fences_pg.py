@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -22,6 +23,7 @@ from server.core import pg
 from server.erasure.store import pg_ledger
 from server.settings import settings
 from tests.integration._pg_database import own_database
+from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -302,6 +304,91 @@ async def test_a_row_copied_before_its_saga_recorded_it_keeps_the_plan(
         ch.rows = [_ch_row({**bare, "detail": json.dumps({"label_reach": {}})})]
         await pg_ledger.backfill(100, ch=ch)  # type: ignore[arg-type]
         assert await admin.fetchval(sql, ORG, bare["id"]) == plan
+
+
+async def test_a_user_erasure_only_clickhouse_records_is_copied_with_its_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recovery pass copies the person hashes a user saga pinned in ClickHouse's ledger
+    row into `person_hashes`, an empty pin as an empty one, and fills a row that has none,
+    but keeps the first pin a row has: a replay after a ClickHouse restore keys the user's
+    entity rows by them once the directory no longer ties the user's emails. A row with no
+    pin stays NULL, and a record carries a pin as the copy does. Writes ClickHouse's rows
+    as the saga checkpoints them."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.core.ch import get_client
+
+    ch = get_client()
+    await ch.connect()
+    try:
+        await _copy_pins(monkeypatch, ch)
+    finally:
+        await ch.disconnect()
+
+
+async def _copy_pins(monkeypatch: pytest.MonkeyPatch, ch: Any) -> None:
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app.saga import checkpoint, request_row_template
+    from server.erasure.domain.receipts import pin_detail
+
+    org = unique_org("pin-copy")
+    requested = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+    pins: dict[str, list[str] | None] = {
+        "pinned": ["h1", "h2"],
+        "empty": [],
+        "bare": None,
+        "kept": ["h1"],
+        "filled": ["h3"],
+    }
+    rows = {}
+    for n, (name, hashes) in enumerate(pins.items()):
+        rows[name] = request_row_template(
+            erasure_id=str(uuid.uuid4()),
+            input=ErasureRequestInput(
+                org=org, scope_type="user_id", scope_value=name, requester="ops"
+            ),
+            actor="human:admin",
+            requested_at=requested + timedelta(seconds=n),
+            attempts=1,
+            reference="",
+            detail=pin_detail(hashes),
+        )
+        await checkpoint(
+            row=rows[name],
+            status="completed",
+            steps_completed=["entity.erase_person"],
+            current_step=1,
+            completed_at=requested + timedelta(minutes=1),
+        )
+    async with _ledger(monkeypatch) as admin:
+        # Two rows registered as the saga begins, before its pin: one pinned here first.
+        await pg_ledger.record({**rows["kept"], "detail": ""})
+        await pg_ledger.pin_person_hashes(org, str(rows["kept"]["id"]), ["h0"])
+        await pg_ledger.record({**rows["filled"], "detail": ""})
+        # The walk from just before these rows, past other tests' older ones.
+        zero = "00000000-0000-0000-0000-000000000000"
+        monkeypatch.setattr(pg_ledger, "_cursor", (requested - timedelta(seconds=1), zero))
+        await pg_ledger.backfill(1000, ch=ch)
+        # A record carries the pin too: a replay after a Postgres restore records the row
+        # ClickHouse's ledger holds.
+        recorded = {**rows["bare"], "id": str(uuid.uuid4()), "detail": pin_detail(["h4"])}
+        await pg_ledger.record(recorded)
+        got = {
+            str(r["id"]): (r["person_hashes"], r["detail"], r["completed_at"] is not None)
+            for r in await admin.fetch(
+                "SELECT id, person_hashes, detail, completed_at FROM loom.erasure_ledger "
+                "WHERE org = $1",
+                org,
+            )
+        }
+    assert got == {
+        str(rows["pinned"]["id"]): (["h1", "h2"], "", True),
+        str(rows["empty"]["id"]): ([], "", True),
+        str(rows["bare"]["id"]): (None, "", True),
+        str(rows["kept"]["id"]): (["h0"], "", True),
+        str(rows["filled"]["id"]): (["h3"], "", True),
+        recorded["id"]: (["h4"], "", False),
+    }
 
 
 async def test_the_sweep_keeps_an_unfinished_row_while_clickhouse_keeps_it(
