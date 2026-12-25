@@ -1107,7 +1107,7 @@ class _SourceLines:
         self.root = root
         prefix = path_prefix.strip("/")
         self._base = root / prefix if (root is not None and root_is_checkout and prefix) else root
-        self._cache: dict[str, list[str] | None] = {}
+        self._cache: dict[tuple[str, bool], list[str] | None] = {}
         self.unaligned: set[str] = set()
         self.invalid_utf8: set[str] = set()
 
@@ -1115,10 +1115,11 @@ class _SourceLines:
     def available(self) -> bool:
         return self._base is not None and self._base.is_dir()
 
-    def lines(self, rel: str) -> list[str] | None:
+    def lines(self, rel: str, *, keep_cr: bool = False) -> list[str] | None:
         if not self.available:
             return None
-        if rel not in self._cache:
+        key = (rel, keep_cr)
+        if key not in self._cache:
             if len(self._cache) > 64:
                 self._cache.clear()
             try:
@@ -1128,15 +1129,17 @@ class _SourceLines:
                 ) as fh:
                     text = fh.read()
             except OSError:
-                self._cache[rel] = None
+                self._cache[key] = None
             else:
                 if re.search(r"[\udc80-\udcff]", text):
                     self.invalid_utf8.add(rel)
                     text = text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
                 if _UNALIGNED_RE.search(text):
                     self.unaligned.add(rel)
-                self._cache[rel] = text.splitlines()
-        return self._cache[rel]
+                # C++ rejoins these lines with LF. Keep every CR so byte ranges
+                # refer to the original file even with mixed line endings.
+                self._cache[key] = text.split("\n") if keep_cr else text.splitlines()
+        return self._cache[key]
 
 
 def _factory_type_ref(lines: list[str] | None, rng) -> re.Match[str] | None:
@@ -1749,6 +1752,30 @@ def _factory_columns(lines: list[str] | None, encoding: int) -> list[str] | None
     return [s if s.isascii() else re.sub(r"[^\x00-\x7f]", pad, s) for s in lines]
 
 
+def _group_edges(edges: list[dict]) -> list[dict]:
+    """Merge repeated compiler occurrences before uploading a line key."""
+    groups: dict[tuple, dict] = {}
+    for e in edges:
+        # the target OVERLOAD is part of the identity: two constructors of
+        # one class reached from one line are two edges
+        k = (
+            e["edge_kind"],
+            e["from_qualified_name"],
+            e["from_signature"],
+            e["to_qualified_name"],
+            e["to_signature"],
+            e["line"],
+        )
+        if k not in groups:
+            groups[k] = e
+        elif "site_ranges" in e:
+            groups[k].setdefault("site_ranges", []).extend(e["site_ranges"])
+    for e in groups.values():
+        if "site_ranges" in e:
+            e["site_ranges"] = [list(span) for span in sorted(set(e["site_ranges"]))]
+    return list(groups.values())
+
+
 def _convert_document(doc, run: _Run) -> dict | None:
     """One document's file entry: its definitions, and the edges from them;
     None for a document the delta leaves out."""
@@ -1756,7 +1783,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
     is_ts, ctors = run.is_ts, run.ctors
     if is_ts and (rel.startswith("node_modules/") or "/node_modules/" in rel):
         return None  # a dependency's declaration file is not the repository
-    lines = run.src.lines(rel)
+    lines = run.src.lines(rel, keep_cr=True) if run.is_cxx else run.src.lines(rel)
     if run.exclude_generated and _is_generated(rel, lines):
         run.skipped_generated += 1  # the stub's source is in the index
         return None
@@ -1945,10 +1972,15 @@ def _convert_document(doc, run: _Run) -> dict | None:
                 encl = _enclosing(ref_line, ref_col)
             if encl is None:
                 continue
-            # self-reference filter compares the OVERLOAD, not just the name:
-            # render(double) calling render(int) is a real edge
-            if (tq, tsig) != encl:
-                edges.append(_edge(edge_kind, encl, tq, tsig, ref_line))
+            span = None
+            if cpp_sites is not None and edge_kind == "calls" and not _is_ctor_qname(tq):
+                span = cpp_sites.invocation_range(ref_line, ref_col)
+            # A direct recursive invocation is distinguishable from a self reference.
+            if (tq, tsig) != encl or span is not None:
+                edge = _edge(edge_kind, encl, tq, tsig, ref_line)
+                if span is not None:
+                    edge["site_ranges"] = [span]
+                edges.append(edge)
     held_edges = _held_edges(held_refs, _enclosing)
     # Factory constructions: one `calls` edge per known constructor overload
     # of the type argument. The compiler resolved the TYPE exactly; which
@@ -1985,23 +2017,7 @@ def _convert_document(doc, run: _Run) -> dict | None:
             doc.symbols, def_lines, run.ancestors, ancestors_complete=run.ancestors_complete
         )
     )
-    seen = set()
-    uniq_edges = []
-    for e in edges:
-        # the target OVERLOAD is part of the identity: two constructors of
-        # one class reached from one line are two edges
-        k = (
-            e["edge_kind"],
-            e["from_qualified_name"],
-            e["from_signature"],
-            e["to_qualified_name"],
-            e["to_signature"],
-            e["line"],
-        )
-        if k not in seen:
-            seen.add(k)
-            uniq_edges.append(e)
-    entry = {"path": rel, "deleted": False, "symbols": symbols, "edges": uniq_edges}
+    entry = {"path": rel, "deleted": False, "symbols": symbols, "edges": _group_edges(edges)}
     if held_edges:
         entry["held_edges"] = held_edges
     return entry

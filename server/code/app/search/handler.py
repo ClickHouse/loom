@@ -169,6 +169,7 @@ async def _single_search(
         ns,
         query=input.query,
         report=input.report,
+        connectivity=input.connectivity,
         extra_terms=extra_terms,
         top_k=input.top_k,
         token_budget=remaining_token_budget(token_budget, reserve),
@@ -588,7 +589,10 @@ _POOL_CALIBRATION = (
 
 def _pool_calibration(answer: Any) -> dict[str, Any]:
     """The calibration of `answer` (a search's result or a served answer) its pool keeps."""
-    return {name: getattr(answer, name) for name in _POOL_CALIBRATION}
+    calibration = {name: getattr(answer, name) for name in _POOL_CALIBRATION}
+    if isinstance(answer, CodeSearchResult) and answer.connectivity_gap:
+        calibration["connectivity_gap"] = answer.connectivity_gap
+    return calibration
 
 
 def _memo_pool(
@@ -797,6 +801,7 @@ async def _serve_search_page(
         tokens += await _annotate_page(repo, org, ns, units, reserve=plan.reserve)
 
     calib = dict(payload.get("calib") or {})
+    connectivity_gap = str(calib.get("connectivity_gap") or "")
     route = f"{payload.get('route') or 'hybrid'}+page"
     next_cursor = ""
     if has_more:
@@ -857,6 +862,9 @@ async def _serve_search_page(
             # a pool an earlier build ranked carries no shipment and is not judged by it
             applied_since=payload.get("shipment", last) != last,
         ),
+        partial=bool(connectivity_gap),
+        partial_reason=connectivity_gap,
+        epistemic="partial" if connectivity_gap else "",
         retrieval_risk=calib.get("retrieval_risk") or "low",
         retrieval_confidence=float(calib.get("retrieval_confidence") or 0.0),
         route_agreement=float(calib.get("route_agreement") or 0.0),
@@ -1107,6 +1115,7 @@ def _search_trace_args(input: CodeSearchInput) -> dict[str, Any]:
         "token_budget",
         "vector_model",
         "deadline_ms",
+        connectivity=input.connectivity if input.connectivity != "off" else None,
         fresh=input.fresh or None,
         paged=bool(input.cursor) or None,
     )

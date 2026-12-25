@@ -33698,6 +33698,19 @@ pub enum CodeSearchInputSortBy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum CodeSearchInputConnectivity {
+    #[serde(rename = "off")]
+    Off,
+    #[serde(rename = "support")]
+    Support,
+    #[serde(rename = "pagerank")]
+    Pagerank,
+    #[serde(rename = "weighted")]
+    Weighted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CodeSearchInputLegs {
     #[serde(rename = "hybrid")]
     Hybrid,
@@ -33909,6 +33922,12 @@ pub struct CodeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub connectivity: Option<CodeSearchInputConnectivity>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub legs: Option<Option<CodeSearchInputLegs>>,
@@ -33996,6 +34015,7 @@ impl CodeSearchInput {
             path_globs: None,
             exclude_globs: None,
             langs: None,
+            connectivity: None,
             legs: None,
             track_path: None,
             vector_model: None,
@@ -34162,6 +34182,10 @@ impl CodeSearchInput {
     }
     pub fn langs(mut self, langs: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.langs = Some(langs.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn connectivity(mut self, connectivity: CodeSearchInputConnectivity) -> Self {
+        self.connectivity = Some(connectivity);
         self
     }
     pub fn legs(mut self, legs: CodeSearchInputLegs) -> Self {

@@ -4686,6 +4686,7 @@ type CodeSearchInput struct {
 	PathGlobs        *[]string        `json:"path_globs,omitempty"`
 	ExcludeGlobs     *[]string        `json:"exclude_globs,omitempty"`
 	Langs            *[]string        `json:"langs,omitempty"`
+	Connectivity     *string          `json:"connectivity,omitempty"`
 	Legs             Optional[string] `json:"legs,omitempty"`
 	TrackPath        *string          `json:"track_path,omitempty"`
 	VectorModel      *string          `json:"vector_model,omitempty"`
