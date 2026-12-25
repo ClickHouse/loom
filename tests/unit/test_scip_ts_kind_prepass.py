@@ -229,6 +229,11 @@ def test_a_one_member_delta_writes_the_edges_a_full_pass_writes(tmp_path: Path) 
     delta_repo, stats = _applied(_delta(tmp_path), {"b.src.index::f": "function"})
     assert len(_written(full_repo)) == 2
     assert _written(delta_repo) == _written(full_repo)
+    for repo in (full_repo, delta_repo):
+        assert {
+            row["to_qualified_name"]: [_A_SRC.encode()[a:b] for a, b in row["site_ranges"]]
+            for row in repo.edge_rows
+        } == {"b.src.index::f": [b"f()"], "a.src.index::g": [b"g()"]}
     assert stats.edges_dropped_unresolved == 0
     # only the held edge's target is looked up
     assert [len(keys) for keys in delta_repo.key_reads] == [1]
@@ -288,7 +293,7 @@ async def test_the_store_reads_the_compiler_tier_kinds_by_full_key() -> None:
     assert len(ch.statements) == 1
 
 
-def test_held_edges_dedupe_without_comparing_against_every_kept_edge(monkeypatch) -> None:
+def test_held_edges_dedupe_without_comparing_against_every_kept_edge() -> None:
     """A file with thousands of references keeps its held edges linear: the identity
     is tracked in a set, not found by comparing each edge with the list so far."""
     spec = importlib.util.spec_from_file_location("scip_to_delta_under_test", _CONVERTER)
@@ -302,10 +307,9 @@ def test_held_edges_dedupe_without_comparing_against_every_kept_edge(monkeypatch
             compared[0] += 1
             return dict.__eq__(self, other)
 
-    make = mod._edge
-    monkeypatch.setattr(mod, "_edge", lambda *a: _Counted(make(*a)))
-    monkeypatch.setattr(mod, "_parse_symbol", lambda symbol: ("b::f", "const", ""))
-    held = [("calls", n, 0, _F) for n in range(1, 51)] + [("calls", 1, 0, _F)]
-    edges = mod._held_edges(held, lambda line, col: ("a::run", "()"))
+    # Held and resolved references share the same line-key grouping pass.
+    edges = mod._group_edges(
+        [_Counted(mod._edge("calls", ("a::run", "()"), "b::f", "", n)) for n in [*range(1, 51), 1]]
+    )
     assert [e["line"] for e in edges] == list(range(1, 51))
     assert compared[0] == 0

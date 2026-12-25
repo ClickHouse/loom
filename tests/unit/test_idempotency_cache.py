@@ -107,6 +107,33 @@ def test_the_key_components_cannot_be_shifted_into_each_other() -> None:
     assert _key(org="a\x1fb", subject="c") != _key(org="a", subject="b\x1fc")
 
 
+def test_the_parties_of_a_call_are_a_key_part_no_other_part_spells() -> None:
+    """The parties a call runs through are hashed as one object keyed by claim, a part of
+    its own: one value under two claims is two keys, neither a pin nor a client key whose
+    text is that object makes the key, no party and a blank claim are the key with none,
+    and the order the claims are given in changes nothing."""
+    scope = {"org": "acme", "subject": "alice", "operation": "memory.set"}
+    plain = _key()
+    by_bot = idem.scoped_key("k1", **scope, acting_parties={"act": "sa:ci"})
+    by_caller = idem.scoped_key("k1", **scope, acting_parties={"impersonated_by": "sa:ci"})
+    assert len({plain, by_bot, by_caller}) == 3
+    assert all(len(k) == 64 for k in (by_bot, by_caller))
+
+    spelled = '{"act":"sa:ci"}'
+    assert by_bot != idem.scoped_key("k1", **scope, pinned_user=spelled)
+    for forged in (f"k1{spelled}", f'k1",{spelled}', f'k1", {spelled}'):
+        assert by_bot != idem.scoped_key(forged, **scope)
+
+    for no_party in ({}, None, {"act": ""}):
+        assert idem.scoped_key("k1", **scope, acting_parties=no_party) == plain
+    both = {"impersonated_by": "issuer", "agent_principal": "agent:a"}
+    turned = dict(reversed(both.items()))
+    assert list(both) != list(turned)
+    assert idem.scoped_key("k1", **scope, acting_parties=both) == idem.scoped_key(
+        "k1", **scope, acting_parties=turned
+    )
+
+
 async def test_the_same_caller_and_body_replay_the_stored_answer(table: _Table) -> None:
     await _store(_key())
     got = await idem.check(_key(), idem.hash_body(BODY))

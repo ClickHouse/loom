@@ -19216,6 +19216,56 @@ def test_a_keyed_write_replays_only_to_the_caller_that_sent_it(
     assert not replayed(other) and not other.json().get("idempotent_replay"), other.text[:300]
 
 
+def test_a_keyed_write_replays_only_to_a_call_through_the_same_party(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A stored answer is kept for the caller and each party its call runs through: a
+    person's keyed memory.update replays to the person (the positive control), while the
+    same body under the same key sent for that person by a trusted caller
+    (`X-Loom-On-Behalf-Of`) runs as that caller's own call and then replays its own
+    answer, and the person's resend is still answered as their first call was. `gateway`
+    is the caller CI's integration jobs trust (LOOM_TRUSTED_CALLERS)."""
+    tag = uuid.uuid4().hex[:6]
+    org, ns, person = unique_org("leak-idem-party"), f"team-{tag}", f"ann-{tag}@example.com"
+    own = mint_test_token(
+        org=org, namespaces=[ns], roles=["writer"], subject=person, is_service_account=False
+    )
+    as_person = {"Authorization": f"Bearer {own}"}
+    caller = _mapped_token(org, "gateway", {ns: "writer"})
+    for_person = {"Authorization": f"Bearer {caller}", "X-Loom-On-Behalf-Of": person}
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+        if c.get("/v1/whoami", headers=for_person).json().get("effective_subject") != person:
+            pytest.skip("the server under test does not trust `gateway` (LOOM_TRUSTED_CALLERS)")
+    base = {"org": org, "namespace": ns, "agent": "a", "memory_key": "plan"}
+    made = _post(control_plane_url, own, "memory.set", {**base, "value": "draft"})
+    assert made.status_code == 200, made.text[:300]
+    update, key = {**base, "value": f"ship {_canary()}"}, str(uuid.uuid4())
+
+    def send(headers: dict[str, str]) -> httpx.Response:
+        with httpx.Client(base_url=control_plane_url, timeout=30.0) as c:
+            keyed = {**headers, "Idempotency-Key": key}
+            return c.post("/v1/memory.update", json=update, headers=keyed)
+
+    def replayed(r: httpx.Response) -> bool:
+        return r.headers.get("X-Idempotent-Replay") == "true"
+
+    def resent(headers: dict[str, str], whose: str) -> httpx.Response:
+        return wait_until(
+            lambda: r if replayed(r := send(headers)) else None,
+            description=f"{whose} stored answer to replay",
+        )
+
+    first = send(as_person)
+    assert first.status_code == 200 and first.json()["updated"], first.text[:300]
+    assert resent(as_person, "the person's").json() == first.json()
+    through = send(for_person)
+    assert through.status_code == 200, through.text[:300]
+    assert not replayed(through), through.text[:300]
+    assert not through.json().get("idempotent_replay"), through.text[:300]
+    assert resent(for_person, "the trusted caller's").json() == through.json()
+    assert resent(as_person, "the person's").json() == first.json()
+
+
 @dataclasses.dataclass
 class _PlacedRepo:
     org: str

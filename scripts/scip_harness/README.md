@@ -73,14 +73,51 @@ pass fails instead with `SCIP_STOP_ON_FAILED_DOCUMENT=1`, when a member is
 killed by a signal (exit above 128: a heap abort, a SIGKILL), or when every
 member failed.
 
+## Call sites
+
+For Python, Go, JavaScript, TypeScript, Java, Kotlin and Scala, the compiler
+binds the target and the syntax tree identifies the invocation and its owner.
+The converter checks the exact token and walks only the callee of a call.
+Passing a function to a registration, taking a method reference or using a
+function as a receiver creates no call to it. A nested callable without a
+compiler identity keeps its calls out of the enclosing function. For a
+wrapped arrow function the compiler must place the enclosing range on
+the callback itself before its body can contribute calls to the binding.
+
+Each explicit invocation contributes a half-open UTF-8 byte range to the
+edge's `site_ranges`. Two calls on one line keep two ranges. Duplicate
+occurrences of one binding at one position count once. Conflicting target
+symbols at one call token produce no edge. Direct recursion keeps its edge.
+
+The source comes from the checkout at `--commit` or the document's embedded
+text. When both are present they must match exactly. A mismatch or a file
+over the 4 MiB parser limit skips that document. Without either source the
+converter keeps symbols and relationships and omits calls. The delta's
+`stats` count documents without source, unmapped reference occurrences and
+conflicting bindings as `documents_without_source`, `unmapped_references` and
+`binding_conflicts`. These counts describe the converter's inputs. They
+cannot measure references the compiler omitted.
+
+Typed ranges take precedence over packed ranges for both the occurrence
+and its enclosing range. The converter preserves CRLF and converts UTF-8,
+UTF-16 or UTF-32 column units before checking containment. With no explicit
+encoding it counts bytes for Go and UTF-16 units for Python and JS/TS.
+For JVM builds with unspecified encoding it uses ASCII lines only. A build
+can read the source in an encoding other than UTF-8.
+
 ## Requirements
+
+Install the converter's dependencies with `uv sync --locked --extra scip`
+from the repository root and set `PYTHON=$PWD/.venv/bin/python`. Each lane
+loads only its own tree-sitter grammar.
+
+The C++ harness also needs the following.
 
 - a ClickHouse checkout that `cmake -G Ninja` can configure (the harness
   only configures — no build)
 - `scip-clang` release binary on PATH (or `SCIP_CLANG=/path`); budget
   ~2–4 GB RAM per parallel job
-- `git`, `python3` with `pip install 'protobuf>=7.35.1' httpx 'tree-sitter>=0.25' 'tree-sitter-cpp>=0.23'`
-  (harness-only deps — deliberately NOT loom server deps)
+- `git`
 - a loom WRITER token for the code namespace in `LOOM_API_KEY`
 
 ## Per-merge delta
@@ -267,9 +304,8 @@ What the converter makes of a scip-typescript symbol
   arrow); `Class#`<constructor>`().` is `Class::constructor`; parameters,
   type parameters, object-type members (`x0:`), externals and locals are
   skipped;
-- a reference to a function is a `calls` edge from the innermost enclosing
-  definition (spans only — never the nearest-preceding fallback scip-clang
-  needs); a reference to a type is a `uses_type` edge; `is_implementation`
+- an invocation inside a named body gives a `calls` edge. Type references
+  and `typeof` type queries give `uses_type` edges. The `is_implementation`
   relationships are `inherits` (types, interfaces included) / `overrides`
   (methods);
 - a reference to a `x.` term whose definition the index does not hold (a delta
@@ -511,50 +547,11 @@ symbol and `.` for one outside any artifact) and the Scala converter's
   `private val` that each file of a package declares, which scip-java names
   under the package, or one name in two subprojects of a Gradle build without
   a `group`) is in neither map: it gets no row and no edge in any file;
-- a reference to a function is a `calls` edge from the nearest preceding
-  callable by line and column only inside that callable's body as the source
-  bounds it (the Scala converter writes no enclosing range, and scip-java's
-  typed enclosing ranges are not read: spans bind a call by line alone, so two
-  methods on one line would share a call): the body ends at
-  a `;` or `}` after the definition on its line, and at the first later
-  non-blank line indented no deeper than the definition's line (a closing
-  `}`, the next statement of a class or object body, a `static {` block).
-  A definition after a `{`, `}` or `;` on its line, as in
-  `object Main { def helper() = 1`, has the rest of that line as its body:
-  the line's indentation is the enclosing block's. The fallback emits no
-  edge in any of these cases:
-  - another definition lies between the callable and the reference (a
-    field initializer);
-  - the callable shares its position with another definition (an implicit
-    constructor at its class's name);
-  - the converter has no source for the document;
-  - the document carries enclosing ranges and the reference lies outside
-    every span;
-  - the document holds a line end other than LF and CRLF that Python's
-    `splitlines` or a producer honours, so its line numbers can differ from
-    the producer's: a lone CR, which scalameta before 4.9 does not count; FF
-    and SU, which Scala 3 counts; VT, U+001C to U+001E, U+0085, U+2028,
-    U+2029;
-  - the document holds any other C0 control but tab (NUL from a UTF-16 or
-    UTF-32 source, ESC from an ISO-2022-JP one: encodings that do not read
-    an ASCII line one character a byte);
-  - the callable's definition line holds a character other than ASCII. The
-    producer counts that line's columns in UTF-16 units of the text its
-    compiler decoded in the declared encoding (`project.build.sourceEncoding`
-    or a plugin's `-encoding`), which need not be the UTF-8 the converter
-    reads; only an ASCII line reads the same in every ASCII-compatible
-    encoding.
-
-  Every doubt loses the edge rather than guessing one; targets the pass
-  index defines nowhere (the JDK, a dependency) emit no edge. Two common
-  layouts lose every such edge: Allman braces put a method's `{` on its own
-  line at the method's indent, and scalafmt's default dangling `)` puts a
-  multi-line signature's `): T = {` at the def's indent, so in both the next
-  line ends the body before any statement.
-
-scip-java writes each occurrence's range in SCIP's typed form
-(`single_line_range` or `multi_line_range`), which the converter reads as the
-range in a document whose first occurrence has no untyped range.
+- the converter checks [call sites](#call-sites) against the method or
+  function body. A field initializer, an implicit constructor at a class
+  name and a method reference such as `this::run` give no call. If a JVM
+  document supplies enclosing ranges, the owner needs one covering the
+  call. A target the index never defines gives no edge.
 
 ```bash
 # scip-java: the image's /opt/loom-jvm/bin/scip-java (on a host,

@@ -15,7 +15,8 @@ from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
 from server.code.domain.extract.edges_treesitter import is_constructor_name
 from server.code.domain.extract.treesitter import lang_for_path
 from server.code.domain.index.compiler_tiers import state_value
-from server.code.domain.index.epistemic import Envelope, scip_coverage_from_rows
+from server.code.domain.index.epistemic import Envelope, RepairGap, scip_coverage_from_rows
+from server.code.domain.index.state import REPAIR_KEYS
 from server.code.domain.index.verdicts import GRAPHED_LANGS as _GRAPHED_LANGS
 from server.code.store.index import CodeRepo
 from server.core.ch import shared_work
@@ -136,24 +137,37 @@ async def _marked_stale(repo: CodeRepo, org: str, ns: str) -> set[str]:
         return {MARKS_UNREAD}
 
 
+async def repair_gap(repo: CodeRepo, org: str, ns: str) -> RepairGap:
+    """An unchanged file can gain or lose a call while its targets are being repaired.
+    Read only the counters. The queue can drain without the indexed commit moving."""
+    try:
+        counts = await repo.get_states(org, ns, list(REPAIR_KEYS))
+        return "repair_pending" if any(n not in ("", "0") for n in counts.values()) else ""
+    except Exception as e:  # noqa: BLE001 — return the graph as a lower bound
+        degradations.partial("code_index", "repair_state_unread", e)
+        return "repair_state_unread"
+
+
 async def _coverage_and_marks(
     repo: CodeRepo, org: str, ns: str, paths: list[str], rows: list[dict[str, Any]]
-) -> tuple[set[str], set[str]]:
-    """(`_scip_coverage`, `_marked_stale`) for an incoming answer, read together."""
+) -> tuple[set[str], set[str], RepairGap]:
+    """Compiler coverage, skipped documents and pending repairs for an incoming answer."""
     return await asyncio.gather(
-        _scip_coverage(repo, org, ns, paths, rows), _marked_stale(repo, org, ns)
+        _scip_coverage(repo, org, ns, paths, rows),
+        _marked_stale(repo, org, ns),
+        repair_gap(repo, org, ns),
     )
 
 
 async def _coverage_marks_and_stale(
     repo: CodeRepo, org: str, ns: str, paths: list[str], rows: list[dict[str, Any]]
-) -> tuple[set[str], set[str], set[str]]:
-    """Compiler coverage, namespace marks and covered stale seeds, read together."""
-    (covered, marked), stale = await asyncio.gather(
+) -> tuple[set[str], set[str], RepairGap]:
+    """Compiler coverage, all stale marks and pending repairs for an incoming answer."""
+    (covered, marked, gap), stale = await asyncio.gather(
         _coverage_and_marks(repo, org, ns, paths, rows),
         _scip_stale(repo, org, ns, [], paths),
     )
-    return covered, marked, stale & covered
+    return covered, marked | (stale & covered), gap
 
 
 async def _expanded_stale(repo: CodeRepo, org: str, ns: str, symbol_ids: list[str]) -> set[str]:

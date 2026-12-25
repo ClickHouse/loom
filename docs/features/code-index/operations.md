@@ -272,8 +272,11 @@ model or retrieving history or memory.
 - On `status: found`, follow `hops` in order. Each hop links the caller and
   callee IDs in `symbols` and names the call's path, line, tier and confidence.
   `shortest: true` means shortest among the eligible static calls. Each call
-  needs a current binding with confidence at least 0.8 and a matching call
-  expression in the caller's current source. If an unchanged parser chunk
+  needs an exact compiler binding or a parser binding with confidence at
+  least 0.8 and a matching call expression in the caller's current source.
+  For repeated calls with the same name on a line, the walk checks the
+  spacing and length of every invocation against the indexed byte ranges.
+  It stops at incomplete evidence or more than 32 such calls on one line. If an unchanged parser chunk
   predates the file revision, Loom checks the range in the indexed Git blob.
   A `source_unverified` boundary means Loom could not verify the call in
   current source. A parser match can still name the wrong target. Coverage
