@@ -447,6 +447,24 @@ async def test_a_record_of_a_catalogue_declared_no_more_reads_masked_whole(
     record = (await _get())["entity_record"]
 
     assert set(record["attributes"].values()) == {"masked"} and record["names"] == ["masked"]
+    assert record["joined"] == ["masked"]
+
+
+async def test_the_joined_records_read_masked_under_a_hidden_key_column(
+    masked: Masked, ch: RecordingCH
+) -> None:
+    """Fails when a reader its record's namespace hides the key column from reads the
+    keys of the records joined to it, each held in its address."""
+    masked.hidden = {"id": "customer_id"}
+
+    record = (await _get())["entity_record"]
+
+    assert record["joined"] == ["masked"]
+    # The address the caller sent keeps its key, and no name or attribute reads the column.
+    assert (record["address"], record["key"], record["live"]) == (ADDRESS, "abc", LIVE)
+    assert record["names"] == ["abc-01 for acct-4417"]
+    assert record["attributes"]["account"] == "acct-4417"
+    assert masked.counted == [("customer_id", "fetch", 1)]
 
 
 async def test_a_reader_with_every_class_reads_the_record_whole(
@@ -607,6 +625,36 @@ async def test_the_calls_document_flags_read_its_documents_and_leave_an_entity_i
     [doc] = read
     name, value = next(iter(flag.items()))
     assert doc.source_uri == "docs/a.md" and getattr(doc, name) == value
+
+
+@pytest.mark.parametrize("flag", ["include_superseded", "include_hidden"])
+async def test_a_record_nodes_own_next_in_a_call_of_several_leaves_out_the_calls_document_flags(
+    world: LinkWorld,
+    records: Records,
+    ch: RecordingCH,
+    monkeypatch: pytest.MonkeyPatch,
+    flag: str,
+) -> None:
+    """Fails when the `next` of an entity item's node repeats a flag the call sent for its
+    documents: that `next` reads the entity address alone, which refuses the flag."""
+    monkeypatch.setattr(document_rules, "require_person", lambda *_a, **_k: None)
+    inp = KnowledgeGetInput(
+        org=ORG,
+        namespace="pub",
+        items=[{"source_uri": ADDRESS}],
+        links={"relations": ["mentions"], "direction": "in", "authority": "all", "limit": 1},
+        **{flag: True},
+    )
+
+    first = json.loads((await document_reads.handle_knowledge_get(inp)).model_dump_json())
+
+    seed, served = first["graph"]["nodes"]
+    nxt = seed["cut"]["next"]
+    assert nxt["arguments"]["source_uri"] == ADDRESS and flag not in nxt["arguments"]
+    rest = await document_reads.handle_knowledge_get(KnowledgeGetInput(org=ORG, **nxt["arguments"]))
+    assert rest.graph is not None
+    _, other = rest.graph.nodes
+    assert {served["address"], other.address} == {"docs/a.md", "docs/b.md"}
 
 
 async def test_a_record_whose_namespace_the_gate_refuses_seeds_no_walk_of_several(

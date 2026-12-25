@@ -614,38 +614,43 @@ def mask_entity(
     """Mask `entity`, a record held in a namespace that hides the names `hidden` from the
     caller, in place, as a live row is masked (`_masked_row`): an attribute read under a
     hidden name, its own or the column of `columns` its catalogue fills it from, reads
-    MASKED, the names read [MASKED] when a names column is hidden, and each other name and
-    attribute is masked by the values those hold. A catalogue's record with no `columns`,
-    whose live source declares the catalogue no more, cannot tell which column filled
-    each, so every name and attribute reads masked, counted under the first hidden class.
-    Its address, key and live call name the address the caller sent, so they stay."""
+    MASKED, the names read [MASKED] when a names column is hidden, the joined records
+    [MASKED] when the key column is, since each address holds its record's key, and each
+    other name and attribute is masked by the values those hold. A catalogue's record with
+    no `columns`, whose live source declares the catalogue no more, cannot tell which
+    column filled each, so all of them read masked, counted under the first hidden class.
+    Its own address, key and live call name the address the caller sent, so they stay."""
     if not hidden:
         return
     unknown = columns is None and catalogue_of(entity.origin) is not None
     first = min(hidden.values())
+
+    def class_of(*names: str) -> str | None:
+        """The class of the first of `names` hidden: `first` when the columns are unknown."""
+        return first if unknown else next((hidden[n] for n in names if n in hidden), None)
+
     read_from = columns.attributes if columns is not None else {}
-
-    def class_of(attribute: str) -> str | None:
-        if unknown:
-            return first
-        return hidden.get(attribute) or hidden.get(read_from.get(attribute, attribute))
-
-    classes = {a: cls for a in entity.attributes if (cls := class_of(a)) is not None}
     name_columns = columns.names if columns is not None else ()
-    named = first if unknown else next((hidden[c] for c in name_columns if c in hidden), None)
+    key_column = (columns.key,) if columns is not None else ()
+    classes = {
+        a: cls for a in entity.attributes if (cls := class_of(a, read_from.get(a, a))) is not None
+    }
+    # The class the names and the joined records each read masked under; None leaves them.
+    named = class_of(*name_columns) if entity.names else None
+    keyed = class_of(*key_column) if entity.joined else None
     values = [(cls, entity.attributes[a]) for a, cls in classes.items()]
-    counts: Counter[str] = Counter(classes.values())
-    if named is not None and entity.names:
+    if named is not None:
         values += [(named, n) for n in entity.names]
-        counts[named] += 1
-    else:
-        named = None
+    counts: Counter[str] = Counter(classes.values())
+    counts.update(cls for cls in (named, keyed) if cls is not None)
     terms = Terms.of((cls, t) for cls, v in values for t in text_terms("keyword", v))
     item = ItemMasking(hidden, terms, frozenset(cls for cls, _ in values), counts)
     entity.attributes = {
         a: MASKED if a in classes else item.text(v) for a, v in entity.attributes.items()
     }
     entity.names = [MASKED] if named is not None else [item.text(n) for n in entity.names]
+    if keyed is not None:
+        entity.joined = [MASKED]
     _record(counts, "fetch")
 
 

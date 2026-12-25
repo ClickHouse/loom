@@ -78,6 +78,7 @@ from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import Proofs
 from server.knowledge.domain.addresses import key, parse_entity, strip_mirror
 from server.knowledge.domain.document_access import source_id
+from server.knowledge.domain.entity_options import ENTITY_REFUSED
 from server.knowledge.domain.item_links import (
     CHECKS,
     CURSOR_CHARS_MAX,
@@ -1295,6 +1296,9 @@ GRAPH_ONLY: Final = ("source_uri",)
 # The arguments of a read of one document that select a span of its text: the `next` of
 # a node other than the item read leaves them out.
 _SPAN_ARGUMENTS: Final = frozenset({"chars", "lines"})
+# Those a read of an entity address refuses, which a read of several sends again for its
+# documents: the `next` of an entity's node leaves them out.
+_ENTITY_REFUSED: Final = frozenset(ENTITY_REFUSED)
 # The links fields a refusal of a links read past its reply budget offers to narrow by,
 # with `links.derived` when the graph holds derived links, which it serves whole whatever
 # `limit` and `depth` say.
@@ -1641,12 +1645,15 @@ class _Walk:
 
     def alone(self, ref: SeedRef, req: LinksRequest) -> _Call:
         """A read of `ref`'s links alone, as a node's own `next` calls it: the arguments
-        every continuation sends again, the span of the text only for the item read."""
-        repeated = {
-            k: v
-            for k, v in self.repeated.items()
-            if ref.address == self.item or k not in _SPAN_ARGUMENTS
-        }
+        every continuation sends again, the span of the text only for the item read, and
+        none an entity address refuses for an entity's."""
+        if parse_entity(ref.address) is not None:
+            dropped = _ENTITY_REFUSED
+        elif ref.address == self.item:
+            dropped = frozenset()
+        else:
+            dropped = _SPAN_ARGUMENTS
+        repeated = {k: v for k, v in self.repeated.items() if k not in dropped}
         arguments = {"namespace": ref.shown_namespace, "source_uri": ref.address, **repeated}
         digest = _digest([_seed_name(ref.shown_namespace, ref.address)], req)
         return _Call(self.scope.org, ref.shown_namespace, arguments, digest)

@@ -7978,12 +7978,15 @@ out for an entity) and `state`: `live`; `revised` when a link that found it name
 older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
 resolves to no record, or only to leads. An entity node that one record answers strongly,
 whose kind binds a live operation, also names `live`, the call that reads the record's
-current state, which no read runs ([reading an entity](#reading-an-entity)). A node whose
-item moved names the address the link holds in `moved_from`. An address is one node: when
-the links to one address find items in different namespaces, all of them name the first
-live item a link finds in key order (below), else the first deleted one. When the
-finding records cannot be read, the answer leaves out every link that has a finding at an
-end or is owned by one, and `degraded` names `knowledge: finding_records_unread`.
+current state, which no read runs ([reading an entity](#reading-an-entity)). The node
+names no namespace: `live.query` addresses the operation as
+`<namespace>/<registration>/<operation>`, with the `entity_record.namespace` that
+`knowledge.get` of the node's address answers. A node whose item moved names the address
+the link holds in `moved_from`. An address is one node: when the links to one address
+find items in different namespaces, all of them name the first live item a link finds in
+key order (below), else the first deleted one. When the finding records cannot be read,
+the answer leaves out every link that has a finding at an end or is owned by one, and
+`degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -8133,13 +8136,15 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
   audit row, its rules judge the call, and one your request may not read answers as a
   missing address. The namespace counts as one the answer was read from. A name or
   attribute of a [field class](../architecture/sharing.md#field-classes) your access to
-  that namespace does not include reads `masked`, and over MCP the names and attributes
-  are fenced as data, as a catalogue read them from an upstream.
+  that namespace does not include reads `masked`, as does `joined` when the record's key
+  is of such a class, since each joined address holds a key. Over MCP the names and
+  attributes are fenced as data, as a catalogue read them from an upstream.
 - `live`, when the record's kind binds a live operation
   ([a live binding](#a-live-binding)), is the call that reads the record's current state:
   `registration`, `operation` and `params`, which hold the record's key under the
   binding's parameter and nothing else. The read never runs it: run it with `live.query`
-  (`loom_query` over MCP), which reads under your own access.
+  (`loom_query` over MCP), which reads under your own access, as the operation
+  `<namespace>/<registration>/<operation>` with the record's `namespace`.
 - `graph` holds the items that mention the record, read as
   [an item's links](#reading-an-items-links) are, with the record as the node at `hop` 0.
   The default is `relations: ["mentions"]`, `direction: "in"` and `authority: "all"`:

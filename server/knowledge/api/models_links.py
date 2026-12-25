@@ -160,7 +160,8 @@ class EntityLive(BaseModel):
     """How to read an entity record's current state: this operation of this live source,
     with these parameters, as `live.query` runs it. No read that serves it runs it."""
 
-    # The live source in the record's namespace.
+    # The live source in the record's namespace: `live.query` names the operation as
+    # <namespace>/<registration>/<operation>, with `entity_record.namespace`.
     registration: str
     # Its approved operation that reads one record.
     operation: str
@@ -294,7 +295,9 @@ class GraphNode(_Sparse):
     # Why its links were cut, and the call that serves the rest.
     cut: NodeCut | None = None
     # A live entity that resolves to one record whose kind binds a live operation: the
-    # call that reads its current state, never run by the read; left out otherwise.
+    # call that reads its current state, never run by the read; left out otherwise. The
+    # node names no namespace: `live.query` needs the record's, which `knowledge.get` of
+    # the node's address answers in `entity_record.namespace`.
     live: EntityLive | None = None
     # Where the item is stored, a mirror's name and a copy's suffix kept: its field-class
     # masking reads the values stored there (`field_masking`). None for an entity.

@@ -539,9 +539,10 @@ record out, as a cut graph's `next` does, reads neither the records joined to it
 
 The record's names and identity attributes are masked by the field classes its namespace hides
 from the reader, by each attribute's own name and by the column of the catalogue's live
-operation it is read from ([field classes](sharing.md#field-classes)), and fenced as data over
-MCP whatever their class, as a catalogue read them from an upstream
-([provenance](../features/provenance.md)).
+operation it is read from ([field classes](sharing.md#field-classes)), and its joined records
+when the catalogue's key column is hidden, since each joined address holds a key. The names and
+attributes are fenced as data over MCP whatever their class, as a catalogue read them from an
+upstream ([provenance](../features/provenance.md)).
 
 The record's namespace may be another than the one the call names, so it passes the gate of a
 namespace a reference names before the record is served, as the namespace of an item of a read of
@@ -586,9 +587,11 @@ documents.
 the registration, the operation and, as its only parameter, the record's key under the binding's
 `key_param`, so no other value of the record reaches a query log upstream. A links read sets the
 same `live` on an entity node one record answers strongly, from one `live_calls` call per 500
-records. No read runs it: search, `expand`, a walk and a fetch only carry it as a
-value, and the caller's own `live.query` runs it under the caller's reach. A fetch with `fresh`
-answers the stored record with `fresh_unavailable: "unavailable"`.
+records; the node names no namespace, so the namespace `live.query` addresses the operation in
+is the `entity_record.namespace` a `knowledge.get` of the node's address answers. No read runs
+it: search, `expand`, a walk and a fetch only carry it as a value, and the caller's own
+`live.query` runs it under the caller's reach. A fetch with `fresh` answers the stored record
+with `fresh_unavailable: "unavailable"`.
 
 ## Decisions on entity addresses
 
