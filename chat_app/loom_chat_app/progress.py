@@ -110,10 +110,12 @@ def label_text(label: Label) -> str:
 
 @dataclass
 class Run:
-    """An answer this process runs; `stopped` is set by a Stop, with its source."""
+    """An answer this process runs; `stopped` is set by a Stop, with its source. Once
+    the stream ended (`posting`), a Stop is too late, and the answer posts whole."""
 
     stopped: asyncio.Event = field(default_factory=asyncio.Event)
     source: StopSource | None = None
+    posting: bool = False
 
     def stop(self, source: StopSource) -> None:
         if not self.stopped.is_set():
@@ -174,16 +176,17 @@ class Progress:
         answering pass calls it again, and turns a queued message into one at work."""
         tid = turn.turn_id
         question = MessageRef(turn.conversation, turn.message_key)
+        # The end mark of the turn's ending before its replay: the start mark replaces it.
+        replayed = _opened(turn).get("replayed")
         if await self._store.claim_mark(tid, "start", _ref(turn.conversation, turn.message_key)):
             start = self._ui.marks.start
             if error := await self._retried(lambda: self._adapter.mark(question, start)):
                 # The record stays: removing a mark that is not there is a settled clear.
                 logs.warning("mark_failed", turn_id=tid, mark="start", error=error.code)
-            else:
+            elif replayed is None:  # a replay's question was asked long before
                 waited = (datetime.now(UTC) - turn.created_at).total_seconds()
                 metrics.FIRST_SIGNAL.record(waited, {"surface": _surface(turn, ctx.kind)})
-        if replayed := _opened(turn).get("replayed"):
-            # The end mark of the turn's ending before its replay: the start mark replaces it.
+        if replayed:
             await self._clear(tid, "replayed", self._unmarking(replayed))
         if turn.delivery == "thread":
             await self._set_status(turn, ctx, title)
@@ -219,7 +222,7 @@ class Progress:
         if tid not in self._shown and (found := (await self._open(tid)).get("progress")):
             self._shown[tid] = _Shown(Posted(found["conversation"], found["key"]))
         if tid in self._shown:
-            self.show(turn, label)
+            await self._show_again(turn, label)
             return
         target, place = self._runner.answer_target(turn), self._runner.progress_place(turn)
         vars = self._vars(turn, label)
@@ -244,6 +247,15 @@ class Progress:
             logs.warning("settle_failed", turn_id=tid, mark="progress", error=error.code)
         if found := (await self._open(tid)).get("progress"):
             self._shown[tid] = _Shown(Posted(found["conversation"], found["key"]))
+            await self._show_again(turn, label)
+
+    async def _show_again(self, turn: Turn, label: Label) -> None:
+        """Show `label` on a progress message an earlier caller posted. The admission
+        pass ends right after `begin`, and its end cancels a label still being sent, so
+        that pass waits for the update."""
+        if turn.was == "stored":
+            await self.show_now(turn, label)
+        else:
             self.show(turn, label)
 
     def show(self, turn: Turn, label: Label) -> None:
@@ -260,8 +272,8 @@ class Progress:
 
     async def show_now(self, turn: Turn, label: Label) -> None:
         """Show `label` at once in place of any label still waiting for its interval: the
-        last update of a pass that gives the turn back while it still leases it. While a
-        rate limit holds the updates, it is dropped rather than waited for."""
+        last update of a pass, made while it still leases the turn. While a rate limit
+        holds the updates, it is dropped rather than waited for."""
         shown = self._shown.get(turn.turn_id)
         if shown is None:
             return
@@ -312,8 +324,9 @@ class Progress:
                 logs.warning("status_failed", turn_id=turn.turn_id, error=e.code)
 
     def end(self, turn_id: str) -> None:
-        """Forget what this process holds of the turn's signals, at the end of a pass: a
-        label not yet sent is dropped, and the record in the store stays."""
+        """Forget what this process holds of the turn, at the end of a pass: its run, and
+        its signals, a label not yet sent being dropped; the record in the store stays."""
+        self.runs.pop(turn_id, None)
         self._status.pop(turn_id, None)
         shown = self._shown.pop(turn_id, None)
         if shown is not None and shown.sender is not None:
@@ -325,16 +338,24 @@ class Progress:
         return _opened(found) if found is not None else {}
 
     async def settle(
-        self, turn: Turn, end: EndMark, *, retries: int = SETTLE_INLINE_RETRIES
+        self,
+        turn: Turn,
+        end: EndMark,
+        *,
+        retries: int = SETTLE_INLINE_RETRIES,
+        fresh: bool = False,
     ) -> bool:
         """Clear the signals of a turn that ended: delete the progress message, set the
         session status idle unless another running turn holds the session, then place the
-        end mark and remove the start mark, so the question always shows one, and the end
-        mark a replay left. True when nothing stays open. Safe to run twice; a clear the
-        platform refused, after `retries` more tries, stays recorded for the sweep."""
+        end mark and remove the marks it replaces, the start mark and the end mark a
+        replay left, so the question always shows one. True when nothing stays open. Safe
+        to run twice; a clear the platform refused, after `retries` more tries, stays
+        recorded for the sweep. The open signals are read from the store, since a pass
+        holds the turn as read before it placed them, unless the caller just read `turn`
+        (`fresh`)."""
         tid = turn.turn_id
         self.end(tid)
-        opened = await self._open(tid)
+        opened = _opened(turn) if fresh else await self._open(tid)
         adapter, ok = self._adapter, True
         if progress := opened.get("progress"):
             posted = Posted(progress["conversation"], progress["key"])
@@ -347,24 +368,24 @@ class Progress:
                 ok &= await self._clear(
                     tid, "status", lambda: adapter.set_status(ref, "idle"), retries
                 )
-        start, finish = opened.get("start"), opened.get("end")
-        if start and not finish:
-            finish = {**start, "mark": end}
+        start, finish, replayed = opened.get("start"), opened.get("end"), opened.get("replayed")
+        if replayed and replayed["mark"] == (finish["mark"] if finish else end):
+            await self._store.drop_mark(tid, "replayed")  # the turn ends on it again
+            replayed = None
+        if not finish and (marked := start or replayed):
+            finish = {**marked, "mark": end}
             if not await self._store.claim_mark(tid, "end", finish):
                 return False  # a settle beside this one places it
         if finish:
             question = MessageRef(finish["conversation"], finish["key"])
             mark = getattr(self._ui.marks, finish["mark"])
             if not await self._clear(tid, "end", lambda: adapter.mark(question, mark), retries):
-                return False  # the start mark stays until the end mark is placed
+                return False  # the marks it replaces stay until it is placed
         if start:
             unmark = self._unmarking({**start, "mark": "start"})
             ok &= await self._clear(tid, "start", unmark, retries)
-        if replayed := opened.get("replayed"):
-            if replayed["mark"] == (finish["mark"] if finish else end):
-                await self._store.drop_mark(tid, "replayed")  # the turn ends on it again
-            else:
-                ok &= await self._clear(tid, "replayed", self._unmarking(replayed), retries)
+        if replayed:
+            ok &= await self._clear(tid, "replayed", self._unmarking(replayed), retries)
         return ok
 
     def _unmarking(self, recorded: Mapping[str, str]) -> Callable[[], Awaitable[None]]:
@@ -421,7 +442,7 @@ class Progress:
                 limit=SETTLE_BATCH, max_attempts=SETTLE_MAX_ATTEMPTS
             )
             for turn in claimed:
-                settled = await self.settle(turn, END_MARK[turn.state], retries=0)
+                settled = await self.settle(turn, END_MARK[turn.state], retries=0, fresh=True)
                 metrics.UNSETTLED_MARKS.add(1, {"result": "settled" if settled else "retry"})
             if len(claimed) < SETTLE_BATCH or self._clock() >= deadline:
                 break
@@ -443,7 +464,7 @@ class Progress:
         source: StopSource = "button" if ev.kind == "action" else "platform"
         try:
             result = await self._stop(ev, source)
-        except Exception as e:  # noqa: BLE001 — a failed Stop must not end intake
+        except Exception as e:  # noqa: BLE001 — one Stop's failure is logged, not left in its task
             logs.warning("stop_failed", source=source, error=type(e).__name__)
             return
         metrics.STOPS.add(1, {"source": source, "result": result})
@@ -480,6 +501,8 @@ class Progress:
         if state != "running":
             await self._runner.stop_unleased(turn, source)
         elif (run := self.runs.get(turn.turn_id)) is not None:
+            if run.posting:
+                return "ended"  # its stream ended first: the answer posts whole
             run.stop(source)
         # Else the replica that leases it sees the Stop at its next poll.
         logs.info(

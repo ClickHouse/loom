@@ -33,7 +33,7 @@ _USERS_READ: Final = frozenset({"users:read", "users:read.email"})
 
 # The signals' calls, the marks, the session status and the progress message's update
 # and delete, never wait: the core decides how long a signal may wait, and a clear left
-# undone is retried later.
+# undone is retried later. The progress message's post is one too (`WebApi.call_now`).
 METHODS: Final[Mapping[str, Method]] = MappingProxyType(
     {
         "agents.sessions.setStatus": Method(
@@ -88,6 +88,11 @@ class WebApi:
         programming error (`KeyError`); every failure of the call is `PlatformError`."""
         return (await self._answer(method, args))[0]
 
+    async def call_now(self, method: str, **args: Any) -> dict[str, Any]:
+        """`call`, raising `PlatformRateLimited` at once on a rate limit whatever the
+        method: a signal's call of a method whose other calls wait."""
+        return (await self._answer(method, args, waits=False))[0]
+
     async def granted_scopes(self) -> frozenset[str]:
         """The bot token's scopes, as `auth.test` names them in its `x-oauth-scopes`
         header; `invalid_response` when the header is absent."""
@@ -98,7 +103,7 @@ class WebApi:
         return frozenset(s.strip() for s in listed.split(",") if s.strip())
 
     async def _answer(
-        self, method: str, args: Mapping[str, Any]
+        self, method: str, args: Mapping[str, Any], *, waits: bool = True
     ) -> tuple[dict[str, Any], httpx.Headers]:
         spec = METHODS[method]
         headers = {"Authorization": f"Bearer {self._tokens[spec.token]}"}
@@ -110,7 +115,7 @@ class WebApi:
             if resp.status_code != 429:
                 break
             wait = _seconds(resp.headers.get("Retry-After"))
-            if not spec.waits:
+            if not (spec.waits and waits):
                 raise base.PlatformRateLimited(wait)
             if retry == self.RATE_RETRIES:
                 raise PlatformError("ratelimited", status=429)

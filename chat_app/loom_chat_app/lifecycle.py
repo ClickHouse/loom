@@ -209,6 +209,12 @@ class Runner:
         resumed = turn.attempts > 1 or turn.reason in _RESUMED_REASONS
         if resumed and await self._resume(turn, look=_may_read_target(turn, info)):
             return
+        if turn.stop_requested_at is not None:
+            # Stopped while it waited, or while the replica running it was lost: it ends
+            # before its checks, with no Loom call. The row holds where it is answered.
+            await self.post_stopped(turn)
+            await self.finish(turn, "posted", "stopped", "remote")
+            return
         ctx = await self._checks(turn, info)
         if ctx is None:
             return
@@ -433,11 +439,6 @@ class Runner:
     async def _answer(self, turn: Turn, ctx: TurnContext) -> None:
         """The answering pass, under a slot, after the requester's earlier turns in the
         thread ended."""
-        if turn.stop_requested_at is not None:
-            # Stopped while it waited, or while the replica running it was lost.
-            await self.post_stopped(turn)
-            await self.finish(turn, "posted", "stopped", "remote")
-            return
         await self.progress.begin(turn, ctx)
         res = ctx.resolution
         options: dict[str, Any] = {}
@@ -603,16 +604,20 @@ class Runner:
         """Loom's answer, or who stopped it first. The stream runs as a task of its own
         beside the turn's Stop: a Stop cancels it, which closes the response, so Loom
         stops the answer and records it as cancelled. An answer whose stream ended first
-        posts whole, whatever Stop comes after."""
+        posts whole: its run stays registered, as posting, until the pass ends, so a Stop
+        while it posts is told it came too late."""
         run = self.progress.runs[turn.turn_id] = Run()
         stream = asyncio.create_task(self._whole_answer(turn, req))
         stopped = asyncio.create_task(run.stopped.wait())
         alive = asyncio.create_task(self.progress.keep_alive(turn))
         try:
             done, _ = await asyncio.wait({stream, stopped}, return_when=asyncio.FIRST_COMPLETED)
-            return stream.result() if stream in done else run.source or "remote"
+            if stream not in done:
+                return run.source or "remote"
+            answer = stream.result()
+            run.posting = True
+            return answer
         finally:
-            del self.progress.runs[turn.turn_id]
             stopped.cancel()
             alive.cancel()
             if not stream.done():
@@ -817,13 +822,12 @@ class Runner:
             logs.warning("store_unavailable", turn_id=turn.turn_id, error=str(e))
 
     async def maintain(self) -> None:
-        """The reaper pass: lapsed leases back to `stored`, or `dead` at the limit, whose
-        signals are cleared."""
+        """The reaper pass: lapsed leases back to `stored`, or `dead` at the limit. The
+        settle sweep clears a dead turn's signals, so a platform slow to clear never
+        delays the reaper."""
         for turn_id, state in await self.store.reap(self.cfg.store.max_attempts):
             if state == "dead":
                 logs.warning("turn_dead", turn_id=turn_id, reason="max_attempts")
-                if (dead := await self.store.turn(turn_id)) is not None:
-                    await self._settle(dead, "failed")
 
     async def _requeue(
         self,

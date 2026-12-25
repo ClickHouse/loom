@@ -182,6 +182,7 @@ async def test_a_stop_once_the_stream_ended_is_ignored_and_the_answer_posts_whol
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
     monkeypatch: pytest.MonkeyPatch,
+    stops: Counter[tuple[str, str]],
 ) -> None:
     runner = make_runner()
     tid, task = await running(store, platform, fake_loom, runner)
@@ -207,6 +208,7 @@ async def test_a_stop_once_the_stream_ended_is_ignored_and_the_answer_posts_whol
     assert [p.metadata.get("part") for p in platform.posts] == ["answer"]
     assert "Stopped." not in texts(platform)
     assert (fake_loom.completions[tid], fake_loom.disconnects[tid]) == (1, 0)
+    assert stops == {("button", "ended"): 1}
 
 
 async def test_a_stop_while_the_turn_waits_ends_it_with_no_loom_call(
@@ -258,11 +260,15 @@ async def test_a_turn_picked_after_its_stop_ends_with_no_loom_call(
     await runner.run_turn(admitting)
     # The Stop reached the store while a replica held the turn and was then lost.
     assert await store.request_stop(tid) == "admitted"
-    answering = await store.pick(runner.holder, TTL)
+    # A replica that never checked the person ends it before its checks.
+    other = make_runner("replica-b")
+    answering = await store.pick(other.holder, TTL)
     assert answering is not None
-    await runner.run_turn(answering)
+    looked_up, confirmed = platform.lookups["person"], len(fake_loom.who_asked)
+    await other.run_turn(answering)
     await assert_stopped(store, platform, fake_loom, tid, "remote")
-    assert fake_loom.requests == []
+    assert fake_loom.requests == [] and len(fake_loom.who_asked) == confirmed
+    assert platform.lookups["person"] == looked_up
 
 
 async def test_a_click_on_a_finished_turn_s_leftover_message_deletes_it(

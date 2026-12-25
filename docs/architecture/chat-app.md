@@ -627,7 +627,9 @@ of the answer is posted. The first line after the post goes out at once; later o
 most once every 3 seconds per turn, the newest winning. A rate-limited update holds
 every progress update of the replica until the platform's wait ends, and an update the
 platform refuses is dropped and counted; the answer and the clear are never held or
-dropped. While the answer runs, the session status is set again every minute.
+dropped. The progress message's post never waits out a rate limit either: a refused
+post is dropped, and when the admission pass dropped it the answering pass posts it.
+While the answer runs, the session status is set again every minute.
 
 Each signal is claimed in the turn's `marks.open` before it is placed: `start` and
 `status` before the call, `progress` right after its post. Two callers never place two
@@ -644,19 +646,25 @@ session, and the start mark replaced by `ui.marks.done` (posted) or `ui.marks.fa
 only once it is, so the question always shows one. The clear runs after the terminal
 write, so a replica stopped in between never answers the turn twice. A call that finds
 the post or the reaction already gone counts as done, and one that finds the
-conversation gone or left is given up and logged `settle_gave_up`. Any other refusal is
-tried twice more at once, a rate limit waited out up to 5 seconds a time, then left in
-`marks.open`. A sweep on every replica, a loop of its own beside the reaper's, retries
-the ended turns that still hold an open signal (`settle_leftovers`), each after
-5 × 2^n seconds, at most 600, and after 20 tries forgets it, counted as `abandoned`. The
-sweep tries each clear once a pass, its backoff being the retry, and claims no more
-turns once a pass ran 10 seconds. A drain or a lost lease clears nothing: the turn's
-next holder owns its signals.
+conversation gone or left is given up and logged `settle_gave_up`. A retryable failure
+is tried twice more at once, a rate limit waited out up to 5 seconds a time; any other
+failure, or one that persists, is left in `marks.open`. A sweep on every replica, a loop
+of its own beside the reaper's, retries the ended turns that still hold an open signal
+(`settle_leftovers`), each after 5 × 2^n seconds, at most 600, and after 20 tries
+forgets it, counted as `abandoned`. The sweep tries each clear once a pass, its backoff
+being the retry, and claims no more turns once a pass ran 10 seconds. A turn the reaper
+moves to `dead` is cleared by the sweep alone, so a platform slow to clear never holds
+the reaper. A drain or a lost lease clears nothing: the turn's next holder owns its
+signals.
 
 `chat-app replay` sends a dead turn back with no Stop and no settle attempts. Its
 `marks.open` drops an end mark still to place, since the replay ends with its own, and
 records the `ui.marks.failed` mark the turn's death left as `replayed`: the replay's
-start mark replaces it, so the question shows one end mark once the replay ends.
+start mark replaces it, so the question shows one end mark once the replay ends. A
+replay that ends with no start mark placed, as when it finds the answer an earlier
+attempt posted or is stopped while it waits, places its end mark first and then removes
+the recorded one when they differ. A replay records no first-signal time: its question
+was asked long before.
 
 A Stop is a click on the Stop button (`action` `stop`, its value the turn id) or the
 platform's own stop of the session, whose thread names the turn. Only the asker stops a
@@ -665,13 +673,14 @@ replica that received the Stop records it in the turn's `stop_requested_at`:
 
 - A turn no replica leases ends there: the post of `Stopped.` takes its lease through
   the fence, and the turn settles `posted` with the outcome `stopped`, with no Loom call.
-  A turn picked after its Stop ends the same way.
+  A turn picked after its Stop ends the same way, before its checks.
 - The replica running the answer stops it at once when the Stop reached it, and
   otherwise at its next poll, every 0.5 seconds while it runs answers. It cancels the
   stream, which closes the response within 2 seconds, so Loom stops the answer and
   records it as cancelled; it posts `Stopped.` where the answer would have gone and
   settles the turn `stopped`, with the reason `button`, `platform` or `remote`.
-- An answer whose stream ended first is posted whole.
+- An answer whose stream ended first is posted whole, and a Stop that reaches the
+  replica posting it is counted `ended`.
 
 A click on a progress message whose turn already ended deletes that message: one is left
 only when a process stopped between posting it and recording it.
@@ -701,7 +710,8 @@ The first chat platform's adapter, `slack`:
 - **Calls** go through `calls.WebApi`, which sends each method of `calls.METHODS` with
   its token. A rate-limited call waits the platform's `Retry-After`, at most 30 seconds,
   up to three times, except the signals' calls (`chat.update`, `chat.delete`,
-  `reactions.add`, `reactions.remove` and `agents.sessions.setStatus`), which raise
+  `reactions.add`, `reactions.remove`, `agents.sessions.setStatus` and the progress
+  message's `chat.postMessage`, sent with `WebApi.call_now`), which raise
   `PlatformRateLimited` with the wait at once: the core decides how long a signal may
   wait. A failure raises `PlatformError` holding
   only the platform's error code, retryable for a transient code or a 5xx. `SETTLED`

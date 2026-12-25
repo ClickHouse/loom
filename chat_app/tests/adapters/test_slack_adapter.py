@@ -728,7 +728,10 @@ def test_a_progress_message_with_no_stop_value_has_no_button() -> None:
 
 
 # Each signal's call, by the platform method it makes.
-SIGNALS: dict[str, Callable[[SlackAdapter], Awaitable[None]]] = {
+SIGNALS: dict[str, Callable[[SlackAdapter], Awaitable[object]]] = {
+    "chat.postMessage": lambda a: a.post(
+        Target("C1", "171.1"), progress("Reading…"), metadata={**METADATA, "part": "progress"}
+    ),
     "chat.update": lambda a: a.update(Posted("C1", "171.2"), progress("Reading…")),
     "chat.delete": lambda a: a.delete(Posted("C1", "171.2")),
     "reactions.add": lambda a: a.mark(MessageRef("C1", "171.1"), "eyes"),

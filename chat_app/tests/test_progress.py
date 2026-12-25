@@ -19,6 +19,7 @@ from loom.assistant import AssistantStep
 from loom_chat_app import metrics, progress
 from loom_chat_app.adapters.base import (
     ConversationInfo,
+    ConversationKind,
     MessageRef,
     PlatformError,
     PlatformRateLimited,
@@ -64,6 +65,19 @@ def short_interval(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(progress, "PROGRESS_MIN_INTERVAL_S", 0.2)
 
 
+@pytest.fixture
+def firsts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The surface of each `loom.chat_app.first_signal` recorded during the test."""
+    seen: list[str] = []
+
+    class Recorder:
+        def record(self, amount: float, attributes: dict[str, str]) -> None:
+            seen.append(attributes["surface"])
+
+    monkeypatch.setattr(metrics, "FIRST_SIGNAL", Recorder())
+    return seen
+
+
 def shown(platform: MemoryPlatform) -> list[str]:
     """The text of each progress message the platform shows."""
     return [p.text for p in platform.posts if p.metadata.get("part") == "progress"]
@@ -73,28 +87,49 @@ def parts(platform: MemoryPlatform) -> list[str]:
     return [p.metadata.get("part", "private") for p in platform.posts]
 
 
+# The question `put` asks by default.
+ASKED = MessageRef("dm-1", "m1")
+
+
 async def opened(store: Store, tid: str) -> dict[str, Any]:
     return dict((await turn(store, tid)).marks.get("open") or {})
 
 
-async def assert_cleared(store: Store, platform: MemoryPlatform, tid: str, end: str) -> None:
+async def assert_cleared(
+    store: Store,
+    platform: MemoryPlatform,
+    tid: str,
+    end: str,
+    question: MessageRef = ASKED,
+) -> None:
     """The ended turn left no signal: no progress message, its session idle, and only the
     end mark on its question."""
     assert shown(platform) == []
     if platform.statuses:
         assert platform.statuses[-1][1] == "idle"
-    assert platform.marks == [(MessageRef("dm-1", "m1"), end)]
+    assert platform.marks == [(question, end)]
     assert await opened(store, tid) == {}
 
 
-@pytest.mark.parametrize("thread_key", ["", "m0"], ids=["top", "thread"])
+# Where a question delivered in its thread was asked, by the surface its first signal is
+# counted under: the conversation's kind and the question's thread.
+SURFACES: dict[str, tuple[ConversationKind, str]] = {
+    "im_top": ("direct", ""),
+    "im_thread": ("direct", "m0"),
+    "public": ("public", ""),
+    "private": ("private", ""),
+}
+
+
+@pytest.mark.parametrize("surface", SURFACES)
 async def test_the_signals_come_before_loom_answers_and_clear_after_it(
     store: Store,
     platform: MemoryPlatform,
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
     monkeypatch: pytest.MonkeyPatch,
-    thread_key: str,
+    firsts: list[str],
+    surface: str,
 ) -> None:
     platform.latency_s = 0.1
     marking = platform.mark
@@ -104,18 +139,25 @@ async def test_the_signals_come_before_loom_answers_and_clear_after_it(
         await marking(ref, mark)
 
     monkeypatch.setattr(platform, "mark", traced)
-    runner = make_runner()
-    tid = await put(store, platform, thread_key=thread_key)
+    kind, thread_key = SURFACES[surface]
+    conversation = "dm-1" if kind == "direct" else "channel-1"
+    if kind != "direct":
+        platform.conversations[conversation] = ConversationInfo(kind, external=False)
+    # A private conversation's answer is read for everyone in it, in its thread.
+    runner = make_runner(audience={"private": "everyone"})
+    asked = {"conversation": conversation, "thread_key": thread_key}
+    tid = await put(store, platform, kind="direct" if kind == "direct" else "mention", **asked)
     fake_loom.gate.clear()
     admitting = await store.pick_stored(runner.holder, TTL)
     assert admitting is not None
     await runner.run_turn(admitting)
     # The admission pass placed every signal; Loom was not asked yet.
     assert fake_loom.requests == []
-    assert platform.marks == [(MessageRef("dm-1", "m1"), "eyes")]
-    session = ThreadRef("dm-1", thread_key or "m1")
+    question = MessageRef(conversation, "m1")
+    assert platform.marks == [(question, "eyes")]
+    session = ThreadRef(conversation, thread_key or "m1")
     assert platform.statuses == [(session, "processing", "")]
-    assert shown(platform) == [WORKING]
+    assert shown(platform) == [WORKING] and firsts == [surface]
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
     running = asyncio.create_task(runner.run_turn(answering))
@@ -125,9 +167,65 @@ async def test_the_signals_come_before_loom_answers_and_clear_after_it(
     fake_loom.gate.set()
     await running
     assert parts(platform) == ["answer"]
-    await assert_cleared(store, platform, tid, "white_check_mark")
+    await assert_cleared(store, platform, tid, "white_check_mark", question)
     # The answering pass set the status again, after any wait for a slot.
     assert [s[1] for s in platform.statuses] == ["processing", "processing", "idle"]
+    assert {s[0] for s in platform.statuses} == {session} and firsts == [surface]
+
+
+async def test_the_session_status_is_set_again_while_the_answer_runs(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(progress, "STATUS_REFRESH_S", 0.1)
+    runner = make_runner()
+    await put(store, platform)
+    fake_loom.gate.clear()
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    answering = await store.pick(runner.holder, TTL)
+    assert answering is not None
+    running = asyncio.create_task(runner.run_turn(answering))
+    # Each pass sets it, then the held answer sets it again every 0.1 s.
+    await eventually(lambda: len(platform.statuses) >= 5)
+    fake_loom.gate.set()
+    await running
+    session = ThreadRef("dm-1", "m1")
+    *held, last = platform.statuses
+    assert set(held) == {(session, "processing", "")} and last == (session, "idle", "")
+    # Not once the answer ended.
+    await asyncio.sleep(0.3)
+    assert platform.statuses[-1] == last
+
+
+async def test_a_turn_admitted_again_shows_queued_on_its_message_before_the_pass_ends(
+    store: Store, platform: MemoryPlatform, make_runner: Callable[..., Runner]
+) -> None:
+    runner = make_runner(limits={"inflight_per_replica": 1})
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    assert shown(platform) == [WORKING]
+    # Its answering pass gave it back, as after a retryable failure, and every slot is
+    # busy when it is admitted again.
+    assert await store.pick(runner.holder, TTL) is not None
+    back = await store.requeue(
+        tid, runner.holder, to="stored", counted=True, delay_s=0, reason="internal", max_attempts=5
+    )
+    assert back == "stored"
+    runner.slots.take()
+    again = await store.pick_stored(runner.holder, TTL)
+    assert again is not None
+    platform.latency_s = 0.5  # each platform call outlasts the pass's own store calls
+    await runner.run_turn(again)
+    # The pass waited for the update, which its end would have cancelled.
+    assert shown(platform) == [QUEUED]
+    assert [p.metadata.get("part") for p in platform.posts] == ["progress"]
 
 
 async def test_a_question_behind_a_full_slot_shows_queued_on_the_message_it_keeps(
@@ -565,7 +663,11 @@ async def test_a_turn_loom_has_no_room_for_says_queued_before_it_is_given_back(
 
 
 async def test_a_replayed_turn_s_question_ends_with_one_end_mark(
-    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    firsts: list[str],
 ) -> None:
     runner = make_runner(max_attempts=1)
     question, events = MessageRef("dm-1", "m1"), fake_loom.events
@@ -584,10 +686,48 @@ async def test_a_replayed_turn_s_question_ends_with_one_end_mark(
     admitting = await store.pick_stored(runner.holder, TTL)
     assert admitting is not None
     await runner.run_turn(admitting)
-    # The start mark replaced the failed one.
+    # The start mark replaced the failed one; a replay counts no first signal.
     assert platform.marks == [(question, "eyes")]
+    assert firsts == ["im_top"]
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
     await runner.run_turn(answering)
     assert ((await turn(store, tid)).state, parts(platform)) == ("posted", ["answer"])
     await assert_cleared(store, platform, tid, "white_check_mark")
+
+
+async def test_a_replay_that_finds_its_answer_posted_ends_with_one_done_mark(
+    store: Store,
+    backend: Backend,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+) -> None:
+    runner, gone = make_runner(max_attempts=1), make_runner("replica-gone")
+    question = MessageRef("dm-1", "m1")
+    tid = await put(store, platform)
+    admitting = await store.pick_stored(runner.holder, TTL)
+    assert admitting is not None
+    await runner.run_turn(admitting)
+    # The answer posted, and its replica stopped before the turn settled.
+    answering = await store.pick(gone.holder, TTL)
+    assert answering is not None
+    vars = {"answer": "Fridays.", "omitted": "", "sources": ""}
+    await gone.post(answering, gone.answer_target(answering), "answer", vars, part="answer")
+    await backend.lapse_leases()
+    calls = len(platform.calls)
+    await runner.maintain()
+    assert (await turn(store, tid)).state == "dead"
+    assert len(platform.calls) == calls  # the reaper leaves the clear to the sweep
+    await age(backend, 6)
+    await runner.progress.settle_leftovers()
+    assert (platform.marks, await opened(store, tid)) == ([(question, "x")], {})
+    assert await store.replay(tid)
+    again = await store.pick_stored(runner.holder, TTL)
+    assert again is not None
+    await runner.run_turn(again)
+    done = await turn(store, tid)
+    assert (done.state, done.reason) == ("posted", "found_post")
+    assert fake_loom.requests == [] and parts(platform) == ["answer"]
+    assert platform.marks == [(question, "white_check_mark")]
+    assert await opened(store, tid) == {}

@@ -163,9 +163,10 @@ class PlatformRateLimited(PlatformError):
 
 
 class Adapter(Protocol):
-    """A chat platform. The signals' calls, `update`, `delete`, `mark`, `unmark` and
-    `set_status`, raise `PlatformRateLimited` on a rate limit at once, never waiting it
-    out: the core decides how long a signal may wait."""
+    """A chat platform. The signals' calls, `update`, `delete`, `mark`, `unmark`,
+    `set_status` and the `post` of a progress message (metadata part `progress`), raise
+    `PlatformRateLimited` on a rate limit at once, never waiting it out: the core decides
+    how long a signal may wait."""
 
     name: str
     # The error codes of a clearing call (`unmark`, `delete`, `set_status` idle) meaning

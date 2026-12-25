@@ -101,8 +101,9 @@ async def test_a_turn_dead_at_its_attempt_limit_clears_its_signals(
     b = Replica("b", config, tmp_path)
     try:
         dead = "SELECT count(*) FROM chat_turns WHERE state = 'dead' AND marks->'open' = '{}'"
-        # The reaper finds the lease lapsed within a lease, and the turn at its limit.
-        await eventually(lambda: counted(platform_db, dead, 1), 2 * 3 + 5)
+        # The reaper finds the lease lapsed within a lease, and the turn at its limit; the
+        # sweep clears the dead turn 5 seconds after.
+        await eventually(lambda: counted(platform_db, dead, 1), 2 * 3 + 5 + 5)
         assert await signals(platform_db) == ([("progress", True)], ["x"], "{}")
         assert fake_loom.requests.count(TID) == 1
         assert b.stop(signal.SIGTERM) == 0

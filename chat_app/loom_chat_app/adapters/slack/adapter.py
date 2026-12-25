@@ -240,7 +240,11 @@ class SlackAdapter:
             "event_type": POST_TYPE,
             "event_payload": {k: v for k, v in metadata.items() if k != "type"},
         }
-        resp = await self._web.call("chat.postMessage", **body)
+        if metadata.get("part") == "progress":
+            # A signal: its post never waits out a rate limit.
+            resp = await self._web.call_now("chat.postMessage", **body)
+        else:
+            resp = await self._web.call("chat.postMessage", **body)
         return Posted(str(resp.get("channel") or body["channel"]), str(resp.get("ts") or ""))
 
     async def post_private(self, target: Target, user_id: str, payload: ir.Rendered) -> None:

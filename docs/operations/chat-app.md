@@ -379,6 +379,12 @@ the progress message is in the asker's direct conversation with the app. When th
 ends, the progress message is deleted, the platform's working status cleared and the
 reaction replaced by `ui.marks.done` (answered or stopped) or `ui.marks.failed`.
 
+Each of these keys has its default, so the config may leave them out. A replica refuses
+a config naming a key its build does not know (`unknown_key`): set `ui.stop_button` or
+`ui.marks.start`, `done` or `failed` only once no replica of the previous build runs, as
+one restarting mid-rollout would refuse the config, and take them out of the config
+before rolling back to that build.
+
 Only the asker's Stop stops an answer: within 2 seconds the app posts "Stopped." and the
 answer is not posted. Anyone else's click gets "Only the person who asked can stop this
 answer.", which only they see. `loom.chat_app.stops{source,result}` counts the Stops,
