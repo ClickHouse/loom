@@ -73,6 +73,17 @@ def _words(*parts: object, n: int = 6) -> str:
     )
 
 
+def _committed(body: str) -> float | None:
+    """The wait before a committed write's rows land, None unless the 503 says it committed."""
+    try:
+        detail = json.loads(body).get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, dict) or detail.get("committed") is not True:
+        return None
+    return float(detail.get("retry_after_s") or 1)
+
+
 class ApiError(RuntimeError):
     def __init__(self, op: str, status: int, body: str) -> None:
         super().__init__(f"{op}: HTTP {status}: {body[:400]}")
@@ -100,7 +111,14 @@ class Api:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 raw = r.read()
         except urllib.error.HTTPError as e:
-            raise ApiError(op, e.code, e.read().decode(errors="replace")) from None
+            text = e.read().decode(errors="replace")
+            pending = _committed(text) if e.code == 503 else None
+            if pending is None:
+                raise ApiError(op, e.code, text) from None
+            # The write is committed and its ClickHouse rows follow: sending it again
+            # would write it twice (a fourth revision), so the seed takes it as done.
+            time.sleep(pending)
+            return {}
         return json.loads(raw) if raw else {}
 
     def download(self, base: dict[str, str], source_uri: str) -> bytes | None:

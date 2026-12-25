@@ -2766,6 +2766,42 @@ def _seeded(
     return deployment, expected
 
 
+def _answering(monkeypatch: pytest.MonkeyPatch, status: int, detail: object) -> list[str]:
+    """Every request the scenario sends is answered `status` with `detail`; returns the ops."""
+    import io
+    import urllib.error
+
+    sent: list[str] = []
+
+    def urlopen(req: Any, timeout: float = 60) -> Any:
+        sent.append(req.full_url.rsplit("/", 1)[-1])
+        body = io.BytesIO(json.dumps({"detail": detail}).encode())
+        raise urllib.error.HTTPError(req.full_url, status, "answer", {}, body)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(deployment_scenario.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(deployment_scenario.time, "sleep", lambda _s: None)
+    return sent
+
+
+def test_a_write_answered_committed_is_done_and_not_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A Postgres-authority server answers 503 PUBLICATION_PENDING once the write commits
+    # and its rows outrun the publish lease: a second send would be a second revision.
+    pending = {"code": "PUBLICATION_PENDING", "committed": True, "retry_after_s": 1}
+    sent = _answering(monkeypatch, 503, pending)
+    api = deployment_scenario.Api("http://loom.test", "")
+    assert api.call("memory.update_by_id", {"memory_id": "m"}) == {}
+    assert api.retry("memory.set", {"memory_key": "k"}) == {}
+    assert sent == ["memory.update_by_id", "memory.set"]
+
+
+def test_a_503_that_committed_nothing_is_still_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    _answering(monkeypatch, 503, {"code": "NOT_READY", "retryable": True})
+    with pytest.raises(deployment_scenario.ApiError, match="HTTP 503"):
+        deployment_scenario.Api("http://loom.test", "").call("memory.get", {})
+
+
 def test_the_scenario_reads_back_every_seeded_item_under_the_org_a_merge_renamed() -> None:
     deployment, expected = _seeded(("team", "notes"))
     deployment.rename_org("acme", "merged")
