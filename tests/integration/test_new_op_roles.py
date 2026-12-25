@@ -12,9 +12,9 @@ row's own role, which the gate admits: it answers that caller for a real row of 
 A as it answers a random id, below 500 and with the same status, code and answer, but for
 the fields the caller sent.
 
-Bodies are built from each op's input model (`tests/integration/_payloads.py`), or taken
-from `_PAYLOADS`; a body the server refuses as invalid fails the case, since validation
-runs before the gate and would hide it. Every call is in a fresh org, purged after the
+Bodies are built from each op's input model (`tests/integration/_payloads.py`), with the
+fields `_PAYLOADS` gives and the namespace fields `_NAMESPACED` builds; a body the server
+refuses as invalid fails the case, since validation runs before the gate and would hide it. Every call is in a fresh org, purged after the
 session, so a write a gate failed to refuse lands nowhere else.
 """
 
@@ -24,6 +24,7 @@ import json
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -49,30 +50,56 @@ _REFUSAL: dict[str, tuple[int, str]] = {
     # A person's token on an op only a bot's own token calls.
     "bot": (403, gates.ROLE_REFUSAL_CODE),
 }
-# Op → (status, code, fields of the answer, why), for an op whose outside caller is
+# Op → (status, code, the check of the answer, why), for an op whose outside caller is
 # answered another way.
-_REFUSES_AS: dict[str, tuple[int, str, dict[str, Any], str]] = {
+_REFUSES_AS: dict[str, tuple[int, str, Callable[[dict[str, Any]], bool], str]] = {
     "knowledge.source.worker.claim": (
         200,
         "",
-        {"status": "none"},
+        lambda answer: answer.get("status") == "none",
         "a claim names no source: anyone but its assigned worker is answered as for none",
+    ),
+    "live.query": (
+        200,
+        "",
+        lambda answer: (
+            [(c.get("status"), c.get("reason")) for c in answer["calls"]]
+            == [("not_found", "unknown_operation")]
+        ),
+        "each call names its namespace, and a call in one the caller cannot read answers"
+        " not_found; that it answers as for an operation that does not exist is"
+        " test_live_query_out_of_reach_answers_as_missing",
     ),
 }
 # Op → the fields that make the body built from its input model one the op accepts: a list
 # the model wants filled, a field with a pattern, or a field the builder leaves out.
 _PAYLOADS: dict[str, dict[str, Any]] = {
     "code.repo.remove_all": {"namespaces": ["canary"]},
+    "compliance.export": {"since": "2026-01-01T00:00:00Z", "until": "2026-01-02T00:00:00Z"},
     "cost.summary": {"from_date": "2026-01-01", "to_date": "2026-01-02"},
+    # An expiry ahead of now, as the handler asks.
+    "delegation.admin_consent.set": {
+        "bot": "canary",
+        "group": "eng",
+        "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+    },
     "delegation.consent_link": {
         "platform_user_hint": "p@example.com",
         "return_url": "https://bot.example/cb",
         "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
     },
+    # A consent id is 32 hex characters.
+    "delegation.revoke": {"consent_id": "0" * 32},
     "identity.members_in": {"group": "group:eng", "persons": ["p@example.com"]},
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
+    "knowledge.composite.approve": {"digest": "a" * 64},
+    "knowledge.composite.set": {
+        "parts": [{"id": "canary", "kind": "search", "request": {"query": "canary"}}]
+    },
     # A fresh id: the role gate refuses a writer before any job is read.
     "knowledge.ingest_retry": {"ingestion_id": str(uuid.uuid4())},
+    # The builder's `label` is no audit label; a status read sends none.
+    "knowledge.links.audit": {"label": None},
     "knowledge.query": {"datasets": [{"source_uri": "doc://canary.csv", "dataset_id": "canary"}]},
     "knowledge.query_history.add": {"databases": ["canary"]},
     "knowledge.reports.request_removal": {
@@ -90,7 +117,15 @@ _PAYLOADS: dict[str, dict[str, Any]] = {
     "knowledge.source.worker_assign": {"selection": "listed", "items": [{"id": "canary"}]},
     "live.source.approve": {"digest": "a" * 64},
     "memory_schema.register": {"fields": [{"name": "canary"}]},
+    # The builder's `entity` is an entity's name; an entity type's spec is an object.
+    "namespace.register_ontology": {"entity": {"key_pattern": "canary-[0-9]+"}},
     "tracker.source.add": {"namespaces": [{"namespace": "qa-canary"}]},
+}
+
+# Op → the fields of its body that name the namespace the body points at.
+_NAMESPACED: dict[str, Callable[[str], dict[str, Any]]] = {
+    # A call addresses `<namespace>/<live source>/<operation>`.
+    "live.query": lambda namespace: {"calls": [{"op": f"{namespace}/canary/canary"}]},
 }
 
 
@@ -153,12 +188,24 @@ def ctx(
     return Ctx(control_plane_url, *census_org, mint_test_token)
 
 
-def _body(ctx: Ctx, op: str) -> dict[str, Any]:
-    """The body built from the op's input model, pointing at namespace A, with `_PAYLOADS`."""
+def census_body(org: str, namespace: str, op: str) -> dict[str, Any] | None:
+    """The body built from the op's input model, pointing at `namespace`, with `_PAYLOADS`
+    and `_NAMESPACED`; None when none builds one. `tests/unit/test_new_op_roles.py` checks
+    that each row's body is one its op's input model accepts."""
     model = OPERATIONS_BY_NAME[op].input_model
-    built = _synth_payload(model, seed=phantom_seed(ctx.org, ctx.ns_a), namespace=ctx.ns_a)
-    assert built is not None or op in _PAYLOADS, f"{op}: no body is built; add it to _PAYLOADS"
-    return {**(built or {"org": ctx.org, "namespace": ctx.ns_a}), **_PAYLOADS.get(op, {})}
+    built = _synth_payload(model, seed=phantom_seed(org, namespace), namespace=namespace)
+    named = _NAMESPACED[op](namespace) if op in _NAMESPACED else {}
+    if built is None and op not in _PAYLOADS and not named:
+        return None
+    base = built or {"org": org, "namespace": namespace}
+    return {**base, **_PAYLOADS.get(op, {}), **named}
+
+
+def _body(ctx: Ctx, op: str) -> dict[str, Any]:
+    """The census body of `op`, pointing at namespace A."""
+    body = census_body(ctx.org, ctx.ns_a, op)
+    assert body is not None, f"{op}: no body is built; add it to _PAYLOADS"
+    return body
 
 
 def _answer(r: httpx.Response) -> tuple[int, str]:
@@ -238,8 +285,8 @@ def test_a_caller_below_the_role_or_outside_the_scope_is_refused(
     caller, token = _outside(ctx, row)
     r = _send(ctx, token, op, body)
     if op in _REFUSES_AS:
-        status, code, fields, _why = _REFUSES_AS[op]
+        status, code, check, _why = _REFUSES_AS[op]
         assert _checked(op, caller, r) == (status, code), op
-        assert fields.items() <= r.json().items(), (op, r.text[:300])
+        assert check(r.json()), (op, r.text[:300])
         return
     assert _checked(op, caller, r) == _REFUSAL[caller], op
