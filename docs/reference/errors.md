@@ -1066,7 +1066,7 @@ HTTP 422, raised as `server.core.errors.KnownAsOfInFutureError`. 422 — a read 
 
 #### `LABELLED_COPY_REFUSED`
 
-HTTP 422, raised as `server.core.errors.LabelledCopyRefusedError`. 422 — no row that carries a label is copied out of its namespace (`memory.copy_to`, `memory.cross_promote`, a copy rule's run, `memory.move_to_team`): one written from reads of other namespaces… Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.LabelledCopyRefusedError`. 422 — no row that carries a label is copied out of its namespace (`memory.copy_to`, `memory.cross_promote`, a copy rule's run, `memory.move_to_team`, `knowledge.move`): one written from reads of… Category `input`, retryable: no.
 
 #### `LEGAL_HOLD`
 

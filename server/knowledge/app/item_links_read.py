@@ -48,7 +48,13 @@ from server.core.ch import plain_reads, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.label_scope import LabelScope
-from server.core.read_envelope import Applied, BudgetCutReason, NextCall, current_budget
+from server.core.read_envelope import (
+    Applied,
+    BudgetCutReason,
+    NextCall,
+    ReplyBudget,
+    current_budget,
+)
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
@@ -115,6 +121,7 @@ from server.knowledge.store.documents import DocumentRow
 from server.memory.app import entity_read
 from server.memory.domain import prompt_fence
 from server.observability import metrics
+from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -1067,20 +1074,45 @@ class Room:
         return self.measure(graph) <= self.chars
 
 
-def graph_chars(graph: Graph, source_class: str | None, *, fenced: bool) -> int:
-    """What `graph` takes in an answer of `source_class`, as `units.reply_chars` measures a
-    reply. When the transport sends it `fenced` (`ReplyBudget.fences_copied_text`, MCP),
-    as the reply fences it: a node's title by the node's class, or the answer's when it
-    names none, and every edge's attributes, with the line that says what the markers
-    mean."""
-    sent: Any = graph.model_dump(mode="json")
-    if not fenced:
+def graph_chars(graph: Graph, source_class: str | None, budget: ReplyBudget) -> int:
+    """What `graph` takes in an answer of `source_class` sent under `budget`, as
+    `units.reply_chars` measures a reply: as dumped, with each continuation as the reply
+    names it (`ReplyBudget.part_as_sent`). When the transport fences copied text
+    (`ReplyBudget.fences_copied_text`, MCP), as the reply fences it: a node's title by the
+    node's class, or the answer's when it names none, and every edge's attributes, with
+    the line that says what the markers mean."""
+    sent: Any = budget.part_as_sent("graph", graph.model_dump(mode="json"))
+    if not budget.fences_copied_text:
         return units.reply_chars(sent)
     held, count = prompt_fence.fence_untrusted(
         {"source_class": source_class or "", "graph": sent}, prompt_fence.new_nonce()
     )
     note = len(prompt_fence.UNTRUSTED_NOTE) + 1 if count else 0
     return units.reply_chars(held["graph"]) + note
+
+
+def widest_continuations(graph: Graph) -> Graph:
+    """`graph` with each continuation naming `reply_chars` at the widest a call may send,
+    the form a least budget is measured from: the call sent back with that budget as its
+    `reply_chars` names it in each continuation, whatever its digits, where the call it
+    retries may name another or none."""
+
+    def widest(call: NextCall) -> NextCall:
+        arguments = {**call.arguments, "reply_chars": REPLY_CHARS_WIRE_MAX}
+        return call.model_copy(update={"arguments": arguments})
+
+    nodes = [
+        node
+        if node.cut is None
+        else node.model_copy(
+            update={"cut": node.cut.model_copy(update={"next": widest(node.cut.next)})}
+        )
+        for node in graph.nodes
+    ]
+    cut = (
+        None if graph.cut is None else graph.cut.model_copy(update={"next": widest(graph.cut.next)})
+    )
+    return graph.model_copy(update={"nodes": nodes, "cut": cut})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1202,7 +1234,7 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
             raise ReplyBudgetTooSmallError(
                 min_reply_chars=budget.chars
                 - room.chars
-                + room.measure(walk.graph(least, room.reason)),
+                + room.measure(widest_continuations(walk.graph(least, room.reason))),
                 bound_by=budget.bound_by,
                 chars=budget.chars,
                 narrow=(*_LINKS_NARROW, "links.derived") if derived else _LINKS_NARROW,
