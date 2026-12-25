@@ -19,7 +19,7 @@ from server.memory.domain.review_policy import INDEPENDENT
 from server.memory.domain.suite_gate import SuiteAnswer
 from server.memory.store.rows import identity_key
 from tests.unit.memory_rows import CONTENT_KEY, sealed
-from tests.unit.test_memory_verify import _row
+from tests.unit.test_memory_verify import RULE_OFF, _row
 
 ROOT = Path(__file__).resolve().parents[2]
 WRITE_FENCE = ROOT / "server/memory/store/write_fence.py"
@@ -295,10 +295,19 @@ def test_admit_refuses_what_enforce_review_refuses(
         with pytest.raises(PermissionError):
             enforce_review([row], heads)
         with pytest.raises(PermissionError, match="independent human administrator"):
-            admit([row], heads, writer="human:test", rules={}, protection=frozenset(), suite=answer)
+            admit(
+                [row],
+                heads,
+                writer="human:test",
+                rules=RULE_OFF,
+                protection=frozenset(),
+                suite=answer,
+            )
     else:
         enforce_review([row], heads)
-        admit([row], heads, writer="human:test", rules={}, protection=frozenset(), suite=answer)
+        admit(
+            [row], heads, writer="human:test", rules=RULE_OFF, protection=frozenset(), suite=answer
+        )
 
 
 def test_admit_passes_a_permitted_reviewed_change() -> None:
@@ -313,7 +322,7 @@ def test_admit_passes_a_permitted_reviewed_change() -> None:
             [accepted],
             heads,
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_uncovered(accepted),
         )
@@ -323,7 +332,7 @@ def test_admit_passes_a_permitted_reviewed_change() -> None:
             [accepted],
             heads,
             writer="human:test",
-            rules={},
+            rules=RULE_OFF,
             protection=frozenset(),
             suite=_uncovered(accepted),
         )

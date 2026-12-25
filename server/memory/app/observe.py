@@ -53,7 +53,7 @@ from server.observability import degradations
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
-_CAPTURE_DEMOTION_MIGRATION = 413
+_CAPTURE_DEMOTION_MIGRATION = 414
 # 16 rows take 16 key fences and one refusal stripe of each scope.
 _ROWS_PER_WRITE = 16
 

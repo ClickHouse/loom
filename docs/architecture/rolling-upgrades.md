@@ -20024,14 +20024,15 @@ in ClickHouse as before.
      fetches next; and neither `identifier_chase_added`, `facet_memories_added`, the
      request ledger's injected-row counts nor the window a completion widens counts it.
      The bridge follow by meaning runs when the follow by key read only rows probation
-     holds, and bridge completion's text fallback runs for a prefix only such rows match. N-1's `memory.ask` holds the hits of the
-     question's own search alone, and at another time holds none. N's `memory.ask` at
-     another time holds out of synthesis a hit whose version is `external` and covered by
-     no attestation of that version, and keeps it in `results`; a shared copy there names
-     `imported` (`search/past_time._shared_hit`) and is never held. So while both builds
-     serve, the same question can be answered from an unattested `external` row another
-     leg reached on N-1 and without it on N, whose `results` and counters also leave it
-     out, and a later leg can fetch other rows on N.
+     holds, and bridge completion's text fallback runs for a prefix only such rows
+     match. N-1's `memory.ask` holds the hits of the question's own search alone, and at
+     another time holds none. N's `memory.ask` at another time holds out of synthesis a
+     hit whose version is `external` and covered by no attestation of that version, and
+     keeps it in `results`; a shared copy there names `imported`
+     (`search/past_time._shared_hit`) and is never held. So while both builds serve, the
+     same question can be answered from an unattested `external` row another leg reached
+     on N-1 and without it on N, whose `results` and counters also leave it out, and a
+     later leg can fetch other rows on N.
      N's identifier injection, its chase, option completion, bridge completion and its
      text fallback, and facet completion select `source_class` and `verified` of
      `loom.memory_embeddings`, and its bridge follow by key the class and the attestation
@@ -20167,9 +20168,50 @@ in ClickHouse as before.
      `tests/unit/test_consent_exchange.py` and `tests/unit/test_principal_of.py` check N's
      side; the mixed-version gate does not check this rule, since it runs both builds with
      delegation off and a delegated run needs a person's consent.
+834. **`live.query` is served for an audience that narrows the read** (no migration; no
+     wire field added or removed). N runs a call of `live.query` (`loom_query` over MCP)
+     sent for such an audience only in a namespace both the caller and the audience read,
+     and only for an operation whose spec keeps it to no role or subject: any other call
+     answers `not_found`, as an operation that does not exist does, and sends nothing to
+     its source, and a call to a source that reads a person's account answers `skipped`
+     with reason `audience`. The `next` calls N's answer names carry the audience. N-1
+     refuses the whole request 403 `audience_unsupported` before any call runs. While both
+     builds serve, the same request reads rows kept to the audience from N and is refused
+     by N-1. A search under such an audience on N runs only the live search operations
+     kept to no role or subject; N-1 still runs one kept to a role or a subject the caller
+     holds, as it did before N. A token pinned to one user is refused `live.query` on both
+     builds. A handle N stores for such a request is bound to a principal set that folds
+     in the audience: N-1 refuses a page of it sent with the audience and answers
+     `handle_not_found` to one sent without it. Nothing is stored in another form, so a
+     rollback needs no step.
+     `tests/unit/test_read_scope_audience.py`, `tests/unit/test_live_query_handler.py`,
+     `tests/unit/test_live_query_budget.py`, `tests/unit/test_live_query_reduce.py` and
+     `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
+     check this rule.
 
-834. **A tool observation can lose confidence without a deletion deadline**
-     (`413_capture_demote_days.sql`). A nullable interval on `loom.memory` and
+835. **Code search's text index split on spaces** (`413_code_chunks_lexeme_tokens.sql`): the
+     migration drops the `splitByNonAlpha` text index on `loom.code_chunks.lexemes` and adds
+     `idx_code_chunks_lexeme_tokens`, which splits on spaces, since a column takes one text
+     index; nothing is gated. N-1's lexical leg and its candidate count keep only rows whose
+     whole-token count is above zero, and when every token holds a character other than `_`
+     they first gate on `hasAnyTokens(lexemes, <tokens joined by spaces>)`; under the new
+     index, on a part with no index, or between the drop and the add, when the column has no
+     text index and the gate splits its string and the column on non-alphanumerics, that
+     gate admits every row that holds a token whole, so N-1 returns the rows it returned
+     before. N reports ready only once the migration applied. It looks each token up whole
+     with the index's tokenizer, from the index where a part carries it and from the column
+     where it does not, so its rows are the same on either part. A part written before the
+     migration has no index, and both builds read its `lexemes` until
+     `scripts/ops/materialize_partitions.py` builds it
+     ([upgrades](../operations/upgrades.md#code-searchs-text-index)). Nothing is written by
+     either read. A rollback leaves the new index, which N-1's gate reads as above.
+     `tests/unit/test_code_text_index.py` runs N's leg and N-1's gate on parts with and
+     without the index, N-1's gate on the column with none, and
+     `tests/unit/test_code_lexical_lookup_sql.py` runs N's leg over underscore identifiers;
+     the mixed-version gate does not check this rule.
+
+836. **A tool observation can lose confidence without a deletion deadline**
+     (`414_capture_demote_days.sql`). A nullable interval on `loom.memory` and
      `loom.memory_versions` travels through the version view. N schedules it only
      when every live process has the column. An older worker cannot apply that
      change, an older Postgres writer can lose the interval, and an older
@@ -20437,6 +20479,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the worker's next turn puts nothing for it, and stores both with the document's next
   revision (`put_dates_across`, rule 580; skipped where the base build lists
   `put_dates` or serves no worker turn);
+- a worker turn this build claimed lists `put_batch`; a base build that does not serve
+  the op answers a batch 404, the answer on which the worker sends the rest of its turn
+  by put, none past the turn's deadline, and stores the batch's document by put; this
+  build then stores the document's next revision in a batch (`put_batch_across`;
+  skipped where the base build lists `put_batch` or serves no worker turn);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a block for every vector
