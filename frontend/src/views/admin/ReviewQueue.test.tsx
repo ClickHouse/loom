@@ -1315,6 +1315,49 @@ describe("ReviewQueue", () => {
       } else expect(screen.getByRole("button", { name: "Exceptions", pressed: true })).toBeVisible();
     },
   );
+  it.each(["both rows", "one row"])("keeps a draft when newer arrivals push %s past the page", async (shift) => {
+    const first = pairOf("first", "second", 2000);
+    const preceding = Array.from({ length: 24 }, (_, i) => pairOf("left" + i, "right" + i, 1500 - i * 2)).flat();
+    const last = pairOf("target", "peer", 4);
+    const arrived = shift === "both rows" ? pairOf("new", "new peer", 1700) : [conflict("new")];
+    const cursor = "1780000000000000050";
+    const current = [...arrived, ...preceding, ...last];
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: first, next_before_version: null })
+      .mockResolvedValueOnce({ rows: [...preceding, ...last], next_before_version: 4 })
+      .mockResolvedValueOnce({
+        rows: current.slice(0, 50),
+        next_before_version: Number(cursor),
+        next_version_cursor: cursor,
+      })
+      .mockResolvedValue({ rows: current.slice(50), next_before_version: 4 });
+    let finish: () => void = () => {};
+    vi.mocked(resolveConflict).mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          finish = () => r({ resolved: true, affected_memory_ids: ["id-first", "id-second"], total: 25 });
+        }),
+    );
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Allow both" }, WAIT));
+    await user.click(screen.getByRole("button", { name: "Exceptions" }));
+    await user.click(screen.getByRole("button", { name: "Open conflicts" }));
+    await user.click(await screen.findByText("target and peer", {}, WAIT));
+    const field = () => screen.getByRole("textbox", { name: "Reason for the decision" });
+    await user.type(field(), "for the same policy");
+    await act(async () => finish());
+    expect(listConflicts).toHaveBeenCalledTimes(4);
+    expect(listConflicts).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ before_version: cursor }),
+    );
+    expect(screen.getByText("value of target")).toBeVisible();
+    expect(field()).toHaveValue("for the same policy");
+    expect(field()).toHaveFocus();
+  });
+
   it("preserves a draft past the first 500 rows when an earlier panel finishes", async () => {
     const first = pairOf("first", "second", 2000);
     const rest = Array.from({ length: 250 }, (_, i) => pairOf("left" + i, "right" + i, 1500 - i * 2)).flat();
@@ -6369,6 +6412,52 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("No allowed exceptions")).toBeNull();
   });
 
+  it.each(["unmount", "switch", "open conflicts"])(
+    "cancels exception removal on %s before confirmation",
+    async (leave) => {
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      vi.mocked(listAllowlist).mockResolvedValue({ rows: [exception("k/a", "k/b")] });
+      vi.mocked(removeAllowlist).mockClear();
+      let confirm: (answer: boolean) => void = () => {};
+      confirmAction.mockImplementationOnce(() => new Promise<boolean>((done) => (confirm = done)));
+      seed("ns-a", "admin");
+      const view = render(<ReviewQueue />);
+      await openExceptions();
+      await userEvent.click(await screen.findByRole("button", { name: /Remove exception/ }, WAIT));
+      const signal = confirmAction.mock.calls.at(-1)?.[0].signal;
+      if (leave === "unmount") view.unmount();
+      else if (leave === "switch") seed("ns-b", "admin");
+      else await userEvent.click(screen.getByRole("button", { name: "Open conflicts" }));
+      await act(async () => confirm(true));
+      expect(removeAllowlist).not.toHaveBeenCalled();
+      expect(signal?.aborted).toBe(true);
+    },
+  );
+
+  it("refreshes counts without a late removal message after leaving Exceptions", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(listAllowlist).mockResolvedValue({ rows: [exception("k/a", "k/b")] });
+    let finish: () => void = () => {};
+    vi.mocked(removeAllowlist)
+      .mockClear()
+      .mockImplementationOnce(() => new Promise((done) => (finish = () => done({ removed: true }))));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await openExceptions();
+    const button = await screen.findByRole("button", { name: /Remove exception/ }, WAIT);
+    await userEvent.click(button);
+    expect(removeAllowlist).toHaveBeenCalledTimes(1);
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(button);
+    expect(removeAllowlist).toHaveBeenCalledTimes(1);
+    seed("ns-b", "admin");
+    const generation = useStore.getState().reviewDecisions;
+    toast.mockClear();
+    await act(async () => finish());
+    expect(toast).not.toHaveBeenCalled();
+    expect(useStore.getState().reviewDecisions).toBe(generation + 1);
+  });
+
   it("words the Exceptions view for memories and definitions alike", async () => {
     vi.mocked(confirmAction).mockClear();
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
@@ -6387,7 +6476,7 @@ describe("ReviewQueue", () => {
       expect.objectContaining({
         title: "Remove this exception?",
         message:
-          "Two memories are flagged as a conflict again on their next write. Two definitions need review again at once.",
+          "This removes the exception for k/a and k/b. Memories are checked again on their next write. Conflicting definitions need review again immediately.",
       }),
     );
   });

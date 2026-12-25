@@ -1111,20 +1111,39 @@ function conflictDecided(scope: string) {
   return decisions;
 }
 
-// A reviewer may have loaded more than one request can return. On refresh,
-// follow the exact version cursors only as far as the previously loaded range.
-async function readConflictRows(id: { org: string; namespace: string }, limit: number, signal: AbortSignal) {
+interface ConflictPosition {
+  selection: string;
+  ids: string[];
+  oldestVersion: number;
+  limit: number;
+}
+
+// Newer rows can push the selected pair beyond the original page. Read the
+// loaded range, then follow exact cursors until both rows or their versions pass.
+async function readConflictRows(
+  id: { org: string; namespace: string },
+  resume: ConflictPosition | null,
+  signal: AbortSignal,
+) {
   const rows = new Map<string, ConflictRow>();
+  const seen = new Set<string>();
+  const stop = queueReadSignal(signal);
   let next: string | number | null = null;
-  for (let left = limit; left > 0; left -= CONFLICT_LIMIT) {
+  let left = resume?.limit ?? CONFLICT_PAGE;
+  for (;;) {
+    const limit = left > 0 ? Math.min(left, CONFLICT_LIMIT) : CONFLICT_PAGE;
     const page = await listConflicts(id, {
-      limit: Math.min(left, CONFLICT_LIMIT),
+      limit,
       ...(next !== null && { before_version: next }),
-      signal: queueReadSignal(signal),
+      signal: stop,
     });
     for (const row of page.rows) if (!rows.has(row.memory_id)) rows.set(row.memory_id, row);
     next = page.next_version_cursor ?? page.next_before_version;
-    if (next === null || signal.aborted) break;
+    if (!resume || next === null || signal.aborted) break;
+    left -= limit;
+    if (left <= 0 && (resume.ids.every((key) => rows.has(key)) || Number(next) < resume.oldestVersion)) break;
+    if (seen.has(String(next))) throw new Error("The conflict list returned the same page twice.");
+    seen.add(String(next));
   }
   return { rows: [...rows.values()], next };
 }
@@ -1329,8 +1348,8 @@ function ConflictsPanel() {
     end: number;
     direction: HTMLTextAreaElement["selectionDirection"];
   } | null>(null);
-  const selectedNow = useRef("");
-  const resumeAfterRead = useRef<{ selection: string; limit: number } | null>(null);
+  const selectedNow = useRef<ConflictPosition | null>(null);
+  const resumeAfterRead = useRef<ConflictPosition | null>(null);
   const [busy, setBusy] = useState(false);
   // Bumped by Retry, and when a decision empties the loaded rows while more wait past
   // them: the refetch runs through the namespace-keyed effect, so a reply that lands after
@@ -1416,10 +1435,7 @@ function ConflictsPanel() {
 
   const reread = useCallback((preserveSelection: boolean) => {
     if (preserveSelection && rowsNow.current?.length) {
-      resumeAfterRead.current = {
-        selection: selectedNow.current,
-        limit: Math.max(CONFLICT_PAGE, rowsNow.current.length),
-      };
+      resumeAfterRead.current = selectedNow.current;
       const field = reasonField.current;
       if (field && field === document.activeElement) {
         resumeTyping.current = {
@@ -1469,7 +1485,7 @@ function ConflictsPanel() {
       const goneHere = new Set<string>();
       readsOut.current.add(goneHere);
       const resume = resumeAfterRead.current;
-      readConflictRows({ org: identity.org, namespace: identity.namespace }, resume?.limit ?? CONFLICT_PAGE, signal)
+      readConflictRows({ org: identity.org, namespace: identity.namespace }, resume, signal)
         .then((r) => {
           if (live()) {
             const nextRows = r.rows.filter((c) => undecided(c) && !goneHere.has(decisionKey(c.memory_id)));
@@ -1741,7 +1757,12 @@ function ConflictsPanel() {
   const at = Math.min(index, queued.length - 1);
   const picked = queued[at];
   const selection = comparisonVersion(picked);
-  selectedNow.current = selection;
+  selectedNow.current = {
+    selection,
+    ids: picked.peer ? [picked.row.memory_id, picked.peer.memory_id] : [picked.row.memory_id],
+    oldestVersion: Math.min(picked.row.version, picked.peer?.version ?? picked.row.version),
+    limit: Math.max(CONFLICT_PAGE, rows.length),
+  };
   const flip = picked.peer !== undefined && swapped === picked.key;
   const current = flip && picked.peer ? picked.peer : picked.row;
   const other = flip ? picked.row : picked.peer;
@@ -3488,6 +3509,8 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
   const listKey = `${identity.org}/${identity.namespace}`;
   const decisions = useConflictDecisions((s) => s[listKey]);
   const removeReason = useOpReason("conflicts.allowlist_remove", identity.namespace);
+  const listSignal = useRef<AbortSignal>();
+  const [removing, setRemoving] = useState(false);
   const [rows, setRows] = useState<AllowlistRow[] | null>(null);
   const [reload, setReload] = useState(0);
   // A reload after a removal keeps the list on screen, marked busy; another namespace
@@ -3505,6 +3528,8 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
 
   useAbortableEffect(
     (signal, live) => {
+      listSignal.current = signal;
+      setRemoving(false);
       setRefreshing(true);
       setError(null);
       listAllowlist({ org: identity.org, namespace: identity.namespace }, { signal: queueReadSignal(signal) })
@@ -3521,24 +3546,27 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
     [identity.org, identity.namespace, reload, decisions],
   );
 
+  const blocked = removeReason ?? (removing ? "Removing an exception." : refreshing ? "Refreshing exceptions." : null);
   const remove = async (a: string, b: string) => {
-    if (removeReason) return;
-    if (
-      !(await confirmAction({
-        title: "Remove this exception?",
-        message:
-          "Two memories are flagged as a conflict again on their next write. Two definitions need review again at once.",
-        confirmLabel: "Remove",
-        danger: true,
-      }))
-    )
-      return;
+    const signal = listSignal.current;
+    if (blocked || !signal || signal.aborted) return;
+    const yes = await confirmAction({
+      signal,
+      title: "Remove this exception?",
+      message: `This removes the exception for ${a} and ${b}. Memories are checked again on their next write. Conflicting definitions need review again immediately.`,
+      confirmLabel: "Remove",
+      danger: true,
+    });
+    if (!yes || signal.aborted) return;
+    setRemoving(true);
     try {
-      await removeAllowlist({ org: identity.org, namespace: identity.namespace }, a, b);
-      toast("Removed", "ok");
+      const result = await removeAllowlist({ org: identity.org, namespace: identity.namespace }, a, b);
+      if (!signal.aborted) toast(result.removed ? "Exception removed." : "The exception was already gone.", "ok");
       conflictDecided(listKey);
     } catch (e) {
-      toastError("Failed", e);
+      if (!signal.aborted) toastError("Couldn't remove the exception", e);
+    } finally {
+      if (!signal.aborted) setRemoving(false);
     }
   };
 
@@ -3604,7 +3632,7 @@ function AllowlistPanel({ onDefinitions }: { onDefinitions: () => void }) {
                   type="danger"
                   size="sm"
                   label={`Remove exception ${r.memory_key_a} and ${r.memory_key_b}`}
-                  reason={removeReason}
+                  reason={blocked}
                   onClick={() => remove(r.memory_key_a, r.memory_key_b)}
                 />
               ),
