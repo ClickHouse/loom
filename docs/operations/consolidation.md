@@ -62,9 +62,9 @@ vector search once the worker's walk over every memory reaches them, one slice o
 ## Procedure
 
 1. Finish the source's erasures: the export refuses while one has not completed. It also
-   refuses in these cases, the first two checked before it writes and again after its
-   last read in one refusal that names every selected namespace either holds, with what
-   it found there:
+   refuses in these cases. The first two are checked before it writes and again after
+   its last read, and reported in one refusal that names every selected namespace holding
+   either, then what it found there:
    - An erasure or a removal a legal hold kept back still owes a document of a selected
      namespace. The erasure rewrites the document; the removal deletes it and retires the
      decisions the extractor took from it, which the target would keep. Export once each
@@ -75,16 +75,16 @@ vector search once the worker's walk over every memory reaches them, one slice o
    - A person erasure left a copy in a selected namespace that quotes or names the
      person, and no confirmation has judged it: the bundle would carry it, and nothing on
      the target finds it again. The refusal names the erasures, and marks those whose
-     copies no confirmation finds. Export again once an admin whose reach holds the
-     namespace has previewed and confirmed the person's erasure again with the
-     identifiers its first request gave, which judges each copy; an org admin's
-     confirmation reaches every namespace. The person's identifiers come from whoever
-     asked for the erasure, since the ledger keeps none in the clear; `erasure.list` with
-     `person_email` finds a person's erasures by an email. When the erasure kept no
-     email, chat member id or name of the person, as one that names them by upstream ids
-     alone may, no later confirmation finds or judges its copies, and the refusal says
-     so. A namespace erasure, or a user erasure of the user a copy's key names, deletes
-     their record, but each erases more than the copies: export without the namespace.
+     copies no confirmation finds. Export the namespace once an admin whose reach holds
+     it has previewed and confirmed the person's erasure again with the identifiers its
+     first request gave, which judges each copy; an org admin's confirmation reaches
+     every namespace. The person's identifiers come from whoever asked for the erasure,
+     since the ledger keeps none in the clear; `erasure.list` with `person_email` finds a
+     person's erasures by an email. When the erasure kept no email, chat member id or
+     name of the person, as one that names them by upstream ids alone may, no later
+     confirmation finds or judges its copies, and the refusal says so. A namespace
+     erasure, or a user erasure of the user a copy's key names, deletes their record, but
+     each erases more than the copies: export without the namespace.
    - Under the Postgres memory authority, a selected namespace has documents waiting for
      publication, or the upgrade's one-time steps have not passed (`loom migrate` runs
      them).
