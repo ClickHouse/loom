@@ -13,6 +13,7 @@ from server.memory.domain.search_sql import (
     agent_filter,
     agent_or_shared_predicate,
     attested_copy_sql,
+    decision_filter_where,
     entity_type_where,
     hard_tag_where,
 )
@@ -71,8 +72,9 @@ def _anchor_pool_where(
     """Identity predicates of the entity/temporal anchor pool: the fact leg's identity (the
     namespace condition of `label`, the request's label scope), the query's embedding
     model, the served statuses, the agent (own rows plus shared), the run, the request's
-    hard tag filter and, under `entity_type`, the namespace's entity names `etype`
-    (`SearchQuery.entity_names`); the caller binds `model` and adds the anchor terms.
+    hard tag filter, a decision read's people and origin and, under `entity_type`, the
+    namespace's entity names `etype` (`SearchQuery.entity_names`); the caller binds `model`
+    and adds the anchor terms.
 
     Without them the pool would read past what every other leg serves: another run's trace on
     the strength of the entities it carried, a superseded version or an unapproved proposal,
@@ -93,8 +95,10 @@ def _anchor_pool_where(
     if run_id:
         parts.append("e.run_id = {run_id:String}")
         params["run_id"] = run_id
-    # The hard tag filter and entity names the fact leg carries, on this leg too.
+    # The hard tag filter, a decision filter and the entity names the fact leg carries, on
+    # this leg too.
     parts += hard_tag_where(input, params)
+    parts += decision_filter_where(getattr(input, "_decision_filter", None), label, params)
     parts += entity_type_where(etype, params)
     return (
         parts
@@ -397,8 +401,8 @@ def _key_match_where(
 ) -> list[str]:
     """The key-match arm's identity predicates: the fact leg's identity (the namespace
     condition of `label`, the request's label scope), the served statuses, the agent (own
-    rows plus shared), the run, the request's hard tag filter and the entity names `etype`
-    (`_anchor_pool_where`)."""
+    rows plus shared), the run, the request's hard tag filter, a decision read's people and
+    origin and the entity names `etype` (`_anchor_pool_where`)."""
     where = [
         "e.org = {org:String}",
         label_scope.namespaces_sql(label, params, alias="e"),
@@ -416,6 +420,7 @@ def _key_match_where(
         where.append("e.run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params)
+    where += decision_filter_where(getattr(input, "_decision_filter", None), label, params)
     where += entity_type_where(etype, params)
     return (
         where
@@ -430,8 +435,9 @@ def _digest_descent_where(
 ) -> list[str]:
     """The descent's predicates over one session's facts: identity (the namespace condition
     of `label`, the request's label scope), the served statuses, the agent (own plus
-    shared), the run, the request's hard tag filter and the entity names `etype`
-    (`_anchor_pool_where`). `params` gains the bound values it adds."""
+    shared), the run, the request's hard tag filter, a decision read's people and origin
+    and the entity names `etype` (`_anchor_pool_where`). `params` gains the bound values it
+    adds."""
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params),
@@ -454,6 +460,9 @@ def _digest_descent_where(
         where.append("run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params, alias="")
+    where += decision_filter_where(
+        getattr(input, "_decision_filter", None), label, params, alias=""
+    )
     where += entity_type_where(etype, params, alias="")
     return (
         where

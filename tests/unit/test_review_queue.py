@@ -688,6 +688,29 @@ async def test_marked_wrong_reads_heads_and_records_before_the_edges(queue: _Que
     assert reads[-1] == "edges" and set(reads[:2]) == {"heads", "records"}
 
 
+async def test_a_marked_row_shows_the_document_its_speaking_edge_quotes(queue: _Queue) -> None:
+    """A later meeting restated the decision, so its edge speaks: the row's quote and item
+    show that meeting's facts, read after the cited one's, never the cited meeting's."""
+    row = queue.add(1)
+    mid = str(row.memory_id)
+    queue.heads[mid] = row.model_copy(update={"status": "rejected"})
+    sha = served_content_sha256(row.value)
+    queue.records.append(_record(mid, "reject", f"human:{CY}", 1, sha))
+    queue.marks.append(store.MarkedKey(mid, NOW - timedelta(hours=1)))
+    later = _edge(row, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    link = "https://zoom.us/rec/share/later"
+    queue.facts[(NS, "zoom://later")] = _facts(
+        "zoom://later", title="Export review", recording_link=link
+    )
+    (served,) = (await _list(marked_wrong=True)).rows
+    assert served.quote is not None and (served.quote.turn_id, served.quote.link) == (7, link)
+    assert (served.item.title, served.item.source_uri) == ("Export review", "zoom://later")
+    assert queue.calls.count(f"facts {NS}") == 2, "the cited meeting, then the quoted one"
+
+
 @pytest.mark.parametrize("read", ["records", "heads"])
 async def test_a_failed_records_or_heads_read_fails_the_request(queue: _Queue, read: str) -> None:
     queue.add(1)

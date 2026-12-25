@@ -46,7 +46,7 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import labels, private_notes, scope_ended, serve_line
+from server.memory.app import decision_filters, labels, private_notes, scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
 from server.memory.app.decision_trust import PEOPLE_WIRE, apply_page_trust, wanted_trust_fields
 from server.memory.app.expiry import awaits_delete
@@ -59,6 +59,7 @@ from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage, provenance, usage_score
 from server.memory.domain import trust as _trust
+from server.memory.domain.decision_filters import DecisionFilter, filter_sql
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.identity_columns import IdentityColumn
@@ -146,20 +147,27 @@ async def handle_memory_list(
     row the namespace committed (503 PROJECTION_BEHIND past the wait): a write answers at
     its commit, and the caller's own write is listed. With a time field the list is read
     from the version history (`past_time_list`), which waits there as every read of
-    another time does (`past_time.read_scope`)."""
+    another time does (`past_time.read_scope`). A decision filter lists decisions only
+    (`decision_filters.decisions_only`), and is refused at another time."""
     from server.core.ch import own_write_reads
     from server.memory.app import past_time_list
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
     input = _cap_viewer_list_limit(input)
+    narrowed = decision_filters.decisions_only(input, input.memory_type)
+    if narrowed is not None:
+        input = input.model_copy(update={"memory_type": "decision"})
     at = past_time_list.asked(input)
     if at is not None:
         out = await past_time_list.list_at(input, *at)
     else:
+        decision_filter = await decision_filters.resolve_filters(input.org, input)
         await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
         with own_write_reads():
-            out = await _handle_memory_list(input, code_states=code_states)
+            out = await _handle_memory_list(input, decision_filter, code_states=code_states)
+    if narrowed is not None:
+        out.applied.append(narrowed)
     _record_read_exposure("memory.list", input, [e.memory_key for e in out.entries])
     return out
 
@@ -313,6 +321,8 @@ async def _hidden_under_prefix(
     served: ServedFlags,
     total: int,
     ids: MemoryIdFilter,
+    *,
+    decision_filter: DecisionFilter | None,
 ) -> dict[str, Any]:
     """How many rows under the asked prefix the status filter hid, when the answer is otherwise
     empty — a prefix listing is a lookup by name, and "0 keys" while the keys exist misleads a
@@ -331,6 +341,7 @@ async def _hidden_under_prefix(
         # The same tag match as `total`, so only the status filter makes the difference.
         tag_filter=tag_filter,
         contains=input.contains or None,
+        decision_filter=decision_filter,
         pinned_only=input.pinned_only,
         conflicted_only=input.conflicted_only,
         undecided_only=input.undecided_only,
@@ -354,16 +365,25 @@ async def _hidden_under_prefix(
     }
 
 
-def _moves_with_time(input: MemoryListInput) -> bool:
+def _moves_with_time(input: MemoryListInput, decision_filter: DecisionFilter | None) -> bool:
     """Whether the rows a list matches change with no write: a session or branch ends, a
-    row expires. The namespace version then says nothing about the answer."""
-    return input.applies == "ended" or input.deleted_only
+    row expires, a lineage edge an origin filter reads changes state. The namespace version
+    then says nothing about the answer."""
+    return (
+        input.applies == "ended"
+        or input.deleted_only
+        or (decision_filter is not None and bool(decision_filter.origin))
+    )
 
 
 async def _handle_memory_list(
-    input: MemoryListInput, *, code_states: bool = False
+    input: MemoryListInput,
+    decision_filter: DecisionFilter | None,
+    *,
+    code_states: bool = False,
 ) -> MemoryListOutput:
-    """List entries under an identity tuple.
+    """List entries under an identity tuple, of the rows that pass `decision_filter`
+    (None = every row).
 
     sort_by="score" orders by how much each memory helped (`usage_score`), most first, with
     an optional per-memory_type `quotas` cap; otherwise newest-first. Both filter
@@ -399,7 +419,9 @@ async def _handle_memory_list(
         ids = await _memory_id_filter(input)
         if ids is None:
             return _project_entries(MemoryListOutput(entries=[], truncated=False), keep)
-        out = await _list_by_score(input, tag_filter, _served, ids, code_states=code_states)
+        out = await _list_by_score(
+            input, tag_filter, _served, ids, decision_filter, code_states=code_states
+        )
         return _project_entries(out, keep)
 
     # The namespace's newest version is the change watermark. A poller that sends the one it
@@ -411,7 +433,7 @@ async def _handle_memory_list(
     known = input.known_version
     if (
         known is not None
-        and not _moves_with_time(input)
+        and not _moves_with_time(input, decision_filter)
         and namespace_version
         and str(known) == namespace_version
     ):
@@ -442,6 +464,7 @@ async def _handle_memory_list(
             source_trace=input.source_trace or None,
             tag_filter=tag_filter,
             contains=input.contains or None,
+            decision_filter=decision_filter,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
             undecided_only=input.undecided_only,
@@ -474,7 +497,7 @@ async def _handle_memory_list(
         input, {str(r.memory_id): _trust.row_content_sha256(r) for r in rows}
     )
     total, today = await _list_counts(
-        input, identity, tag_filter, _served, scope, namespace_version, ids
+        input, identity, tag_filter, _served, scope, namespace_version, ids, decision_filter
     )
     preview_chars = _preview_chars(input)
     lapses: labels.Lapses = {}
@@ -483,7 +506,9 @@ async def _handle_memory_list(
         total=total,
         today=today,
         namespace_version=namespace_version,
-        **await _hidden_under_prefix(input, identity, tag_filter, _served, total, ids),
+        **await _hidden_under_prefix(
+            input, identity, tag_filter, _served, total, ids, decision_filter=decision_filter
+        ),
         entries=[
             _MemoryListEntry(
                 memory_key=r.memory_key,
@@ -647,11 +672,13 @@ async def _list_counts(
     scope: ReadFilters,
     namespace_version: str,
     ids: MemoryIdFilter,
+    decision_filter: DecisionFilter | None,
 ) -> tuple[int, int]:
     """The total and today counts, the second 0 for a list that skips it (`_count_today`),
     remembered per (scope, label scope, namespace version, UTC day). Not remembered under an
     `instruction_state` filter: a sync changes the ids it matches and leaves the namespace
-    version as it was."""
+    version as it was; nor where the rows matched move with no write (`_moves_with_time`),
+    an origin filter's lineage edges among them."""
     # The two counts under FINAL are remembered per (scope, label scope, namespace version,
     # UTC day) — a changed page recomputes them once, not on every poll that saw a change.
     from datetime import UTC, datetime
@@ -683,6 +710,7 @@ async def _list_counts(
         ids["applies"],
         ids["private_tag"],
         input._count_today,
+        decision_filter,
     )
     count_key = (
         input.org,
@@ -692,7 +720,9 @@ async def _list_counts(
         _today_start.date().isoformat(),
     )
     remembered = (
-        bool(namespace_version) and ids["ref_states"] is None and not _moves_with_time(input)
+        bool(namespace_version)
+        and ids["ref_states"] is None
+        and not _moves_with_time(input, decision_filter)
     )
     cached = _list_counts_cache.get(count_key) if remembered else None
     if cached is not None:
@@ -706,6 +736,7 @@ async def _list_counts(
             source_trace=input.source_trace or None,
             tag_filter=tag_filter,
             contains=input.contains or None,
+            decision_filter=decision_filter,
             pinned_only=input.pinned_only,
             conflicted_only=input.conflicted_only,
             undecided_only=input.undecided_only,
@@ -746,11 +777,13 @@ async def _list_by_score(
     tag_filter: TagFilter | None,
     served: ServedFlags,
     ids: MemoryIdFilter,
+    decision_filter: DecisionFilter | None,
     *,
     code_states: bool = False,
 ) -> MemoryListOutput:
     """sort_by="score": the most helpful first (`usage_score.helped_sql`), then the newest,
-    with the optional per-memory_type `quotas` cap; tags match in any case."""
+    with the optional per-memory_type `quotas` cap, of the rows that pass `decision_filter`;
+    tags match in any case."""
     import server.memory.store as memory_repo
 
     params: dict[str, Any] = {
@@ -777,9 +810,10 @@ async def _list_by_score(
             predicates.append(f"{axis} = {{{pname}:String}}")
             params[pname] = val
     # `ns` stays bound for the usage fold's join, whose table holds no label column.
+    label = await label_scope.scope(input.org, [input.namespace])
     where = [
         "org = {org:String}",
-        await label_scope.where(params, org=input.org, targets=[input.namespace]),
+        label_scope.namespaces_sql(label, params),
         "tombstoned_at IS NULL",
         "status != 'rejected'",
         *writer,
@@ -810,6 +844,8 @@ async def _list_by_score(
         # Unaliased: the usage fold's join adds only `usage_*` columns.
         where.append(memory_stage.UNDECIDED_SQL)
     memory_repo.memory_id_where(where, params, **ids)
+    if decision_filter is not None:
+        where.extend(filter_sql(decision_filter, label, params))
     # Wider pool so per-type quota trimming has rows to choose from.
     if input.quotas:
         params["lim"] = sum(input.quotas.values()) * 4 + 1

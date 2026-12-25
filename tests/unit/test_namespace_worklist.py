@@ -90,6 +90,7 @@ from server.memory.domain import replaced_names, trust
 from server.memory.domain import stewardship as stewardship_rules
 from server.memory.domain import worklist as worklist_rules
 from server.memory.domain.clean_up import Group
+from server.memory.domain.decision_schema import Basis
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, State
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
 from server.memory.domain.finding_history import shown_worklist
@@ -3037,6 +3038,12 @@ def test_a_row_item_keeps_every_field_it_had_and_none_is_null() -> None:
         "origin": (Origin | None, None),
         "check_flags": (list[CheckFlagOut] | None, None),
         "confirmation": (Confirmation | None, None),
+        "decision_maker": (str | None, None),
+        "decision_maker_basis": (Basis | None, None),
+        "owner": (str | None, None),
+        "owner_basis": (Basis | None, None),
+        "due": (date | None, None),
+        "due_basis": (Basis | None, None),
         "kind_state": (KindState | None, None),
     }
     fields = WorklistItem.model_fields

@@ -786,7 +786,7 @@ def _precedent_views(found: Sequence[DecisionRow], brief: Brief) -> list[Questio
 
 
 def _precedent_view(r: DecisionRow) -> QuestionPrecedent:
-    """A precedent search found, with the decision row's trust fields."""
+    """A precedent search found, with the decision row's trust and people fields."""
     view = QuestionPrecedent(
         memory_key=r.memory_key,
         namespace=r.namespace,
@@ -794,7 +794,6 @@ def _precedent_view(r: DecisionRow) -> QuestionPrecedent:
         scenario=r.scenario,
         outcome=r.outcome,
         similarity=r.similarity,
-        decision_maker=r.decision_maker,
         answered_via=r.answered_via,
         addressed_to=r.addressed_to,
         made_at=r.made_at,

@@ -1192,9 +1192,15 @@ List the source turns a memory was extracted from, with the supporting span and 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded; left out for a row that is no decision. |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded, of the source that speaks for it, not the one a filter by `origin` kept it by; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
+| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
+| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `found` | `bool` | False when no live row has the key under the caller's identity (or a wildcard lookup). |
 | `memory_key` | `str` | The requested key, echoed; empty when not found. |
 | `memory_id` | `str` | The resolved memory row's id. |
@@ -1422,17 +1428,17 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `private` | `bool` | True on a person's private note: that person, the agents that use their token and their organisation's admins can read it, and the team it is about cannot. |
 | `private_to` | `str` | The team's namespace the private note is about. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
-| `decision_maker` | `str \| None` | Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left out for a row that is no decision. |
-| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
 | `decision_maker_address` | `str \| None` | The decision maker's person address for you, as DecisionRow's. |
-| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
-| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
 | `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
-| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
-| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
-| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded; left out for a row that is no decision. |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded, of the source that speaks for it, not the one a filter by `origin` kept it by; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
+| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
+| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `dependencies_changed` | `list[DependencyChange]` | The functions, methods and constants that the memory's linked code calls or reads and that changed since the memory was written: at most 5, the last recorded first. |
 | `dependencies_changed_more` | `int` | How many more there are than `dependencies_changed` lists. |
 | `dependencies_note` | `str` | The same as one sentence, with what to do about it. |
@@ -1559,17 +1565,17 @@ Fetch a memory by its UUID (not memory_key).
 | `version_text` | `str \| None` | The same version as decimal text for a client whose numbers can round it. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `kind_state` | `KindState \| None` | The row's kind and state; left out for a row of no kind and for a decision that is not set aside (its stage is `stage`). |
-| `decision_maker` | `str \| None` | Who decided, a person or an agent, as DecisionRow's; '' when no one is known, left out for a row that is no decision. |
-| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
 | `decision_maker_address` | `str \| None` | The decision maker's person address for you, as DecisionRow's. |
-| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
-| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
 | `owner_address` | `str \| None` | The owner's person address for you, as DecisionRow's. |
-| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
-| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
-| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded; left out for a row that is no decision. |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | A decision's origin, as DecisionRow's: meeting, chat, email, issue, document or recorded, of the source that speaks for it, not the one a filter by `origin` kept it by; left out for a row that is no decision. |
 | `confirmation` | `Confirmation \| None` | Whether a person stands behind a decision at its current content, as DecisionRow's; left out for a row that is no decision. |
 | `check_flags` | `list[CheckFlagOut] \| None` | A meeting decision's words to check against the recording; [] for another decision, left out for a row that is no decision. |
+| `decision_maker` | `str \| None` | Who decided, a person or an agent, as stored; left out when no one is known and for a row that is no decision. |
+| `decision_maker_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the decision maker is known: stated, field, asserted, reviewed or self. |
+| `owner` | `str \| None` | Who carries the decision out, as stored; left out when no one is named. |
+| `owner_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the owner is known: stated, field, asserted or reviewed. |
+| `due` | `date \| None` | The date the owner committed to, as stated; left out when none is. |
+| `due_basis` | `Literal['stated', 'field', 'asserted', 'reviewed', 'self'] \| None` | How the due date is known: stated, field, asserted or reviewed. |
 | `code_state` | `Literal['fresh', 'moved', 'changed', 'unresolved', 'missing'] \| Literal['']` | The state of the code this memory is linked to, as last indexed: the worst of its links in repositories the caller may read. |
 | `changed_since` | `str` | The first indexed commit at which that code was changed, not found again or gone. |
 | `verdict` | `Literal['value', 'no_recorded_assertion', 'not_retained', 'withdrawn', 'ended', 'redacted', 'pending'] \| None` | What the key answers at the instants asked: `value` (the version's fields are served), `redacted` (a version was held and its content has been removed), `no_recorded_assertion` (nothing was held), `not_retained` (history of that time is no… |
@@ -2017,6 +2023,11 @@ List memory keys under this identity, optionally filtered.
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `owner` | `str \| None` | `None` | Only decisions this person owns: a person address (entity:&lt;kind>/&lt;key>, as a decision row's `owner_address` serves it) or an email a Loom account holds verified, an inactive account's included. |
+| `decision_maker` | `str \| None` | `None` | Only decisions this person made, in the forms `owner` takes. |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue', 'document', 'recorded'] \| None` | `None` | Only decisions mined from a meeting, chat, email, issue or document while a source of that origin is still read or kept, or `recorded` ones (written by decision.record, or mined from sources that are all gone). |
+| `since` | `AwareDatetime \| None` | `None` | Only decisions said at or after this time, ISO 8601 with an offset: a decision's valid_at (a mined decision's said time), else when it was written. |
+| `until` | `AwareDatetime \| None` | `None` | Only decisions said at or before this time, by the date `since` compares; one earlier than `since` is refused (DATE_RANGE_EMPTY). |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
@@ -2078,6 +2089,7 @@ List memory keys under this identity, optionally filtered.
 | `private_entries` | `list[_MemoryListEntry]` | On a first page, an `unchanged` one included, the caller's own private notes about this namespace that pass the list's filters (its `agent` aside), in the list's own order and at most 50, each with `private: true`. |
 | `private_total` | `int` | How many of those notes there are; the one private field of a `count_only` answer. |
 | `private_namespace` | `str` | The caller's own namespace, which holds them. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked: a decision filter sent with no `memory_type` lists decisions only (`memory_type`, reason `decision_filters`). |
 
 ## `memory.lock`
 

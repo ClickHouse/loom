@@ -25,7 +25,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass, copied_class
 from server.core.naming import SENTINEL, present
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import NoteKind, NoteReason
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
@@ -45,13 +45,14 @@ from server.memory.api.models_common import (
     without_past_time_fields,
     without_unscoped_fields,
 )
+from server.memory.api.models_decision_filters import DecisionFilterFields
 from server.memory.api.models_declassify import LabelView
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
-    DecisionPeopleOptional,
+    DecisionAddressesOptional,
     DecisionTrustOptional,
     QuoteOut,
     ReviewEntry,
@@ -258,7 +259,7 @@ class MemoryGetOutput(
     CodeStateOptional,
     DependenciesOptional,
     DecisionTrustOptional,
-    DecisionPeopleOptional,
+    DecisionAddressesOptional,
     KindStateOptional,
     PrivateNoteOptional,
     AudienceEcho,
@@ -1361,7 +1362,7 @@ class MemoryTouchOutput(_MemoryVersionOutput):
     skipped_protected: list[str] = Field(default_factory=list)
 
 
-class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
+class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput, DecisionFilterFields):
     """List memory keys under this identity, optionally filtered.
 
     Capped at 1000 entries per call and paged by `offset`. `sort_by`:
@@ -1372,6 +1373,10 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
 
     With `known_as_of` or `as_of` the list is read from the version history: the keys
     held at that time, in key order, paged by `cursor`, with a `coverage` block.
+
+    A decision filter (`owner`, `decision_maker`, `origin`, `since`, `until`) lists
+    decisions only: sent with no `memory_type`, it narrows the list to `decision` and says
+    so in `applied`.
     """
 
     # Only keys that start with this string; None or '' = every key.
@@ -1662,6 +1667,8 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
             data.pop("coverage", None)
         if self.coverage is None or self.coverage.clock is None:
             data.pop("next_cursor", None)
+        if not self.applied:
+            data.pop("applied", None)
         return data
 
     # The matching rows in the requested order; empty on an `unchanged` poll.
@@ -1723,6 +1730,10 @@ class MemoryListOutput(AudienceEcho, HoldsPrivateNotes):
     # The caller's own namespace, which holds them. Past 50, list it with `private_to` set
     # to this namespace.
     private_namespace: str = Field(default="", exclude_if=operator.not_)
+    # Request options served differently from how they were asked: a decision filter sent
+    # with no `memory_type` lists decisions only (`memory_type`, reason
+    # `decision_filters`). Left out when every option was served as sent.
+    applied: list[Applied] = Field(default_factory=list)
 
 
 # ============================================================
@@ -1781,7 +1792,7 @@ class MemoryGetByIdOutput(
     PastTimeItem,
     CodeStateOptional,
     DecisionTrustOptional,
-    DecisionPeopleOptional,
+    DecisionAddressesOptional,
     KindStateOptional,
     AudienceEcho,
     _MemoryVersionOutput,

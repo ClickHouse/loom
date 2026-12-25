@@ -452,7 +452,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`), the steps no run took
     # or its runs fail on and the transitions its runs fail on, each written with the ids
     # of its two nodes (`ProcedureEvolveOutput`); and a copied decision's maker and owner
-    # a read of its row serves (`DecisionPeopleOptional`)
+    # a read of its row serves (`DecisionTrustOptional`)
     "": frozenset(
         {
             "answer",

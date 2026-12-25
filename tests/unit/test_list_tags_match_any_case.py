@@ -82,7 +82,7 @@ async def test_the_page_and_both_counts_get_the_same_tags(
     from server.memory.app.query import _handle_memory_list
 
     await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", tags=["API"])
+        MemoryListInput(org="acme", namespace="team", agent="*", tags=["API"]), None
     )
     asked = TagFilter(("API",), "folded_any")
     assert [c["tag_filter"] for c in calls["list"]] == [asked]
@@ -106,7 +106,8 @@ async def test_the_hidden_under_prefix_count_matches_tags_as_the_total_does(
             prefix="alerts/",
             tags=["a", "b"],
             tags_every=True,
-        )
+        ),
+        None,
     )
     assert len(calls["count"]) == 3, "total, today and every status under the prefix"
     assert [c["tag_filter"] for c in calls["count"]] == [TagFilter(("a", "b"), "folded_all")] * 3
@@ -136,7 +137,8 @@ async def test_tags_every_reaches_the_page_both_counts_and_the_cache_key(
         await _handle_memory_list(
             MemoryListInput(
                 org="acme", namespace="team", agent="*", tags=["a", "b"], tags_every=all_tags
-            )
+            ),
+            None,
         )
     assert [c["tag_filter"].match for c in calls["list"]] == ["folded_any", "folded_all"]
     assert [c["tag_filter"].match for c in calls["count"]] == [
@@ -159,7 +161,8 @@ async def test_the_score_sorted_list_matches_tags_as_the_recency_list_does(
     monkeypatch.setattr(mq, "get_client", lambda: ch)
     monkeypatch.setattr(mq, "_record_read_exposure", lambda *a, **k: None)
     await mq._handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", sort_by="score", tags=["API"])
+        MemoryListInput(org="acme", namespace="team", agent="*", sort_by="score", tags=["API"]),
+        None,
     )
     sql, params = ch.calls[0]
     assert f"hasAny({_FOLDED})" in sql
@@ -184,7 +187,8 @@ async def test_the_score_sorted_list_with_tags_every_needs_every_folded_tag(
             sort_by="score",
             tags=["A", "b"],
             tags_every=True,
-        )
+        ),
+        None,
     )
     sql, params = ch.calls[0]
     assert f"hasAll({_FOLDED})" in sql

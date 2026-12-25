@@ -30,6 +30,7 @@ from server.identity.domain.read_scope import (
 )
 from server.memory.domain import fact_scope, memory_stage, record_kinds
 from server.memory.domain.capture_review import SIBLING_SUFFIX
+from server.memory.domain.decision_filters import DecisionFilter, filter_sql
 from server.memory.domain.delete_marks import (
     DELETE_VERSION_TRACE,
     TRACE_BODY_SQL,
@@ -2657,11 +2658,13 @@ def _content_where(
     source_trace: str | None,
     tag_filter: TagFilter | None,
     contains: str | None,
+    decision_filter: DecisionFilter | None,
 ) -> None:
     """The content filters `list_by_namespace` and `count_by_namespace` share, added to
     `where` and `params`, so a page and its count match the same rows. `pinned_only` reads
     the statement's `org` parameter and the names of `label`, and its statement ends with
-    `INDEX_SET_CAP`."""
+    `INDEX_SET_CAP`. A decision filter's people and origin read the people tags and the
+    edges of the names of `label` (`decision_filters.filter_sql`)."""
     if memory_type is not None:
         where.append("memory_type = {mt:String}")
         params["mt"] = memory_type
@@ -2694,6 +2697,8 @@ def _content_where(
     if contains:
         where.append(CONTAINS_PREDICATE)
         params["contains"] = contains
+    if decision_filter is not None:
+        where.extend(filter_sql(decision_filter, label, params))
 
 
 async def list_by_namespace(
@@ -2709,6 +2714,7 @@ async def list_by_namespace(
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
     contains: str | None = None,
+    decision_filter: DecisionFilter | None = None,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
     applies: str = "",
@@ -2748,6 +2754,8 @@ async def list_by_namespace(
       - contains:    case-insensitive substring of the value or the key — the
                      keyword filter a browse page's search box applies; a
                      'high' row matches by its key only
+      - decision_filter: a decision read's people, origin and said-time filter
+                     (`decision_filters.filter_sql`); None = no such filter
       - ref_states, id_prefix, applies, ended_lineages, merged, private_tag:
                      memory.list's id filters (`memory_id_where`)
       - include_lapsed: False leaves out a row past its `expires_at` or its
@@ -2829,6 +2837,7 @@ async def list_by_namespace(
         source_trace=source_trace,
         tag_filter=tag_filter,
         contains=contains,
+        decision_filter=decision_filter,
     )
     memory_id_where(
         where,
@@ -3136,6 +3145,7 @@ async def count_by_namespace(
     source_trace: str | None = None,
     tag_filter: TagFilter | None = None,
     contains: str | None = None,
+    decision_filter: DecisionFilter | None = None,
     ref_states: Sequence[str] | None = None,
     id_prefix: str = "",
     applies: str = "",
@@ -3188,6 +3198,7 @@ async def count_by_namespace(
         source_trace=source_trace,
         tag_filter=tag_filter,
         contains=contains,
+        decision_filter=decision_filter,
     )
     memory_id_where(
         where,

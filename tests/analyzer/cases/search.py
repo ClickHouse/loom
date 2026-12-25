@@ -20,6 +20,7 @@ from tests.analyzer.cases._common import (
     ORG,
     VEC,
     chunk_cand,
+    decision_filter,
     fact_hit,
     label_for,
     rows_by_substring,
@@ -212,6 +213,13 @@ async def _entity_type(ch: RecordingCH, c: dict[str, Any]) -> None:
     wide = tuple(f"entity-{i:05d}".ljust(64, "x") for i in range(1_200))
     names = ("acme", "globex") if c["lists"] == 1 else wide
     await _vector_search(ch, _q(search_mode=c["search_mode"], entity_names=TypeNames(names)))
+
+
+async def _decision_filter(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A decision read's filter on the fact leg and the lexical legs: the semi-join on the
+    lineage edges for a mined origin and for `recorded`, and a person's tag group."""
+    found = decision_filter(c["decision"])
+    await _vector_search(ch, _q(search_mode=c["search_mode"], decision_filter=found))
 
 
 async def _fact_leg_codes_first(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -432,6 +440,13 @@ def cases() -> list[Case]:
             MODULE,
             _entity_type,
             {"lists": (1, 2), "search_mode": ("semantic", "hybrid", "lexical")},
+            rows=_ROWS,
+        ),
+        Case(
+            "vector_search.decision_filter",
+            MODULE,
+            _decision_filter,
+            {"decision": ("chat", "recorded", "person"), "search_mode": ("semantic", "hybrid")},
             rows=_ROWS,
         ),
         Case(

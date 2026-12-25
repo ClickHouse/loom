@@ -309,6 +309,7 @@ async def test_a_key_in_two_sessions_orders_by_the_memory_the_fold_wrote_last(
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
         {"ref_states": None, "id_prefix": ""},
+        None,
     )
     assert [(e.memory_key, e.recall_count) for e in out.entries] == [("j", 1), ("k", 2)]
 
@@ -352,6 +353,7 @@ async def _score_list() -> MemoryListOutput:
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
         {"ref_states": None, "id_prefix": ""},
+        None,
     )
 
 

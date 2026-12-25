@@ -1,7 +1,7 @@
 """A verified decision citation's fields and its one line are read off the decision reads
 the citation matched: its origin; its quote's speaker, said time, offset and link, from
 the read whose quote is fullest; its source title; and its decision maker and owner, with
-their bases, from the row that names them."""
+their bases, from the read that names them."""
 
 from __future__ import annotations
 
@@ -386,6 +386,34 @@ def test_the_people_are_the_rows_and_a_search_hit_names_none() -> None:
     for node in (FOUND, ROW):
         assert {k: _fields(node)[k] for k in nobody} == nobody
     assert _line(row).endswith('; decided by Ana Diaz; owner "Bo Chen" (unconfirmed)')
+
+
+def test_a_search_hit_gives_the_people_it_carries_and_a_row_their_addresses() -> None:
+    """Fails when the people a memory.search or search.query hit carries are not read off
+    it, or a hit read first, which serves no address, shows a person the memory.get row
+    resolves as unresolved."""
+    hit = decision_reads.searched(
+        quote=FOUND["quote"],
+        memory_key="decision:0a1b",
+        version=7,
+        origin="meeting",
+        owner="Bo Chen",
+        owner_basis="stated",
+        decision_maker="Ana Diaz",
+        decision_maker_basis="asserted",
+    )
+    assert hit["origin"] == "meeting" and "owner_address" not in hit
+    fields = _cited(hit).fields
+    assert {k: fields[k] for k in ("origin", "owner", "owner_basis", "owner_resolved")} == {
+        "origin": "meeting",
+        "owner": "Bo Chen",
+        "owner_basis": "stated",
+        "owner_resolved": False,
+    }
+    assert (fields["decision_maker"], fields["decision_maker_basis"]) == ("Ana Diaz", "asserted")
+    assert fields["line"].endswith('; decided by "Ana Diaz" (unconfirmed); owner "Bo Chen"')
+    row = _decided(owner="Bo Chen", owner_basis="stated", owner_address="entity:person/bo")
+    assert _cited(hit, row).fields["owner_resolved"] is True
 
 
 def test_a_person_never_leaves_its_quotes_or_its_line() -> None:

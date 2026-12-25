@@ -1,0 +1,162 @@
+"""What a decision read keeps beyond its other filters: the decisions a person owns or
+made, those of one origin, and those said within a window
+(docs/architecture/decision-lineage.md, Filtering decisions). Pure: the filter value, the
+form a person filter takes, the predicates a list adds to its statements (a search adds
+those of the people and the origin alone: its own `since` and `until` bound the window),
+and the same judgement on rows already read.
+
+A person is matched through the people tags a decision's row carries, one per person key
+of its owner and of its decision maker; an origin through the decision's live and kept
+lineage edges, which store it: no origin tag is written, since a tags-only write is a new
+memory version of every decision it tags."""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final, Literal
+
+from server.core import label_scope
+from server.core.keyed_hash import CONTACT_RE
+from server.core.label_scope import LabelScope
+from server.knowledge.domain.date_range import DateRange
+from server.memory.domain.entity_kinds import parse_address
+from server.memory.domain.lineage import EXTRACTOR_ROWS_SQL
+
+# The origin of a decision with no live or kept lineage edge: one an agent or a person
+# recorded, or a mined one whose sources are all gone.
+RECORDED: Final = "recorded"
+# The edges that give a decision an origin: one still read, or one a person kept.
+_ORIGIN_STATES_SQL: Final = "state IN ('live', 'kept')"
+
+PersonForm = Literal["address", "email"]
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionFilter:
+    """What a decision read keeps, each part ANDed with the others and with the read's own
+    filters: rows that carry a tag of every group of `tag_groups` (a person's people tags;
+    a group with none keeps no row), rows of `origin` ('' for any), and rows dated inside
+    `window` (None for any date)."""
+
+    tag_groups: tuple[tuple[str, ...], ...] = ()
+    origin: str = ""
+    window: DateRange | None = None
+
+
+def filter_of(
+    tag_groups: Sequence[Sequence[str]], origin: str, window: DateRange | None
+) -> DecisionFilter | None:
+    """The filter of a read's decision fields; None when the read sent none."""
+    if not tag_groups and not origin and window is None:
+        return None
+    return DecisionFilter(tuple(tuple(g) for g in tag_groups), origin, window)
+
+
+def person_form(value: str) -> PersonForm | None:
+    """The form of a person filter's value: a person address (`entity:<kind>/<key>`), an
+    email, or None for any other text, a plain name among them."""
+    if parse_address(value) is not None:
+        return "address"
+    return "email" if CONTACT_RE.fullmatch(value.strip()) else None
+
+
+def passes(f: DecisionFilter, dated_at: datetime, of_origin: bool, tags: Collection[str]) -> bool:
+    """Whether a row passes `f`, as `filter_sql` decides it in a statement: `dated_at` is
+    the row's `valid_at`, else its write time, `of_origin` whether its live or kept edges
+    hold `f.origin` (any origin, for `RECORDED`), and `tags` its tags."""
+    if any(not set(tags).intersection(group) for group in f.tag_groups):
+        return False
+    if f.window is not None and not f.window.holds(dated_at):
+        return False
+    return not f.origin or of_origin != (f.origin == RECORDED)
+
+
+def edge_rows_sql(origin: str, params: dict[str, Any], *, names: str) -> str:
+    """The condition on `loom.decision_sources` of the live and kept edges, in the
+    namespaces `names` names (a condition on a bare `namespace` column), of `origin` or,
+    for '' or `RECORDED`, of any origin. The edges are the extractor's rows alone. Reads
+    the statement's `org` and binds `df_origin`."""
+    where = ["org = {org:String}", names, EXTRACTOR_ROWS_SQL, _ORIGIN_STATES_SQL]
+    if origin and origin != RECORDED:
+        where.append("origin = {df_origin:String}")
+        params["df_origin"] = origin
+    return " AND ".join(where)
+
+
+def edge_keys_sql(origin: str, params: dict[str, Any], *, names: str) -> str:
+    """The namespace, identity and key of the decisions with an edge `edge_rows_sql`
+    keeps: a semi-join's subquery. An edge is stored under its decision row's own
+    namespace."""
+    return (
+        "SELECT namespace, agent, user_id, session_id, memory_key"
+        " FROM loom.decision_sources FINAL"
+        f" WHERE {edge_rows_sql(origin, params, names=names)}"
+    )
+
+
+def origin_sql(origin: str, label: LabelScope, params: dict[str, Any], *, alias: str = "") -> str:
+    """The predicate over a table of memory rows (`alias.` on each column; "" for none)
+    that keeps the rows of `origin`: for a mined origin, the row's namespace, identity and
+    key are among the edges' of that origin (`edge_keys_sql`), for `RECORDED` among none
+    of them. The edges are those of the names `label` reads (`label_scope.key_sql`, bound
+    under `dfk_` names). Reads the statement's `org`."""
+    col = f"{alias}." if alias else ""
+    identity = f"({col}namespace, {col}agent, {col}user_id, {col}session_id, {col}memory_key)"
+    op = "NOT IN" if origin == RECORDED else "IN"
+    names = label_scope.key_sql(label, params, prefix="dfk")
+    return f"{identity} {op} ({edge_keys_sql(origin, params, names=names)})"
+
+
+def kept_sql(
+    f: DecisionFilter, label: LabelScope, params: dict[str, Any], *, alias: str = ""
+) -> list[str]:
+    """The predicates of `f`'s people and origin over a table of memory rows (`alias.` on
+    each column; "" for none), their values bound in `params` under `df_` names: one
+    `hasAny` per tag group, and the origin's (`origin_sql`, over the edges of the names
+    `label` reads). Reads the statement's `org`. A search applies these alone: it bounds
+    the window by its own `since` and `until`."""
+    col = f"{alias}." if alias else ""
+    parts = []
+    for i, group in enumerate(f.tag_groups):
+        parts.append(f"hasAny({col}tags, {{df_tags{i}:Array(String)}})")
+        params[f"df_tags{i}"] = list(group)
+    if f.origin:
+        parts.append(origin_sql(f.origin, label, params, alias=alias))
+    return parts
+
+
+def filter_sql(
+    f: DecisionFilter, label: LabelScope, params: dict[str, Any], *, alias: str = ""
+) -> list[str]:
+    """The predicates of `f` over a table of memory rows (`alias.` on each column; "" for
+    none), their values bound in `params` under `df_` names: its people's and its origin's
+    (`kept_sql`), and the row's date, its `valid_at` else its write time, inside the
+    window. Reads the statement's `org`."""
+    col = f"{alias}." if alias else ""
+    parts = kept_sql(f, label, params, alias=alias)
+    if f.window is not None:
+        dated = f"ifNull({col}valid_at, {col}created_at)"
+        if f.window.since is not None:
+            parts.append(f"{dated} >= {{df_since:DateTime}}")
+            params["df_since"] = f.window.since
+        if f.window.until is not None:
+            parts.append(f"{dated} <= {{df_until:DateTime}}")
+            params["df_until"] = f.window.until
+    return parts
+
+
+__all__ = [
+    "RECORDED",
+    "DecisionFilter",
+    "PersonForm",
+    "edge_keys_sql",
+    "edge_rows_sql",
+    "filter_of",
+    "filter_sql",
+    "kept_sql",
+    "origin_sql",
+    "passes",
+    "person_form",
+]

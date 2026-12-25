@@ -45,7 +45,7 @@ async def test_contains_reaches_the_page_and_both_counts(
     from server.memory.app.query import _handle_memory_list
 
     await _handle_memory_list(
-        MemoryListInput(org="acme", namespace="team", agent="*", contains="Azure")
+        MemoryListInput(org="acme", namespace="team", agent="*", contains="Azure"), None
     )
 
     assert [c["contains"] for c in calls["list"]] == ["Azure"]
@@ -61,7 +61,7 @@ async def test_the_counts_cache_keys_on_the_text(calls: dict[str, list[dict[str,
 
     for text in ("Azure", "S3"):
         await _handle_memory_list(
-            MemoryListInput(org="acme", namespace="team", agent="*", contains=text)
+            MemoryListInput(org="acme", namespace="team", agent="*", contains=text), None
         )
 
     assert [c["contains"] for c in calls["count"]] == ["Azure", "Azure", "S3", "S3"]
@@ -72,7 +72,9 @@ async def test_no_text_is_no_filter(calls: dict[str, list[dict[str, Any]]]) -> N
     from server.memory.api.models_crud import MemoryListInput
     from server.memory.app.query import _handle_memory_list
 
-    await _handle_memory_list(MemoryListInput(org="acme", namespace="team", agent="*", contains=""))
+    await _handle_memory_list(
+        MemoryListInput(org="acme", namespace="team", agent="*", contains=""), None
+    )
 
     assert calls["list"][0]["contains"] is None
 

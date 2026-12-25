@@ -101,7 +101,7 @@ def _aware(at: datetime | None) -> datetime:
     return as_aware_utc(at) or _EPOCH
 
 
-def _said_order(edge: LineageEdge) -> tuple[datetime, datetime]:
+def said_order(edge: LineageEdge) -> tuple[datetime, datetime]:
     """An edge by when its words were said (its document's item time when it stores no
     said time), then when it last changed."""
     return (_aware(edge.said_at or edge.item_time), _aware(edge.changed_at))
@@ -119,7 +119,7 @@ def fold(edges: Sequence[LineageEdge], cap: int) -> tuple[list[LineageEdge], lis
     again, so each source past the cap folds exactly one more. Only a restating edge folds:
     an author's edge (stance `states` or `changes`) and an edge that is the only support of
     a version never do, so fewer may fold than the cap asks."""
-    unfolded = sorted((e for e in edges if e.stance != "folded"), key=_said_order)
+    unfolded = sorted((e for e in edges if e.stance != "folded"), key=said_order)
     over = len(unfolded) - max(cap, 2)
     if over <= 0:
         return unfolded, []

@@ -955,7 +955,9 @@ list, and `caller_review` the action of their standing review (`confirm`, `corre
 on a rejected decision `reject`). The meeting's emails are read for this even when the
 meeting lives in a namespace the caller cannot read; nothing else of it is served. A read
 that could not decide the actions offers none and names `decision_trust: item_facts_unread`
-or `roles_unread` in `degraded`.
+or `roles_unread` in `degraded`. The actions are decided on the meeting the decision cites,
+so a failed read of a later document its quote names leaves them offered and names
+`decision_trust: quoted_facts_unread`.
 
 A review runs under the decision's review lease and decides on the head it reads there:
 two reviews of one decision are ordered, and a review whose decision changed while it

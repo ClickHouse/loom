@@ -31,7 +31,15 @@ from server.knowledge.app import copy_freshness
 from server.knowledge.domain.date_range import DateRange
 from server.memory.domain import fact_scope
 from server.memory.domain.clean_up import GROUPS
-from tests.analyzer.cases._common import AGENT, MODEL, NS, ORG, SMALL_VEC, rows_by_substring
+from tests.analyzer.cases._common import (
+    AGENT,
+    MODEL,
+    NS,
+    ORG,
+    SMALL_VEC,
+    decision_filter,
+    rows_by_substring,
+)
 from tests.analyzer.corpus import Case, RecordingCH, is_drive_defect
 from tests.unit.session_reach_fakes import mine_only
 
@@ -1824,6 +1832,7 @@ async def _list_score(ch: RecordingCH, c: dict[str, Any]) -> None:
         TagFilter(("ops", "infra"), "folded_all") if w else None,
         {"include_duplicates": w, "include_superseded": w, "include_proposed": w},
         {"ref_states": None, "id_prefix": ""},
+        None,
     )
 
 
@@ -1849,6 +1858,33 @@ async def _list_instruction_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
         None,
         {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
         ids,
+        None,
+    )
+
+
+async def _list_decision_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.list's decision filter in the page, its count and the score order: the origin
+    semi-join on the lineage edges, for a mined origin and for `recorded` (no edge), a
+    person's tag group, and the said-time window."""
+    from server.knowledge.domain.date_range import date_range
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import _list_by_score
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    week = date_range(_DT, _DT + _dt.timedelta(days=7)) if c["window"] else None
+    found = decision_filter(c["decision"], week)
+    every = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    decisions = {"memory_type": "decision", "decision_filter": found}
+    await list_by_namespace(
+        every, scope=WHOLE_NAMESPACE, preview=True, limit=101, ch=ch, **decisions
+    )
+    await count_by_namespace(every, scope=WHOLE_NAMESPACE, ch=ch, **decisions)
+    await _list_by_score(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by="score", memory_type="decision"),
+        None,
+        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": ""},
+        found,
     )
 
 
@@ -3175,6 +3211,9 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.drop_edges(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
     await store.kept_edges(ORG, NS, 20, ch=ch)
+    # A decision filter's check of the keys found: by one origin, and by `recorded` (any).
+    await store.keys_of_origin(ORG, NS, ["k1"], "chat", ch=ch)
+    await store.keys_of_origin(ORG, NS, ["k1"], "recorded", ch=ch)
     await store.edge_namespaces(refused=["x"], ch=ch)
     await store.extractor_namespaces(refused=["x"], ch=ch)
     await store.unbacked_keys(ORG, NS, 500, after="k0", ch=ch)
@@ -5204,6 +5243,14 @@ def cases() -> list[Case]:
             "server.memory.app.query",
             _list_instruction_filters,
             {"state": (False, True), "marker": (False, True)},
+        )
+    )
+    out.append(
+        Case(
+            "memory_list_decision_filters",
+            "server.memory.app.query",
+            _list_decision_filters,
+            {"decision": ("", "chat", "recorded", "person"), "window": (False, True)},
         )
     )
     out += [

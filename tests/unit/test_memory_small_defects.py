@@ -86,7 +86,7 @@ async def test_list_by_score_drops_the_wildcard_axes_and_keeps_the_named_ones(mo
     monkeypatch.setattr(mq, "_record_read_exposure", lambda *a, **k: None)
 
     out = await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="*", sort_by="score", prefix="lesson_")
+        MemoryListInput(org="o", namespace="n", agent="*", sort_by="score", prefix="lesson_"), None
     )
     sql, params = ch.calls[0]
     assert "agent = {agent:String}" not in sql and "agent" not in params
@@ -98,7 +98,7 @@ async def test_list_by_score_drops_the_wildcard_axes_and_keeps_the_named_ones(mo
 
     ch.calls.clear()
     await mq._handle_memory_list(
-        MemoryListInput(org="o", namespace="n", agent="a", user_id="*", sort_by="score")
+        MemoryListInput(org="o", namespace="n", agent="a", user_id="*", sort_by="score"), None
     )
     sql, params = ch.calls[0]
     assert "agent = {agent:String}" in sql and params["agent"] == "a"

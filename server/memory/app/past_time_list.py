@@ -37,6 +37,7 @@ from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.core.secrets_at_rest import open_sealed, seal_handle
 from server.core.tag_sql import TagFilter, list_tag_filter, tags_match
 from server.memory.api.models_crud import MemoryListInput, MemoryListOutput, _MemoryListEntry
+from server.memory.api.models_decision_filters import DECISION_FILTER_FIELDS
 from server.memory.api.models_kinds import kind_state
 from server.memory.app import past_time
 from server.memory.app.get_output import item_fields
@@ -144,6 +145,8 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
             "private_to": input.private_to,
             # The scope filter, which the dashboard's Status select sends on today's list.
             "applies": input.applies,
+            # The decision filters, read from today's lineage edges and rows.
+            **{name: getattr(input, name) for name in DECISION_FILTER_FIELDS},
         },
     )
     if instants is None:

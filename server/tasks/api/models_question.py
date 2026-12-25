@@ -85,8 +85,8 @@ class QuestionAskInput(_Caller, PerItemInput, AudienceInput):
 
 class QuestionPrecedent(DecisionTrustOptional):
     """An earlier decision like the question. The call that searched it serves the
-    decision whole, with its origin and check flags; a poll serves the references the
-    question stored: key, namespace and similarity."""
+    decision whole, with its origin, check flags and people fields; a poll serves the
+    references the question stored: key, namespace and similarity."""
 
     # The decision's key.
     memory_key: str
@@ -101,8 +101,6 @@ class QuestionPrecedent(DecisionTrustOptional):
     outcome: Annotated[str, CONTENT] = ""
     # How like this question it is, 0 to 1.
     similarity: float = 0.0
-    # Who decided, as the decision's writer named them.
-    decision_maker: Annotated[str, CONTENT] = ""
     # How the answer reached Loom.
     answered_via: str = ""
     # Whom the question was for; '' for anyone.

@@ -56,7 +56,7 @@ async def test_memory_list_leaves_out_a_row_rewritten_and_merged_before_its_prev
         functools.partial(memory_repo.list_by_namespace, ch=between),
     )
     out = await query._handle_memory_list(
-        MemoryListInput(org=space.org, namespace=space.ns, agent=AGENT)
+        MemoryListInput(org=space.org, namespace=space.ns, agent=AGENT), None
     )
     assert (between.locates, between.fetches) == (1, 1)
     assert sorted((e.memory_key, e.value) for e in out.entries) == [

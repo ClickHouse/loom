@@ -456,6 +456,26 @@ async def test_another_namespaces_meeting_decides_only_whether_she_took_part(rea
 
 
 @pytest.mark.asyncio
+async def test_her_part_is_judged_on_the_cited_meeting_not_a_later_source(reads, ana):
+    """A later meeting that restated the decision speaks for it, and its attendee list
+    leaves her out: she took part in the cited one, as decision.review decides it."""
+    from dataclasses import replace
+
+    from tests.unit.test_decision_trust import LATER, QUOTE, _edge, _facts, _key
+
+    reads.readable = False  # no writer grant on the namespace
+    row = _meeting(reads, "ana@acme.com")
+    first = replace(reads.edges[_key(row)][0], said_at=QUOTE.said_at, stance="states")
+    later = _edge(row, uri="zoom://n", quotes=(LATER,))
+    reads.edges[_key(row)] = [first, replace(later, said_at=LATER.said_at, stance="restates")]
+    reads.facts[("team", "zoom://n")] = replace(_facts("zoom://n"), title="Weekly review")
+    t = await _one(row, with_actions=True)
+    assert t.quote is not None and t.quote.turn_id == LATER.turn_id
+    assert t.source_title == "Weekly review"
+    assert (t.review_actions, t.caller_participant) == (["confirm"], True)
+
+
+@pytest.mark.asyncio
 async def test_a_failed_read_offers_nothing_and_says_so(reads, ana, monkeypatch):
     reads.facts_error = RuntimeError("documents unreachable")
     with degradations.scoped() as noted:

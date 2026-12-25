@@ -270,23 +270,74 @@ the cascade turns it back to `live` once a document it cites is live again.
 ([unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks)). The search's guidance step reads
 it with the decisions' trust fields, in the same round: the edges of the page's extractor rows, and the facts of the
 documents their citations name (`discussion_reads.item_facts`: the title, the links, the recording file count) in each
-namespace the caller may read as a viewer. A namespace of a decision the search served counts as read; a grant that
-cannot be read counts as none and names `identity: decision_source_unverified` in `degraded`.
+namespace the caller may read as a viewer. A row whose speaking edge (below) quotes a document no citation names, such
+as a later source that restated the decision, has that document's facts read next, in one more read for the page. A
+namespace of a decision the search served counts as read; a grant that cannot be read counts as none and names
+`identity: decision_source_unverified` in `degraded`.
 
-The block is built from the row's own edge: its first quote, the speaker, time, offset and link `quote_out` serves,
-and the quoted document's title and address. It is served only when that document's facts were read and the caller
-reads its namespace, so a hit never names a document its caller cannot read, and a copy the namespace's reads
-withhold has no facts. The quoted words stay on the single-row reads. With the facts read, a check flag on a later
-recording file names the file count ("0:05 into recording 2 of 2") to a reader of the document, as `memory.get` does,
-and only the file number to a reader of the decision alone.
+The block is built from the row's own edge that speaks for it: a `live` edge before a `kept` one before a `refused` one;
+within a state, an edge that holds a quote before one that holds none (a `folded` one, or one whose quotes an erasure
+emptied); then the newest said (its `said_at`, else its document's item time). A live folded edge therefore speaks over
+a retired one, and the decision serves no quote rather than a gone source's. The block holds that edge's first quote,
+the speaker, time, offset and link `quote_out` serves, and the quoted document's title and address. It is served only
+when that document's facts were read and the caller reads its namespace, so a hit never names a document its caller
+cannot read, and a copy the namespace's reads withhold has no facts. The quoted words stay on the single-row reads. With
+the facts read, a check flag on a later recording file names the file count ("0:05 into recording 2 of 2") to a reader
+of the document, as `memory.get` does, and only the file number to a reader of the decision alone.
 
 The reads run under the guidance step's bound. Past it, the hit is served without `quote` and `degraded` names
-`decision_trust: item_facts_unread`. A later page serves its hits from the parked list, which holds no trust fields,
-and runs no quote read; an answer for another time runs no guidance step and serves none. `memory.search` asks for no
-quote and reads no cited document.
+`decision_trust: item_facts_unread`, or `decision_trust: quoted_facts_unread` when the bound ran out, or the read
+failed, in the read of a document no citation names. A later page serves its hits from the parked list, which holds no
+trust fields, and runs no quote read; an answer for another time runs no guidance step and serves none. `memory.search`
+asks for no quote and reads no cited document.
 
 Nothing is stored: a person erasure that rewrites a quote, or a purge that removes its document, changes what the
 next search serves. An older build answers without `quote`.
+
+## Filtering decisions
+
+`decision.precedents` and `memory.list` take five decision filters, each ANDed with the others and with the op's own
+filters (`server/memory/domain/decision_filters.py`):
+
+- **`owner` and `decision_maker`** keep decisions whose row carries a people tag (`decision:owner:<key>`,
+  `decision:maker:<key>`) of one of the person's keys. A person address resolves to the keys a filter by it matches for
+  the caller (`person_identity.keys_of_address`), an email to the keys of every spelling an account holds verified, an
+  inactive account's included (`person_identity.identify_principal`). Any other value, a name among them, is refused
+  with `reason` `person_filter_format` before anything is read, so the refusal tells nothing about any person. A person
+  no one identifies binds an empty tag list into the same statement and keeps no decision, so an unknown person and one
+  with no decision answer alike. A lookup that fails fails the read: an empty page would read as a person with no
+  decision.
+- **`origin`** keeps decisions whose `live` or `kept` lineage edges hold that origin: a semi-join of the row's
+  namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads.
+  `recorded` keeps decisions with no such edge: those `decision.record` wrote, and mined ones whose sources are all
+  gone. No origin tag is written: a tags-only write is a new memory version of every decision it tags.
+- **`since` and `until`** bound when a decision was said: its `valid_at`, else when it was written. `until` before
+  `since` is refused (`DATE_RANGE_EMPTY`).
+
+The `origin` a decision serves is its speaking edge's (above), not the one a filter kept it by: a meeting decision
+restated later in a chat serves `chat` under `origin=meeting`, and a mined decision whose edges are all retired is
+kept by `recorded` and serves the origin of a retired edge.
+
+`memory.list` applies the filters in its page statement and in its counts, so `total` counts what passes. Its counts
+are not cached under `origin`, since an edge changes state with no memory write. A filter sent with no `memory_type`
+narrows the list to decisions and names it in `applied` (`field` `memory_type`, `served` `decision`, `reason`
+`decision_filters`); one sent beside another type is refused with `reason` `decision_filters_need_decisions`. A list
+at another time refuses the filters, which read today's edges and rows. A `known_version` poll under `origin` reads
+the page, as it does under `applies="ended"`: the namespace version does not move when an edge does.
+
+`decision.precedents` hands the window to its memory search as `since` and `until`, and the people and the origin to the
+search's statements as an internal field that is never a field of `memory.search`: the fact leg, the lexical legs, the
+anchor pool, the key-match arm and the digest descent each apply them with the hard tag filter, so `top_k` counts the
+decisions that pass. The heads the search found are then judged once more by the whole filter, since a leg that reads
+other tables may add a row the filter did not reach: the people tags and the window on the heads as read, which under
+the Postgres authority come from Postgres, and the origin from the edges of the extractor's heads, one statement per
+namespace
+(`decision_sources.keys_of_origin`). Edges live in ClickHouse under both authorities, so neither check waits on the
+memory projection.
+
+A server a release behind ignores the filters: `decision.precedents` answers with every decision and `memory.list`
+with every row its other filters keep, and each names the filters in `ignored_args`; the SDKs raise their not-applied
+error.
 
 ## The cascade
 
