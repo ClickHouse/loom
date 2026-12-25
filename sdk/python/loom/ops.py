@@ -12804,7 +12804,7 @@ class CodeSymbolOutput(TypedDict, total=False):
 
 
 class CodeUnit(TypedDict, total=False):
-    "One whole semantic unit of code, as returned by every code.* op."
+    "An indexed unit or an explicitly marked source window."
 
     unit_id: NotRequired[str]
     path: Required[str]

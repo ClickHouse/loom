@@ -98,12 +98,11 @@ def _source_lines(unit: CodeUnit, focus: int, commit: str) -> list[str]:
     return lines if len(lines) == unit.end_line - unit.start_line + 1 else []
 
 
-def _minimum(answer: CodeSymbolOutput, budget: int) -> None:
-    if (needed := _price(answer)) > budget:
-        raise ValidationError(
-            f"code.edit_context needs token_budget of at least {needed} for this evidence. "
-            "Narrow the request or raise token_budget and any lower reply_chars limit."
-        )
+def _too_small(needed: int) -> ValidationError:
+    return ValidationError(
+        f"code.edit_context needs token_budget of at least {needed} for this evidence. "
+        "Narrow the request or raise token_budget and any lower reply_chars limit."
+    )
 
 
 def _restore(answer: CodeSymbolOutput, budget: int, fields: list[tuple[Any, str, Any]]) -> None:
@@ -135,11 +134,10 @@ def _restore(answer: CodeSymbolOutput, budget: int, fields: list[tuple[Any, str,
 
 def pack_edit(answer: CodeSymbolOutput, name: str, budget: int) -> CodeSymbolOutput:
     """Protect ambiguity, candidates, registration evidence and the requested line."""
-    if not budget or _price(answer) <= budget:
+    if not budget or (needed := _price(answer)) <= budget:
         return answer
     if answer.ambiguous or len(answer.definitions) != 1 or answer.edit_targets:
-        _minimum(answer, budget)
-        return answer
+        raise _too_small(needed)
     source = answer.definitions[0]
     unit = source.model_copy()
     answer.definitions = [unit]
@@ -155,7 +153,6 @@ def pack_edit(answer: CodeSymbolOutput, name: str, budget: int) -> CodeSymbolOut
         "read_sources",
         "lessons",
         "description",
-        "recent_prs",
     ):
         obj: Any = answer if key == "read_sources" else unit
         if value := getattr(obj, key):
@@ -166,7 +163,8 @@ def pack_edit(answer: CodeSymbolOutput, name: str, budget: int) -> CodeSymbolOut
     answer.lessons_left_out += omitted.get("lessons", 0)
     if lines:
         _window(answer, source, lines, focus, 0)
-    _minimum(answer, budget)
+    if (needed := _price(answer)) > budget:
+        raise _too_small(needed)
     if lines:
         # Keep a few lines of context before trying a test or caller.
         for radius in range(1, 4):
@@ -185,5 +183,6 @@ def pack_edit(answer: CodeSymbolOutput, name: str, budget: int) -> CodeSymbolOut
             else:
                 high = mid - 1
         _window(answer, source, lines, focus, low)
-    _minimum(answer, budget)
+    if (needed := _price(answer)) > budget:
+        raise _too_small(needed)
     return answer

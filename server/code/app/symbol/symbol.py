@@ -925,14 +925,11 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
     else:
         answer = await _single_edit_context(input)
     if input.token_budget and not input.names:
-        from server.code.app.symbol.edit_budget import pack_edit, pin_source
+        from server.code.app.symbol.edit_budget import pack_edit
 
         budget = input.token_budget
         if input.reply_chars:
             budget = min(budget, max(1, (input.reply_chars - 3) // 4))
-        if len(answer.definitions) == 1 and not answer.ambiguous and not answer.edit_targets:
-            org, ns = resolve_code_identity(input.org, input.namespace)
-            await pin_source(answer, CodeRepo(), org, ns)
         packed = pack_edit(answer, input.name, budget)
         set_code_span_attributes(tokens_returned=packed.tokens_returned)
         return packed
@@ -1180,7 +1177,19 @@ async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
             )
     else:
         target = EditTarget(name=input.name)
-    return await _edit_context_for_target(input, target)
+    answer = await _edit_context_for_target(input, target)
+    if (
+        input.token_budget
+        and len(answer.definitions) == 1
+        and not answer.ambiguous
+        and not answer.edit_targets
+    ):
+        from server.code.app.symbol.edit_budget import pin_source
+
+        # The file revision is an index read. It must precede the shipment check.
+        org, ns = resolve_code_identity(input.org, input.namespace)
+        await pin_source(answer, CodeRepo(), org, ns)
+    return answer
 
 
 async def _edit_context_for_target(

@@ -225,7 +225,8 @@ async def handle_code_read(input: CodeReadInput) -> CodeReadOutput:
     ]
     repo = CodeRepo()
     across = await as_of_watch(repo, org, ns, beside=True)
-    await fill_verified_ranges(repo, org, ns, results)
+    pins = {r.path: input.expected_commit for r in results} if input.expected_commit else None
+    await fill_verified_ranges(repo, org, ns, results, expected_revisions=pins)
     as_of = await across.after()
     if input.expected_commit and any(r.indexed_commit != input.expected_commit for r in results):
         raise ValidationError(

@@ -165,6 +165,67 @@ async def test_read_returns_exact_indexed_ranges(code_env, monkeypatch) -> None:
     ]
 
 
+async def test_a_budgeted_edit_continues_at_the_files_revision(code_env, monkeypatch) -> None:
+    from server.code.api.models_read import CodeReadInput
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app import read
+    from server.code.app.symbol import handle_code_edit_context
+    from server.core.errors import ValidationError
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+
+    repo, org, ns = code_env
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    path = "src/calc.py"
+    body = "def add(x):\n" + "".join(f"    x += {n}\n" for n in range(180)) + "    return x\n"
+    base = (body + "\ndef other():\n    return 1\n").encode()
+    current = base.replace(b"return 1", b"return 2")
+    head = "b" * 40
+    await _ingest(repo, org, ns, source=base, path=path)
+    changed = await _ingest(repo, org, ns, source=current, sha=head, path=path)
+    assert changed.chunks_kept
+
+    reads = []
+
+    async def mirror(_cfg):
+        return "local-mirror"
+
+    async def show_file(git_dir, revision, name, *, max_bytes):
+        reads.append((revision, name))
+        return current
+
+    monkeypatch.setattr(read, "present_dir", mirror)
+    monkeypatch.setattr(read.gitrepo, "show_file", show_file)
+    answer = await handle_code_edit_context(
+        CodeEditContextInput(
+            org=org,
+            namespace=ns,
+            name=path + ":80",
+            token_budget=400,
+            include_lessons=False,
+            include_related_source=False,
+        )
+    )
+    (unit,) = answer.definitions
+    assert unit.granularity == "window" and unit.start_line <= 80 <= unit.end_line
+    assert answer.edit_budget["indexed_commit"] == head
+    follow = CodeReadInput(
+        org=org,
+        namespace=ns,
+        path=unit.path,
+        ranges=answer.edit_budget["omitted_lines"],
+        expected_commit=head,
+    )
+    result = await read.handle_code_read(follow)
+    left, right = result.results
+    assert left.windows[0].text + unit.body + right.windows[0].text == body
+    reads.clear()
+    with pytest.raises(ValidationError, match="file revision"):
+        await read.handle_code_read(follow.model_copy(update={"expected_commit": "a" * 40}))
+    assert not reads
+
+
 async def test_read_verifies_mirror_blob_after_incremental_ingest(code_env, monkeypatch) -> None:
     from server.code.api.models_read import CodeReadInput
     from server.code.app import read

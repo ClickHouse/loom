@@ -143,3 +143,37 @@ def test_large_linked_lesson_counts_toward_total_omissions():
     assert out.edit_budget["omitted"]["lessons"] == 1
     assert out.lessons_left_out == 3
     assert out.tokens_returned == estimate_json_tokens(out.model_dump(mode="json")) <= 400
+
+
+def test_a_shipment_during_source_verification_requires_a_retry(monkeypatch):
+    from server.code.app import at_commit, shipments
+    from server.core.errors import OverloadedError
+
+    code_plane_on(monkeypatch)
+    head = SHA
+
+    class State:
+        async def state_with_clock(self, org, names):
+            return {"n": {"git_head": {"value": head}}}, 0
+
+    async def resolve(*args, **kwargs):
+        rnd = shipments.Round(State(), "o", before={"n": {"git_head": {"value": head}}})
+        monkeypatch.setattr(shipments, "current", lambda org: rnd)
+        return at_commit.AtCommit(sha=SHA, head=SHA, git_dir="", shipped=("o", "n"))
+
+    async def advance(*args):
+        nonlocal head
+        head = "c" * 40
+
+    monkeypatch.setattr(at_commit, "resolve", resolve)
+    monkeypatch.setattr("server.code.app.read.fill_verified_ranges", advance)
+    row = edit_row("f", "Cart::checkout", "src/cart.py", end_line=10)
+    with pytest.raises(OverloadedError, match="shipped index"):
+        run_edit_context(
+            EditRepo([row]),
+            org="o",
+            namespace="n",
+            name="src/cart.py:10",
+            at_commit=SHA,
+            token_budget=600,
+        )
