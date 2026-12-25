@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.code.api.models_search import CodeDeliveredRange
+from server.code.app.search import delivery
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
@@ -65,6 +67,7 @@ async def search(
     exclude_unit_ids: list[str] | None = None,
     user_recent_dirs: list[str] | None = None,
     focus_paths: list[str] | None = None,
+    delivered_ranges: list[CodeDeliveredRange] | None = None,
     rerank_endpoint: str = "",
     embedder: Any = None,
     abstain_threshold: float = 0.30,
@@ -215,6 +218,9 @@ async def search(
             min_fan_in=min_fan_in,
             exclude_unit_ids=exclude_unit_ids,
             focus_paths=focus_paths,
+            delivered_ranges=(
+                delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
+            ),
         )
         section_tokens = await _serve_page(
             repo,

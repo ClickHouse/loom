@@ -326,9 +326,11 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     """Grant rows as a server stores them: under the Postgres authority in the head, in a
     transaction that moves each org's grants generation; else in `loom.namespace_grants`
-    through `ch`, a `server.core.ch` client."""
+    through `ch`, a `server.core.ch` client. A seed that names no expiry or no reason is
+    written with none: the head's write refuses a row that leaves either out."""
     from server.core import pg, pg_grants
 
+    rows = [{"expires_at": None, "reason": "", **row} for row in rows]
     if pg.enabled():
         await pg_grants.write(rows)
     else:

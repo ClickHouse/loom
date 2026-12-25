@@ -132,6 +132,7 @@ from server.core.errors import (
     LabelTooWideError,
     ModelCallDeferred,
     ModelCallRefused,
+    ModelEndpointInsecure,
     PreconditionFailedError,
     SecretRefusedError,
     SourceAddressTakenError,
@@ -2891,9 +2892,11 @@ async def _store_upload(
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put
+    except ModelEndpointInsecure:
+        raise  # not sent for its endpoint: the put answers the error, which names the setting
     except ModelCallRefused:
-        # The model gateway refused the embedding call for the namespace's identity,
-        # over its budget or not allowed: nothing was written.
+        # Any other refusal is the model gateway's, of the embedding call for the
+        # namespace's identity, over its budget or not allowed: nothing was written.
         return KnowledgeSourceWorkerPutOutput(status="over_budget")
     except ChecksRequiredError as e:
         # The entry is the refusal's own, with the state and counts a narrowed request
