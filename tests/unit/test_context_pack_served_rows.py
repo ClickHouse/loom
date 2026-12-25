@@ -103,10 +103,7 @@ def test_a_stack_section_cut_to_its_budget_records_the_rows_it_kept(
 ) -> None:
     entries = [_entry("profile", "role", 20)] + [_entry("pinned", f"p{i}", 150) for i in range(6)]
     for i, entry in enumerate(entries[1:]):
-        # A row written in Loom: the pack lists its guidance as the entry holds it.
-        entry.use_guidance = guidance_for_row(
-            {"status": "conflicted" if i % 2 else "active", "source_class": "asserted"}
-        )
+        entry.use_guidance = guidance_for_row({"status": "conflicted" if i % 2 else "active"})
     _stub_all_but_the_stack(monkeypatch, entries)
     out = asyncio.run(
         handle_context_pack(

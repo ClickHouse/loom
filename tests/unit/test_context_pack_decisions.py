@@ -463,7 +463,7 @@ def test_guided_decision_uses_the_served_statement(
         "realized_outcome": "the store opened",
     }
     selected = record if matches else {**record, "outcome": "use ClickHouse"}
-    guidance = guidance_for_row({"status": "conflicted", "source_class": "asserted"})
+    guidance = guidance_for_row({"status": "conflicted"})
     hit = NS(
         **{
             **vars(_DECISION),

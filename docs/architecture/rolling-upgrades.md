@@ -20189,34 +20189,37 @@ in ClickHouse as before.
 835. **The fence reads a record of class `unknown` by the record that holds it** (no
      migration; no wire field added or removed). A use guidance names `unknown`
      (`use_guidance.source_class`) for a row that stores no class or a class its build
-     does not know, on a record that names `imported` (rules 817 and 824). Over MCP N
-     reads a record of class `unknown` by the class of the record that holds it, as it
-     reads one that names none, so on a `memory.search` or `memory.for_file` hit of such
-     a row, and on a lesson of a code answer (`lessons[]`), N fences the scope a
-     definition's dispute carries under that guidance (`definition_dispute.applies_to`,
-     with the note that gives its reason), where N-1 serves it as written; another claim
-     of the dispute names its own class and is read by it on both builds. A record of
-     class `unknown` at the top of an answer, or under a record written in Loom, is
-     served as written by both. On a `memory.stack` entry whose row or document names no
-     class, N's guidance names `unknown` where N-1's names `imported`, and both fence the
-     same text. `context.pack` lists each item's guidance in a record of its own
-     (`use_guidance[]`), under no record that names the item's class, so N names
-     `imported` there for such a row in every section; N-1 names it for a stack entry
-     alone and `unknown` in the other sections, where it serves the scope of a
-     definition's dispute as written. N's `context.pack` fences its `procedures` section
-     in `rendered` for a procedure whose row names no class, sets
-     `section_meta.procedures.copied` and counts the markers in the section's budget
-     (`fence_room`), where N-1 prints the section with no fence, and it fences the same
-     way its startup `memories`, `other_namespaces` and `private_notes` sections for a
-     listed row, a pin or a private note that stores no such class. N reads a
-     `source_class` that is not a string, which JSON its writer shaped can hold, as
-     naming no class, where N-1 reads it as a class written in Loom or answers the MCP
-     call that serves it with an error. Each process fences its own answers, so while
-     both builds serve, the same call reads that scope or section fenced from N and as
-     written from N-1. Nothing is stored in another form, so a rollback needs no step.
-     `tests/unit/test_untrusted_fence.py`, `tests/unit/test_memory_stack.py` and
-     `tests/unit/test_context_pack_copied.py` check N's side; the mixed-version gate does
-     not check this rule.
+     does not know, whose record names `imported` (rules 817 and 824), and for a hit
+     whose row a search does not read, such as a governed definition of Loom's own text,
+     whose record names none. Over MCP N reads a record of class `unknown` by the class
+     of the record that holds it, as it reads one that names none, so on a hit of such a
+     row (`memory.search`, `memory.for_file`, the `results` of `memory.ask`), and on a
+     lesson of a code answer (`lessons[]`), N fences the scope a definition's dispute
+     carries under that guidance (`definition_dispute.applies_to`, with the note that
+     gives its reason), where N-1 serves it as written; another claim of the dispute
+     names its own class and is read by it on both builds. A record of class `unknown` at
+     the top of an answer, or under a record written in Loom, is served as written by
+     both. On a `memory.stack` entry whose row or document names no class, N's guidance
+     names `unknown` where N-1's names `imported`, and both fence the same text.
+     `context.pack` lists each item's guidance in a record of its own (`use_guidance[]`),
+     under no record that names the item's class, so on a line the pack reads as copied N
+     names `imported` there where the guidance names `unknown`, in every section; N-1
+     names it for a stack entry alone and `unknown` in the other sections, where it
+     serves the scope of a definition's dispute as written. A guidance of class `unknown`
+     on any other line, such as a governed definition of Loom's own text, is listed as it
+     is by both. N's `context.pack` fences its `procedures` section in `rendered` for a
+     procedure whose row names no class, sets `section_meta.procedures.copied` and counts
+     the markers in the section's budget (`fence_room`), where N-1 prints the section
+     with no fence, and it fences the same way its startup `memories`, `other_namespaces`
+     and `private_notes` sections for a listed row, a pin or a private note that stores
+     none, or a class the build does not know. N reads a `source_class` that is not a
+     string, which JSON its writer shaped can hold, as naming no class, where N-1 reads
+     it as a class written in Loom or answers the MCP call that serves it with an error.
+     Each process fences its own answers, so while both builds serve, the same call reads
+     that scope or section fenced from N and as written from N-1. Nothing is stored in
+     another form, so a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_memory_stack.py` and `tests/unit/test_context_pack_copied.py` check
+     N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

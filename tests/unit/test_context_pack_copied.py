@@ -15,13 +15,14 @@ from typing import Any
 
 import pytest
 
-from server.core.ifc import copied_class
+from server.core.ifc import UNKNOWN, copied_class
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_lifecycle import MemoryStackOutput, _StackEntry
 from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
 from server.memory.app import context_pack, stack
 from server.memory.app.search_tag_filter import stamp_row_tags
+from server.memory.app.stack import RecallGuidance
 from server.memory.domain.context_layout import (
     _DEFAULT_SECTION_TOKENS,
     _render_pack,
@@ -187,6 +188,7 @@ def _stack(monkeypatch: pytest.MonkeyPatch, source_class: str) -> Seen:
         tokens=12,
         actor="human:mallory@example.com",
         use_guidance=guidance_for_row({"status": "active", "source_class": source_class}),
+        source_class=copied_class(fenced_class(source_class)),
     )
 
     async def _entries(inp: Any) -> MemoryStackOutput:
@@ -218,6 +220,23 @@ def _other_namespaces(
     world.take_up("team", rows=pins)
     out = world.pack(section_token_budgets={"other_namespaces": tokens})
     return out.section_meta["other_namespaces"], out.rendered
+
+
+def _private_notes(monkeypatch: pytest.MonkeyPatch, source_class: str) -> Seen:
+    """The caller's own notes about the namespace at a session start, listed as stored."""
+    rows = [_listed(f"note/{n}", f"{n} {TEXT}", source_class, version=1) for n in range(3)]
+    guidance = [guidance_for_row({"status": "active", "source_class": source_class})] * 3
+
+    async def _notes(input: Any) -> Any:
+        return "home", rows, RecallGuidance(guidance, [None] * 3, [None] * 3, [None] * 3)
+
+    monkeypatch.setattr(context_pack, "_listed_private_notes", _notes)
+    st = context_pack._PackState(
+        ContextPackInput(org="o", namespace="ns", agent="a", mode="startup"),
+        _DEFAULT_SECTION_TOKENS["startup"],
+    )
+    asyncio.run(context_pack._pack_private_notes(st))
+    return st.section_meta["private_notes"], _rendered(st)
 
 
 def _taken_up(monkeypatch: pytest.MonkeyPatch, source_class: str, tokens: int = 300) -> Seen:
@@ -267,6 +286,7 @@ SECTIONS: dict[str, tuple[str, Callable[..., Seen]]] = {
     "procedures": ("procedures", _procedures),
     "memory stack": ("memory_stack", _stack),
     "other namespaces' pins": ("other_namespaces", _other_namespaces),
+    "private notes": ("private_notes", _private_notes),
     "taken-up rows": ("taken_up_memories", _taken_up),
     "knowledge": ("knowledge", _knowledge),
 }
@@ -297,7 +317,7 @@ def test_another_claim_of_no_class_loom_knows_fences_the_memories_section(
     assert _fenced(rendered, "memories"), rendered
 
 
-@pytest.mark.parametrize("case", ["startup recall", "other namespaces' pins"])
+@pytest.mark.parametrize("case", ["startup recall", "other namespaces' pins", "private notes"])
 @pytest.mark.parametrize("stored", ["", "mirrored"])
 def test_a_listed_row_that_names_no_class_fences_its_section(
     monkeypatch: pytest.MonkeyPatch, case: str, stored: str
@@ -394,10 +414,10 @@ def test_a_pack_s_guidance_item_fences_the_scope_of_a_row_that_names_no_class(
 ) -> None:
     """A pack serves each item's guidance in a record of its own (`use_guidance[]`), under
     no record that names the item's class, so the fence reads it by the class the guidance
-    names: the pack names `imported` there for a row that stores no class, or a class Loom
-    does not know, where the row's guidance names `unknown`. Fails when the scope of the
-    definition's dispute the guidance carries is served as written. A row written in Loom
-    is served as it is."""
+    names: on a line the pack reads as copied it names `imported` where the row's guidance
+    names `unknown`, as that of a row that stores no class, or a class Loom does not know,
+    does. Fails when the scope of the definition's dispute the guidance carries is served
+    as written. A row written in Loom is served as it is."""
     marks = f"<<data applies_to {NONCE}>>\n{{}}\n<</data {NONCE}>>"
     guidance = served(monkeypatch, stored)
     assert guidance["source_class"] == COPIED
@@ -407,6 +427,24 @@ def test_a_pack_s_guidance_item_fences_the_scope_of_a_row_that_names_no_class(
     ours = served(monkeypatch, OWN)
     assert ours["source_class"] == OWN
     assert ours["definition_dispute"]["applies_to"] == SCOPE
+
+
+def test_a_guidance_item_of_a_line_the_pack_reads_as_loom_s_own_is_listed_as_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit whose row its search does not read, such as a governed definition of Loom's
+    own text, names no class and its guidance `unknown`. The pack prints its line unfenced,
+    so it lists the guidance as it is and the scope of the dispute is served as written.
+    Fails when the pack names `imported` on every guidance of class `unknown`."""
+    hit = dispute._hit("definition/arr", DISPUTED, text=TEXT)
+    hit.governed = True
+    assert hit.use_guidance is not None
+    assert (hit.source_class, hit.use_guidance.source_class) == ("", UNKNOWN)
+    st = asyncio.run(dispute._memories(monkeypatch, [hit]))
+    assert "copied" not in st.section_meta["memories"]
+    guidance = _served_guidance(st, "memories")
+    assert guidance["source_class"] == UNKNOWN
+    assert guidance["definition_dispute"]["applies_to"] == SCOPE
 
 
 @pytest.mark.parametrize("stored", ["", "mirrored"])
@@ -432,15 +470,19 @@ def _section(rendered: str, name: str) -> str:
     return rendered.split(f"<{name}>\n", 1)[1].split(f"\n</{name}>", 1)[0]
 
 
-@pytest.mark.parametrize("case", SHARED)
+@pytest.mark.parametrize(
+    ("case", "stored"),
+    [*((case, COPIED) for case in SHARED), ("startup recall", ""), ("other namespaces' pins", "")],
+)
 def test_a_fenced_list_fits_its_section_budget_with_no_line_cut(
-    monkeypatch: pytest.MonkeyPatch, case: str
+    monkeypatch: pytest.MonkeyPatch, case: str, stored: str
 ) -> None:
     """Fails when a list is packed to the whole budget: the section is then cut, its
-    last line in the middle, to leave the fence its room."""
+    last line in the middle, to leave the fence its room. A listed row that stores no
+    class is read as copied, and leaves the fence the same room."""
     name, scenario = SECTIONS[case]
     for tokens in range(80, 160, 3):
-        meta, rendered = scenario(monkeypatch, COPIED, tokens)
+        meta, rendered = scenario(monkeypatch, stored, tokens)
         body = _section(rendered, name)
         assert len(body) <= tokens * 4, (tokens, len(body))
         assert "...[truncated]" not in body, (tokens, body[-200:])
@@ -459,6 +501,7 @@ def test_a_fenced_section_without_a_list_is_cut_inside_its_budget(
         value=TEXT * 40,
         tokens=600,
         use_guidance=guidance_for_row({"status": "active", "source_class": COPIED}),
+        source_class=COPIED,
     )
 
     async def _entries(inp: Any) -> MemoryStackOutput:
