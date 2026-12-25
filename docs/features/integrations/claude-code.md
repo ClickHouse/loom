@@ -2232,7 +2232,8 @@ Read one in full with loom_memory_get (namespace and key are in the brackets).
   the file at that revision. The hook skips paths that need redaction, files
   outside the indexed prefixes and calls by subagents. For a shell read, it
   compares the output locally with files up to 256 KiB and needs a matching
-  source line.
+  source line. For a Codex patch, only added or modified files in the tool's
+  success message qualify.
   A private file under the temporary directory keeps the paths, file metadata,
   timestamps, read ranges and hashes of the call and scope. It holds no source or
   command output. Entries expire after ten minutes and stop matching after an

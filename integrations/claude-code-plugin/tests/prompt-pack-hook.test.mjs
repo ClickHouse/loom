@@ -1600,20 +1600,37 @@ test("partial graph evidence keeps its label and the ranker is opt-in", async (t
   assert.equal(graph.seen.at(-1).body.connectivity, undefined);
 });
 
+const patchCall = (
+  files,
+  response = "Success. Updated the following files:\n" + files.map((p) => `M ${p}\n`).join(""),
+) => ({
+  tool_name: "apply_patch",
+  tool_input: { input: files.map((p) => `*** Update File: ${p}`).join("\n") },
+  tool_response: response,
+});
+
+test("active paths require a successful patch receipt naming the file", async (t) => {
+  const { post, ask, seen } = await focused(t, { LOOM_CLIENT: "codex" });
+  const files = ["a.cpp"];
+  await post(patchCall(files, "apply_patch verification failed: Failed to find expected lines in a.cpp"));
+  await post(patchCall(files, "ok"));
+  await post(patchCall(files, "Success. Updated the following files:\nM other.py\nD a.cpp\n"));
+  await ask(structural);
+  assert.equal(seen.at(-1).body.focus_paths, undefined);
+  await post(patchCall(files));
+  await ask(structural);
+  assert.deepEqual(seen.at(-1).body.focus_paths, files);
+});
+
 test("focus keeps eight recent source paths at most, skips redacted names and expires", async (t) => {
-  const { post, dir, ask, seen, env, index } = await focused(t);
+  const { post, dir, ask, seen, env, index } = await focused(t, { LOOM_CLIENT: "codex" });
   const paths = [...Array.from({ length: 9 }, (_, i) => `file-${i}.py`), "private-test-token.py"];
   for (const p of paths) fs.writeFileSync(path.join(dir, p), "def f(): pass\n");
   execFileSync("git", ["add", "."], { cwd: dir });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "files"], { cwd: dir });
   index();
-  const patch = (files) =>
-    post({
-      tool_name: "apply_patch",
-      tool_input: { input: files.map((p) => `*** Update File: ${p}`).join("\n") },
-      tool_response: "ok",
-    });
-  const skipped = ["note.md", ...Array.from({ length: 6 }, (_, i) => `untracked-${i}.py`), paths[9]];
+  const patch = (files) => post(patchCall(files));
+  const skipped = [...Array.from({ length: 16 }, (_, i) => `note-${i}.md`), "untracked.py", paths[9]];
   await patch([...skipped, paths[0]]);
   await ask(structural);
   assert.deepEqual(seen.at(-1).body.focus_paths, [paths[0]]);

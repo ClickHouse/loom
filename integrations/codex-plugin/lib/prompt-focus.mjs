@@ -137,6 +137,24 @@ function readReceipt(payload) {
   return { call: hash([payload.transcript_path, payload.tool_use_id]), first: file.startLine, count: file.numLines };
 }
 
+// An unsuccessful Codex patch can return plain text. Only the success
+// receipt names actual changes. Read those names a batch at a time.
+function* fileBatches(payload, cwd) {
+  if (payload.tool_name !== "apply_patch") {
+    const files = callFiles({ ...payload, cwd });
+    for (let i = 0; i < files.length; i += LIMIT) yield files.slice(i, i + LIMIT);
+    return;
+  }
+  const receipt = payload.tool_response;
+  if (typeof receipt !== "string" || !/^Success\. Updated the following files:\r?\n/.test(receipt)) return;
+  const batch = [];
+  for (const [, file] of receipt.matchAll(/^[AM] (.+)$/gm)) {
+    batch.push(path.resolve(cwd, file));
+    if (batch.length === LIMIT) yield batch.splice(0);
+  }
+  if (batch.length) yield batch;
+}
+
 // Runs in the foreground hook. A late detached recorder could put a file
 // back after a compaction. Concurrent calls may lose a hint.
 export function noteFocus(event, payload, view) {
@@ -150,15 +168,17 @@ export function noteFocus(event, payload, view) {
       !result ||
       payload.error ||
       isErrorEvent(event, payload) ||
+      result.success === false ||
       result.interrupted ||
       result.exit_code ||
       result.exitCode
     )
       return;
     const cwd = path.resolve(payload.cwd, payload.tool_input?.workdir || payload.tool_input?.cwd || ".");
-    const files = callFiles({ ...payload, cwd });
-    if (!files.length) return;
     const deadline = Date.now() + 1500;
+    const batches = fileBatches(payload, cwd);
+    let files = batches.next().value;
+    if (!files) return;
     const root = gitToplevel(payload.cwd, { timeoutMs: 1000 });
     const token = resolveToken();
     const repo = lastLookup(root);
@@ -172,17 +192,15 @@ export function noteFocus(event, payload, view) {
     const output = typeof result === "string" ? result : result.stdout || result.output;
     if (shell && (!output || typeof output !== "string")) return;
 
-    // Bound each Git call, but let later files qualify when a patch starts
-    // with untracked or excluded files.
     const accepted = new Map();
-    for (let i = 0; i < files.length && accepted.size < LIMIT && Date.now() < deadline; i += LIMIT) {
-      const paths = files.slice(i, i + LIMIT).map((file) => pathUnder(root, file));
+    collect: for (; files && Date.now() < deadline; files = batches.next().value) {
+      const paths = files.map((file) => pathUnder(root, file));
       const found = filesAt(root, repo, token, paths, deadline);
       for (const p of paths) {
         const file = found.get(p);
         if (!file || (shell && !containsLine(path.join(root, p), output))) continue;
         accepted.set(p, { path: p, stamp: file.stamp, at, read });
-        if (accepted.size === LIMIT) break;
+        if (accepted.size === LIMIT) break collect;
       }
     }
     if (!accepted.size) return;
