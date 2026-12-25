@@ -77,6 +77,9 @@ Scopes are namespaces of the bench org and stay for later runs.
 
 Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
 token or the store refuses the setup, 3 for a refused admission or a withheld run.
+`--dry-run` sends no request: it prints the legs in order, the corpus admission and each
+precondition it can read offline (the tokens file, the server URL, the shape file, the
+earlier report, the ops the extra legs need), and exits 0 when each holds, else 3.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
@@ -1992,7 +1995,8 @@ def stored_bytes(run: ClassRun, put: Put) -> None:
     put("documents", leg(run.load.docs, lambda _row: None))
 
 
-# Each leg's measurement, in the order `LEGS` runs them.
+# The extra legs live in `bench/documents_scale_governance.py`, which imports this module,
+# so each is imported when it runs.
 def failover(run: ClassRun, put: Put) -> None:
     from bench.documents_scale_governance import failover as leg
 
@@ -2024,6 +2028,7 @@ def ordered_legs(asked: Sequence[str] | None) -> list[str]:
     return [leg for leg in ALL_LEGS if leg in wanted]
 
 
+# Each leg's measurement, in the order `LEGS` runs them.
 RUNNERS: Final[dict[str, Callable[[ClassRun, Put], None]]] = {
     "codes-grid": codes_grid,
     "thresholds": thresholds,
@@ -2144,6 +2149,38 @@ def stage_corpus(ch: Any, corpus: cf.CorpusSpec, args: argparse.Namespace) -> No
     cf.stage(ch, cf.check(corpus.name, args.corpus_dir), args.corpus_dir)
 
 
+def dry_run(args: argparse.Namespace) -> int:
+    """`--dry-run`: the legs in the order they would run, the corpus admission and every
+    precondition read offline, sending no request: 0 when each holds, else 3."""
+    from bench.documents_scale_governance import offline_checks
+
+    legs = ordered_legs(args.leg)
+    corpus = corpus_for(args)
+    refusal = admits(corpus, args.dim) if corpus else f"{args.corpus} is not a listed corpus"
+    refusals: list[str] = []
+    print(f"class {args.capacity_class}: {', '.join(legs)}")
+    print(f"corpus {args.corpus} at {args.dim} dimensions: {refusal or 'evidence'}")
+    if refusal and (corpus is None or args.admission or args.apply_settings):
+        refusals.append(refusal)
+    if corpus is not None and not corpus.random and args.corpus_dir is None:
+        refusals.append(f"corpus {corpus.name} needs --corpus-dir")
+    if not (args.base_url or harness_env(args.env).get("LOOM_BASE_URL")):
+        refusals.append("no server: pass --base-url or set LOOM_BASE_URL")
+    try:
+        dsl.read_tokens(args.tokens)
+    except dsl.SetupRefused as e:
+        refusals.append(str(e))
+    extra = [leg for leg in legs if leg in EXTRA_LEGS]
+    for check in offline_checks(extra, args.shape_file, args.plan_rates, args.capacity_class):
+        print(f"{check.leg}: {check.what}" + (f": {check.refusal}" if check.refusal else ""))
+        if check.refusal:
+            refusals.append(f"{check.leg}: {check.refusal}")
+    for why in refusals:
+        print(f"not ready: {why}", file=sys.stderr)
+    print("dry run: no request sent")
+    return 3 if refusals else 0
+
+
 def run_class(args: argparse.Namespace) -> int:
     """The class run from its parsed arguments: the exit status."""
     corpus = corpus_for(args)
@@ -2257,6 +2294,11 @@ def parser() -> argparse.ArgumentParser:
         type=Path,
         help="an earlier report whose audit and receipt rates seed the governance leg",
     )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the legs and check every precondition offline, sending no request",
+    )
     p.add_argument("--queries", type=int, default=QUERIES, help="held-out probe queries")
     p.add_argument(
         "--index-wait-s", type=float, default=4 * 3600, help="seconds to wait for a graph"
@@ -2273,7 +2315,7 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
-        return run_class(args)
+        return dry_run(args) if args.dry_run else run_class(args)
     except (SetupRefused, dsl.SetupRefused) as e:
         print(f"setup refused: {e}", file=sys.stderr)
         return 2

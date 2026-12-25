@@ -18,11 +18,26 @@ import pytest
 
 from bench import documents_scale_class as dsc
 from bench import documents_scale_governance as gov
+from server.core.label_scope import AdmitContext, entry_parts, set_admitted
 from server.core.set_ids import set_id
 from server.erasure.app.speaker_preview import MAX_DECISIONS_LISTED
 from server.erasure.domain.speaker_match import QUOTE_RUN
+from server.operations.registry import OPERATIONS_BY_NAME
+from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _served(op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """`body`, checked against the op's input model as the server reads it: every required
+    field present and no field it does not take, but the grant preview fields the legs
+    check the server for before sending them (`PUBLIC_GRANT`)."""
+    model = OPERATIONS_BY_NAME[op].input_model
+    later = set(gov.PUBLIC_GRANT.get(op, ()))
+    assert not set(body) - set(model.model_fields) - later, f"{op} takes no {set(body)}"
+    required = {n for n, f in model.model_fields.items() if f.is_required()}
+    assert required <= set(body), f"{op} needs {required - set(body)}"
+    return body
 
 
 # --- the shape file -----------------------------------------------------------------------
@@ -135,6 +150,13 @@ def test_a_missing_key_is_refused_rather_than_defaulted() -> None:
         gov.parse_shape(data)
 
 
+def test_an_argv_given_as_one_string_is_refused_naming_it() -> None:
+    data = _shape("shared")
+    data["actions"]["worker-a"]["stop"] = "ops stop worker-a"
+    with pytest.raises(gov.ShapeRefused, match=r"actions\.worker-a\.stop: a list of strings"):
+        gov.parse_shape(data)
+
+
 def test_a_missing_shape_file_withholds_the_leg(tmp_path: Path) -> None:
     with pytest.raises(gov.ShapeRefused, match="no shape file"):
         gov.read_shape(None)
@@ -153,6 +175,51 @@ def test_the_shape_check_entry_point_reports_the_shape_or_the_refusal(
     bad.write_text(json.dumps({**_shape("two_replica"), "kind": "one_box"}))
     assert gov.main([str(bad)]) == 2
     assert "kind" in capsys.readouterr().err
+
+
+def _leg() -> gov.Leg:
+    run = type("Run", (), {"env": {}, "result": {}, "out": ""})()
+    return gov.Leg("failover", run)  # type: ignore[arg-type]
+
+
+def test_a_legs_error_is_kept_on_its_row_beside_its_misses() -> None:
+    leg = _leg()
+    with gov.recorded(leg):
+        raise dsc.NotBuilt("the server lacks knowledge.vector_search_report")
+    assert leg.withheld == "not built: the server lacks knowledge.vector_search_report"
+    assert leg.row()["verdict"] == "withheld"
+    leg = _leg()
+    with gov.recorded(leg):
+        leg.miss("a write was lost")
+        raise dsc.NotBuilt("the server lacks grants.create.dry_run")
+    assert leg.withheld == ""
+    assert leg.misses == ["a write was lost", "not built: the server lacks grants.create.dry_run"]
+    leg = _leg()
+    with gov.recorded(leg):
+        leg.miss("a write was lost")
+        raise KeyError("rows")
+    assert leg.misses == ["a write was lost", "KeyError: 'rows'"]
+    assert leg.row()["verdict"] == "fail"
+    with pytest.raises(dsc.SpendCapReached), gov.recorded(_leg()):
+        raise dsc.SpendCapReached()
+
+
+def test_a_server_lacking_an_op_or_a_field_is_named() -> None:
+    served = {"grants.create": ["org", "namespace", "dry_run"], "search.query": ["org"]}
+    wants = {**gov.PUBLIC_GRANT, **gov.VECTOR_REPORT}
+    assert gov.unserved(served, wants) == [
+        "grants.create.preview_sha256",
+        "knowledge.vector_search_report",
+    ]
+    assert gov.unserved({**served, "grants.create": ["dry_run", "preview_sha256"]}, {}) == []
+
+
+def test_a_replica_reads_its_parameters_in_the_text_format() -> None:
+    assert gov.replica_params({"org": "acme", "rids": ["a", "b'c"], "since": 5}) == {
+        "param_org": "acme",
+        "param_rids": "['a', 'b\\'c']",
+        "param_since": "5",
+    }
 
 
 def test_actions_run_the_argv_without_a_shell(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -209,19 +276,20 @@ def test_the_confirm_carries_the_dry_runs_hash_as_preview_sha256() -> None:
 
 
 class _FakeApi:
-    """An `Api` answering grants.create with a dry run's answer every time."""
+    """An `Api` answering grants.create with a dry run's answer every time, each body
+    checked against its op's input model."""
 
     def __init__(self, *_a: Any, **_k: Any) -> None:
         self.sent: list[tuple[str, dict[str, Any]]] = []
 
     def ok(self, op: str, body: dict[str, Any], rid: str = "") -> dict[str, Any]:
-        self.sent.append((op, body))
+        self.sent.append((op, _served(op, body)))
         if op == "grants.create":
             return {"granted": False, "preview": {"preview_sha256": "ab12"}}
         return {}
 
     def post(self, op: str, body: dict[str, Any], rid: str = "") -> Any:
-        self.sent.append((op, body))
+        self.sent.append((op, _served(op, body)))
         return type("R", (), {"status_code": 200})()
 
     def close(self) -> None:
@@ -246,6 +314,73 @@ def test_a_grant_not_applied_fails_the_trial_before_the_zone_stops(
     assert acted == []
     confirm = [b for op, b in api.sent if op == "grants.create"][-1]
     assert confirm["preview_sha256"] == "ab12" and "dry_run" not in confirm
+    created = [b for op, b in api.sent if op == "collection.create"]
+    assert created and created[0]["namespace"].startswith("col-")
+
+
+def test_a_trial_misses_a_revoked_token_that_still_reads_or_a_public_search_that_fails() -> None:
+    assert gov.trial_misses(401, 200, "") == []
+    assert gov.trial_misses(401, 403, "") == []
+    assert gov.trial_misses(403, 200, "") == ["the revoked token answered 403"]
+    assert gov.trial_misses(200, 500, "half") == [
+        "the revoked token answered 200",
+        "the public search answered 500",
+        "half",
+    ]
+
+
+def test_the_probes_read_inside_the_run_by_header_and_write_as_a_writer() -> None:
+    read, write = gov.probe_calls(3, "stop", "status", "run-1", reader="prober", writer="sync")
+    assert read.path == "/v1/search.query" and write.path == "/v1/memory.set"
+    assert read.headers[gov.RUN_HEADER] == "run-1"
+    assert read.headers["Authorization"] == "Bearer prober"
+    assert gov.RUN_HEADER not in write.headers
+    assert write.headers["Authorization"] == "Bearer sync"
+    _served("search.query", read.body)
+    _served("memory.set", write.body)
+    assert "run_id" not in read.body
+
+
+def test_a_claim_is_read_from_the_token() -> None:
+    token = "eyJhbGciOiJub25lIn0.eyJzdWIiOiJib3QtYSIsImp0aSI6Imp0aS0xIn0.sig"
+    assert gov.claim(token, "sub") == "bot-a"
+    assert gov.claim(token, "jti") == "jti-1"
+    assert gov.claim(token, "exp") == ""
+
+
+def test_the_paired_reads_go_inside_the_run_as_a_writer_and_outside_as_the_bot() -> None:
+    inside = gov.paired_call(0, "p", "status", "run-1", inside="writer", outside="bot")
+    outside = gov.paired_call(1, "p", "status", "run-1", inside="writer", outside="bot")
+    assert inside.headers[gov.RUN_HEADER] == "run-1"
+    assert inside.headers["Authorization"] == "Bearer writer"
+    assert gov.RUN_HEADER not in outside.headers
+    assert outside.headers["Authorization"] == "Bearer bot"
+    for c in (inside, outside):
+        _served("search.query", c.body)
+
+
+def test_the_calls_beside_a_revoke_name_their_namespace_and_token() -> None:
+    kinds = {}
+    for i in range(5):
+        kind, target, c = gov.revoke_call(
+            i,
+            0,
+            "rev",
+            "status",
+            ["t1"],
+            holder="holder",
+            admin="admin",
+            public_ns="col-public",
+            writer="sync",
+        )
+        kinds[kind] = (target, c)
+        _served(c.path.removeprefix("/v1/"), c.body)
+    assert kinds["holder"][1].headers["Authorization"] == "Bearer holder"
+    target, public = kinds["public"]
+    assert target == public.body["namespace"] == "col-public"
+    assert public.body["audience"] == "public"
+    assert public.headers["Authorization"] == "Bearer admin"
+    assert kinds["write"][1].headers["Authorization"] == "Bearer sync"
 
 
 def test_required_receipts_answer_as_each_shape_must() -> None:
@@ -299,12 +434,33 @@ def test_a_stop_that_loses_a_write_or_a_receipt_misses() -> None:
     probes = _probes(1000.0, 1010.0)
     probes[5] = replace(probes[5], status=503, retry=503)
     stream = gov.Stream(probes=probes, acknowledged=["m1", "m2"], stop_at=1000.0)
-    receipts = {p.rid: 1 for p in probes[1:]}
+    receipts = {probes[0].rid: 0} | {p.rid: 1 for p in probes[1:]}
     misses = gov.kill_misses(stream, {"m1": True, "m2": False}, receipts, run_reads=0)
     assert "1 reads failed beyond their retry" in misses
     assert "1 acknowledged writes were lost" in misses
     assert "the run's reads were not recorded" in misses
     assert "1 served bot reads have no read receipt" in misses
+
+
+def test_a_served_read_with_no_receipt_row_is_unrecorded() -> None:
+    assert gov.unrecorded(dict.fromkeys(["r1", "r2"], 0) | {"r1": 2}) == ["r2"]
+
+
+def test_only_the_sources_a_worker_syncs_have_a_watermark() -> None:
+    listed = {
+        "sources": [
+            {
+                "name": "wiki",
+                "worker_subject": "worker-a",
+                "sync": {"last_synced_at": "t1", "last_full_at": "f1"},
+            },
+            {"name": "inline", "worker_subject": "", "sync": {"last_synced_at": "t1"}},
+            {"name": "fresh", "worker_subject": "worker-a", "sync": {}},
+        ]
+    }
+    assert gov.worker_sources("a", listed) == {
+        "a/wiki": {"last_synced_at": "t1", "last_full_at": "f1"}
+    }
 
 
 def test_sync_must_resume_from_its_watermark() -> None:
@@ -322,6 +478,19 @@ def test_the_label_sets_are_sixteen_distinct_pairs_with_the_servers_ids() -> Non
     sets = gov.label_sets(entries)
     assert len(sets) == gov.LABEL_SETS == len({sid for sid, _k in sets})
     assert all(sid == set_id(keys) and len(keys) == 2 for sid, keys in sets)
+
+
+def test_the_label_sets_keep_their_entries_as_a_reader_is_admitted_to_them() -> None:
+    entries = [f"lab-in-{i}#7" for i in range(gov.LABEL_INPUTS)]
+    sets = gov.label_sets(entries)
+    rows = gov.label_set_rows(["a"], sets)
+    assert len(rows) == len(sets)
+    stored = rows[0][3]
+    assert stored == list(sets[0][1])
+    assert all(entry_parts(e) == (e.removesuffix("#7"), 7) for e in stored)
+    assert set_admitted(stored, AdmitContext(allowed=frozenset(entries)))
+    bare = frozenset(entry_parts(e)[0] for e in entries)
+    assert not set_admitted(stored, AdmitContext(allowed=bare))
 
 
 def test_shadow_rows_make_the_share_of_target_and_shadow() -> None:
@@ -363,7 +532,12 @@ def test_the_condition_count_keeps_to_the_given_request_ids() -> None:
     ]
     assert gov.condition_count(rows, ["class-labelled-r-holder-1"]) == 1
     assert gov.condition_count(rows, ["class-labelled-r-holder-2"]) == 0
-    assert "startsWith(query_id, concat(r, ':'))" in gov.CONDITION_SQL
+    for cluster in ("loom", ""):
+        sql = gov.holder_statements_sql(cluster)
+        assert "startsWith(query_id, concat(r, ':'))" in sql
+        assert "reach_removed" in sql and "label_set_id" in sql
+    assert "clusterAllReplicas({c:String}, system.query_log)" in gov.holder_statements_sql("loom")
+    assert "FROM system.query_log" in gov.holder_statements_sql("")
 
 
 def test_filtered_statements_must_follow_the_holders_searches() -> None:
@@ -487,6 +661,33 @@ def test_every_preview_carries_every_added_row() -> None:
         "added_rows_total": 3,
     }
     assert gov.added_misses([counted], added) == ["preview 0 counts added rows in derived_more"]
+
+
+def test_the_previews_stop_when_one_leaves_the_same_namespaces_or_time_runs_out() -> None:
+    assert gov.preview_stall(None, ["a", "b"], 10.0, 3_600) == ""
+    assert gov.preview_stall(["a", "b", "c"], ["b", "c"], 10.0, 3_600) == ""
+    assert "the same 2 namespaces" in gov.preview_stall(["c", "b"], ["b", "c"], 10.0, 3_600)
+    assert "past the 3,600 s bound" in gov.preview_stall(["a"], ["b"], 3_601.0, 3_600)
+
+
+def test_the_person_export_is_judged_against_its_preview() -> None:
+    answer = {
+        "namespaces": [
+            {
+                "namespace": "a",
+                "documents": [{"selected_names": ["Robin"]}, {"selected_names": []}],
+                "derived_rows": [{"namespace": "a", "key": "k1"}, {"namespace": "a", "key": "k2"}],
+                "decisions_quoting": [{"id": 1}],
+            }
+        ],
+        "added_rows_total": 4,
+    }
+    assert gov.preview_counts(answer, {"a/k2"}) == {
+        "items": 1,
+        "derived_rows": 1,
+        "decisions": 1,
+        "added_rows": 4,
+    }
 
 
 def test_the_preview_time_and_the_namespace_limit_fail_the_leg() -> None:
@@ -617,6 +818,22 @@ def test_the_identifier_search_must_answer_everywhere_in_time_and_find_every_add
     ]
 
 
+def test_the_identifier_search_file_is_read_as_loom_call_prints_it() -> None:
+    grep = {"lines": [{"namespace": "a", "source_uri": "d1", "line": "robin.vale@example.com"}]}
+    listed = {"entries": [{"memory_id": "m1"}, {"memory_id": "m2"}], "truncated": False}
+    again = {"entries": [{"memory_id": "m2"}], "truncated": False}
+    text = "".join(json.dumps(a, indent=2) + "\n" for a in (grep, listed, again))
+    assert gov.identifier_hits(text) == (3, {"m1", "m2"})
+    assert gov.identifier_hits("") == (0, set())
+    assert gov.identifier_hits("not json") == (0, set())
+
+
+def test_the_second_erasure_is_followed_by_the_id_the_cli_printed() -> None:
+    printed = "Erasure er-123 started.\nFollow it with: loom erasure status er-123\n"
+    assert gov.started_erasure(printed) == "er-123"
+    assert gov.started_erasure("refused: preview_stale\n") == ""
+
+
 def test_an_erasure_must_end_complete_in_time_with_no_copy_left() -> None:
     done = {"status": "completed", "copies_reached": [{"store": "loom.memory", "residue": 0}]}
     assert gov.erasure_misses(done, 100.0) == []
@@ -637,17 +854,18 @@ def test_the_verify_chain_time_is_advisory(monkeypatch: pytest.MonkeyPatch) -> N
     run = type("Run", (), {"env": {}, "result": {}, "out": ""})()
     leg = gov.Leg("governance", run)  # type: ignore[arg-type]
     g = gov.Gov(leg, None, {}, Path("."))  # type: ignore[arg-type]
-    ticks = iter([0.0, 90_000.0])
-    monkeypatch.setattr(gov.time, "time", lambda: next(ticks))
-    done = subprocess.CompletedProcess([], 0, "", "")
-    monkeypatch.setattr(gov.subprocess, "run", lambda *a, **k: done)
-    assert gov.verify_chain(g) == {"exit": 0, "advisory_s": 90_000.0}
+    clock = ManualClock(t=1_000.0)
+    exits = iter([0, 1])
+
+    def verify(*_a: Any, **_k: Any) -> subprocess.CompletedProcess[str]:
+        clock.advance(90_000.0)
+        return subprocess.CompletedProcess([], next(exits), "", "")
+
+    monkeypatch.setattr(gov.subprocess, "run", verify)
+    assert gov.verify_chain(g, clock) == {"exit": 0, "advisory_s": 90_000.0}
     assert leg.misses == []
     assert leg.row()["verdict"] == "pass"
-    ticks = iter([0.0, 1.0])
-    failed = subprocess.CompletedProcess([], 1, "", "")
-    monkeypatch.setattr(gov.subprocess, "run", lambda *a, **k: failed)
-    gov.verify_chain(g)
+    gov.verify_chain(g, clock)
     assert leg.misses == ["verify-chain exit 1"]
 
 
@@ -663,16 +881,19 @@ def test_the_verifier_must_keep_up() -> None:
         base = {"behind": False, "last_duration_s": 10.0, "lag_windows": 1, "open_since": 0}
         return gov.VerifierSample(at=at, **{**base, **kw})
 
-    assert gov.verifier_misses([s(0), s(60)], 300) == []
-    assert gov.verifier_misses([s(0, behind=True)], 300) == ["the verifier fell behind"]
-    assert gov.verifier_misses([s(0, lag_windows=2)], 300) == ["2 windows unsealed"]
-    assert gov.verifier_misses([s(0, last_duration_s=400.0)], 300) == [
+    assert gov.verifier_misses([s(0), s(60)], 2, 300) == []
+    assert gov.verifier_misses([], 7, 300) == ["the verifier was never read (7 samples failed)"]
+    assert gov.verifier_misses([s(0, behind=True)], 0, 300) == ["the verifier fell behind"]
+    assert gov.verifier_misses([s(0, lag_windows=2)], 0, 300) == ["2 windows unsealed"]
+    assert gov.verifier_misses([s(0, last_duration_s=400.0)], 0, 300) == [
         "a pass took 400 s, over its 300 s interval"
     ]
     opened = [s(t, open_since=1) for t in range(20_000, 22_000, 60)]
-    assert gov.verifier_misses(opened, 300) == ["a verification stayed open past the alert's bound"]
+    assert gov.verifier_misses(opened, 0, 300) == [
+        "a verification stayed open past the alert's bound"
+    ]
     brief = [s(t, open_since=1) for t in range(20_000, 21_000, 60)]
-    assert gov.verifier_misses(brief, 300) == []
+    assert gov.verifier_misses(brief, 0, 300) == []
 
 
 def test_the_pack_stays_under_the_cap_and_idle_namespaces_change_no_digest() -> None:
@@ -717,6 +938,80 @@ def test_the_three_legs_run_only_when_named_and_the_governance_leg_last() -> Non
     assert set(dsc.EXTRA_LEGS) <= set(dsc.RUNNERS)
 
 
+def test_the_offline_checks_read_the_shape_file_and_the_earlier_report(tmp_path: Path) -> None:
+    shape = tmp_path / "shape.json"
+    shape.write_text(json.dumps(_shape("two_replica")))
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps(_plan()))
+    checks = gov.offline_checks(["failover", "labelled", "governance"], shape, plan, "10m")
+    assert [c.refusal for c in checks] == [""] * len(checks)
+    text = "\n".join(f"{c.leg}: {c.what}" for c in checks)
+    assert "failover: shape acme-two_replica: two_replica" in text
+    assert "grants.create (dry_run, preview_sha256)" in text
+    assert "labelled: the server must serve knowledge.vector_search_report" in text
+    assert "audit 4.00/s, receipts 9.00/s" in text
+    assert "preview bound 1200 s (an earlier passing run of this class)" in text
+    plan.write_text("[1]")
+    refused = gov.offline_checks(["failover", "governance"], None, plan, "10m")
+    assert [(c.leg, c.refusal) for c in refused if c.refusal] == [
+        ("failover", "no shape file"),
+        ("governance", f"{plan}: not a JSON object"),
+    ]
+
+
+def _class_args(tmp_path: Path, *extra: str) -> list[str]:
+    tokens = tmp_path / "tokens.json"
+    tokens.write_text(json.dumps(dict.fromkeys(gov.dsl.TOKEN_KEYS, "tok")))
+    return [
+        "--capacity-class",
+        "10m",
+        "--corpus",
+        "random",
+        "--dim",
+        "8",
+        "--spend-cap-usd",
+        "1",
+        "--tokens",
+        str(tokens),
+        "--env",
+        str(tmp_path / "absent.env"),
+        "--dry-run",
+        *extra,
+    ]
+
+
+def test_the_dry_run_prints_the_legs_and_their_preconditions_sending_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_request(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a dry run sends no request")
+
+    monkeypatch.setattr(gov.httpx.Client, "send", no_request)
+    monkeypatch.delenv("LOOM_BASE_URL", raising=False)
+    shape = tmp_path / "shape.json"
+    shape.write_text(json.dumps(_shape("three_zone")))
+    ready = _class_args(
+        tmp_path,
+        "--base-url",
+        "https://loom.example.com",
+        "--leg",
+        "failover",
+        "--leg",
+        "labelled",
+        "--shape-file",
+        str(shape),
+    )
+    assert dsc.main(ready) == 0
+    out = capsys.readouterr().out
+    assert "class 10m: failover, labelled" in out
+    assert "failover: shape acme-three_zone" in out
+    assert "dry run: no request sent" in out
+    assert dsc.main(_class_args(tmp_path, "--leg", "failover")) == 3
+    err = capsys.readouterr().err
+    assert "not ready: no server" in err
+    assert "not ready: failover: no shape file" in err
+
+
 def test_the_class_run_help_names_the_legs_and_their_flags() -> None:
     done = subprocess.run(
         [sys.executable, "bench/documents_scale_class.py", "--help"],
@@ -727,7 +1022,7 @@ def test_the_class_run_help_names_the_legs_and_their_flags() -> None:
         timeout=120,
         check=True,
     )
-    for word in ("--shape-file", "--plan-rates", "failover", "labelled", "governance"):
+    for word in ("--shape-file", "--plan-rates", "--dry-run", "failover", "labelled", "governance"):
         assert word in done.stdout
     args = dsc.parser().parse_args(
         [
