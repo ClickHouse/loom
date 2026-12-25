@@ -271,7 +271,7 @@ async def test_a_self_hosted_replicated_twin_or_one_of_no_engine_is_never_purged
     with caplog.at_level(logging.INFO, logger=pt_store.__name__):
         assert (await _purge(ch) is not None) == purged
     assert len(ch.sent) == (3 if purged else 1)
-    assert ("not purged: engine" in caplog.text) == (not purged)
+    assert ("not purged" in caplog.text) == (not purged)
 
 
 async def test_the_twin_is_looked_up_in_the_database_it_lives_in(
@@ -296,7 +296,7 @@ async def test_a_twin_whose_mutations_stall_is_not_purged(
     with caplog.at_level(logging.WARNING, logger=pt_store.__name__):
         assert await _purge(ch) is None
     assert len(ch.sent) == 1
-    assert "not purged: 1 mutations" in caplog.text
+    assert "queued before the cutoff and not done: 1" in caplog.text
 
 
 async def test_the_copy_keeps_the_keys_the_base_labels_own_table_serves(

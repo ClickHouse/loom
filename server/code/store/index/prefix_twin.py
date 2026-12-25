@@ -189,22 +189,31 @@ class PrefixTwinMixin(CodeRepoBase):
         # A copy read on a replica that has not fetched every part misses their keys, and
         # the delete, which every replica applies, then removes their rows everywhere. On
         # shared storage a replica's part list trails the shared one by moments, and the
-        # rows the copy reads are older than the interval less a writer's hold on a row. An
-        # engine not found is one the purge cannot vouch for.
-        if not engine or engine.startswith("Replicated"):
-            logger.info("code twin %s of %s/%s not purged: engine %r", label, org, ns, engine)
+        # rows the copy reads are older than the interval less a writer's hold on a row.
+        if engine.startswith("Replicated"):
+            logger.info("code twin %s of %s/%s not purged: engine %s", label, org, ns, engine)
+            return None
+        # A twin the lookup did not find is one the purge cannot vouch for.
+        if not engine:
+            logger.warning(
+                "code twin %s of %s/%s not purged: no engine for %s in system.tables",
+                label,
+                org,
+                ns,
+                table,
+            )
             return None
         # The last purge's delete may be among them: another copy would add the live rows
         # once more, which only its own delete takes away.
         if stalled:
             logger.warning(
-                "code twin %s of %s/%s not purged: %d mutations on %s queued before the"
-                " cutoff are not done",
+                "code twin %s of %s/%s not purged: mutations on %s queued before the cutoff"
+                " and not done: %d",
                 label,
                 org,
                 ns,
-                stalled,
                 table,
+                stalled,
             )
             return None
         rows, live = int(weight["rows"]), int(weight["live"])

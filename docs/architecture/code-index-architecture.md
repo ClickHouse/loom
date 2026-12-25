@@ -1207,12 +1207,14 @@ re-reads each key on `loom.code_chunks`, and a copy made meanwhile skips it, sin
 only keys the base label's table serves. A twin on a self-hosted replicated engine
 (`Replicated*`) is never purged: the copy could read a replica that has not fetched every
 part and miss their keys, and the delete, which every replica applies, would remove their
-rows everywhere; only the compaction above, which keeps tombstones, runs there. On shared
-storage a replica's part list trails the shared one by moments, and the rows the copy reads
-are older than the interval less a writer's hold on a row. A purge waits while a mutation on
-the twin queued before its cutoff is not done: the last purge's delete may be among them,
-and another copy would add the live rows once more. Deleted rows keep their disk until a
-merge rewrites their part. The time is recorded first, so a failed purge waits an interval.
+rows everywhere; only the compaction above, which keeps tombstones, runs there. Nor is one
+whose engine `system.tables` does not show, read under the database the twin lives in. On
+shared storage a replica's part list trails the shared one by moments, and the rows the copy
+reads are older than the interval less a writer's hold on a row. A purge waits while a
+mutation on the twin queued before its cutoff is not done: the last purge's delete may be
+among them, and another copy would add the live rows once more. Deleted rows keep their disk
+until a merge rewrites their part. The time is recorded first, so a failed purge waits an
+interval.
 
 Only a supervised pass purges. Like any unit of the walk the purge starts only before the
 pass budget's stop, and each statement is sent with a bound that ends halfway through the
