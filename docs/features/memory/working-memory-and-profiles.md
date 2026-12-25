@@ -59,9 +59,7 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as bot:
         "cursor: ticket 4812\nlease: holds refunds queue", block_key="state", run_id="run-7"
     )
     # A bot whose run read nothing declares text from outside Loom with labels=[].
-    await bot.working_memory.append(
-        "step 3 done", block_key="state", run_id="run-7", labels=[]
-    )
+    await bot.working_memory.append("step 3 done", block_key="state", run_id="run-7", labels=[])
     print(await bot.working_memory.render(run_id="run-7"))
     # <working-memory block="state">cursor: ticket 4812 ...</working-memory>
 ```

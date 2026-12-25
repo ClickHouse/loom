@@ -19535,7 +19535,68 @@ in ClickHouse as before.
      builds read alike, so the pages N and N-1 serve in turn join. Nothing is stored, so a rollback needs no step.
      `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_budget.py` check
      N's side; the mixed-version gate does not check this rule.
-813. **`loom_search` fences the check lines on every page, and a reply measured as MCP
+
+813. **The class of an answer built from many records** (no migration; one stored column
+     takes another value). N's answers name a `source_class` beside the answer of
+     `memory.ask` and `memory.brief`, on each row of `memory.aggregate`, under a
+     `source_class` key of `memory.search`'s `derived_aggregate`, on a `memory.consolidate`
+     result and on each member of its dry run; N-1's carry none, which a client reads as
+     `""`. When that class is `imported` or `external`, N fences the answer, the notes of
+     `memory.ask`'s consistency and premise checks, the entities it followed, a row's
+     `group`, a derived aggregate item's object and unit, and a merge's summary and member
+     values, in an MCP answer's text block, in its `structuredContent` for a client whose
+     model reads it, and in the assistant's tool results; N-1 serves them unfenced, and
+     over HTTP both serve them as stored. N's merge prompt and the prompts of
+     `memory.ask`'s judges fence each memory they send, and N refuses a merge whose reply
+     quotes a fence marker of its prompt, which N-1 writes. N merges no `external` row,
+     attested or not, and, while `memory_ask_exclude_unverified_external` is on, counts no
+     `external` row nobody attested at its current text in the derived aggregate of
+     `memory.ask`'s searches; N-1 merges and counts such rows, so a merge run on N-1 during
+     the upgrade may still take one, and its summary stays as N-1 stored it. N's
+     `memory.consolidate_apply` skips, as `changed`, a cluster N-1 previewed that holds an
+     `external` row, since N reads no such member as a candidate. N stores a merged summary
+     and its search document under the copied class of its members, else `derived`; N-1
+     stores `derived` on the summary and no class on its search document, and both builds
+     read either. A copied cluster's summary that N served fenced and a client sends back
+     to `memory.consolidate_apply` is applied by N and skipped as `changed` by N-1, so such
+     a cluster is applied again once every server is on N. A rollback needs no step: a
+     summary N stored as copied stays copied, and N-1 fences it on its reads as any copied
+     memory. `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+814. **`erasure.export` pages every section, exports a person and holds the read
+     receipts** (no migration, no stored form; wire change): N answers `as_of`,
+     `read_receipts` and each section's `next`, reads `cursor` as the position a section's
+     next page continues from and `last_cursor` as the cursor of the walk's call before,
+     and takes the `speaker` scope type. N-1 knows none of them: it answers a `speaker`
+     export 422 as an unknown scope type, names `cursor` and `last_cursor` in
+     `ignored_args` and answers the first page again, and its first page holds no `as_of`
+     and no `read_receipts` and cuts each section at `section_limit` with `truncated` set
+     and no `next`. So while both builds serve, an export can get its first page from
+     N-1, or a first page again for a continuation. N's clients write nothing of such an
+     answer: `ExportPages` raises `NotAppliedError` for any first page with no `as_of`,
+     even one that cut nothing, before a later page is read, and for a page whose
+     `ignored_args` names `cursor`; `loom erasure export` and `loom erasure speaker export`
+     then leave no file, name the page and exit 1, as for a refused page such as N-1's
+     422; and the dashboard's export discards the file and offers only Start again with
+     `ROLLOUT_LINE`, and shows a refused page with Resume. So no file holds a page twice
+     or misses a page or the read receipts. An N-1 client asks only first pages, and
+     reads N's first page of a user, namespace or namespace-list export as before, every
+     section in it, with `truncated` set where a section has more. A person
+     export writes an `erasure.exported` row per page under `-` with the request's
+     namespaces. N's audit reads of rule 430 show it by those namespaces, as a speaker
+     request's row: only to a caller from whom none of them is hidden and who reads every
+     collection it names. N-1 has no rule for it and shows it as any other erasure row
+     under `-`, only to a caller from whom no namespace or repository is hidden, even
+     where it names a collection that caller cannot read. Only audit rows are stored (N
+     keeps no page in `loom.idempotency`, which N-1 still does for a keyed call), so
+     no gate holds the rollout and a rollback needs no step; after it, N-1 ignores a
+     cursor N issued, as above. `tests/unit/test_cli_erasure_export.py` and
+     `frontend/src/lib/pagedDownload.test.ts` check N's clients against N-1's answers,
+     `tests/unit/test_person_export.py` checks N's audit rule, and the mixed-version gate
+     does not check this rule.
+
+815. **`loom_search` fences the check lines on every page, and a reply measured as MCP
      writes it counts the line on the markers whenever its text holds one** (no
      migration; no stored form, wire field or setting differs). N's `loom_search` fences
      the words a decision's check line quotes and the term it suggests on its plain hit

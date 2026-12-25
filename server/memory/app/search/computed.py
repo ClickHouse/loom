@@ -111,6 +111,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
     if ctx.query_shape in ("aggregational", "temporal_diff") and not ctx.stated_value_update:
         try:
             from server.memory.app.retrieval import fetch_derived_aggregate
+            from server.memory.domain.probation import held_out
 
             intent = ctx.parser_derived_intent
             if intent is None and not ctx.llm_free:
@@ -150,6 +151,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
                         rule=rule_of(input),
+                        probation=held_out(),
                         **_read_identity(input),
                     )
                 )
@@ -171,6 +173,7 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                         object_canonical_expanded=obj_expanded,
                         verbs=verbs,
                         rule=rule_of(input),
+                        probation=held_out(),
                         **_read_identity(input),
                     )
                     broadened = agg is not None

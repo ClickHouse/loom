@@ -1262,8 +1262,8 @@ async def list_active(
     limit: int | None = None,
     orgs: Sequence[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """The unexpired revocations, newest first; under ClickHouse-only the same rows the
-    refresh worker reads every `jwt_revocation_cache_ttl_seconds`, so this read is already
+    """The unexpired revocations, newest first; under ClickHouse-only the same rows each
+    process's refresh reads every `jwt_revocation_cache_ttl_seconds`, so this read is already
     paid for at that cadence. It grows with the revoked tokens not yet expired and with
     every subject an operator or SCIM cut off, whose row never expires. An operator cutoff's
     row says `kind: cutoff`, SCIM's `kind: scim`, an org admin removal's `kind: org_admin`
