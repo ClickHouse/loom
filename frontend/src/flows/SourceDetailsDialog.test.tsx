@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AccessRule,
   HeldDocument,
+  KnowledgeSourceContainer,
   KnowledgeSourceDetail,
   KnowledgeSourceExclusion,
   RuleOut,
@@ -2133,5 +2134,76 @@ describe("the details' sections by role", () => {
     );
     expect(screen.getByRole("region", { name: "Access" })).toHaveTextContent("Who reads");
     expect(await axeViolations(baseElement)).toEqual([]);
+  });
+});
+
+describe("a source's containers", () => {
+  const entry = (i: number): KnowledgeSourceContainer => ({
+    id: `p${i}`,
+    name: `p${i}`,
+    health: "ok",
+    error: "",
+    synced_through: "2026-03-01T12:00:00+00:00",
+    health_since: "2026-03-01T11:00:00+00:00",
+    failures: 0,
+    failing_items: 0,
+    failing_item_ids: [],
+  });
+  const open = (containers: KnowledgeSourceContainer[], total: number) => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      name: "tracker",
+      kind: "linear",
+      config: { project_ids: containers.map((c) => c.id) },
+      sync: { ...DETAIL.sync, status: "ok", error: "", containers, containers_total: total },
+    });
+    return render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="docs"
+        name="tracker"
+        noun="namespace"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+  };
+
+  // Fails when a failing project shows no health, code or given-up documents, when the
+  // table hides that the server left containers out, or when it names a Linear project by
+  // a bare id.
+  it("lists each project's health and says how many the server left out", async () => {
+    const failing = {
+      ...entry(0),
+      health: "failing",
+      error: "not_found",
+      synced_through: "",
+      failures: 3,
+      failing_items: 1,
+      failing_item_ids: ["doc-1"],
+    };
+    const { baseElement } = open([failing, ...Array.from({ length: 49 }, (_, i) => entry(i + 1))], 73);
+    const table = await screen.findByRole("table", { name: "Projects of tracker" });
+    expect(within(table).getAllByRole("row")).toHaveLength(51);
+    const row = within(table).getByText("project p0").closest("tr")!;
+    expect(row).toHaveTextContent("Failing");
+    expect(row).toHaveTextContent("not_found");
+    expect(row).toHaveTextContent("Not yet");
+    expect(row).toHaveTextContent("1 given up after three failed passes: doc-1");
+    expect(screen.getByText("Showing 50 of 73 containers; failing and behind first")).toBeInTheDocument();
+    expect(await axeViolations(baseElement)).toEqual([]);
+  });
+
+  // Fails when a table that lists every container still says some are left out, or when
+  // a source without containers shows an empty table.
+  it("says nothing of the rest when it lists them all, and nothing without containers", async () => {
+    open([entry(0), entry(1)], 2);
+    await screen.findByRole("table", { name: "Projects of tracker" });
+    expect(screen.queryByText(/^Showing /)).toBeNull();
+    cleanup();
+    open([], 0);
+    await screen.findByText("Last sync");
+    expect(screen.queryByRole("table", { name: /of tracker/ })).toBeNull();
   });
 });

@@ -14,8 +14,11 @@ written at its new address and its old one retired.
 The list is the positive evidence for removals: only when every project was read
 on every page is a stored document missing from it looked up, and retired when
 the tracker reports it not found, trashed, archived or in none of the source's
-projects. A project the key cannot see, or any other listing failure, leaves the
-turn failed and retires nothing, while the other projects' documents are written.
+projects. Each project is a container of the source (`source_containers`): one the
+key cannot see, or any other listing failure, is recorded failing and keeps its
+synced-through time, and the turn retires nothing, while the other projects'
+documents are written and their times advance. The turn fails only when every
+project failed.
 
 Trouble with one document is that document's, as for a folder's files: a refusal
 or a document over the size bound is given up on its revision at once, any other
@@ -84,8 +87,51 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         result.fail("credential_invalid", "the stored credential no longer opens; rotate it")
         return result
     projects = item_ids(src.items, "project")
+    result.container_ids = frozenset(projects)
     listed_at = datetime.now(UTC)
+    found = await _list_projects(src, key, projects, result)
+    if found is None:
+        return result
+    files, read = found
+    # Only a list read whole, every project on every page, says what is absent.
+    trusted = result.complete
+    result.documents_seen = len(files)
+    newest = max((f["modifiedTime"] for f in files.values()), default="")
+    result.newest = sync.capped(newest, listed_at)
+    if trusted:
+        result.waits = {k: v for k, v in result.waits.items() if k in files}
+    stored = await _stored_copies(src, files, result, whole=trusted)
+    handled = True
+    for f in files.values():
+        fetch_and_write = functools.partial(_fetch_and_write, src, key, f, result)
+        prior = stored.get(f["id"])
+        if not await sync.sync_item(src, f, f["uri"], prior, run, result, fetch_and_write):
+            handled = False
+            break
+    # A project's list is whole, so its read time is its synced-through time once
+    # every listed document was handled.
+    synced = listed_at.isoformat() if handled else None
+    for project_id in read:
+        result.container(project_id, name=project_id, health="ok", synced_through=synced)
+    if trusted and result.complete:
+        # A document listed without an https link counts as absent, so its stored
+        # copy is kept only if the lookup finds it still in a project.
+        listed = {k: f["uri"] for k, f in files.items() if f["uri"].startswith("https://")}
+        gone = functools.partial(_document_gone, key, projects=set(projects), result=result)
+        await sync.retire_absent(src, listed, gone, run, result)
+    return result
+
+
+async def _list_projects(
+    src: KnowledgeSource, key: Credential, projects: list[str], result: sync.TurnResult
+) -> tuple[dict[str, dict[str, Any]], list[str]] | None:
+    """Every listed document by id, and the projects whose list was read whole; None when
+    the turn ended. A project the key cannot read is recorded failing and the others are
+    still listed: the turn fails only when every project failed, with the first one's
+    error, and a rate limit or a refused credential fails it at once."""
     files: dict[str, dict[str, Any]] = {}
+    read: list[str] = []
+    failed_with = ""
     for project_id in projects:
         try:
             permissions = access_list.UNREAD
@@ -97,15 +143,18 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
             nodes = await linear.project_documents(key, project_id)
         except linear.RateLimited:
             result.fail("rate_limited", "rate_limited")
-            return result
+            return None
         except linear.CredentialRefused as e:
             result.fail("credential_invalid", sync.client_error(e))
-            return result
+            return None
         except linear.LinearError as e:
-            # This project's documents are unknown: nothing is retired this turn,
-            # and the other projects' documents are still written.
-            result.fail("failed", sync.client_error(e))
+            # This project's documents are unknown: nothing is retired this turn, and the
+            # other projects' documents are still written. The turn reads no project
+            # name, so a project is named by its id.
+            result.container(project_id, name=project_id, health="failing", error=e.reason)
+            failed_with = failed_with or sync.client_error(e)
             continue
+        read.append(project_id)
         for node in nodes:
             f = _as_file(node)
             if src.credential_mode == "connected":
@@ -113,26 +162,11 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
                 f["access"] = permissions
             if linear.valid_id(f["id"]):
                 files.setdefault(f["id"], f)
-    # Only a list read whole, every project on every page, says what is absent.
-    trusted = result.complete
-    result.documents_seen = len(files)
-    newest = max((f["modifiedTime"] for f in files.values()), default="")
-    result.newest = sync.capped(newest, listed_at)
-    if trusted:
-        result.waits = {k: v for k, v in result.waits.items() if k in files}
-    stored = await _stored_copies(src, files, result, whole=trusted)
-    for f in files.values():
-        fetch_and_write = functools.partial(_fetch_and_write, src, key, f, result)
-        prior = stored.get(f["id"])
-        if not await sync.sync_item(src, f, f["uri"], prior, run, result, fetch_and_write):
-            break
-    if trusted and result.complete:
-        # A document listed without an https link counts as absent, so its stored
-        # copy is kept only if the lookup finds it still in a project.
-        listed = {k: f["uri"] for k, f in files.items() if f["uri"].startswith("https://")}
-        gone = functools.partial(_document_gone, key, projects=set(projects), result=result)
-        await sync.retire_absent(src, listed, gone, run, result)
-    return result
+                result.listed_in.setdefault(f["id"], project_id)
+    if projects and not read:
+        result.fail("failed", failed_with)
+        return None
+    return files, read
 
 
 async def _fetch_and_write(

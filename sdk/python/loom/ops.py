@@ -23484,6 +23484,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     flagged_pinned: NotRequired[int]
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
+    containers: NotRequired[list["KnowledgeSourceContainer"]]
+    containers_total: NotRequired[int]
+    lagging_container: NotRequired[str]
 
 
 class KnowledgeSourceSyncFields(TypedDict, total=False):
@@ -23492,6 +23495,20 @@ class KnowledgeSourceSyncFields(TypedDict, total=False):
     dropped: NotRequired[int]
     redactions: NotRequired[dict[str, int]]
     refused: NotRequired[int]
+
+
+class KnowledgeSourceContainer(TypedDict, total=False):
+    "One container of a source: a Slack channel or a Linear project."
+
+    id: Required[str]
+    name: NotRequired[str]
+    health: Required[Literal["ok", "failing", "rate_limited", "no_access", "stopped"]]
+    error: NotRequired[str]
+    synced_through: NotRequired[str]
+    health_since: NotRequired[str]
+    failures: NotRequired[int]
+    failing_items: NotRequired[int]
+    failing_item_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):

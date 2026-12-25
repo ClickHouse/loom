@@ -52,7 +52,9 @@ was shared or was deleted still has every copy removed. A channel-day whose ever
 message became a thread parent is retired, not removed. A rewrite that lost content
 queues a purge of the older versions within the hour. The turn's Slack calls use at
 most `SLACK_TURN_SHARE` of the pass's start window; one channel's failure ends only its
-legs, and the turn's state is written however it ends.
+legs and is that channel's alone (`source_containers`): it keeps its position and
+synced-through time while the others advance, and the turn fails only when every
+readable channel failed. The turn's state is written however it ends.
 """
 
 from __future__ import annotations
@@ -150,6 +152,8 @@ CHECKED_KEY = {
     OLDER: "slack_old_reply_edits_reflected_at",
 }
 _SKEW = timedelta(seconds=60)  # as `sync.capped`: Slack's own indexing delay
+# A channel's error code when neither its lookup nor a history read settled its status.
+NOT_SHOWN = "channel_not_shown"
 # A turn's own figures in the sync state, which no op serves: the messages whose
 # attachments or blocks added a line to a render, each block type that rendered nothing,
 # with a count, and the copies it kept beyond Slack's history.
@@ -297,8 +301,10 @@ class _Turn:
     excluded: set[str] = field(default_factory=set)
     # Addresses a legal hold keeps: never handed to a removal again, nor rewritten.
     deferred: set[str] = field(default_factory=set)
-    # Channels whose legs ended on a Slack error this turn.
+    # Channels whose legs ended on a Slack error this turn, and the first such error: the
+    # turn's own when every readable channel failed.
     unreadable: set[str] = field(default_factory=set)
+    failed_with: str = ""
     removals: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     # Addresses this turn handed to removal or retired: never asked about again.
     gone: set[str] = field(default_factory=set)
@@ -432,7 +438,14 @@ async def _turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> 
             src.name,
             len(t.beyond),
         )
-    result.complete = not _stop_now(t) and _request_served(t)
+    readable = [c for c in t.items if t.entries[c]["status"] == "ok"]
+    if readable and t.unreadable.issuperset(readable):
+        result.fail("failed", t.failed_with)
+    result.complete = (
+        sync.TurnMark.CONTAINER_FAILED not in result.marks
+        and not _stop_now(t)
+        and _request_served(t)
+    )
     return result
 
 
@@ -734,9 +747,18 @@ def _channel_error(e: BaseException) -> bool:
 
 
 def _channel_failed(t: _Turn, cid: str, e: BaseException) -> None:
-    """One channel's Slack error: its legs end this turn, the others go on."""
-    t.result.fail("failed", sync.client_error(e))
+    """One channel's Slack error: its legs end this turn, the others go on; the channel is
+    recorded failing and keeps its position and synced-through time."""
+    error = sync.client_error(e)
+    _unreadable(t, cid, error, error)
+
+
+def _unreadable(t: _Turn, cid: str, code: str, error: str) -> None:
+    """A channel this turn cannot read: recorded failing with the fixed `code`, its `error`
+    the turn's when it is the first."""
+    t.result.container(cid, name=t.name(cid), health="failing", error=code)
     t.unreadable.add(cid)
+    t.failed_with = t.failed_with or error
 
 
 def _raise_unless_channel(e: slack.VendorError) -> None:
@@ -793,8 +815,9 @@ async def _probe_channels(t: _Turn, known: dict[str, slack.ChannelInfo] | None) 
             _channel_failed(t, channel, e)
             continue
         if status is None:
-            result.fail("failed", f"#{entry['name'] or channel}: Slack no longer shows it")
-            t.unreadable.add(channel)
+            # Slack's answers did not settle it: the channel waits a turn, failing.
+            name = entry["name"] or channel
+            _unreadable(t, channel, NOT_SHOWN, f"#{name}: Slack no longer shows it")
             continue
         entry = t.entries[channel] = slack_domain.checked_entry(entry, status, name, stopped_at)
         if status == "not_in_channel":
@@ -1230,7 +1253,8 @@ async def _recent_legs(t: _Turn) -> None:
 async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
     """List today and the two UTC days before (from the day of `since` less two days):
     `done`, `bound` or `stop`. Days a cut left unlisted go to the walk; `since` moves
-    whatever was found."""
+    whatever was found, unless the channel failed: it keeps its position, so its next
+    turn lists from the same place."""
     entry = t.entries[cid]
     start = utc_now()
     relist = timedelta(seconds=slack_domain.RELIST_S)
@@ -1238,10 +1262,15 @@ async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
     lo = max(_walk_floor(t, cid), _day_start_at(anchor - relist))
     nxt = _day_start_at(start - _SKEW - relist)
     got = await _list_range(t, cid, lo, latest="", phase=phase, defer_from=nxt)
+    if got.why == "channel":
+        return "bound"
     if not got.done and lo < nxt:
         _hand_to_walk(t, cid, top=nxt)
     entry["since"] = slack_domain.ts_of(start - _SKEW)
     if got.done:
+        # Only a leg that reached the present: a cut one moved `since` all the same.
+        synced = slack_domain.iso_second(start - _SKEW)
+        t.result.container(cid, name=t.name(cid), health="ok", synced_through=synced)
         return "done"
     return "stop" if got.why == "stop" else "bound"
 
@@ -3182,6 +3211,28 @@ def _record_follow(t: _Turn) -> None:
     state["slack_purge_below"] = _bounded(t.purge_below, t.now)
     state["slack_purge_whole"] = t.purge_whole
     state[BEYOND_KEPT] = len(t.beyond)
+    _record_containers(t)
+
+
+def _record_containers(t: _Turn) -> None:
+    """Each channel the turn reads as a container (`source_sync.TurnResult.container`): one
+    whose status stops its reading is `stopped`, every other readable one not recorded yet
+    is `ok` with its time kept; and the container of each waiting thread or day, from its
+    file id. A turn stopped short, or whose follow item was not resolved, did not learn
+    every channel: the stored entries stand."""
+    result = t.result
+    if t.stopped or result.kind_state.get("follow_read") == "failed":
+        return
+    for cid in t.items:
+        status = t.entries[cid]["status"]
+        if status != "ok":
+            result.container(cid, name=t.name(cid), health="stopped", error=status)
+        elif cid not in result.containers:
+            result.container(cid, name=t.name(cid), health="ok")
+    result.container_ids = frozenset(t.items)
+    result.listed_in = {
+        fid: cid for fid in result.waits if (cid := fid.split("/", 1)[0]) in t.items
+    }
 
 
 __all__ = [

@@ -15,6 +15,9 @@ import {
   withheldSourcesWords,
   copiesExpired,
   commentsChoice,
+  containerLabel,
+  containerLine,
+  containersShownLine,
   DEFAULT_INCLUDE,
   detailsHidden,
   credentialLabel,
@@ -31,6 +34,7 @@ import {
   hasExclusionList,
   INCLUDE_OPTIONS,
   kindLabel,
+  laggingLine,
   databaseIds,
   meetingIds,
   missingScopeLine,
@@ -519,6 +523,41 @@ describe("a held retirement", () => {
     expect(acceptAbsentDescription("notes", { absent_held: 1, copies: 0 })).toBe(
       `The last full listing of notes no longer names 1 document. ${does}`,
     );
+  });
+});
+
+describe("a source's containers", () => {
+  // Fails when a Linear project, which its turn knows by id alone, reads as a bare id, or
+  // when a channel's name gains a prefix.
+  it("a Linear project is named by its id and a channel by its name", () => {
+    expect(containerLabel("linear", "0b6d7a52")).toBe("project 0b6d7a52");
+    expect(containerLabel("slack", "design")).toBe("design");
+  });
+
+  // Fails when a row names no container, or when a server a release behind, which sends
+  // no `lagging_container`, gets a "behind" line.
+  it("the row names the container behind longest, and nothing when none is", () => {
+    expect(laggingLine({ kind: "slack", sync: { lagging_container: "design" } })).toBe("Behind: design");
+    expect(laggingLine({ kind: "linear", sync: { lagging_container: "0b6d7a52" } })).toBe("Behind: project 0b6d7a52");
+    expect(laggingLine({ kind: "slack", sync: { lagging_container: "" } })).toBe("");
+    expect(laggingLine({ kind: "slack", sync: {} })).toBe("");
+  });
+
+  // Fails when the ids shown read as all the container's given-up documents.
+  it("a container's given-up documents list five ids and say there are more", () => {
+    const ids = ["a", "b", "c", "d", "e"];
+    expect(containerLine({ failing_items: 7, failing_item_ids: ids })).toBe(
+      "7 given up after three failed passes: a, b, c, d, e, …",
+    );
+    expect(containerLine({ failing_items: 2, failing_item_ids: ["a", "b"] })).toBe(
+      "2 given up after three failed passes: a, b",
+    );
+    expect(containerLine({ failing_items: 0, failing_item_ids: [] })).toBe("");
+  });
+
+  it("a table that lists every container says nothing of the rest", () => {
+    expect(containersShownLine(50, 73)).toBe("Showing 50 of 73 containers; failing and behind first");
+    expect(containersShownLine(3, 3)).toBe("");
   });
 });
 

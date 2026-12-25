@@ -3687,7 +3687,8 @@ def test_a_cut_walk_still_retires_a_kind_the_source_dropped(
 
 def test_every_stop_short_mark_reads_as_incomplete_on_the_dashboard() -> None:
     """Fails when a mark leaves a turn without a cut reason, or the dashboard has no
-    sentence for one of the reasons: the badge reads the reason, never the error text."""
+    sentence for one of the reasons: the badge reads the reason, never the error text. A
+    failed container cut nothing short, so it reads as none: its entry names it."""
     root = Path(__file__).resolve().parents[2]
     badge = (root / "frontend/src/lib/knowledgeSources.ts").read_text()
     lines = re.search(r"const CUT_LINE: Record<string, string> = \{(.*?)\n\};", badge, re.S)
@@ -3697,7 +3698,8 @@ def test_every_stop_short_mark_reads_as_incomplete_on_the_dashboard() -> None:
     for mark in source_sync.TurnMark:
         turn = source_sync.TurnResult()
         turn.mark(mark, bound=CUT_TIME)
-        assert turn.cut_reason in worded
+        cut = {""} if mark is source_sync.TurnMark.CONTAINER_FAILED else worded
+        assert turn.cut_reason in cut
 
 
 # Out of time before the walk, or after the listing during the item check.

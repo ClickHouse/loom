@@ -124,7 +124,7 @@ from server.knowledge.app import (
     sync_health,
 )
 from server.knowledge.app.code_readers import readable_repo
-from server.knowledge.domain import kinds, rate_budget
+from server.knowledge.domain import kinds, rate_budget, source_containers
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
@@ -861,13 +861,30 @@ def _shown_sync(
     """The sync block list and inspect answer, from the source's sync `state` and its
     `detail` as parsed. An assigned source whose exclusion list cannot be read
     (`excluded` None) is offered to no worker until the list is written again, so its
-    block says `blocked` and names no next turn."""
+    block says `blocked` and names no next turn. A block that shows the source's
+    containers names the one behind longest."""
     sync = _sync(src, state) if details else _assigned_sync(src, detail, now)
+    if sync.containers_total:
+        sync.lagging_container = _lagging(src, state, detail, now)
     if excluded is None and domain.is_assigned(src):
         sync.status = schedule.BLOCKED
         sync.reason = exclusions.UNREADABLE
         sync.next_due_at = ""
     return sync
+
+
+def _lagging(
+    src: KnowledgeSource, state: dict[str, str] | None, detail: dict[str, Any], now: datetime
+) -> str:
+    """The name of the source's container past its freshness bound longest
+    (`source_containers.lagging`), against the bound its health reads
+    (`sync_health.health_rows`): '' while none is, and while the source is paused."""
+    health = sync_health.health_rows([src], {(src.namespace, src.name): state or {}}, {}, now)
+    return source_containers.lagging(
+        detail.get(source_containers.CONTAINERS),
+        lag_bound_s=health[src.source_id].lag_bound_s,
+        now=now,
+    )
 
 
 async def _count_withheld(

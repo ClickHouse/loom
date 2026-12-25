@@ -677,6 +677,34 @@ def test_list_prints_contract_and_health_lines_only_when_served(
     ]
 
 
+def test_a_health_line_ends_with_the_container_behind_longest(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    health = {
+        "last_synced_at": "2026-12-13T15:05:00Z",
+        "health": "behind",
+        "last_success_age_s": 11100,
+        "lag_bound_s": 7200,
+    }
+    served = {
+        "sources": [
+            _entry("chat", kind="slack", sync={**health, "lagging_container": "design"}),
+            _entry("tracker", kind="linear", sync={**health, "lagging_container": "0b6d7a52"}),
+            _entry("drive", sync={**health, "lagging_container": ""}),
+        ]
+    }
+    _serve(monkeypatch, {LIST: [(200, served)]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == served
+    line = "health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bound 2 h)"
+    assert captured.err.splitlines() == [
+        f"chat: {line}, behind in design",
+        f"tracker: {line}, behind in project 0b6d7a52",
+        f"drive: {line}",
+    ]
+
+
 def test_an_op_the_server_does_not_route_names_itself_and_exits_1(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

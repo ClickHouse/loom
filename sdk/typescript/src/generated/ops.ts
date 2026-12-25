@@ -11017,6 +11017,12 @@ export interface KnowledgeSourceSync {
   flagged_pinned?: number;
   unextracted?: number;
   extract_error?: string;
+  /** Slack and Linear only: the source's channels or projects, each with its own health, failing and behind first, at most 50; none for a mirrored source. */
+  containers?: KnowledgeSourceContainer[];
+  /** How many containers the source has, those not listed included. */
+  containers_total?: number;
+  /** The container past the source's freshness bound longest, a Linear project by its id; empty when none is. */
+  lagging_container?: string;
 }
 
 export interface KnowledgeSourceSyncFields {
@@ -11026,6 +11032,27 @@ export interface KnowledgeSourceSyncFields {
   redactions?: Record<string, number>;
   /** Documents not sent: their record does not have the shape the profile needs, so none of it left the worker. */
   refused?: number;
+}
+
+export interface KnowledgeSourceContainer {
+  /** The channel's or project's id. */
+  id: string;
+  /** The channel's name; a Linear project's id, since its turn reads no name. */
+  name?: string;
+  /** ok, failing, rate_limited, no_access, or stopped: no longer read (private, archived, deleted or left), which never holds the source behind. */
+  health: "ok" | "failing" | "rate_limited" | "no_access" | "stopped";
+  /** A fixed code of why it is not ok, never the upstream's text; empty when ok. */
+  error?: string;
+  /** Every change in it before this time is in Loom, ISO UTC; empty before its first complete read. */
+  synced_through?: string;
+  /** Since when it has its health, ISO UTC; when first seen otherwise. */
+  health_since?: string;
+  /** Sync passes in a row it failed; 0 when ok. */
+  failures?: number;
+  /** Its documents given up after three failed passes, which hold it back no more. */
+  failing_items?: number;
+  /** The ids of the first 5 of those documents, in order. */
+  failing_item_ids?: string[];
 }
 
 export interface KnowledgeSourceDocument {

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -21,6 +22,7 @@ from server.knowledge.domain.sources import (
     BUDGET_UNAVAILABLE,
     SYNC_WORKER_ACTOR,
     items_from_config,
+    sync_of,
 )
 from server.knowledge.store import sources as source_store
 from server.settings import settings
@@ -261,7 +263,12 @@ def test_a_project_the_key_cannot_see_retires_nothing(world: _World, tracker: _T
     result = _sync()
     assert result.removed == 0 and result.changed == 1 and len(world.docs) == 3
     detail = _detail(world)
-    assert detail["status"] == "failed" and detail["error"] == f"project {OTHER}: not_found"
+    # The project's failure is its own: the turn ends ok, incomplete.
+    assert detail["status"] == "ok"
+    assert detail["error"] == source_sync.TurnMark.CONTAINER_FAILED
+    assert detail["containers"][OTHER]["health"] == "failing"
+    assert detail["containers"][OTHER]["error"] == "not_found"
+    assert detail["containers"][PROJECT]["health"] == "ok"
     assert world.states["decks"]["state_value"] == stamp
     assert not [r for r in tracker.requests if r["op"] == "DocumentState"]
 
@@ -635,3 +642,84 @@ def test_a_turn_whose_budget_store_is_down_sends_nothing(
     detail = _detail(world)
     assert (detail["status"], detail["paused_until"]) == (BUDGET_UNAVAILABLE, "")
     assert detail["status"] in source_store.PASSED_STATUSES  # the failing-sources read skips it
+
+
+# ---- each project as a container --------------------------------------------------------
+
+THIRD = "5c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+
+
+def _three_projects(world: _World, tracker: _Tracker) -> None:
+    world.sources = [_linear_source(config={"project_ids": [PROJECT, OTHER, THIRD]})]
+    tracker.projects[PROJECT] = [_node(1, "2026-01-01T00:00:00.000Z")]
+    tracker.projects[OTHER] = [_node(2, "2026-01-02T00:00:00.000Z")]
+    tracker.projects[THIRD] = [_node(3, "2026-01-03T00:00:00.000Z")]
+
+
+def _synced(world: _World) -> dict[str, datetime]:
+    """Each project's synced-through time."""
+    return {
+        cid: datetime.fromisoformat(entry["synced_through"])
+        for cid, entry in _detail(world)["containers"].items()
+    }
+
+
+def test_container_cursors_a_failing_project_holds_only_itself(
+    world: _World, tracker: _Tracker
+) -> None:
+    _three_projects(world, tracker)
+    _sync()
+    first = _synced(world)
+    stamp = world.states["decks"]["state_value"]
+    nodes = tracker.projects.pop(OTHER)  # the key lost the project: its list is refused
+    tracker.projects[PROJECT] = []  # dropped from the list: not retired while one failed
+    started = datetime.now(UTC)
+    result = _sync()
+    ended = datetime.now(UTC)
+    detail = _detail(world)
+    assert (detail["status"], result.removed, len(world.docs)) == ("ok", 0, 3)
+    assert detail["error"] == source_sync.TurnMark.CONTAINER_FAILED
+    assert world.states["decks"]["state_value"] == stamp
+    entries, second = detail["containers"], _synced(world)
+    assert (entries[OTHER]["health"], entries[OTHER]["error"]) == ("failing", "not_found")
+    assert entries[OTHER]["name"] == OTHER  # the turn reads no project name
+    assert second[OTHER] == first[OTHER]
+    for cid in (PROJECT, THIRD):
+        assert entries[cid]["health"] == "ok" and started <= second[cid] <= ended
+    # The project read again advances, and with every list whole the dropped document
+    # is retired.
+    tracker.projects[OTHER] = nodes
+    assert _sync().removed == 1
+    assert _detail(world)["containers"][OTHER]["health"] == "ok"
+    assert _synced(world)[OTHER] > second[OTHER]
+
+
+def test_container_cursors_every_project_failing_fails_the_turn(
+    world: _World, tracker: _Tracker
+) -> None:
+    _three_projects(world, tracker)
+    tracker.projects.clear()
+    _sync()
+    detail = _detail(world)
+    assert detail["status"] == "failed"
+    assert {e["health"] for e in detail["containers"].values()} == {"failing"}
+
+
+def test_container_cursors_a_document_given_up_is_named_under_its_project(
+    world: _World, tracker: _Tracker
+) -> None:
+    _three_projects(world, tracker)
+    tracker.answers[_doc_id(2)] = httpx.Response(502)
+    times = []
+    for _ in range(3):  # given up on its third pass on the same revision
+        _sync()
+        times.append(_synced(world)[OTHER])
+    entry = _detail(world)["containers"][OTHER]
+    assert (entry["failing_items"], entry["failing_item_ids"]) == (1, [_doc_id(2)])
+    assert _detail(world)["containers"][PROJECT]["failing_items"] == 0
+    # It holds its project back no more: the project's time moves on the next turn.
+    _sync()
+    assert _synced(world)[OTHER] > times[-1]
+    shown = sync_of(world.states["decks"]["detail"])
+    listed = {c["id"]: c for c in shown["containers"]}
+    assert listed[OTHER]["failing_item_ids"] == [_doc_id(2)]

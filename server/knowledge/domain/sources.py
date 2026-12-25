@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain import source_containers
 from server.knowledge.domain.access_list import AccessList
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
@@ -1148,7 +1149,8 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
 # the worker's own bookkeeping, and an assigned source's `rate_budget` its admin's
 # declared rate, which inspect answers to an admin. `checks_held` and
-# `checks_held_total` are derived from the stored record of held files (`sync_of`).
+# `checks_held_total` are derived from the stored record of held files, and `containers`
+# and `containers_total` from the stored container entries (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -1207,8 +1209,13 @@ def sync_of(detail: str) -> dict[str, Any]:
     and neither does a stored word outside `CUT_REASONS`. The files a required
     regression suite holds are listed by address, at most `CHECKS_HELD_SHOWN`, each
     with the hash results are recorded under; `checks_held_total` counts every one, the
-    ones past the record's bound included."""
-    return sync_of_state(json_object(detail))
+    ones past the record's bound included. The source's containers are listed failing and
+    behind first, at most `source_containers.CONTAINERS_SHOWN_MAX`, and
+    `containers_total` counts every one."""
+    state = json_object(detail)
+    shown = sync_of_state(state)
+    shown.update(source_containers.shown(state.get(source_containers.CONTAINERS)))
+    return shown
 
 
 def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:

@@ -1497,7 +1497,10 @@ def test_a_channel_not_found_then_another_answer_is_settled_or_left(
     assert result.kind_state["slack_channels"][DESIGN]["status"] == status
     assert result.kind_state["slack_channels"][LEADERSHIP]["status"] == "ok"
     if status == "ok":
-        assert result.status == "failed"
+        # Unsettled: the channel fails alone, and the other one is read.
+        assert result.status == "ok"
+        assert result.containers[DESIGN]["health"] == "failing"
+        assert result.containers[LEADERSHIP]["health"] == "ok"
     else:
         assert result.kind_state["slack_channels"][DESIGN]["stopped_at"]
 

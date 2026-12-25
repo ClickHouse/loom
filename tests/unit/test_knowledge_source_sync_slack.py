@@ -1126,7 +1126,11 @@ def test_one_channel_s_failure_ends_only_its_legs(
     world.slack.messages[LEADERSHIP] = [_msg(DAY, "budget")]
     world.slack.queue("conversations.history", httpx.Response(503))
     result = _turn(world, src, monkeypatch)
-    assert result.status == "failed" and "http_503" in result.error
+    # The failure is the channel's: the turn ends ok and incomplete.
+    assert result.status == "ok" and not result.complete
+    assert result.marks == [source_sync.TurnMark.CONTAINER_FAILED]
+    assert result.containers[DESIGN]["health"] == "failing"
+    assert "http_503" in result.containers[DESIGN]["error"]
     assert docs.written() == [_day_uri(LEADERSHIP, DAY)]
     design = [r for r in _requests_of(world, "conversations.history")]
     assert sum(r.url.params["channel"] == DESIGN for r in design) == 1  # not walked

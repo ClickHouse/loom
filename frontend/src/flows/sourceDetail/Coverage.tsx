@@ -16,6 +16,7 @@ import { progressText } from "../../lib/sourceColumns";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { SlackNotice } from "../SlackNotice";
+import { Containers } from "./Containers";
 import { coverageControlsShown } from "./sections";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
 
@@ -120,8 +121,9 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
 }
 
 /**
- * How much of a source Loom has read: its progress line for every reader, and for the
- * place's administrator the controls over what it reads (a Slack source's channels, and
+ * How much of a source Loom has read: its progress line for every reader, the health of
+ * each of its channels or projects for a reader shown its details, and for the place's
+ * administrator the controls over what it reads (a Slack source's channels, and
  * those its follow item found that wait for their notice). Another reader is told how
  * many channels wait, never which.
  */
@@ -150,6 +152,7 @@ export function Coverage({
       <MetaList>
         <MetaRow label="Progress">{progressText(detail)}</MetaRow>
       </MetaList>
+      {!hidden && <Containers detail={detail} />}
       {controls ? (
         <>
           <WaitingChannels

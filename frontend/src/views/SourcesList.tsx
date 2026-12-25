@@ -58,6 +58,7 @@ import {
   heldLinkText,
   isAssignedSource,
   isWorkerSource,
+  laggingLine,
   canReadAgain,
   channelName,
   channelStatusWords,
@@ -318,6 +319,7 @@ function SourceRow({
   // it stopped reading, and a warning once it follows Slack's deletions and edits more
   // than 26 hours late. The follow times themselves are in its details.
   const limit = privateSync ? "" : rateLimitLine(s.sync);
+  const lagging = privateSync ? "" : laggingLine(s);
   const slack = s.kind === "slack" && !privateSync;
   const stoppedChannels = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok") : [];
   const channelLine = stoppedChannels.length
@@ -583,6 +585,7 @@ function SourceRow({
         {channelLine && <div className="text-xs text-text-muted break-words">{channelLine}</div>}
         {limit && <div className="text-xs text-text-muted break-words">{limit}</div>}
         {follow?.behind && <div className="text-xs text-warn break-words">{follow.text}</div>}
+        {lagging && <div className="text-xs text-warn break-words">{lagging}</div>}
         {errorShown && <div className="text-xs text-text-muted break-words">{s.sync.error}</div>}
       </div>
       {items.length > 0 && <RowMenu name={s.name} items={items} onOpen={onMenu} />}

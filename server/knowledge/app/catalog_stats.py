@@ -40,7 +40,7 @@ from server.core.datetimes import as_aware_utc, parse_iso_aware
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_tags
 from server.knowledge.app.catalog_tags import Owner
-from server.knowledge.domain import catalog_card, modes, slack
+from server.knowledge.domain import catalog_card, modes, slack, source_containers
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain.source_contract import (
     ClockName,
@@ -138,10 +138,13 @@ def bounds_for(src: KnowledgeSource) -> LagBounds:
 
 
 def synced_at(src: KnowledgeSource, detail: Mapping[str, Any]) -> datetime | None:
-    """When the source last synced: a worker's last verified turn, else its last turn."""
+    """When the source last synced: a worker's last verified turn, else its last turn or,
+    when earlier, its live containers' earliest synced-through time, as its health reads
+    it (`source_containers.synced_at`)."""
     if is_worker_source(src):
         return schedule.parsed_time(schedule.turn_state(dict(detail)).verified_at)
-    return schedule.parsed_time(sync_of_state(dict(detail)).get("last_synced_at"))
+    last = schedule.parsed_time(sync_of_state(dict(detail)).get("last_synced_at"))
+    return source_containers.synced_at(last, detail.get(source_containers.CONTAINERS))
 
 
 def clocks_of(

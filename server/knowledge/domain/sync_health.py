@@ -8,7 +8,10 @@ otherwise judged as its copies are (`source_worker_schedule.source_freshness`): 
 after a verified turn within `SILENT_SECONDS`, `not_syncing` past it. One Loom syncs
 itself reads `behind` or `current` by how long ago it last synced against its bound, the
 sync interval times `knowledge_source_age_objective_factor`
-(`source_contract.content_bound_s`). A source with no stamp is never `current`: a
+(`source_contract.content_bound_s`); for a source whose turns record containers (channels,
+projects) that is the earlier of its last turn and its live containers' earliest
+synced-through time (`source_containers.synced_through`), so one container that lags holds
+its source behind. A source with no stamp is never `current`: a
 worker's source then reads `unknown`, and one Loom syncs reads `behind` while its first
 import runs. A status this build does not know reads `unknown`, with no bound.
 """
@@ -20,6 +23,7 @@ from datetime import datetime
 from typing import Any, Final, Literal, get_args
 
 from server.core.read_envelope import SourceState
+from server.knowledge.domain import source_containers
 from server.knowledge.domain import source_worker_schedule as turns
 from server.knowledge.domain.mcp_worker_source import WorkerFailure
 from server.knowledge.domain.source_contract import content_bound_s
@@ -103,7 +107,9 @@ def _synced(
         verified = turns.parsed_time(turns.turn_state(detail).verified_at)
         return SourceHealth(_WORKER_STATES[freshness], verified, bound)
     shown = sync_of_state(detail)
-    at = turns.parsed_time(shown.get("last_synced_at"))
+    at = source_containers.synced_at(
+        turns.parsed_time(shown.get("last_synced_at")), detail.get(source_containers.CONTAINERS)
+    )
     status = shown.get("status", "")
     if status in FAILING:
         return SourceHealth("not_syncing", at, bound)

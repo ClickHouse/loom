@@ -266,6 +266,59 @@ private work records a code and no outcome, and a worker row read by anyone but 
 platform administrator keeps the outcome's numbers and flags only, so the source's
 reason is the one to act on.
 
+### A source's containers
+
+A Slack source reads channels and a Linear source reads projects. Each of these
+containers keeps its own entry under the `containers` key of the source's sync-state
+`detail`, so one that fails holds only itself:
+
+| Field                               | What it holds                                                                                                    |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `health`                            | `ok`, `failing`, `rate_limited`, `no_access` or `stopped`. Slack and Linear write `ok`, `failing` and `stopped`. |
+| `synced_through`                    | Every change in the container before this time is in Loom; empty before its first complete read.                 |
+| `error`                             | A fixed code of why it is not `ok` (`http_503`, `not_found`, `archived`), never the upstream's text.             |
+| `health_since`, `failures`          | Since when it has had its health, and the turns in a row it was `failing`, `rate_limited` or `no_access`.        |
+| `failing_items`, `failing_item_ids` | Its documents given up after three failed passes, and the first five ids in order.                               |
+
+- **A failing container.** A Slack channel or Linear project whose read fails is recorded
+  `failing` with the client's error code. Its position (a channel's `since` and
+  `read_from`) and its `synced_through` stay where they were, and the other containers go
+  on. The turn ends `ok`, with `sync.error` saying a container could not be read. It
+  counts as incomplete, so it retires nothing and leaves the stamp where it was. The
+  turn fails only when every container it could read failed, and then it keeps the
+  first one's error. `cut_reason` does not count a failing container: the turn was not
+  cut, one of its readers failed.
+- **Synced through.** A Slack channel's time is the start of the leg that reached the
+  present, less the clock skew the leg allows. A Linear project's time is the start of
+  the listing, and only when the turn handled every document the listing found.
+- **Stopped.** A channel that turned private, was archived or deleted, or that the app
+  was removed from is `stopped`, with its status as the code. Every surface leaves it
+  out of the source's time, so it never holds the source behind. A channel the app was
+  removed from still fails the turn, as the step that fixes it, inviting the app back,
+  is the administrator's.
+- **The source's time.** A source with containers is synced through the earlier of its
+  `last_synced_at` and the earliest live container's time. A container never read whole
+  counts from when it was first recorded. The source's health (a read's coverage, the
+  lagging container) and its catalogue card use that time, so a source whose one
+  channel lags reads `behind` once that channel passes the bound, while its status
+  stays `ok`.
+- **Surfaces.** `knowledge.source.list` and `inspect` answer `sync.containers` (at most
+  50: failing ones first, then the one synced longest ago, stopped ones last) and
+  `sync.containers_total`, and name the container past the freshness bound longest in
+  `sync.lagging_container`. A Linear project is named by its id, because the turn reads
+  no project name. The health line of `loom knowledge source list` ends with the
+  container behind longest. The dashboard shows a table of the containers in the
+  source's details and a `Behind:` line on its row. A mirrored source shows none of
+  them, as it shows none of its counts.
+- **Failing items.** Each turn records which container listed each document, and the
+  record counts the `file_waits` entries given up after three failed passes under their
+  container; the map keeps its one entry per document. A container the turn did not
+  list keeps its stored count.
+- **Other kinds.** Google Drive and Notion list a source as one stream, a changes feed or
+  a search, and a failing document already holds their stamp only until the give-up
+  count, so they have no container to keep apart. A recording source and a source a
+  worker syncs report the turn as a whole.
+
 ### What a quiet turn asks of the upstream
 
 A quiet turn is a turn of a source that already completed one, with no request waiting,
@@ -4160,6 +4213,12 @@ statements and census keys against these, and its tests pin each one:
   so the rotation pauses on that build's turns
   ([revalidation](#revalidation)). Both builds take the source's turn lease, so a pass
   never overlaps a turn of the other build.
+- **Containers.** The entries are a key of a state row both builds write, so they need
+  no migration. A build without them fails the turn when one container fails and
+  writes the key back as it read it. A build that reads them takes the source's time
+  from entries an older build's turns left unchanged, so a source that only older
+  builds synced reads `behind` until a newer build's turn reads its containers again
+  ([a source's containers](#a-sources-containers)).
 
 Each implementing pull request adds its rule to [rolling upgrades](rolling-upgrades.md),
 and pins this section's N-1 behaviour with a test that runs today's `check`, `rotate`,
@@ -4178,6 +4237,10 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 - The gate of `add`, `update`, `check`, `sync_now` and `remove` takes `writer`, with
   `admin` checked by the handler for shared and crawl sources; `rotate` is refused for a
   connected source.
+- A Slack or Linear turn in which one channel or project fails ends `ok`, with a code in
+  `sync.error`, and only a turn in which every one failed ends `failed`. Incidents and
+  failure counts do not count such a turn; the source reads `behind` once that
+  container passes the freshness bound ([a source's containers](#a-sources-containers)).
 
 ## Settings
 

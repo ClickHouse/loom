@@ -434,7 +434,9 @@ def health_lines(out: Mapping[str, Any]) -> list[str]:
     """One line per listed source whose sync state carries its health: `<name>: health
     behind; last synced <time>; success age 3 h 5 min (bound 2 h)`, then when its
     upstream budget is paused until, and to a caller who reads them its failed items as
-    Health → Sources words them. An older server's entry, with no health, gives no line."""
+    Health → Sources words them, ending `, behind in <container>` when one of its channels
+    or projects is past the bound (a Linear project by its id). An older server's entry,
+    with no health, gives no line."""
     lines = []
     for source in _sources(out):
         sync = source.get("sync")
@@ -454,7 +456,11 @@ def health_lines(out: Mapping[str, Any]) -> list[str]:
             parts.append(f"paused until {_utc_minute(rate['paused_until'])}")
         if isinstance(counts := sync.get("failed_counts"), Mapping):
             parts.append(f"failures: {_failures(counts)}")
-        lines.append(f"{_shown(source.get('name') or '')}: {'; '.join(parts)}")
+        line = f"{_shown(source.get('name') or '')}: {'; '.join(parts)}"
+        if lagging := sync.get("lagging_container"):
+            project = "project " if source.get("kind") == "linear" else ""
+            line += f", behind in {project}{_shown(lagging)}"
+        lines.append(line)
     return lines
 
 

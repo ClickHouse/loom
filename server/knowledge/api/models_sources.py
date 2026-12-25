@@ -47,6 +47,14 @@ from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RP
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
+from server.knowledge.domain.source_containers import (
+    CONTAINER_ID_MAX,
+    CONTAINER_NAME_MAX,
+    CONTAINERS_SHOWN_MAX,
+    ERROR_MAX,
+    FAILING_IDS_SHOWN,
+    ContainerHealth,
+)
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
@@ -759,6 +767,48 @@ class KnowledgeSourceSyncFields(BaseModel):
     )
 
 
+class KnowledgeSourceContainer(BaseModel):
+    """One container of a source: a Slack channel or a Linear project.
+
+    It keeps its own health and synced-through time, so its failure holds it alone."""
+
+    id: str = Field(..., max_length=CONTAINER_ID_MAX, description="The channel's or project's id.")
+    name: str = Field(
+        default="",
+        max_length=CONTAINER_NAME_MAX,
+        description="The channel's name; a Linear project's id, since its turn reads no name.",
+    )
+    health: ContainerHealth = Field(
+        ...,
+        description="ok, failing, rate_limited, no_access, or stopped: no longer read (private, "
+        "archived, deleted or left), which never holds the source behind.",
+    )
+    error: str = Field(
+        default="",
+        max_length=ERROR_MAX,
+        description="A fixed code of why it is not ok, never the upstream's text; empty when ok.",
+    )
+    synced_through: str = Field(
+        default="",
+        description="Every change in it before this time is in Loom, ISO UTC; empty before "
+        "its first complete read.",
+    )
+    health_since: str = Field(
+        default="", description="Since when it has its health, ISO UTC; when first seen otherwise."
+    )
+    failures: int = Field(default=0, ge=0, description="Sync passes in a row it failed; 0 when ok.")
+    failing_items: int = Field(
+        default=0,
+        ge=0,
+        description="Its documents given up after three failed passes, which hold it back no more.",
+    )
+    failing_item_ids: list[str] = Field(
+        default_factory=list,
+        max_length=FAILING_IDS_SHOWN,
+        description="The ids of the first 5 of those documents, in order.",
+    )
+
+
 class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
@@ -1039,6 +1089,23 @@ class KnowledgeSourceSync(BaseModel):
     # switched_off, switch_unread, no_model, held, held:<code> or pass_bound. '' when
     # none.
     extract_error: str = ""
+    containers: list[KnowledgeSourceContainer] = Field(
+        default_factory=list,
+        max_length=CONTAINERS_SHOWN_MAX,
+        description="Slack and Linear only: the source's channels or projects, each with its "
+        "own health, failing and behind first, at most 50; none for a mirrored source.",
+    )
+    containers_total: int = Field(
+        default=0,
+        ge=0,
+        description="How many containers the source has, those not listed included.",
+    )
+    lagging_container: str = Field(
+        default="",
+        max_length=CONTAINER_NAME_MAX,
+        description="The container past the source's freshness bound longest, a Linear "
+        "project by its id; empty when none is.",
+    )
 
 
 class KnowledgeSourceAccessRule(BaseModel):

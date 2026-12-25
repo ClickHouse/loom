@@ -487,6 +487,15 @@ source's `sync` block, each '' until it is first known:
 | `slack_reply_edits_reflected_at`     | reply edits in threads with a message in the last 7 days                 |
 | `slack_old_reply_edits_reflected_at` | reply edits in older threads                                             |
 
+A channel a turn cannot read holds only itself. The turn reads the other channels and
+ends `ok`, and the failing channel keeps its place, so the next turn reads it from where
+it stopped. The turn fails only when no channel could be read, or when the app was
+removed from a channel ([when a channel changes](#when-a-channel-changes)). Each
+channel's health and the time every change in it before is in Loom show in the
+source's details and in `sync.containers`; once a channel falls past the source's
+freshness bound, the source reads `behind` and its Sources row names that channel
+([a source's containers](../architecture/document-sources.md#a-sources-containers)).
+
 When Slack asks Loom to wait, or the source's
 [upstream budget](../architecture/upstream-budgets.md) refuses a request for longer than
 the turn may wait, the turn ends `rate_limited` and the source's `sync.paused_until` shows

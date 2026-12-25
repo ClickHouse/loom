@@ -3315,6 +3315,35 @@ describe("a slack source's row", () => {
     const menu = await screen.findByRole("menu", { name: "Actions for eng-slack" });
     expect(within(menu).queryByRole("menuitem", { name: "Read a channel again…" })).toBeNull();
   });
+
+  // Fails when a source that falls behind on one channel does not name it, when a Linear
+  // project reads as a bare id, or when a source none of whose containers lags, or one a
+  // server a release behind lists, gets the line.
+  it("names the channel or project behind longest, and nothing when none is", async () => {
+    const lagging = (s: KnowledgeSource, name: string): KnowledgeSource => ({
+      ...s,
+      sync: { ...s.sync, containers_total: 2, lagging_container: name },
+    });
+    const LINEAR: KnowledgeSource = {
+      ...LISTED.sources[0]!,
+      name: "tracker",
+      kind: "linear",
+      config: { project_ids: ["0b6d7a52"] },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [lagging(SLACK, "design"), lagging(LINEAR, "0b6d7a52")],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const line = within(await row()).getByText("Behind: design");
+    expect(line).toHaveClass("text-warn");
+    const tracker = (await screen.findByRole("button", { name: "tracker" })).closest("li") as HTMLElement;
+    expect(within(tracker).getByText("Behind: project 0b6d7a52")).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [lagging(SLACK, "")] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect((await row()).textContent).not.toMatch(/Behind:/);
+  });
 });
 
 describe("a source's retention", () => {

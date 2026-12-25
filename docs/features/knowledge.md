@@ -2795,8 +2795,11 @@ wiki: health behind; last synced 2026-12-13 15:05 UTC; success age 3 h 5 min (bo
 The contract line adds the link pattern's check, `requalify` when a run lost a word an
 earlier run proved, and whether a pending revision is approvable. The success age runs
 from the source's registration when no turn has succeeded yet. The health line adds
-`paused until <time>` while the upstream budget holds the source back, and the failures
-when the entry counts them.
+`paused until <time>` while the upstream budget holds the source back, the failures
+when the entry counts them, and ends `, behind in <channel>` when one of a Slack
+source's channels is past the bound (`, behind in project <id>` for a Linear source):
+the channel or project behind longest
+([a source's containers](../architecture/document-sources.md#a-sources-containers)).
 
 A turn lists the source's files. Its first turn, a turn `sync_now(full=true)` or an
 `update` asked for (a later `sync_now` without `full` leaves that request as it is) and

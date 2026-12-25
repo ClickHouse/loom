@@ -138,6 +138,33 @@ export interface KnowledgeSourceSync {
   /** Documents the last turn did not write because the source's secret policy refuses
    *  a document that holds a credential-shaped value. */
   documents_refused?: number;
+  /** Slack and Linear only: the source's channels or projects, failing and behind first, at
+   *  most 50. Absent from an older server. */
+  containers?: KnowledgeSourceContainer[];
+  /** How many containers the source has, those not listed included. */
+  containers_total?: number;
+  /** The name of the container past the source's freshness bound longest (a Linear
+   *  project's id); "" when none is, and absent from an older server. */
+  lagging_container?: string;
+}
+
+/** One container of a source: a Slack channel or a Linear project, with its own health. */
+export interface KnowledgeSourceContainer {
+  id: string;
+  /** A channel's name; a Linear project's id. */
+  name: string;
+  /** ok · failing · rate_limited · no_access · stopped; a later server may send another. */
+  health: string;
+  /** A fixed code of why it is not ok; "" when ok. */
+  error: string;
+  /** Every change in it before this time is in Loom; "" before its first complete read. */
+  synced_through: string;
+  health_since: string;
+  /** Sync passes in a row it failed. */
+  failures: number;
+  /** Its documents given up after three failed passes, and the first five ids. */
+  failing_items: number;
+  failing_item_ids: string[];
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -1905,6 +1932,42 @@ export function absentHeldLine(sync: Pick<KnowledgeSourceSync, "absent_held" | "
   return one
     ? `${what} is no longer listed at the source. Loom kept it, because a listing that drops this many at once is not trusted. It stays searchable until a full sync lists it again or someone accepts the loss.`
     : `${what} are no longer listed at the source. Loom kept them, because a listing that drops this many at once is not trusted. They stay searchable until a full sync lists them again or someone accepts the loss.`;
+}
+
+/** The name a surface shows for a container of a source of `kind`: a Linear project by its
+ *  id, which is all its turn reads, and any other container (a channel) by its name. */
+export function containerLabel(kind: string, name: string): string {
+  return kind === "linear" ? `project ${name}` : name;
+}
+
+/** A source row's line naming the container past its freshness bound longest; "" when none
+ *  is, and from an older server. */
+export function laggingLine(s: { kind: string; sync: Pick<KnowledgeSourceSync, "lagging_container"> }): string {
+  const name = s.sync.lagging_container ?? "";
+  return name ? `Behind: ${containerLabel(s.kind, name)}` : "";
+}
+
+/** The words of a container's health; a word a later server sends is shown as it is. */
+export const CONTAINER_HEALTH: Record<string, { text: string; state: "success" | "warning" | "danger" | "neutral" }> = {
+  ok: { text: "OK", state: "success" },
+  failing: { text: "Failing", state: "danger" },
+  rate_limited: { text: "Rate limited", state: "warning" },
+  no_access: { text: "No access", state: "danger" },
+  stopped: { text: "Stopped", state: "neutral" },
+};
+
+/** A container's documents given up after three failed passes, with up to five ids; "" when
+ *  none is. */
+export function containerLine(c: Pick<KnowledgeSourceContainer, "failing_items" | "failing_item_ids">): string {
+  if (!(c.failing_items > 0)) return "";
+  const ids = c.failing_item_ids.join(", ");
+  const more = c.failing_items > c.failing_item_ids.length ? ", …" : "";
+  return `${fmtInt(c.failing_items)} given up after three failed passes: ${ids}${more}`;
+}
+
+/** Under a containers table that lists fewer than the source has; "" when it lists all. */
+export function containersShownLine(shown: number, total: number): string {
+  return total > shown ? `Showing ${fmtInt(shown)} of ${fmtInt(total)} containers; failing and behind first` : "";
 }
 
 /** What an assigned source's row says while its copies are gone because nobody verified

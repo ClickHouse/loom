@@ -11325,6 +11325,19 @@ type KnowledgeSourceCheckOutput struct {
 	MissingScope *string                   `json:"missing_scope,omitempty"`
 }
 
+// KnowledgeSourceContainer is a model used by Loom operations.
+type KnowledgeSourceContainer struct {
+	ID             string    `json:"id"`
+	Name           *string   `json:"name,omitempty"`
+	Health         string    `json:"health"`
+	Error          *string   `json:"error,omitempty"`
+	SyncedThrough  *string   `json:"synced_through,omitempty"`
+	HealthSince    *string   `json:"health_since,omitempty"`
+	Failures       *int64    `json:"failures,omitempty"`
+	FailingItems   *int64    `json:"failing_items,omitempty"`
+	FailingItemIds *[]string `json:"failing_item_ids,omitempty"`
+}
+
 // KnowledgeSourceCopyCounts is a model used by Loom operations.
 type KnowledgeSourceCopyCounts struct {
 	ExpiredSourcesWeek *int64 `json:"expired_sources_week,omitempty"`
@@ -11908,6 +11921,9 @@ type KnowledgeSourceSync struct {
 	FlaggedPinned                 *int64                              `json:"flagged_pinned,omitempty"`
 	Unextracted                   *int64                              `json:"unextracted,omitempty"`
 	ExtractError                  *string                             `json:"extract_error,omitempty"`
+	Containers                    *[]KnowledgeSourceContainer         `json:"containers,omitempty"`
+	ContainersTotal               *int64                              `json:"containers_total,omitempty"`
+	LaggingContainer              *string                             `json:"lagging_container,omitempty"`
 }
 
 // KnowledgeSourceSyncFields is a model used by Loom operations.

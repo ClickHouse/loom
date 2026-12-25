@@ -62,6 +62,13 @@ listed again and its written files are skipped by revision. A listing that outla
 pass budget writes nothing (no time is left to write), so a source's listing must fit in
 one pass; the item and walk bounds keep it there.
 
+A kind whose source reads several containers (a chat source's channels, a tracker
+source's projects) records each one's outcome (`TurnResult.container`) in the sync
+state's `containers` (`source_containers`). A container that fails keeps its
+synced-through time and leaves the turn incomplete, so nothing is retired and the stamp
+holds, while the others advance and the turn ends ok; a turn fails when every container
+failed.
+
 A turn of a kind whose listing cannot report a removal, a move or a child record's edit
 ends with that kind's revalidation pass (`revalidation`), which hands the kind's
 revalidator its oldest-checked copies and retires nothing.
@@ -180,6 +187,7 @@ from server.knowledge.domain import (
     hidden_text,
     kinds,
     slack_follow,
+    source_containers,
     source_fields,
     transcripts,
 )
@@ -189,6 +197,12 @@ from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.removals import Decided
+from server.knowledge.domain.source_containers import (
+    CONTAINER_ID_MAX,
+    CONTAINER_NAME_MAX,
+    ERROR_MAX,
+    ContainerHealth,
+)
 from server.knowledge.domain.source_controls import (
     RULES_UNREADABLE,
     Change,
@@ -382,6 +396,13 @@ class TurnMark(StrEnum):
     INCOMPLETE_SEARCH = "listing: incomplete search"
     ITEM_LOST = "listing: an item listed nothing"
     INCOMPLETE_RESULT = "listing: incomplete result"
+    # One container (a channel, a project) could not be read; the others went on.
+    CONTAINER_FAILED = "listing: a container could not be read"
+
+
+# The marks that are no reader's bound: the pass bound has its own reason, and a failed
+# container stopped only itself.
+_NOT_CUTS = frozenset({TurnMark.PASS_BOUND, TurnMark.CONTAINER_FAILED})
 
 
 class _Unread(Enum):
@@ -487,6 +508,38 @@ class TurnResult:
     # A rate-limited turn: when the source's upstream budget lets the next request out,
     # ISO UTC; '' on any other ending.
     paused_until: str = ""
+    # The containers (channels, projects) the turn read, by id (`container`); the
+    # source's container ids now, None for a kind that keeps none or a turn that did
+    # not learn them; and the container each listed item is under, by item id.
+    # `_record_turn` merges them into the sync state's `containers`.
+    containers: dict[str, source_containers.Seen] = field(default_factory=dict)
+    container_ids: frozenset[str] | None = None
+    listed_in: dict[str, str] = field(default_factory=dict)
+
+    def container(
+        self,
+        cid: str,
+        *,
+        name: str,
+        health: ContainerHealth,
+        synced_through: str | None = None,
+        error: str = "",
+    ) -> None:
+        """Record one container's outcome this turn; a later record of it keeps the time
+        an earlier one reached. A failing container marks the turn incomplete
+        (`CONTAINER_FAILED`): nothing is retired and the stamp holds, while the status is
+        left to the turn-wide rules, so one container's failure fails no source."""
+        key = cid[:CONTAINER_ID_MAX]
+        if synced_through is None and (prior := self.containers.get(key)) is not None:
+            synced_through = prior["synced_through"]
+        self.containers[key] = source_containers.Seen(
+            name=name[:CONTAINER_NAME_MAX],
+            health=health,
+            synced_through=synced_through,
+            error=error[:ERROR_MAX],
+        )
+        if health == "failing":
+            self.mark(TurnMark.CONTAINER_FAILED)
 
     def fail(self, status: str, error: str) -> None:
         """The turn ends `status` with `error`, as a pair: the first plain failure
@@ -525,12 +578,13 @@ class TurnResult:
     def cut_reason(self) -> str:
         """Which bound cut the turn short, one of `CUT_REASONS`; '' when it ran to its
         end. The pass bound leads, as it leads the error text: a listing mark is set
-        before any document is handled, so it would otherwise hide every pass cut."""
+        before any document is handled, so it would otherwise hide every pass cut. A
+        failed container cut nothing short: its entry in `containers` says so."""
         if self.pass_bound:
             return self.pass_bound
         if self.status == "rate_limited":
             return CUT_RATE_LIMITED
-        if any(mark is not TurnMark.PASS_BOUND for mark in self.marks):
+        if any(mark not in _NOT_CUTS for mark in self.marks):
             return CUT_READER_BOUND
         return ""
 
@@ -3001,6 +3055,8 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
         # turn that fails or stops short keeps the last one.
         detail["last_complete_at"] = now
     detail.update(turn.kind_state)
+    if turn.container_ids is not None or turn.containers:
+        _record_containers(detail, turn, now)
     blocked = merge_blocked(detail.get("blocked"), checked=turn.block_checked, found=turn.blocked)
     if blocked:
         detail["blocked"] = blocked
@@ -3027,6 +3083,23 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
                 detail["checks_held_over"] = turn.checks_held_over
     detail.pop("checks_released", None)  # a turn's own, never stored
     turn.checks_held_total = checks_held_in(detail)[1]
+
+
+def _record_containers(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
+    """The turn's container records merged into the sync state's `containers`, each
+    container the turn read whole counting its items given up after `_WAIT_PASSES`. A
+    malformed stored entry is dropped and logged, never raised on."""
+    key = source_containers.CONTAINERS
+    containers, dropped = source_containers.merge(
+        detail.get(key), turn.containers, turn.container_ids, now=now
+    )
+    if dropped:
+        log.info("knowledge_source_sync: dropped %d malformed container entries", dropped)
+    if turn.waits_read:
+        source_containers.count_failing(
+            containers, turn.containers, turn.waits, turn.listed_in, passes=_WAIT_PASSES
+        )
+    detail[key] = containers
 
 
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
