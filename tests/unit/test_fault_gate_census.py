@@ -8,11 +8,12 @@ ClickHouse-only documents, which its profile checks in its place.
 Content shards: a planted shard table, content lease kind or content worker fails until a
 content case lists it or a row names it. A content module imports the content directory or a
 content module of its own domain; the closure stops at the domain. The census reads the
-lease kinds every content module declares in a tuple, and a module that imports the leases
-must declare them when it imports the directory, is a module of its domain such a module
-imports (a lease helper) or is a content worker's module; other content modules are not
-asked. A row its owner's case covers must go, a case of another owner does not replace it,
-and a mechanism the plan gives one owner needs that owner's case or row, beside which other
+lease kinds declared in a tuple by every content module, every module of its domain a
+content module imports (a lease helper) and every content worker's module. A module that
+imports the leases must declare them when it imports the directory, is a module of its
+domain such a module imports or is a content worker's module; other modules are not asked. A
+row its owner's case covers must go, a case of another owner does not replace it, and a
+mechanism the plan gives one owner needs that owner's case or row, beside which other
 owners' cases may list it."""
 
 from __future__ import annotations
@@ -293,9 +294,9 @@ def test_lease_kinds_are_required_near_the_directory_not_across_its_closure(tree
 
 
 def test_a_content_module_above_the_directory_that_declares_kinds_is_read(tree: Path) -> None:
-    """A store module reads the shard and an app writer above it takes the lease. The writer
-    need not declare its kinds, but those it declares are content leases and a malformed
-    declaration fails."""
+    """A store module reads the shard and an app writer above it takes the lease, itself or
+    through a helper. Neither needs to declare its kinds, but those they declare are content
+    leases and a malformed declaration fails."""
     _plant(
         tree, "server/knowledge/store/shard_heads.py", "from server.core import content_directory\n"
     )
@@ -310,6 +311,21 @@ def test_a_content_module_above_the_directory_that_declares_kinds_is_read(tree: 
     _plant(tree, writer, f'{imports}LEASE_KINDS = ["planted-writer:x"]\n')
     assert census.check(tree, registered=()) == [
         f"{writer}:3: LEASE_KINDS is not a tuple of lease kinds"
+    ]
+
+    helper = "server/knowledge/app/writer_lease.py"
+    reads = "from server.knowledge.store import shard_heads\n"
+    _plant(tree, writer, f"{reads}from server.knowledge.app import writer_lease\n")
+    leases = "from server.core import leases\n"
+    _plant(tree, helper, leases)
+    assert census.check(tree, registered=()) == []
+    _plant(tree, helper, f'{leases}LEASE_KINDS = ("planted-writer",)\n')
+    assert census.check(tree, registered=()) == [
+        "lease planted-writer has no fault case or census row"
+    ]
+    _plant(tree, helper, f'{leases}LEASE_KINDS = ["planted-writer:x"]\n')
+    assert census.check(tree, registered=()) == [
+        f"{helper}:2: LEASE_KINDS is not a tuple of lease kinds"
     ]
 
 

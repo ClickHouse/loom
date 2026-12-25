@@ -1743,14 +1743,15 @@ change that adds a mechanism adds its row and its case. A row may instead state 
 is needed. On content shards the census also lists each table the content-shard schema
 creates, each worker of `server/workers/registry.py` whose module is a content module or
 imports one, and each lease kind in the `LEASE_KINDS` tuple of a content module, of a module
-of its package that a module importing the directory imports (where a lease helper sits) or
+of its package that a content module imports, at any depth (where a lease helper sits), or
 of a content worker's module. A content module imports the content directory, or a content
 module of its own package under `server/` (such as `server/knowledge/`), at any depth: a
 worker sits a few imports above the store module that reads a shard. A module that imports
-`server/core/leases.py` must assign `LEASE_KINDS` when it imports the directory, is such a
-helper or is a content worker's module. Each such table, worker and lease kind needs a
-content case that covers it or a row; a row may name the change whose case will cover it,
-and only a case of that change replaces it.
+`server/core/leases.py` must assign `LEASE_KINDS` only when it imports the directory, is a
+module of its package that a module importing the directory imports or is a content worker's
+module. Each such table, worker and lease kind needs a content case that covers it or a row;
+a row may name the change whose case will cover it, and only a case of that change replaces
+it.
 
 `scripts/gates/testsupport/fault_gate/cases.py` registers the content cases. Each case has
 one owner, the change that adds the mechanism it faults, and lands with that change; the

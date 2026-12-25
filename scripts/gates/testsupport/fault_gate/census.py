@@ -15,17 +15,17 @@ in its cell").
 
 Content shards add three triggers: every table the content-shard schema's migrations create
 and no later one drops, every worker of server/workers/registry.py whose module is a content
-module or imports one, and every lease kind in the `LEASE_KINDS` tuple a content module must
-assign when it imports server/core/leases.py, as must each module of its domain it imports,
-where a lease helper sits. A content module imports the content directory, which every path
-to a shard reads, or a content module of its own domain (its package under server/, such as
-server/knowledge/), since a worker or an app module sits a few imports above the store
-module that reads a shard. Each mechanism needs a fault case of the content profile that
-lists it (cases.py), or a row: one naming the change whose case will cover it (`owner`), or
-one saying why no case is needed (`reason`). A case of the owner replaces an owner row, and
-any case a reason row. A mechanism the plan gives to one owner (cases.OWNED) needs that
-owner's case or row, and other owners' cases may list it too. Several passes hold no lease
-of their own, so the worker list is what makes them visible.
+module or imports one, and every lease kind in a `LEASE_KINDS` tuple (content_mechanisms
+names the modules whose tuple is read and those that must assign one). A content module
+imports the content directory, which every path to a shard reads, or a content module of its
+own domain (its package under server/, such as server/knowledge/), since a worker or an app
+module sits a few imports above the store module that reads a shard. Each mechanism needs a
+fault case of the content profile that lists it (cases.py), or a row: one naming the change
+whose case will cover it (`owner`), or one saying why no case is needed (`reason`). A case
+of the owner replaces an owner row, and any case a reason row. A mechanism the plan gives to
+one owner (cases.OWNED) needs that owner's case or row, and other owners' cases may list it
+too. Several passes hold no lease of their own, so the worker list is what makes them
+visible.
 """
 
 from __future__ import annotations
@@ -581,12 +581,13 @@ def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
     A content module imports the content directory, or a content module of its own domain: a
     worker or an app module sits a few imports above the store module that reads a shard.
     The closure stays within a domain, since across domains nearly every module reaches
-    every other. LEASE_KINDS is read from every content module, from each module of its
-    domain that a module importing the directory imports (where a lease helper sits) and
-    from the content workers' own modules. The modules near the directory (those that import
-    it and those helpers) and the workers' modules must assign it when they import the
-    leases; other content modules need not, since above a module much of its domain imports
-    sits most of the domain."""
+    every other. LEASE_KINDS is read from every content module, from every module of its
+    domain a content module imports at any depth (where a lease helper sits) and from the
+    content workers' own modules: reading more only adds kinds a module declares. A module
+    that imports the leases must assign it only near the directory: when it imports the
+    directory, is a module of its domain that a module importing the directory imports or is
+    a content worker's module. Other modules need not, since above a module much of its
+    domain imports sits most of the domain."""
     sources = content_sources(root)
     # Each module's imports of its own domain's modules, and the reverse.
     below = {
@@ -602,7 +603,7 @@ def content_mechanisms(root: Path) -> tuple[set[tuple[str, str]], list[str]]:
     by_worker = content_workers(root, modules, sources)
     near = {n for m in seeds for n in (m, *below[m])}
     worker_sources = {s.path: s for s in by_worker.values()}
-    read = {sources[m].path: sources[m] for m in modules | near} | worker_sources
+    read = {sources[m].path: sources[m] for m in _reach(modules, below)} | worker_sources
     required = {sources[m].path for m in near} | set(worker_sources)
     kinds, problems = lease_kinds(root, [read[p] for p in sorted(read)], required)
     found = {("table", t) for t in shard_tables(root)}
