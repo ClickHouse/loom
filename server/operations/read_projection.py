@@ -12,10 +12,9 @@ note when set, on a get row, and with a time field also `verdict`, `withheld` an
 `protected`, `expired`, the scope fields, what marks a private note, the code state and a
 copied row's `source_class` on a list entry, and on a list at another time also `verdict`,
 `withheld`, `since` and `source_class`; the address, what says which answer it is, the
-span, the class, the `coverage` and `audience` on a document read). The class is what the
-prompt fence reads to tell copied text (`prompt_fence.fence_untrusted`). Unset,
-`_projection` is None and the payload is byte-identical to what every existing client
-sees.
+span, the class and `audience` on a document read). The class is what the prompt fence
+reads to tell copied text (`prompt_fence.fence_untrusted`). Unset, `_projection` is None
+and the payload is byte-identical to what every existing client sees.
 The search ops' `fields` names hit fields, which the transport projects once the receipts of
 the whole hits are committed (`server.transport.reply_shaping`).
 """
@@ -96,11 +95,11 @@ LIST_ENTRY_ALWAYS: frozenset[str] = frozenset(
 # which answer it is (`replaced_by` for a renamed address, `your_draft` and `draft` for a
 # document held as a draft, and `as_recorded`, `since` and `history_coverage` on a read at
 # another time, whose answer alone carries them); what says which span of the text it
-# holds and how the read continues (`cut` holds the one continuation); what the read
-# covered (`coverage`); its `source_class`, by which the prompt fence tells the text of a
-# document copied from outside Loom (`prompt_fence.fence_untrusted`), and the rest of the
-# document's information-flow label (`audience_label`, `machine_authored`, `_meta`); with
-# `fresh`, what the source read now; with `links`, the graph and what says how it was read
+# holds and how the read continues (`cut` holds the one continuation); its
+# `source_class`, by which the prompt fence tells the text of a document copied from
+# outside Loom (`prompt_fence.fence_untrusted`), and the rest of the document's
+# information-flow label (`audience_label`, `machine_authored`, `_meta`); with `fresh`,
+# what the source read now; with `links`, the graph and what says how it was read
 # (`applied`, `ignored_args`, `namespaces_unread_count`); and the audience the answer was
 # served for (`AudienceEcho`), which an item does not carry, as it carries no links.
 FETCH_ALWAYS: frozenset[str] = frozenset(
@@ -119,7 +118,6 @@ FETCH_ALWAYS: frozenset[str] = frozenset(
         "as_recorded",
         "since",
         "history_coverage",
-        "coverage",
         "range",
         "complete",
         "evidence",

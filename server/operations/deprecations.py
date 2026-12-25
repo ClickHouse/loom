@@ -31,11 +31,6 @@ class Deprecation:
     contract: int
     # What to use instead, in one present-tense sentence.
     instead: str
-    # On a `changed` output field: True when its own type changes, so a value of the
-    # contract before does not read as the new type, and the Rust SDK decodes the field
-    # leniently. False for a change inside it that a decoder reads past, such as a key its
-    # items no longer carry.
-    retyped: bool = False
 
 
 DEPRECATIONS: tuple[Deprecation, ...] = (
@@ -45,8 +40,7 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         "output",
         "changed",
         2,
-        "`extraction` holds the extraction report; `coverage` is the shared coverage block.",
-        retyped=True,
+        "`extraction` holds the extraction report; `coverage` becomes the shared coverage block.",
     ),
     Deprecation(
         "knowledge.get",
@@ -54,16 +48,8 @@ DEPRECATIONS: tuple[Deprecation, ...] = (
         "output",
         "changed",
         2,
-        "Each item's extraction report is under `extraction`; the answer's `coverage` "
-        "describes the whole read.",
-    ),
-    Deprecation(
-        "knowledge.get",
-        "history_coverage",
-        "output",
-        "deprecated",
-        3,
-        "`coverage` holds the past-time block when the request names a time.",
+        "Each item's extraction report is under `extraction`; an item's `coverage` goes, and "
+        "the answer's `coverage` describes the whole read.",
     ),
     Deprecation(
         "memory.search",

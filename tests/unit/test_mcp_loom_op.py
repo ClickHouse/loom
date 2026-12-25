@@ -711,6 +711,6 @@ def test_a_help_row_names_the_contract_of_a_pinned_op() -> None:
     def row(name: str) -> dict[str, Any]:
         return next(r for r in mcp_op.catalog(name, limit=1000)["ops"] if r["op"] == name)
 
-    assert row("knowledge.get")["contract"] == OPERATIONS_BY_NAME["knowledge.get"].contract == 2
+    assert row("knowledge.get")["contract"] == OPERATIONS_BY_NAME["knowledge.get"].contract == 1
     assert row("search.query")["contract"] == 1
     assert "contract" not in row("memory.set")

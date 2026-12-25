@@ -60,17 +60,6 @@ where
 {
     T::deserialize(deserializer).map(Some)
 }
-// A field whose type changed at the op's contract: a value in the older shape, which a
-// server one release behind still sends, reads as absent instead of failing the answer.
-#[allow(dead_code)]
-fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned,
-{
-    let value = Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(value).ok())
-}
 
 pub(crate) type OperationPolicy = (
     &'static str,
@@ -7077,49 +7066,6 @@ impl KnowledgeAddInput {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum CutReason {
-    #[serde(rename = "deadline")]
-    Deadline,
-    #[serde(rename = "cap")]
-    Cap,
-    #[serde(rename = "limit")]
-    Limit,
-    #[serde(rename = "hub")]
-    Hub,
-    #[serde(rename = "nodes")]
-    Nodes,
-    #[serde(rename = "reply_budget")]
-    ReplyBudget,
-    #[serde(rename = "transport_ceiling")]
-    TransportCeiling,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct NextCall {
-    pub op: String,
-    #[serde(default = "default_next_call_arguments")]
-    pub arguments: std::collections::HashMap<String, Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct Cut {
-    pub reason: CutReason,
-    #[serde(default = "default_cut_dropped")]
-    pub dropped: Option<Integer>,
-    #[serde(default = "default_cut_clipped")]
-    pub clipped: Option<Integer>,
-    #[serde(default = "default_cut_remaining")]
-    pub remaining: Option<Integer>,
-    #[serde(default = "default_cut_next")]
-    pub next: Option<NextCall>,
-    #[serde(default = "default_cut_next_live")]
-    pub next_live: Option<NextCall>,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct TextRange {
@@ -8140,6 +8086,49 @@ pub struct DiscussionDocument {
     pub next_turns_cursor: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CutReason {
+    #[serde(rename = "deadline")]
+    Deadline,
+    #[serde(rename = "cap")]
+    Cap,
+    #[serde(rename = "limit")]
+    Limit,
+    #[serde(rename = "hub")]
+    Hub,
+    #[serde(rename = "nodes")]
+    Nodes,
+    #[serde(rename = "reply_budget")]
+    ReplyBudget,
+    #[serde(rename = "transport_ceiling")]
+    TransportCeiling,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NextCall {
+    pub op: String,
+    #[serde(default = "default_next_call_arguments")]
+    pub arguments: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Cut {
+    pub reason: CutReason,
+    #[serde(default = "default_cut_dropped")]
+    pub dropped: Option<Integer>,
+    #[serde(default = "default_cut_clipped")]
+    pub clipped: Option<Integer>,
+    #[serde(default = "default_cut_remaining")]
+    pub remaining: Option<Integer>,
+    #[serde(default = "default_cut_next")]
+    pub next: Option<NextCall>,
+    #[serde(default = "default_cut_next_live")]
+    pub next_live: Option<NextCall>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeFacetExplain {
@@ -8331,6 +8320,8 @@ pub struct FetchItemOut {
     pub format: Option<String>,
     #[serde(default = "default_fetch_item_out_parser")]
     pub parser: Option<String>,
+    #[serde(default = "default_fetch_item_out_coverage")]
+    pub coverage: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_fetch_item_out_extraction")]
     pub extraction: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_fetch_item_out_content_sha256")]
@@ -8662,20 +8653,6 @@ pub struct Graph {
 pub struct KnowledgeGetOutput {
     #[serde(default = "default_knowledge_get_output_audience")]
     pub audience: Option<String>,
-    #[serde(default, deserialize_with = "lenient")]
-    pub coverage: Option<Coverage>,
-    #[serde(default = "default_knowledge_get_output_applied")]
-    pub applied: Vec<Applied>,
-    #[serde(default = "default_knowledge_get_output_truncated")]
-    pub truncated: bool,
-    #[serde(default = "default_knowledge_get_output_cut")]
-    pub cut: Option<Cut>,
-    #[serde(default = "default_knowledge_get_output_ignored_args")]
-    pub ignored_args: Option<Vec<String>>,
-    #[serde(default = "default_knowledge_get_output_namespaces_unread_count")]
-    pub namespaces_unread_count: Option<Integer>,
-    #[serde(default = "default_knowledge_get_output_set_changed")]
-    pub set_changed: Option<bool>,
     #[serde(default = "default_knowledge_get_output_namespace")]
     pub namespace: Option<String>,
     #[serde(default = "default_knowledge_get_output_body_total")]
@@ -8722,6 +8699,8 @@ pub struct KnowledgeGetOutput {
     pub format: Option<String>,
     #[serde(default = "default_knowledge_get_output_parser")]
     pub parser: Option<String>,
+    #[serde(default = "default_knowledge_get_output_coverage")]
+    pub coverage: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_get_output_extraction")]
     pub extraction: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_get_output_content_sha256")]
@@ -8800,6 +8779,12 @@ pub struct KnowledgeGetOutput {
     pub machine_omitted: Integer,
     #[serde(default = "default_knowledge_get_output_discussion")]
     pub discussion: Option<DiscussionDocument>,
+    #[serde(default = "default_knowledge_get_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_knowledge_get_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_knowledge_get_output_set_changed")]
+    pub set_changed: Option<bool>,
     #[serde(default = "default_knowledge_get_output_on_hold")]
     pub on_hold: Option<bool>,
     #[serde(default = "default_knowledge_get_output_hold_ids")]
@@ -8820,6 +8805,12 @@ pub struct KnowledgeGetOutput {
     pub items: Option<Vec<FetchItemOut>>,
     #[serde(default = "default_knowledge_get_output_graph")]
     pub graph: Option<Graph>,
+    #[serde(default = "default_knowledge_get_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_knowledge_get_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_get_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158595,42 +158586,6 @@ fn default_knowledge_add_output_decision_warnings() -> Vec<DecisionWarningOut> {
 fn default_knowledge_get_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_get_output_applied() -> Vec<Applied> {
-    serde_json::from_str("[]").expect("schema default")
-}
-fn default_knowledge_get_output_truncated() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
-fn default_cut_dropped() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_cut_clipped() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_cut_remaining() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_next_call_arguments() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
-}
-fn default_cut_next() -> Option<NextCall> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_cut_next_live() -> Option<NextCall> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_knowledge_get_output_cut() -> Option<Cut> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_knowledge_get_output_ignored_args() -> Option<Vec<String>> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_knowledge_get_output_namespaces_unread_count() -> Option<Integer> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_knowledge_get_output_set_changed() -> Option<bool> {
-    serde_json::from_str("null").expect("schema default")
-}
 fn default_knowledge_get_output_namespace() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -158722,6 +158677,9 @@ fn default_knowledge_get_output_format() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_parser() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_coverage() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_extraction() -> Option<std::collections::HashMap<String, Value>> {
@@ -159255,6 +159213,33 @@ fn default_discussion_document_next_turns_cursor() -> Option<String> {
 fn default_knowledge_get_output_discussion() -> Option<DiscussionDocument> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_get_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_cut_dropped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cut_clipped() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cut_remaining() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_next_call_arguments() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_cut_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_cut_next_live() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_get_output_on_hold() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -159379,6 +159364,9 @@ fn default_fetch_item_out_format() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_fetch_item_out_parser() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fetch_item_out_coverage() -> Option<std::collections::HashMap<String, Value>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_fetch_item_out_extraction() -> Option<std::collections::HashMap<String, Value>> {
@@ -159616,6 +159604,15 @@ fn default_graph_derived_warnings() -> Option<Vec<DerivedWarning>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_graph() -> Option<Graph> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_get_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_namespaces_unread_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_search_output_audience() -> Option<String> {

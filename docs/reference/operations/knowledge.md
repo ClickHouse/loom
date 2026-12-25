@@ -696,7 +696,7 @@ The questions people keep asking in a namespace that nothing answers.
 
 Fetch a single document by source_uri, or a `catalog://` catalogue card, or several by `items`.
 
-`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · contract 2 (stable)
+`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -730,13 +730,6 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `coverage` | `Coverage \| None` | What the read covered, in the summary view: the documents it read, as many as it found (a missing document and one you cannot read alike), partly when the reply budget cut its text or deferred items or the items past the count one call… |
-| `applied` | `list[Applied]` | The `links` fields served otherwise than sent: a `depth` past `knowledge_links_traverse_max_hops` is walked at that depth. |
-| `truncated` | `bool` | True when the reply holds part of the span asked for: `cut` says where it stopped. |
-| `cut` | `Cut \| None` | Where the reply stopped, with `cut.next`, the call that reads on. |
-| `ignored_args` | `list[str] \| None` | The request fields this answer did not apply: `links` and `explain` on a read at a past time, `links` on a read of a catalogue card, and `links.derived` on a read of several documents, which serves no derived link. |
-| `namespaces_unread_count` | `int \| None` | The caller's namespaces past the fan-out cap, whose links the graph does not read. |
-| `set_changed` | `bool \| None` | True when the text a continuation read is not the text its first page read (the document changed): the pages do not join, and `complete` is false. |
 | `namespace` | `str \| None` | The namespace the document is read in: for a mirrored copy, the reader's. |
 | `body_total` | `int \| None` | Characters in the whole text the read serves from: without the passages the original hid, or with them under `include_hidden`. |
 | `line_count` | `int \| None` | How many lines the whole text holds, split at each line feed. |
@@ -761,6 +754,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `evidence_class` | `str \| None` | How its writer knows the text: `firsthand`, `reported` or `inferred`; '' when unknown. |
 | `format` | `str \| None` | For a file Loom extracted (knowledge.ingest): the format it was extracted as. |
 | `parser` | `str \| None` | For an extracted file: the extractor's parser and version that read it. |
+| `coverage` | `dict[str, Any] \| None` | Deprecated: read `extraction`, which holds the same report; a later contract makes `coverage` the shared coverage block. |
 | `extraction` | `dict[str, Any] \| None` | For an extracted file: what was extracted (unit, total, extracted, failed, lost). |
 | `content_sha256` | `str \| None` | The hash the document's row stores for its title and text, unchanged by an edit to spacing or line breaks alone; the whole text's, also with `lines`. |
 | `source_link` | `str \| None` | The https link to where the document came from, as its `metadata` holds it under `source_link`; None when it holds none, or one that is not such a link. |
@@ -800,6 +794,9 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `unfurled` | `Unfurled \| None` | The pages its source's write quoted after the item's text from links to the hosts its admin listed, and the links it did not quote; absent when the write neither quoted nor skipped a link, and `sections` empty when it skipped every one. |
 | `machine_omitted` | `int` | With machine_authored `exclude`: the turns bots or agents wrote left out of `content`, or 1 when one of them wrote the whole document. |
 | `discussion` | `DiscussionDocument \| None` | The document's meeting or chat fields: kind, topic, participants, links, time precision and, with include_turns, a page of turns; null for any other document, on a read at a past time, and when its turn map could not be read on a read… |
+| `truncated` | `bool` | True when the reply holds part of the span asked for: `cut` says where it stopped. |
+| `cut` | `Cut \| None` | Where the reply stopped, with `cut.next`, the call that reads on. |
+| `set_changed` | `bool \| None` | True when the text a continuation read is not the text its first page read (the document changed): the pages do not join, and `complete` is false. |
 | `on_hold` | `bool \| None` | Legal holds, answered to a namespace admin only Whether a legal hold preserves the document: it can't be deleted or moved. |
 | `hold_ids` | `list[str] \| None` | The holds that preserve it ("H-7"), lowest first. |
 | `facets` | `dict[str, list[str]] \| None` | The item's current facet values by field, each list sorted: the values its source's profile read of it, but none read from text the answer leaves out, and `["masked"]` for a field whose class your access does not include. |
@@ -808,8 +805,11 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `audience_label` | `str` | The audience the namespace that stores the document's row declares, read from its reach settings: `public`, `internal`, `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`; `unknown` when they could not be read. |
 | `machine_authored` | `bool` | True when the document's stored author kind is a bot's or an agent's, or a turn of a meeting or chat that shares a character with `range` was written by a bot, an app or an agent, as its turn map stores the author. |
 | `_meta` | `ItemMeta \| None` | `{"ifc": {source_class, audience_label, machine_authored}}`: the document's information-flow label (`server.core.ifc`), `source_class` `unknown` when empty. |
-| `items` | `list[FetchItemOut] \| None` | With `items`: each document in the order the call named it, its `namespace` the one it was read in; the answer then holds `found` (true when any item was found), `source_uri` '', `coverage`, `truncated`, `cut` and the `audience` sent, and… |
+| `items` | `list[FetchItemOut] \| None` | With `items`: each document in the order the call named it, its `namespace` the one it was read in; the answer then holds `found` (true when any item was found), `source_uri` '', `truncated`, `cut` and the `audience` sent, and with `links`… |
 | `graph` | `Graph \| None` | Links, answered to a request that sent `links` The links the caller may read, walked from the document or from every item: each item read and each item reached as nodes, each logical link once as an edge. |
+| `applied` | `list[Applied]` | The `links` fields served otherwise than sent: a `depth` past `knowledge_links_traverse_max_hops` is walked at that depth. |
+| `ignored_args` | `list[str] \| None` | The request fields this answer did not apply: `links` and `explain` on a read at a past time, `links` on a read of a catalogue card, and `links.derived` on a read of several documents, which serves no derived link. |
+| `namespaces_unread_count` | `int \| None` | The caller's namespaces past the fan-out cap, whose links the graph does not read. |
 
 ## `knowledge.grep`
 

@@ -5551,41 +5551,6 @@ fn knowledge_get() {
         "knowledge.get:audience"
     );
     assert_eq!(
-        encoded["coverage"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.get:coverage"
-    );
-    assert_eq!(
-        encoded["applied"],
-        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
-        "knowledge.get:applied"
-    );
-    assert_eq!(
-        encoded["truncated"],
-        serde_json::from_str::<serde_json::Value>("false").unwrap(),
-        "knowledge.get:truncated"
-    );
-    assert_eq!(
-        encoded["cut"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.get:cut"
-    );
-    assert_eq!(
-        encoded["ignored_args"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.get:ignored_args"
-    );
-    assert_eq!(
-        encoded["namespaces_unread_count"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.get:namespaces_unread_count"
-    );
-    assert_eq!(
-        encoded["set_changed"],
-        serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.get:set_changed"
-    );
-    assert_eq!(
         encoded["namespace"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:namespace"
@@ -5694,6 +5659,11 @@ fn knowledge_get() {
         encoded["parser"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:parser"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:coverage"
     );
     assert_eq!(
         encoded["extraction"],
@@ -5891,6 +5861,21 @@ fn knowledge_get() {
         "knowledge.get:discussion"
     );
     assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "knowledge.get:truncated"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:cut"
+    );
+    assert_eq!(
+        encoded["set_changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:set_changed"
+    );
+    assert_eq!(
         encoded["on_hold"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:on_hold"
@@ -5939,6 +5924,21 @@ fn knowledge_get() {
         encoded["graph"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:graph"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.get:applied"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:namespaces_unread_count"
     );
 }
 #[test]

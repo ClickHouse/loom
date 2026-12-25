@@ -10977,6 +10977,7 @@ export interface FetchItemOut {
   evidence_class?: string | null;
   format?: string | null;
   parser?: string | null;
+  coverage?: Record<string, unknown> | null;
   extraction?: Record<string, unknown> | null;
   content_sha256?: string | null;
   source_link?: string | null;
@@ -11096,13 +11097,6 @@ export interface DerivedWarning {
 
 export interface KnowledgeGetOutput {
   audience?: string | null;
-  coverage?: Coverage | null;
-  applied?: Applied[];
-  truncated?: boolean;
-  cut?: Cut | null;
-  ignored_args?: string[] | null;
-  namespaces_unread_count?: number | null;
-  set_changed?: boolean | null;
   namespace?: string | null;
   body_total?: number | null;
   line_count?: number | null;
@@ -11127,6 +11121,7 @@ export interface KnowledgeGetOutput {
   evidence_class?: string | null;
   format?: string | null;
   parser?: string | null;
+  coverage?: Record<string, unknown> | null;
   extraction?: Record<string, unknown> | null;
   content_sha256?: string | null;
   source_link?: string | null;
@@ -11166,6 +11161,9 @@ export interface KnowledgeGetOutput {
   unfurled?: Unfurled | null;
   machine_omitted?: number;
   discussion?: DiscussionDocument | null;
+  truncated?: boolean;
+  cut?: Cut | null;
+  set_changed?: boolean | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   facets?: Record<string, string[]> | null;
@@ -11176,6 +11174,9 @@ export interface KnowledgeGetOutput {
   _meta?: ItemMeta | null;
   items?: FetchItemOut[] | null;
   graph?: Graph | null;
+  applied?: Applied[];
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
 }
 
 export interface KnowledgeGrepInput {

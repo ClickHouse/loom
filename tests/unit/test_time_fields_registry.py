@@ -56,11 +56,11 @@ def test_every_op_with_a_time_field_returns_coverage() -> None:
         )
 
 
-def test_knowledge_get_holds_the_block_in_coverage() -> None:
-    """`knowledge.get` holds the block in `coverage`, the shared type; the extraction's
-    report is under `extraction`."""
+def test_knowledge_get_passes_by_type_not_by_name() -> None:
+    """`knowledge.get` holds the block in `history_coverage`; its `coverage` field is the
+    extraction's report and is not the shared type."""
     op = next(op for op in ALL_OPERATIONS if op.name == "knowledge.get")
-    assert coverage_field(op.output_model) == "coverage"
+    assert coverage_field(op.output_model) == "history_coverage"
 
 
 @pytest.mark.parametrize("field", PAST_TIME_FIELDS)

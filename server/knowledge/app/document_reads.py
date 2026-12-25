@@ -39,9 +39,7 @@ from server.core.errors import (
 from server.core.evidence import Authority, SyncedFrom, TextRange, clean_iso
 from server.core.read_envelope import (
     PAGE_MARGIN_CHARS,
-    Coverage,
     Cut,
-    LegCoverage,
     NextCall,
     ReplyBudget,
     Units,
@@ -123,7 +121,6 @@ from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags, source_id
 from server.knowledge.domain.document_review import NO_RULES, ReviewRules
-from server.knowledge.domain.fetch_coverage import fetch_coverage
 from server.knowledge.domain.frontmatter import Frontmatter, read_frontmatter
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.list_order import Position
@@ -137,7 +134,7 @@ from server.memory.domain.provenance import fenced_class
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
-from server.operations.read_projection import FETCH_ALWAYS, resolve_names, wire_names
+from server.operations.read_projection import FETCH_ALWAYS
 from server.operations.read_projection import resolve as _resolve_projection
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
@@ -1224,16 +1221,7 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     (`catalog_fetch`); any other is a document's. A call that names `items` answers each
     as such a read (`fetch_items`). An entity address answers the entity record the
     reader may read there (`entity_fetch`). With `fresh`, each document served is read
-    from its source too (`fresh_reads`). Every answer carries its coverage: a read of one
-    address `answer_coverage`, a read of several the block `fetch_items` sets, which covers
-    each item's read in place of a block of its own."""
-    out = await _answer(input)
-    if input.items is None and not input._item:
-        out.coverage = answer_coverage(out)
-    return out
-
-
-async def _answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+    from its source too (`fresh_reads`)."""
     from server.knowledge.app import catalog_fetch, entity_fetch
 
     _check_call(input)
@@ -1466,7 +1454,7 @@ def graph_room(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> item_lin
     served, keep = output._served, output._projection
     if served is None or (keep is not None and "content" not in keep):
         margin = PAGE_MARGIN_CHARS if budget.sent_adds is not None else 0
-        rest = budget.chars - _sent_chars(bare, budget, item=input._item) - margin
+        rest = budget.chars - _sent_chars(bare, budget) - margin
     else:
         req = _page_request(input, served.text)
         text = _without_text(bare, input, req, budget)
@@ -1479,15 +1467,15 @@ def graph_room(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> item_lin
     )
 
 
-def room_left(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> int | None:
-    """What the reply budget leaves beside `output`, the answer to `input`, measured as the
-    reply sends it (`_sent_chars`), keeping the room a page leaves
-    (`read_envelope.PAGE_MARGIN_CHARS`), which also holds what an item of a read of
-    several adds to its answer; negative when `output` does not fit, None with no budget."""
+def room_left(output: KnowledgeGetOutput) -> int | None:
+    """What the reply budget leaves beside `output`, measured as the reply sends it
+    (`_sent_chars`), keeping the room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`),
+    which also holds what an item of a read of several adds to its answer; negative when
+    `output` does not fit, None with no budget."""
     budget = current_budget()
     if budget.chars is None:
         return None
-    return budget.chars - _sent_chars(output, budget, item=input._item) - PAGE_MARGIN_CHARS
+    return budget.chars - _sent_chars(output, budget) - PAGE_MARGIN_CHARS
 
 
 async def _fetched(
@@ -1746,16 +1734,12 @@ async def _item_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     return await handle_knowledge_get(input)
 
 
-# The names `knowledge.get`'s `fields` takes: an item's, which are a read of one
-# document's and `deferred`, and the answer's `coverage`, which every answer keeps.
-_FETCH_FIELDS: Final = wire_names(FetchItemOut) | {"coverage"}
-
-
 def fetch_projection(input: KnowledgeGetInput) -> frozenset[str] | None:
-    """The fields a `knowledge.get` answer keeps (`read_projection.resolve_names`),
-    refusing an unknown name before any read, alike for every address. A call of several
-    reads each item as a call of one with the same `fields`."""
-    return resolve_names(_FETCH_FIELDS, input.fields, always=FETCH_ALWAYS)
+    """The fields a `knowledge.get` answer keeps (`read_projection.resolve`), refusing an
+    unknown name before any read, alike for every address. The names are an item's, a
+    read of one document's and `deferred`, which every item keeps: a call of several reads
+    each item as a call of one with the same `fields`."""
+    return _resolve_projection(FetchItemOut, input.fields, always=FETCH_ALWAYS)
 
 
 def _check_call(input: KnowledgeGetInput) -> None:
@@ -2220,6 +2204,7 @@ def _get_output(
         evidence_class=row.evidence_class,
         format=row.format or None,
         parser=row.parser or None,
+        coverage=extraction,
         extraction=extraction,
         content_sha256=row.content_sha256 or None,
         source_link=link,
@@ -2435,56 +2420,20 @@ def _without_text(
             ),
         }
     )
-    return _sent_chars(skeleton, budget, item=input._item, noted=marked) - len(_TEXT_STAND_IN)
+    return _sent_chars(skeleton, budget, noted=marked) - len(_TEXT_STAND_IN)
 
 
-def _sent_chars(
-    output: KnowledgeGetOutput, budget: ReplyBudget, *, item: bool = False, noted: bool = False
-) -> int:
+def _sent_chars(output: KnowledgeGetOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
     """`output` as `units.reply_chars` measures a reply written as `budget` sends it
     (`ReplyBudget.as_sent`: over MCP, without the empty values it leaves out and with what
     the reply adds from the request; knowledge.get's own trims there only leave more out),
     with the lines MCP's text block writes before the JSON (`units.text_block_chars`): a
     document copied from outside Loom measured fenced, with the line that says what the
-    markers mean, as with `noted`, and the coverage sentence's line. The coverage is the
-    one the answer carries once served (`answer_coverage`), at its widest on a skeleton
-    cut by the budget. An `item` of a read of several carries none: it is measured with
-    what its live source adds to the answer's coverage (`_leg_chars`), whose rest has its
-    room held once (`fetch_items._held`). The room a page leaves
-    (`read_envelope.PAGE_MARGIN_CHARS`) holds the mentor's hint and a note or
-    `include_per_item` count taken after the page is planned."""
-    if item:
-        sent = budget.as_sent(output.model_dump(mode="json"))
-        leg = output._fresh_leg
-        added = 0 if leg is None else _leg_chars(leg, budget)
-        return units.text_block_chars(sent, budget, noted=noted) + added
-    coverage = answer_coverage(output)
-    sent = budget.as_sent(output.model_copy(update={"coverage": coverage}).model_dump(mode="json"))
-    return units.text_block_chars(sent, budget, coverage, noted=noted)
-
-
-def _leg_chars(leg: LegCoverage, budget: ReplyBudget) -> int:
-    """What the live source `leg` adds to a coverage block in the reply sent under
-    `budget`: its entry and its words in the summary, on its own line too where the
-    transport writes one."""
-
-    def size(cov: Coverage) -> int:
-        return units.text_block_chars({"coverage": cov.model_dump(mode="json")}, budget, cov)
-
-    return max(size(fetch_coverage(found=1, fresh_legs=[leg])) - size(fetch_coverage(found=1)), 0)
-
-
-def answer_coverage(output: KnowledgeGetOutput) -> Coverage:
-    """The coverage of `output`, the answer of a read of one address: its past-time block
-    on a read at another time, else the document it found, read partly when its text was
-    cut (`truncated`), and the live source a fresh read of an entity read now."""
-    fresh = () if output._fresh_leg is None else (output._fresh_leg,)
-    return fetch_coverage(
-        found=int(output.found),
-        paged=output.truncated,
-        fresh_legs=fresh,
-        past=output.history_coverage,
-    )
+    markers mean, as with `noted`, and any read at another time with its coverage
+    sentence's line. The room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`) holds the
+    mentor's hint and a note or `include_per_item` count taken after the page is planned."""
+    sent = budget.as_sent(output.model_dump(mode="json"))
+    return units.text_block_chars(sent, budget, output.history_coverage, noted=noted)
 
 
 def _repeated(input: KnowledgeGetInput) -> dict[str, Any]:
@@ -2567,7 +2516,7 @@ def _fit_passages(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> None:
             ),
         }
     )
-    used = _sent_chars(skeleton, budget, item=input._item) + PAGE_MARGIN_CHARS
+    used = _sent_chars(skeleton, budget) + PAGE_MARGIN_CHARS
     k = 0
     for chars in _passage_chars(rest, output.source_class, budget):
         used += chars

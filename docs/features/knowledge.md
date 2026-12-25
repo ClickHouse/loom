@@ -7966,11 +7966,11 @@ one with the SDK's untyped call, such as `agent.call("knowledge.search", ...)` i
 `knowledge.get` takes `fields` too: the answer keeps the named fields beside `found`,
 `source_uri`, `namespace`, `source_class`, what says which answer it is (`replaced_by`,
 `your_draft`, `draft`, and on a read at another time `as_recorded`, `since` and
-`history_coverage`), what says which span it holds and how the read continues (`range`,
-`complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), what the read
-covered (`coverage`), and with `links` the `graph`, `applied`, `ignored_args` and
-`namespaces_unread_count`. An answer whose `fields` leave out `content` covers the whole
-span in one page, and a `cut.next` carries the call's `fields`.
+`history_coverage`) and what says which span it holds and how the read continues
+(`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`, `set_changed`), and
+with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count`. An
+answer whose `fields` leave out `content` covers the whole span in one page, and a
+`cut.next` carries the call's `fields`.
 
 ### Matching the namespace's glossary
 
@@ -8062,12 +8062,9 @@ Search finds a passage; three other reads cover the rest of the work with a long
   text a page at a time ([ranges and pages](#reading-ranges-and-pages)). With `fresh` it
   also reads the document from its source now
   ([fresh reads](#reading-a-document-from-its-source-now)). For an extracted
-  file, `extraction` says how much of its text was extracted. `coverage` is the shared
-  coverage block: one `knowledge` leg counting the documents found (a missing document
-  and one you cannot read alike), read partly when the reply budget or the count of
-  items one call reads left part of the answer out, with `fresh` on an entity address
-  the live source read now, and, when nothing was found, the sentence that an empty
-  result is not evidence of absence. It also answers where the text is changed
+  file, `extraction` says how much of its text was extracted; `coverage` holds the same
+  report and is deprecated, since a later contract makes it the shared coverage block. It
+  also answers where the text is changed
   (`text_owner`), one line on how to write it (`write_note`) and the document's open
   marks (`stale_sections`): see
   [reading a document with `knowledge.get`](./living-documents.md#reading-a-document-with-knowledgeget).
@@ -10514,9 +10511,8 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN"
   other options it cannot honour are ([refusals](memory/past-time-reads.md#documents)).
 - **`restored_since`** marks a document that was restored after the time asked by a
   build that recorded no delete time: it may have been deleted then.
-- **The block.** `knowledge.get` and `knowledge.search` answer it as `coverage`.
-  `knowledge.get` also answers it as `history_coverage`, which is deprecated and goes at
-  its contract 3 (`extraction` on that op says how much of a file's text was extracted).
+- **The block.** `knowledge.get` answers it as `history_coverage` (`extraction` on that
+  op says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
   It names `documents` at `identified` with `retained_from`, the oldest stored
   ingestion of the namespace, and what in the answer is today's: the access check, for
   the passages of a `knowledge.get` the title, description and tags, and for a search

@@ -52,7 +52,6 @@ from server.core.errors import ReplyBudgetTooSmallError
 from server.core.escaped_text import escaped_len
 from server.core.read_envelope import (
     PAGE_MARGIN_CHARS,
-    Coverage,
     Cut,
     CutReason,
     NextCall,
@@ -74,7 +73,6 @@ from server.knowledge.api.models_links import Graph
 from server.knowledge.app import discussion_hits, field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
 from server.knowledge.domain.addresses import parse_entity
-from server.knowledge.domain.fetch_coverage import fetch_coverage
 from server.memory.app import person_identity
 from server.memory.app.entity_read import Served
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
@@ -199,12 +197,8 @@ async def handle_items(
         walk = await _walk(input, readable, records)
         if item_links_read.graph_only(input.fields):
             # The graph alone, as a cut graph's `next` asks: no document is read or
-            # deferred, and the answer is found when one item is a live item it reads. Its
-            # coverage counts those items and is set first, so the graph's room holds it.
-            found = len(walk.seeds)
-            out = KnowledgeGetOutput(
-                found=found > 0, source_uri="", coverage=fetch_coverage(found=found)
-            )
+            # deferred, and the answer is found when one item is a live item it reads.
+            out = KnowledgeGetOutput(found=bool(walk.seeds), source_uri="")
             out._projection = keep
             _set_graph(out, input, walk, budget, graph_only=True)
             await field_masking.mask_graph(input.org, out)
@@ -229,7 +223,6 @@ async def handle_items(
             read = item_input(input, item, fresh=fresh)
             read._person_holders = holders
             read._entity_records = records
-            read._item = True
             answer = await read_one(read)
             persons_read |= current_budget_shape() == discussion_hits.PERSONS_SHAPE
             return Read(_as_item(answer, namespace), publication.commit)
@@ -442,10 +435,8 @@ def _sent_size(answer: DocumentAnswer, budget: ReplyBudget) -> int:
     """What `answer` takes in the reply sent under `budget`, as dumped, with the lines MCP's
     text block writes before the JSON (`units.text_block_chars`): a document copied from
     outside Loom measured fenced, with the line that says what the markers mean, as its
-    page was fitted (`document_reads._without_text`), and the coverage sentence's line of
-    an answer that carries one."""
-    coverage = answer.coverage if isinstance(answer, KnowledgeGetOutput) else None
-    return units.text_block_chars(answer.model_dump(mode="json"), budget, coverage)
+    page was fitted (`document_reads._without_text`)."""
+    return units.text_block_chars(answer.model_dump(mode="json"), budget)
 
 
 def _missing(source_uri: str, namespace: str, keep: frozenset[str] | None) -> FetchItemOut:
@@ -482,23 +473,10 @@ def _answer(
     max_items: int,
     *,
     capped: bool = False,
-    coverage: Coverage | None = None,
 ) -> KnowledgeGetOutput:
     """The answer of `served` then `rest` deferred, with the cut whose `next` reads `rest`:
     reason `cap` when `rest` is past the `max_items` documents one call reads (`capped`),
-    else the budget's, and `coverage`, by default that of both: the documents found, read
-    partly when an item was deferred, for the cap or the budget, or its text cut, and the
-    live source each fresh read of an entity read now. The room of the documents and the
-    cut is held once (`_held`), and each item's read measured what its live source adds
-    beside its page."""
-    if coverage is None:
-        coverage = fetch_coverage(
-            found=sum(bool(item.found) for item in served),
-            deferred=len(rest),
-            capped=capped,
-            paged=any(item.truncated for item in served),
-            fresh_legs=[item._fresh_leg for item in served if item._fresh_leg is not None],
-        )
+    else the budget's."""
     deferred = [
         FetchItemOut(source_uri=item.source_uri, namespace=_namespace(input, item), deferred=True)
         for item in rest
@@ -511,7 +489,6 @@ def _answer(
         found=any(item.found for item in served),
         source_uri="",
         items=[*served, *deferred],
-        coverage=coverage,
         truncated=bool(rest),
         cut=cut,
     )
@@ -568,11 +545,9 @@ def _held(
     (`_sent_size`). Every continuation names `reply_chars` at the widest a call may send
     (`item_links_read.widest_continuations`), so the least budget a refusal names serves
     the call when it is sent back as `reply_chars`, whatever its digits, and the least
-    graph fits beside the items. Its coverage is the widest the answer's own can be
-    (`_widest_coverage`)."""
+    graph fits beside the items."""
     input = input.model_copy(update={"reply_chars": REPLY_CHARS_WIRE_MAX})
-    coverage = _widest_coverage(len(items))
-    skeleton = _answer(input, [], items, budget, max_items, coverage=coverage)
+    skeleton = _answer(input, [], items, budget, max_items)
     if walk is None:
         return _sent_size(skeleton, budget) + PAGE_MARGIN_CHARS
     item_links_read.note_walk(skeleton, walk, input)
@@ -580,20 +555,6 @@ def _held(
     assert budget.chars is not None and room is not None  # only a bounded read holds room
     least = item_links_read.widest_continuations(walk.graph(0, room.reason))
     return budget.chars - room.chars + room.measure(least)
-
-
-def _widest_coverage(n: int) -> Coverage:
-    """The widest coverage a read of `n` items answers: every item counted found and the
-    read cut, by the item cap or by the budget, whichever takes the most room
-    (`_coverage_chars`). A cut read is never complete, so its summary carries the absence
-    sentence whatever it found."""
-    cuts = (fetch_coverage(found=n, deferred=n, capped=capped) for capped in (False, True))
-    return max(cuts, key=_coverage_chars)
-
-
-def _coverage_chars(coverage: Coverage) -> int:
-    """What `coverage` takes in a reply: its JSON, and the summary on its own line."""
-    return len(coverage.model_dump_json()) + len(coverage.summary)
 
 
 def _widened(error: BaseException, held: int, budget: ReplyBudget) -> BaseException:

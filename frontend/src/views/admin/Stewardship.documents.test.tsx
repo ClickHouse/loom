@@ -19,7 +19,7 @@ import { StewardshipDialog } from "../../flows/StewardshipDialog";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
-import { assignRefusal, coverageLine, extractionOf } from "../../lib/stewardship";
+import { assignRefusal, coverageLine } from "../../lib/stewardship";
 import { StewardshipPanel } from "./Stewardship";
 
 vi.mock("../../api/stewardship", () => ({
@@ -245,13 +245,7 @@ describe("the review of a document", () => {
     seed("writer");
     vi.mocked(getKnowledge).mockResolvedValue(
       served({
-        extraction: {
-          unit: "lines",
-          total: 120,
-          extracted: 96,
-          failed: [{ unit: "97", reason: "x" }],
-          lost: ["tables"],
-        },
+        coverage: { unit: "lines", total: 120, extracted: 96, failed: [{ unit: "97", reason: "x" }], lost: ["tables"] },
       }),
     );
     const box = await review();
@@ -261,17 +255,6 @@ describe("the review of a document", () => {
       ),
     ).toBeVisible();
     expect(within(box).getByRole("radio", { name: "Still right" })).toBeEnabled();
-  });
-
-  // Fails when a server one release behind, which sends the report under `coverage` and no
-  // `extraction`, loses the line, or when the shared block of what a read covered reads as a
-  // report.
-  it("reads the report from coverage when the server sends no extraction", () => {
-    const report = { unit: "lines", total: 120, extracted: 96, lost: ["tables"] };
-    expect(extractionOf(served({ coverage: report }))).toEqual(report);
-    const shared = { complete: true, summary: "Searched documents." };
-    expect(extractionOf(served({ extraction: null, coverage: shared }))).toBeNull();
-    expect(extractionOf(served({ extraction: report, coverage: shared }))).toEqual(report);
   });
 
   it("words what an extraction left out, and nothing for a whole one", () => {

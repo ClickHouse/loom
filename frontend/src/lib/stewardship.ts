@@ -1,4 +1,4 @@
-import type { KnowledgeCoverage, KnowledgeDocument } from "../api/knowledge";
+import type { KnowledgeCoverage } from "../api/knowledge";
 import type { ItemTarget } from "../api/stewardship";
 import { ApiError } from "./errors";
 import { errorLine } from "./errorWords";
@@ -89,12 +89,6 @@ export const reviewWriter = (agent: string) => (agent === "-" ? "the default wri
 /** What a review of a document covers, under the text. */
 export const DOCUMENT_REVIEW_COVERS =
   "A review covers the title and the extracted text shown here. An edit to spacing or line breaks alone keeps the review.";
-
-/** A document read's extraction report: `extraction`, or from a server one release behind,
- *  which sends none, the report it sends under `coverage`. */
-export function extractionOf(doc: KnowledgeDocument): KnowledgeCoverage | null | undefined {
-  return "extraction" in doc ? doc.extraction : (doc.coverage as KnowledgeCoverage | null | undefined);
-}
 
 /** What the extraction left out of a document's text, or null when it read all of it: a
  *  reviewer of a partial text is told so. */

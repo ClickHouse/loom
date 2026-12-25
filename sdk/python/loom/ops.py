@@ -3980,7 +3980,7 @@ OPS: dict[str, OpSpec] = {
         30,
         False,
         True,
-        contract=2,
+        contract=1,
     ),
     "knowledge.grep": OpSpec(
         "knowledge.grep",
@@ -24641,13 +24641,6 @@ class KnowledgeGetBody(TypedDict, total=False):
 
 class KnowledgeGetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
-    coverage: NotRequired[Optional["Coverage"]]
-    applied: NotRequired[list["Applied"]]
-    truncated: NotRequired[bool]
-    cut: NotRequired[Optional["Cut"]]
-    ignored_args: NotRequired[Optional[list[str]]]
-    namespaces_unread_count: NotRequired[Optional[int]]
-    set_changed: NotRequired[Optional[bool]]
     namespace: NotRequired[Optional[str]]
     body_total: NotRequired[Optional[int]]
     line_count: NotRequired[Optional[int]]
@@ -24678,6 +24671,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     evidence_class: NotRequired[Optional[str]]
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional[dict[str, Any]]]
     extraction: NotRequired[Optional[dict[str, Any]]]
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
@@ -24717,6 +24711,9 @@ class KnowledgeGetOutput(TypedDict, total=False):
     unfurled: NotRequired[Optional["Unfurled"]]
     machine_omitted: NotRequired[int]
     discussion: NotRequired[Optional["DiscussionDocument"]]
+    truncated: NotRequired[bool]
+    cut: NotRequired[Optional["Cut"]]
+    set_changed: NotRequired[Optional[bool]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
     facets: NotRequired[Optional[dict[str, list[str]]]]
@@ -24727,6 +24724,9 @@ class KnowledgeGetOutput(TypedDict, total=False):
     _meta: NotRequired[Optional["ItemMeta"]]
     items: NotRequired[Optional[list["FetchItemOut"]]]
     graph: NotRequired[Optional["Graph"]]
+    applied: NotRequired[list["Applied"]]
+    ignored_args: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
 
 
 class TextRange(TypedDict, total=False):
@@ -24957,6 +24957,7 @@ class FetchItemOut(TypedDict, total=False):
     evidence_class: NotRequired[Optional[str]]
     format: NotRequired[Optional[str]]
     parser: NotRequired[Optional[str]]
+    coverage: NotRequired[Optional[dict[str, Any]]]
     extraction: NotRequired[Optional[dict[str, Any]]]
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]

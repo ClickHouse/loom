@@ -1002,14 +1002,14 @@ document hit without `next` is read whole by `loom_fetch` of its `source_uri` an
 `namespace`, as every `loom_search` text does past its first paragraph
 ([results](#results)). The `WHAT` and `WHEN` lines fit in the 280 characters the `compact`
 and `plugin` profiles keep, so the sentence that an empty result is not evidence of
-absence is there on every profile. `loom_search` and `loom_fetch` send the reader to
-`coverage.summary`, and `loom_fetch` also says that `found: false` means missing or not
-readable by the caller; `loom_query` says that a call holds every row only with `status: ok`
-and `truncated: false`. The `LIMITS` line names the live values of `search_top_k_max`,
-`knowledge_fetch_max_items`, `knowledge_links_traverse_max_seeds` (the items a read with
-`links` may name), `live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and
-`live_handle_ttl_s` as numbers, never the settings' names. The other tools of a union keep
-their own roster's texts.
+absence is there on every profile. `loom_search` sends the reader to `coverage.summary`;
+`loom_fetch` says that `found: false` means missing or not readable by the caller, since a
+document read's `coverage` is its extraction report; `loom_query` says that a call holds
+every row only with `status: ok` and `truncated: false`. The `LIMITS` line names the live
+values of `search_top_k_max`, `knowledge_fetch_max_items`,
+`knowledge_links_traverse_max_seeds` (the items a read with `links` may name),
+`live_query_max_calls`, `live_result_max_bytes` (in whole MiB) and `live_handle_ttl_s` as
+numbers, never the settings' names. The other tools of a union keep their own roster's texts.
 
 `loom_op` there routes a count of documents matching text to `insights.query` with
 `doc_sets` and a count of items by facet value to `knowledge.query`, says issues and
@@ -1108,9 +1108,9 @@ The default listing is 9 tools, 22,497 bytes (22.5 KB) and 5,624 tokens. The bud
 | `readonly`, `standard` | 51 | 67,377 | 67.4 | 16,844 |
 | `assistant`, `standard` | 37 | 67,927 | 67.9 | 16,981 |
 | `all`, `standard` | 84 | 135,177 | 135.2 | 33,794 |
-| `context`, `standard` | 4 | 12,920 | 12.9 | 3,230 |
-| `core+context`, `standard` | 11 | 30,313 | 30.3 | 7,578 |
-| `coding+context`, `standard` | 26 | 51,749 | 51.7 | 12,937 |
+| `context`, `standard` | 4 | 12,868 | 12.9 | 3,217 |
+| `core+context`, `standard` | 11 | 30,261 | 30.3 | 7,565 |
+| `coding+context`, `standard` | 26 | 51,697 | 51.7 | 12,924 |
 
 Other combinations of the selectors:
 
@@ -1122,14 +1122,14 @@ Other combinations of the selectors:
 | `readonly`, `compact` | 51 | 52,344 | 52.3 | 13,086 |
 | `assistant`, `compact` | 37 | 54,496 | 54.5 | 13,624 |
 | `all`, `compact` | 84 | 99,830 | 99.8 | 24,957 |
-| `context`, `compact` | 4 | 11,019 | 11.0 | 2,754 |
-| `core+context`, `compact` | 11 | 21,824 | 21.8 | 5,456 |
-| `coding+context`, `compact` | 26 | 39,635 | 39.6 | 9,908 |
-| `all`, `full` | 84 | 603,295 | 603.3 | 150,823 |
+| `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
+| `core+context`, `compact` | 11 | 21,772 | 21.8 | 5,443 |
+| `coding+context`, `compact` | 26 | 39,583 | 39.6 | 9,895 |
+| `all`, `full` | 84 | 603,342 | 603.3 | 150,835 |
 | `coding+tracker`, `standard` | 34 | 53,557 | 53.6 | 13,389 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 101 | 158,049 | 158.0 | 39,512 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 68 | 90,249 | 90.2 | 22,562 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,177 | 44.2 | 11,044 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,125 | 44.1 | 11,031 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 103 | 159,084 | 159.1 | 39,771 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,707 | 26.7 | 6,676 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,964 | 16.0 | 3,991 |

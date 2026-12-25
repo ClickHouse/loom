@@ -68,21 +68,17 @@ def test_every_row_holds_against_its_op() -> None:
                 assert row.field in ignored_block(op, {row.field: 1}).get("ignored_args", ()), row
 
 
-def test_knowledge_get_answers_the_shared_coverage_and_the_report_under_extraction() -> None:
-    """Contract 2 made `coverage` the shared block and took each item's report out of its
-    `coverage`, and the past-time twin goes next."""
-    rows = {r.field: r for r in DEPRECATIONS if r.op == "knowledge.get"}
-    for name in ("coverage", "items"):
-        assert (rows[name].side, rows[name].status, rows[name].contract) == (
-            "output",
-            "changed",
-            OPERATIONS_BY_NAME["knowledge.get"].contract,
-        )
-    assert (rows["history_coverage"].status, rows["history_coverage"].contract) == (
-        "deprecated",
-        3,
-    )
-    assert "extraction" in OPERATIONS_BY_NAME["knowledge.get"].output_model.model_fields
+def test_knowledge_get_announces_the_shared_coverage_at_its_next_contract() -> None:
+    """Contract 2 makes `coverage` the shared block and takes each item's report out of its
+    `coverage`: both rows announce it a contract ahead, while the report is already under
+    `extraction`."""
+    op = OPERATIONS_BY_NAME["knowledge.get"]
+    rows = {r.field: (r.side, r.status, r.contract) for r in DEPRECATIONS if r.op == op.name}
+    assert rows == {
+        "coverage": ("output", "changed", op.contract + 1),
+        "items": ("output", "changed", op.contract + 1),
+    }
+    assert "extraction" in op.output_model.model_fields
 
 
 def test_the_unset_explain_and_bodies_of_memory_search_are_announced() -> None:

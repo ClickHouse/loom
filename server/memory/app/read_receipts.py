@@ -895,12 +895,14 @@ def _lost(name: str, e: Exception, *, refused: bool = False) -> None:
 
 def as_of_ns(out: Any) -> int:
     """The record time an answer was read at, in epoch nanoseconds: that of its coverage
-    block, which only a read that carried a time field has; 0 otherwise. A block that
-    names no record instant covers a read of the present, and a `coverage` field of
-    another type (a report of its own) names none."""
-    block = getattr(out, "coverage", None)
-    if isinstance(block, Coverage) and block.known_as_of is not None:
-        return record_bound_ns(block.known_as_of)
+    block, which only a read that carried a time field has; 0 otherwise. The block is
+    the answer's field typed as `Coverage`: `coverage`, or `history_coverage` on an
+    answer whose `coverage` is another report (a document's extraction). A block that
+    names no record instant covers a read of the present."""
+    for name in ("history_coverage", "coverage"):
+        block = getattr(out, name, None)
+        if isinstance(block, Coverage) and block.known_as_of is not None:
+            return record_bound_ns(block.known_as_of)
     return 0
 
 

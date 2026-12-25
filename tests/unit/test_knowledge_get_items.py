@@ -40,7 +40,7 @@ from server.core.errors import (
     ReplyBudgetTooSmallError,
     ValidationError,
 )
-from server.core.read_envelope import PAGE_MARGIN_CHARS, LegCoverage, ReplyBudget, bind_budget
+from server.core.read_envelope import PAGE_MARGIN_CHARS, ReplyBudget, bind_budget
 from server.identity.app import (
     history_policy,
     namespace_classification,
@@ -190,10 +190,8 @@ async def test_the_answer_of_several_serves_its_items_and_no_document_field(
     """Fails when a read of several documents serves a field of a read of one beside its
     items, or a read of one serves `items`."""
     out = _dumped(await _get(_items("docs/1.md", "docs/404.md")))
-    assert list(out) == ["coverage", "truncated", "cut", "found", "source_uri", "items"]
+    assert list(out) == ["found", "source_uri", "truncated", "cut", "items"]
     assert (out["found"], out["source_uri"]) == (True, "")
-    # The coverage of the whole read: the one document found of the two named.
-    assert [(leg["leg"], leg["hits"]) for leg in out["coverage"]["legs"]] == [("knowledge", 1)]
     assert [item["deferred"] for item in out["items"]] == [False, False]
     one = _dumped(await _get(KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md")))
     assert "items" not in one and "deferred" not in one and one["content"] == TEXTS["docs/1.md"]
@@ -219,35 +217,6 @@ async def test_an_unreadable_item_answers_as_a_missing_one(world: dict[str, Any]
     assert dumped[3]["found"] is False
     assert set(world["reads"]) == {(OTHER, "docs/404.md")}
     assert world["replacers"] == [OTHER]
-    # The answer's coverage is that of four addresses that hold nothing.
-    missing = await _get(_items(*((OTHER, f"docs/40{i}.md") for i in range(4, 8))))
-    assert out.coverage is not None and missing.coverage is not None
-    assert out.coverage.model_dump() == missing.coverage.model_dump()
-
-
-async def test_fresh_items_that_read_one_live_source_name_it_once(
-    world: dict[str, Any],
-) -> None:
-    """Fails when the answer's coverage is complete while one of two fresh reads of the
-    same live source failed, says the source was not searched while the other read served
-    its rows, or counts the hits of one read alone."""
-    legs = {
-        "docs/1.md": LegCoverage(leg="live:team/issues", state="unavailable", reason="timeout"),
-        "docs/2.md": LegCoverage(leg="live:team/issues", state="searched", hits=2),
-    }
-
-    async def read_one(inp: KnowledgeGetInput) -> KnowledgeGetOutput:
-        out = KnowledgeGetOutput(found=True, source_uri=inp.source_uri, content="text")
-        out._fresh_leg = legs[inp.source_uri]
-        return out
-
-    out = await fetch_items.handle_items(_items(*legs, fresh=True), read_one, None)
-    assert out.coverage is not None and not out.coverage.complete
-    assert [leg.model_dump(exclude_none=True) for leg in out.coverage.legs] == [
-        {"leg": "knowledge", "state": "searched", "hits": 2},
-        {"leg": "live:team/issues", "state": "partial", "reason": "timeout", "hits": 2},
-    ]
-    assert "Partly searched: live source team/issues (timed out)." in out.coverage.summary
 
 
 async def test_an_unverifiable_item_check_fails_closed(world: dict[str, Any]) -> None:
@@ -444,11 +413,6 @@ async def test_an_item_the_audience_does_not_read_answers_as_a_missing_one(
     assert cut == missing and cut["found"] is False
     assert (OTHER, "docs/2.md") not in world["reads"] and OTHER not in world["replacers"]
     assert withheld == {OTHER}
-    # The answer's coverage is that of a call whose second address holds nothing.
-    with auth_reach.bound(_reach(sent)):
-        absent = await _get(_items("docs/1.md", "docs/405.md", "docs/404.md"))
-    assert out.coverage is not None and absent.coverage is not None
-    assert out.coverage.model_dump() == absent.coverage.model_dump()
     audience_reads.add(OTHER)
     with auth_reach.bound(_reach(sent)):
         out = await _get(asked)
@@ -494,7 +458,7 @@ async def test_an_answer_echoes_the_audience_it_was_served_for(
         single = gates.echoed(op, await _get(one))
     sent = _dumped(several)
     assert sent["audience"] == "group:g"
-    assert set(sent) == {"coverage", "found", "source_uri", "truncated", "cut", "items", "audience"}
+    assert set(sent) == {"found", "source_uri", "truncated", "cut", "items", "audience"}
     assert all("audience" not in item for item in sent["items"])
     assert _dumped(single)["audience"] == "group:g"
 
@@ -896,20 +860,10 @@ async def test_fields_project_every_item_and_keep_the_address(world: dict[str, A
     assert set(kept["items"][0]) <= FETCH_ALWAYS and kept["items"][0]["deferred"] is False
     one = KnowledgeGetInput(org=ORG, namespace=NS, source_uri="docs/1.md", fields=["deferred"])
     assert set(_dumped(await _get(one))) <= FETCH_ALWAYS
-    # `coverage` is a name the answer keeps, on a call of several or of one.
-    covered = _dumped(await _get(_items("docs/1.md", fields=["coverage"])))
-    assert covered["coverage"]["legs"][0]["hits"] == 1
-    one = KnowledgeGetInput(
-        org=ORG, namespace=NS, source_uri="docs/1.md", fields=["content", "coverage"]
-    )
-    single = _dumped(await _get(one))
-    assert single["content"] == TEXTS["docs/1.md"]
-    assert single["coverage"]["summary"] == "Searched documents."
     world["reads"].clear()
     with pytest.raises(ValidationError) as raised:
         await _get(_items("docs/1.md", fields=["titel"]))
     assert raised.value.extra["reason"] == "unknown_field" and not world["reads"]
-    assert "coverage" in raised.value.extra["known_fields"]
 
 
 async def test_each_found_item_carries_its_label_from_one_lookup(

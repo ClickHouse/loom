@@ -93,9 +93,12 @@ LEGACY: dict[tuple[str, str], str] = {
     ("knowledge.list", "next_cursor"): (
         "stable; the list cursor, which a cut's `cut.next.arguments.cursor` repeats"
     ),
+    ("knowledge.get", "coverage"): (
+        "stable; deprecated duplicate of `extraction` until the op's next contract makes it "
+        "the shared coverage block"
+    ),
     ("knowledge.get", "history_coverage"): (
-        "stable; deprecated, removed at contract 3: `coverage` holds the same past-time block "
-        "when the request names a time"
+        "stable; the past-time block, named apart while `coverage` holds the extraction report"
     ),
     ("memory.search", "namespaces_skipped"): (
         "stable; names what a `fanout_limit` or `scope_ceiling` leg's `namespaces` names"

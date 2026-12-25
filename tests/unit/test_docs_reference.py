@@ -463,7 +463,7 @@ def test_cli_flags_show_the_long_spelling(spellings: tuple[str, ...], shown: str
 def test_a_pinned_op_line_names_its_contract_and_the_rows_are_listed() -> None:
     pages = gen.render_group_pages()
     assert (
-        "`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · contract 2 (stable)"
+        "`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · contract 1 (stable)"
         in (pages["knowledge.md"].splitlines())
     )
     assert any(
@@ -475,8 +475,7 @@ def test_a_pinned_op_line_names_its_contract_and_the_rows_are_listed() -> None:
         "| Op | Field | Side | Status | Contract | Instead |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
-    assert [row.split(" | ")[:5] for row in rows[2:5]] == [
+    assert [row.split(" | ")[:5] for row in rows[2:4]] == [
         ["| `knowledge.get`", "`coverage`", "output", "changed", "2"],
         ["| `knowledge.get`", "`items`", "output", "changed", "2"],
-        ["| `knowledge.get`", "`history_coverage`", "output", "deprecated", "3"],
     ]

@@ -1943,14 +1943,14 @@ def test_op_help_prints_the_contract_of_a_pinned_op() -> None:
     """The installed table carries each pinned op's contract, which the offline help prints
     as the op reference does."""
     for name, words in (
-        ("knowledge.get", "contract 2 (stable)"),
+        ("knowledge.get", "contract 1 (stable)"),
         ("search.query", "contract 1 (stable)"),
     ):
         assert (
             cli._offline_help(name).splitlines()[1]
             == f"POST /v1/{name} (role viewer, read, {words})"
         )
-    assert ops.OPS["knowledge.get"].contract == 2
+    assert ops.OPS["knowledge.get"].contract == 1
 
 
 def test_op_help_prints_the_same_contract_online_as_offline(wire, capsys) -> None:
@@ -1969,7 +1969,7 @@ def test_op_help_prints_the_same_contract_online_as_offline(wire, capsys) -> Non
     assert printed.err == "" and wire.seen[0][1] == "/v1/help.get"
     (online,) = [line for line in printed.out.splitlines() if line.startswith("`POST /v1/")]
     offline = cli._offline_help("knowledge.get").splitlines()[1]
-    assert words == "contract 2 (stable)"
+    assert words == "contract 1 (stable)"
     assert online.endswith(f" · {words}") and offline.endswith(f", {words})")
 
 

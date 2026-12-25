@@ -140,12 +140,6 @@ or made nullable. It needs two things:
 - a changelog entry under Backward Incompatible Change that names the op and says
   `contract N`.
 
-One rise is the exception: `knowledge.get` contract 2 can ship in the same release as its
-`coverage` and `items` rows. A client reads the extraction report from `extraction`, on the
-answer and on each item of a read of several documents, which no longer carries `coverage`.
-During a rolling upgrade from an older release, an answer's `coverage` holds either the
-extraction report or the coverage block.
-
 `tests/unit/snapshots/stable_op_contracts.json` pins the input and output schema of every op
 with a contract, path by path. `tests/unit/test_stable_op_contracts.py` fails when the
 registry differs from it, and its update mode refuses to write a change that breaks a
@@ -153,8 +147,10 @@ contract without raising it. `scripts/gates/stable_contract_changelog.py` compar
 request with its merge base and checks its changelog entry and the released row. A read op
 with a contract answers the shared envelope: `coverage`, `applied`, `truncated`, `cut`,
 `ignored_args`, `namespaces_unread_count` and `set_changed`, with every `next` a call to send
-as is. An answer may leave out a field it leaves unset: read a missing one as its default
-(null, an empty list or false).
+as is. `knowledge.get` is the one exception: its `coverage` holds the extraction report, the
+same as `extraction`, until its contract 2, announced below, makes it the shared block. An
+answer may leave out a field it leaves unset: read a missing one as its default (null, an
+empty list or false).
 
 The changes announced or made at a contract:
 
@@ -164,9 +160,8 @@ The changes announced or made at a contract:
 
 | Op | Field | Side | Status | Contract | Instead |
 | --- | --- | --- | --- | --- | --- |
-| `knowledge.get` | `coverage` | output | changed | 2 | `extraction` holds the extraction report; `coverage` is the shared coverage block. |
-| `knowledge.get` | `items` | output | changed | 2 | Each item's extraction report is under `extraction`; the answer's `coverage` describes the whole read. |
-| `knowledge.get` | `history_coverage` | output | deprecated | 3 | `coverage` holds the past-time block when the request names a time. |
+| `knowledge.get` | `coverage` | output | changed | 2 | `extraction` holds the extraction report; `coverage` becomes the shared coverage block. |
+| `knowledge.get` | `items` | output | changed | 2 | Each item's extraction report is under `extraction`; an item's `coverage` goes, and the answer's `coverage` describes the whole read. |
 | `memory.search` | `bodies` | input | changed | 1 | `bodies: "excerpt"` keeps the excerpt tier; an unset `bodies` serves the write-time clip at every `top_k`. |
 | `memory.search` | `explain` | input | changed | 1 | `explain: true` keeps each hit's explanation; an unset `explain` is off at every `top_k`. |
 <!-- prettier-ignore-end -->

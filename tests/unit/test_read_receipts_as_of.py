@@ -53,12 +53,11 @@ def _block(at: datetime = ASKED, *, defaulted: bool = False) -> Coverage:
         (SimpleNamespace(coverage=_block()), record_bound_ns(ASKED)),
         # a read by as_of alone: its record time is the read's own instant
         (SimpleNamespace(coverage=_block(defaulted=True)), record_bound_ns(ASKED)),
-        # knowledge.get: the block is `coverage`, and the deprecated `history_coverage` too
+        # knowledge.get: `coverage` is the extraction's report, the block is `history_coverage`
         (
-            SimpleNamespace(coverage=_block(), history_coverage=_block()),
+            SimpleNamespace(coverage={"pages": 3}, history_coverage=_block()),
             record_bound_ns(ASKED),
         ),
-        # a value other than the shared block is no record time
         (SimpleNamespace(coverage={"pages": 3}, history_coverage=None), 0),
         # a read with no time field carries no block, or a block of the present
         (SimpleNamespace(coverage=None), 0),

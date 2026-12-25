@@ -231,8 +231,9 @@ knowledge_get = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    # 2: `coverage` is the shared coverage block; `extraction` holds the extraction report.
-    contract=2,
+    # 2, under its rows in `server/operations/deprecations.py`, makes `coverage` the shared
+    # coverage block once a release carries them; `extraction` holds the extraction report.
+    contract=1,
     # The handler pages the text itself, with `cut.next` reading on. A cut the transport
     # still makes of it leaves out what describes the span the page held.
     reply_shape=ReplyShape(

@@ -480,25 +480,18 @@ async def _read_content(args: argparse.Namespace, agent: Any) -> tuple[dict[str,
     return read, "" if read.get("content_sha256") else _NO_HASH
 
 
-def _extraction(read: Mapping[str, Any]) -> object:
-    """A document read's extraction report: `extraction`, or from a server one release
-    behind, which sends none, the report it sends under `coverage`."""
-    return read["extraction"] if "extraction" in read else read.get("coverage")
-
-
-def _partial(report: object) -> str:
-    """What the extraction left out of a document's text (its extraction report, as
-    `_extraction` reads it); "" when it read all of it."""
-    if not isinstance(report, Mapping):
+def _partial(coverage: object) -> str:
+    """What the extraction left out of a document's text; "" when it read all of it."""
+    if not isinstance(coverage, Mapping):
         return ""
-    total, extracted, lost = report.get("total"), report.get("extracted"), report.get("lost")
+    total, extracted, lost = coverage.get("total"), coverage.get("extracted"), coverage.get("lost")
     if isinstance(total, int | float) and isinstance(extracted, int | float):
         short = extracted < total
-        read = f"the extraction read {extracted} of {total} {report.get('unit') or 'units'}"
+        read = f"the extraction read {extracted} of {total} {coverage.get('unit') or 'units'}"
     else:
         short = False
         read = "the extraction did not read the whole file"
-    if not short and not report.get("failed") and not lost:
+    if not short and not coverage.get("failed") and not lost:
         return ""
     return read + (f"; not kept: {', '.join(map(str, lost))}" if lost else "")
 
@@ -526,7 +519,7 @@ def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
     else:
         lines.append(_fact("revision", f"{read.get('revision')}, document id {read.get('doc_id')}"))
         lines.append(_fact("covers", _COVERS))
-        if partial := _partial(_extraction(read)):
+        if partial := _partial(read.get("coverage")):
             lines.append(_fact("partial", partial))
         content = str(read.get("content") or "")
         # The hash covers the title, so the title is part of what is reviewed.

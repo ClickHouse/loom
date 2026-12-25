@@ -73,12 +73,6 @@ async def test_every_item_seeds_the_graph_read_or_deferred(
     assert [i.get("deferred", False) for i in dumped["items"]] == [False] * 20 + [True] * 10
     # Deferred past the documents one call reads, not past a budget.
     assert (dumped["cut"]["reason"], dumped["cut"]["remaining"]) == ("cap", 10)
-    assert dumped["coverage"]["legs"] == [
-        {"leg": "knowledge", "state": "partial", "reason": "hits", "hits": 20}
-    ]
-    assert dumped["coverage"]["summary"].startswith(
-        "Partly searched: documents (result cap reached)."
-    )
     nxt = dumped["cut"]["next"]["arguments"]
     assert [i["source_uri"] for i in nxt["items"]] == uris[20:]
     # The graph walked from the deferred items too, so their `next` walks no link.
@@ -230,39 +224,6 @@ async def test_a_graph_alone_reads_no_document_and_defers_none(
     )
     alone = await fetch_items.handle_items(missing, reader(read), keep)
     assert alone.found is False and read == []
-
-
-async def test_a_graph_alone_under_a_budget_holds_its_coverage_in_the_graphs_room(
-    world: LinkWorld,
-) -> None:
-    """Fails when the coverage of a graph alone, as a cut graph's `next` reads it, is set
-    after its graph was fitted, so the answer outgrows the room the graph was given, or
-    counts other than the items the graph walks from."""
-    uris = [f"d/{i:02d}.md" for i in range(12)]
-    for uri in uris:
-        world.doc(uri)
-        for j in range(10):
-            world.doc(f"{uri}-{j}.md")
-            world.link(uri, uri, f"{uri}-{j}.md")
-    inp = KnowledgeGetInput(
-        org=ORG,
-        namespace="pub",
-        items=[{"source_uri": u} for u in uris],
-        links={},
-        fields=["source_uri"],
-    )
-    keep = frozenset(inp.fields or ()) | FETCH_ALWAYS
-
-    # Budgets a link's size apart and more, so some leave the graph less spare room than
-    # the coverage takes.
-    for budget in range(4000, 4800, 25):
-        with bind_budget(ReplyBudget(budget, "call")):
-            out = await fetch_items.handle_items(inp, reader([]), keep)
-        dumped = out.model_dump(mode="json")
-        assert dumped["graph"]["cut"]["reason"] == "reply_budget"
-        assert units.reply_chars(dumped) + PAGE_MARGIN_CHARS <= budget, budget
-
-    assert dumped["coverage"]["legs"] == [{"leg": "knowledge", "state": "searched", "hits": 12}]
 
 
 async def test_the_items_are_fitted_beside_the_least_graph_and_both_cuts_are_served(

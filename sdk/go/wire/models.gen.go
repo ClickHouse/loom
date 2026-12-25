@@ -10143,6 +10143,7 @@ type FetchItemOut struct {
 	EvidenceClass    Optional[string]                     `json:"evidence_class,omitempty"`
 	Format           Optional[string]                     `json:"format,omitempty"`
 	Parser           Optional[string]                     `json:"parser,omitempty"`
+	Coverage         Optional[map[string]json.RawMessage] `json:"coverage,omitempty"`
 	Extraction       Optional[map[string]json.RawMessage] `json:"extraction,omitempty"`
 	ContentSHA256    Optional[string]                     `json:"content_sha256,omitempty"`
 	SourceLink       Optional[string]                     `json:"source_link,omitempty"`
@@ -12511,12 +12512,6 @@ type KnowledgeGetOutput struct {
 	Mirrored              *bool                                `json:"mirrored,omitempty"`
 	Degraded              *[]string                            `json:"degraded,omitempty"`
 	Audience              Optional[string]                     `json:"audience,omitempty"`
-	Coverage              Optional[Coverage]                   `json:"coverage,omitempty"`
-	Applied               *[]Applied                           `json:"applied,omitempty"`
-	Truncated             *bool                                `json:"truncated,omitempty"`
-	Cut                   Optional[Cut]                        `json:"cut,omitempty"`
-	NamespacesUnreadCount Optional[int64]                      `json:"namespaces_unread_count,omitempty"`
-	SetChanged            Optional[bool]                       `json:"set_changed,omitempty"`
 	Namespace             Optional[string]                     `json:"namespace,omitempty"`
 	BodyTotal             Optional[int64]                      `json:"body_total,omitempty"`
 	LineCount             Optional[int64]                      `json:"line_count,omitempty"`
@@ -12541,6 +12536,7 @@ type KnowledgeGetOutput struct {
 	EvidenceClass         Optional[string]                     `json:"evidence_class,omitempty"`
 	Format                Optional[string]                     `json:"format,omitempty"`
 	Parser                Optional[string]                     `json:"parser,omitempty"`
+	Coverage              Optional[map[string]json.RawMessage] `json:"coverage,omitempty"`
 	Extraction            Optional[map[string]json.RawMessage] `json:"extraction,omitempty"`
 	ContentSHA256         Optional[string]                     `json:"content_sha256,omitempty"`
 	SourceLink            Optional[string]                     `json:"source_link,omitempty"`
@@ -12580,6 +12576,9 @@ type KnowledgeGetOutput struct {
 	Unfurled              Optional[Unfurled]                   `json:"unfurled,omitempty"`
 	MachineOmitted        *int64                               `json:"machine_omitted,omitempty"`
 	Discussion            Optional[DiscussionDocument]         `json:"discussion,omitempty"`
+	Truncated             *bool                                `json:"truncated,omitempty"`
+	Cut                   Optional[Cut]                        `json:"cut,omitempty"`
+	SetChanged            Optional[bool]                       `json:"set_changed,omitempty"`
 	OnHold                Optional[bool]                       `json:"on_hold,omitempty"`
 	HoldIds               Optional[[]string]                   `json:"hold_ids,omitempty"`
 	Facets                Optional[map[string][]string]        `json:"facets,omitempty"`
@@ -12590,6 +12589,8 @@ type KnowledgeGetOutput struct {
 	Meta                  *ItemMeta                            `json:"_meta,omitempty"`
 	Items                 Optional[[]FetchItemOut]             `json:"items,omitempty"`
 	Graph                 Optional[Graph]                      `json:"graph,omitempty"`
+	Applied               *[]Applied                           `json:"applied,omitempty"`
+	NamespacesUnreadCount Optional[int64]                      `json:"namespaces_unread_count,omitempty"`
 }
 
 // KnowledgeGrepInput is the request to knowledge.grep.

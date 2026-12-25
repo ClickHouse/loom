@@ -777,9 +777,8 @@ def test_the_graph_of_a_read_without_text_gets_what_the_budget_leaves_beside_the
     mcp: bool,
 ) -> None:
     """The graph of a read without text (the graph alone, or `fields` without `content`)
-    gets what the budget leaves beside the rest of the answer, the coverage it carries once
-    served among it. Over HTTP that is the rest as dumped, every null with it, and no more:
-    HTTP adds no hint. Over MCP the rest is
+    gets what the budget leaves beside the rest of the answer. Over HTTP that is the rest
+    as dumped, every null with it, and no more: HTTP adds no hint. Over MCP the rest is
     measured as the reply sends it, and the room a page leaves is kept besides
     (`read_envelope.PAGE_MARGIN_CHARS`)."""
     from server.knowledge.api.models_links import Graph
@@ -801,14 +800,10 @@ def test_the_graph_of_a_read_without_text_gets_what_the_budget_leaves_beside_the
 
     assert room is not None
     empty = Graph(nodes=[], edges=[]).model_dump(mode="json")
-    served = out.model_copy(update={"coverage": document_reads.answer_coverage(out)})
-    dumped = {**served.model_dump(mode="json"), "graph": empty}
+    dumped = {**out.model_dump(mode="json"), "graph": empty}
     if mcp:
-        sent = answer_as_sent(KnowledgeGetOutput, served.model_dump(mode="json"))
+        sent = answer_as_sent(KnowledgeGetOutput, out.model_dump(mode="json"))
         least = units.reply_chars({**sent, "graph": empty}) - units.reply_chars(empty)
-        # MCP writes the coverage sentence on a line of its own before the JSON.
-        assert served.coverage is not None
-        least += len(served.coverage.summary) + 1
         assert room.chars == chars - least - PAGE_MARGIN_CHARS
     else:  # as a build that measures every answer as dumped leaves it
         assert room.chars == chars - units.reply_chars(dumped) + units.reply_chars(empty)

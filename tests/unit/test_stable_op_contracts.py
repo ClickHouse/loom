@@ -64,12 +64,13 @@ def test_a_contract_needs_stable() -> None:
 
 
 def test_the_pinned_ops_and_their_contracts() -> None:
-    # `knowledge.get` starts at 2: its `coverage` changed from the extraction report to the
-    # shared block, under the `changed` row at 2.
+    # `knowledge.get` starts at 1, its `coverage` the extraction report: the `changed` row
+    # at 2 announces the shared block, which a later rise makes it once a release carries
+    # the row.
     assert {op.name: op.contract for op in ALL_OPERATIONS if op.contract >= 1} == {
         "insights.catalog": 1,
         "insights.query": 1,
-        "knowledge.get": 2,
+        "knowledge.get": 1,
         "knowledge.query": 1,
         "search.query": 1,
         "stewardship.get": 1,
@@ -81,8 +82,7 @@ def test_the_pinned_ops_and_their_contracts() -> None:
             "output",
             "changed",
             2,
-            "`extraction` holds the extraction report; `coverage` is the shared coverage block.",
-            retyped=True,
+            "`extraction` holds the extraction report; `coverage` becomes the shared coverage block.",
         )
         in DEPRECATIONS
     )
@@ -131,7 +131,7 @@ def test_flatten_cuts_recursion() -> None:
 
 def test_output_schemas_use_validation_mode() -> None:
     flat = flatten(KnowledgeGetOutput, side="output")
-    assert {"found", "source_uri", "coverage", "coverage.summary", "extraction"} <= flat.keys()
+    assert {"found", "source_uri", "coverage", "extraction", "items[].source_uri"} <= flat.keys()
 
 
 class _In(BaseModel):
@@ -451,7 +451,11 @@ class _NoEnvelope(BaseModel):
 def test_envelope_conformance() -> None:
     pinned = [op for op in ALL_OPERATIONS if op.contract >= 1 and op.read_only]
     assert pinned
-    assert {op.name: envelope_conformance(op) for op in pinned} == {op.name: [] for op in pinned}
+    # `knowledge.get` answers its extraction report under `coverage` until contract 2, which
+    # its `changed` row announces, makes it the shared block on the envelope.
+    assert {op.name: envelope_conformance(op) for op in pinned} == {
+        op.name: [] for op in pinned
+    } | {"knowledge.get": ["knowledge.get: output does not subclass Envelope"]}
     base = OPERATIONS_BY_NAME["search.query"]
     assert envelope_conformance(dataclasses.replace(base, output_model=_WrongTruncated)) == [
         "search.query: truncated differs from the shared envelope"

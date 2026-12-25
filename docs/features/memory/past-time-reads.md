@@ -742,10 +742,10 @@ ingestion by its number and is not combined with a time
 `revisions`, newest first, at most 50. A read at a past time never returns a
 document's original file.
 
-| Operation          | Answers at `known_as_of`                                  | Block                                           |
-| ------------------ | --------------------------------------------------------- | ----------------------------------------------- |
-| `knowledge.get`    | The document's passages of the ingestion live then        | `coverage`, and `history_coverage` (deprecated) |
-| `knowledge.search` | The best passages among those live then, in one namespace | `coverage`                                      |
+| Operation          | Answers at `known_as_of`                                  | Block              |
+| ------------------ | --------------------------------------------------------- | ------------------ |
+| `knowledge.get`    | The document's passages of the ingestion live then        | `history_coverage` |
+| `knowledge.search` | The best passages among those live then, in one namespace | `coverage`         |
 
 - **Levels.** A document not written since the time asked is answered whole
   (`as_recorded: "exact"`). One written since is `identified`: the passages recorded
