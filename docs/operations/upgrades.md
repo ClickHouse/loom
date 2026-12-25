@@ -1172,8 +1172,8 @@ third replica.
 
 ## Labelled writes
 
-`memory.set`, `memory.pin` and `knowledge.upsert` store a write whose label names a
-namespace in the target's derived shadow
+`memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes store a write
+whose label names a namespace in the target's derived shadow
 ([storing a labelled write](../architecture/labels.md#storing-a-labelled-write)), only
 once every live replica runs migration 373. Until then such a write answers 503
 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, and stores nothing; a write
@@ -1182,17 +1182,31 @@ build runs migration 373 too, so labelled rows are stored while its replicas sti
 A replica of the previous build serves no shadow row to any read, so a labelled row stays
 hidden from it, but it computes no label: it stores the same write unlabelled in the
 target, where every reader of the target reads it, and names the label fields in
-`ignored_args`. `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending`
-until every live replica runs migration 394, which the previous build does not carry,
-and `enforced` after. A bot whose labelled writes must wait builds its client with
-`require_write_labels`, which holds those three ops until it reads `enforced`; every other
-write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
-whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
-A previous build's instance export reads no shadow: it leaves a labelled row
-behind without refusing, so run `loom instance export` or `instance.export` once every
-replica runs this build ([consolidation](./consolidation.md#procedure), step 3). Do not
-roll back below migration 350 once a labelled row is stored: a build before it reads a
-shadow as an ordinary namespace.
+`ignored_args`. A working-memory write whose label names a namespace also waits, the same
+way, for every live replica to run migration 408, the first that reads a block under both
+names; a replica at migration 394 and below 408 stores a working-memory block unlabelled.
+`ops.capabilities` and `GET /v1/whoami` report `write_labels: pending` until every live
+replica runs migration 408, the first that labels each of these writes, and `enforced`
+after. A bot whose labelled writes must wait builds its client with
+`require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert` and the
+working-memory writes until it reads `enforced`; every other write of content, such as
+`knowledge.add` or `memory.bulk_set`, is stored unlabelled whatever the option
+([headless bots](../guides/headless-bots.md#reads-that-label-writes)). A replica at
+migration 394 and below 408 answers `enforced` once every live replica runs 394, and the
+client keeps that answer: during an upgrade from such a release, finish the upgrade
+before relying on the option for working-memory writes, or send a label field, which
+such a replica names in `ignored_args`, so the client raises its not-applied error with
+the block stored. Do not roll back below migration 408 once a working-memory block is
+stored in a shadow: a build below it keeps only its own text when it appends to that
+block, so the block's earlier text is lost
+([labels](../architecture/labels.md#rolling-upgrades)); `loom doctor --rollback-to`
+names those blocks ([rolling back below the label
+releases](#rolling-back-below-the-label-releases)). A previous build's instance export
+reads no shadow: it leaves a labelled row behind without refusing, so run
+`loom instance export` or `instance.export` once every replica runs this build
+([consolidation](./consolidation.md#procedure), step 3). Do not roll back below migration
+350 once a labelled row is stored: a build before it reads a shadow as an ordinary
+namespace.
 
 ## Person entries and people's writes
 
@@ -3605,12 +3619,14 @@ upstream ids and mirrors).
 
 ### Rolling back below the label releases
 
-Two releases are named by their migrations: the release that reads labels (migration 350)
-and the release that writes them (migration 394). A build below the writing release stores
-a bot's write without the label its reads call for; a build below the reading release
-serves labelled rows to every reader of the namespace. Before any rollback, run the check
-on the build you roll back from, with the target build's schema version (its `loom doctor
---json` prints `schema_version`):
+Three releases are named by their migrations: the release that reads labels (migration
+350), the release that writes them (migration 394) and the release that reads a
+working-memory block in a shadow (migration 408). A build below the block release reads a
+block under its namespace alone; a build below the writing release stores a bot's write
+without the label its reads call for; a build below the reading release serves labelled
+rows to every reader of the namespace. Before any rollback, run the check on the build you
+roll back from, with the target build's schema version (its `loom doctor --json` prints
+`schema_version`):
 
 ```bash
 loom doctor --rollback-to 340
@@ -3641,6 +3657,13 @@ Follow its lines:
   removal entries or a namespace default label exists. It reads every row of the labelled
   tables, so it waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Declassify or erase
   that state first, or roll forward instead.
+- `rollback_labelled_blocks`, below the block release, fails while a working-memory block
+  is stored in a shadow, read from Postgres under the Postgres authority, and names each
+  block as `<org>/<namespace>/<agent>/<block_key>`, the first 20 of them before it counts
+  the rest. The older build does not read such a block, and its next write to the block
+  drops the block's earlier text. Roll forward instead, or delete those blocks
+  (`working_memory.delete`) first. On ClickHouse it waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
