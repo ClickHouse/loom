@@ -76,9 +76,7 @@ def _whole_deleted_text(row: MemoryRow) -> bool:
     something of it: a deleted row, not redacted since and not graded `high`, whose
     stored preview is its value. A preview cut at the stored length could match a
     refusal the value does not, or miss one it does. A `high` row's value is read by key
-    only, through an audited read, and the list sends nothing derived from it: a mark
-    would tell a writer who had a guessed text refused whether the hidden value holds
-    it."""
+    only, through an audited read, and the list sends nothing derived from it."""
     return (
         row.tombstoned_at is not None
         and row.redacted_at is None

@@ -199,8 +199,7 @@ async def test_only_a_deleted_row_whose_whole_value_was_read_is_probed(
     """A preview cut at the stored length is not the value a restore writes, a row past
     its expiry is not deleted yet, a redacted row holds no text to bring back, and the
     list sends nothing derived from the value of a `high` row. Fails when any of them is
-    marked from what the page read: for the `high` row, a writer who had a guessed text
-    refused would learn whether the hidden value holds it."""
+    marked from what the page read."""
     page += [
         _row("cut", DELETED + " and more", value_truncated=True),
         _row("waiting", DELETED, deleted=False, expires_at=naive_utc_now() - timedelta(hours=1)),
