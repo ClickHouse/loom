@@ -13,6 +13,7 @@ from server.memory.domain.search_sql import (
     agent_filter,
     agent_or_shared_predicate,
     attested_copy_sql,
+    decision_filter_where,
     hard_tag_where,
 )
 from server.memory.domain.temporal_sql import served_status_sql
@@ -63,6 +64,14 @@ def _attested_where(input: Any, alias: str = "e") -> list[str]:
     return [attested_copy_sql(alias)]
 
 
+def _decision_where(
+    input: Any, params: dict[str, Any], label: LabelScope, alias: str = "e"
+) -> list[str]:
+    """The fact leg's decision filter (`search_sql.decision_filter_where`) on an additive
+    arm: none without one."""
+    return decision_filter_where(getattr(input, "_decision_filter", None), label, params, alias)
+
+
 def _anchor_pool_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
     """Identity predicates of the entity/temporal anchor pool: the fact leg's identity (the
     namespace condition of `label`, the request's label scope), the query's embedding
@@ -88,8 +97,9 @@ def _anchor_pool_where(input: Any, params: dict[str, Any], label: LabelScope) ->
     if run_id:
         parts.append("e.run_id = {run_id:String}")
         params["run_id"] = run_id
-    # The hard tag filter the fact leg carries, on this leg too.
+    # The hard tag filter and the decision filter the fact leg carries, on this leg too.
     parts += hard_tag_where(input, params)
+    parts += _decision_where(input, params, label)
     return (
         parts
         + _attested_where(input)
@@ -338,6 +348,7 @@ def _key_match_where(input: Any, params: dict[str, Any], label: LabelScope) -> l
         where.append("e.run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params)
+    where += _decision_where(input, params, label)
     return (
         where
         + _attested_where(input)
@@ -373,6 +384,7 @@ def _digest_descent_where(input: Any, params: dict[str, Any], label: LabelScope)
         where.append("run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params, alias="")
+    where += _decision_where(input, params, label, alias="")
     return (
         where
         + _attested_where(input, alias="")

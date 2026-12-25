@@ -3299,7 +3299,12 @@
           "category",
           "top_k",
           "with_outcome_only",
-          "namespaces"
+          "namespaces",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "record": [
           "category",
@@ -4172,7 +4177,12 @@
           "fields",
           "known_as_of",
           "stated_dates_only",
-          "cursor"
+          "cursor",
+          "owner",
+          "decision_maker",
+          "origin",
+          "since",
+          "until"
         ],
         "lock": [
           "memory_key",

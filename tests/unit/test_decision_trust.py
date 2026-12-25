@@ -5,6 +5,7 @@ decision's own copy of the words and no link."""
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -745,3 +746,150 @@ async def test_a_confirm_at_the_current_content_reviews_every_flag(reads):
     t = await _one(row, want=frozenset({"check_flags"}))
     assert [f.reviewed for f in t.check_flags] == [True, True]
     assert not decision_trust.facts_of(t).flags_open
+
+
+# ------------------------------------------------------------------ the latest quote
+
+
+@pytest.mark.asyncio
+async def test_the_newest_said_edge_of_a_state_speaks(reads):
+    row = _row()
+    first = replace(_edge(row), said_at=QUOTE.said_at, stance="states")
+    later = replace(
+        _edge(row, uri="zoom://n", quotes=(LATER,)), said_at=LATER.said_at, stance="restates"
+    )
+    _with_edge(reads, row, first, later)
+    t = await _one(row)
+    assert t.quote is not None and t.quote.turn_id == LATER.turn_id
+    _with_edge(reads, row, later, first)
+    assert (await _one(row)).quote.turn_id == LATER.turn_id, "whatever order the read answers"
+
+
+@pytest.mark.asyncio
+async def test_a_newer_kept_edge_does_not_speak_over_a_live_one(reads):
+    row = _row()
+    live = replace(_edge(row), said_at=QUOTE.said_at)
+    kept = replace(
+        _edge(row, state="kept", cause="deleted", uri="zoom://n", quotes=(LATER,)),
+        said_at=LATER.said_at,
+    )
+    _with_edge(reads, row, kept, live)
+    t = await _one(row)
+    assert (t.quote.turn_id, t.source_gone) == (QUOTE.turn_id, False)
+
+
+@pytest.mark.asyncio
+async def test_a_folded_edge_speaks_only_with_no_other(reads):
+    row = _row()
+    first = replace(_edge(row), said_at=QUOTE.said_at, stance="states")
+    folded = replace(_edge(row, uri="zoom://n", quotes=()), said_at=LATER.said_at, stance="folded")
+    _with_edge(reads, row, folded, first)
+    assert (await _one(row)).quote.turn_id == QUOTE.turn_id
+    _with_edge(reads, row, folded)
+    t = await _one(row)
+    assert (t.origin, t.quote) == ("meeting", None)
+
+
+# ------------------------------------------------------------------ the people fields
+
+
+def _record(row: dict[str, Any], body: dict[str, Any]) -> Any:
+    from server.memory.store.records import DecisionRecord
+
+    return DecisionRecord(
+        row["memory_key"],
+        json.dumps(body),
+        SAID,
+        False,
+        f"rid-{row['memory_key']}",
+        (row["agent"], row["user_id"], row["session_id"]),
+    )
+
+
+@pytest.fixture
+def records(monkeypatch):
+    """The active decision records the people read answers, by namespace; each call
+    recorded."""
+    state = SimpleNamespace(by_ns={}, calls=[], error=None)
+
+    async def active_decision_records(org, ns, keys):
+        state.calls.append((ns, list(keys)))
+        if state.error:
+            raise state.error
+        return [r for r in state.by_ns.get(ns, []) if r.memory_key in keys]
+
+    monkeypatch.setattr(decision_trust, "active_decision_records", active_decision_records)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_wants_the_people_reads_the_records_once_per_namespace(reads, records):
+    rows = [_row("a"), _row("b"), _row("c", ns=OTHER)]
+    for r in rows:
+        _with_edge(reads, r, _edge(r))
+    records.by_ns[NS] = [_record(rows[0], {"owner": "Ann Lee", "owner_basis": "stated"})]
+    got = await trust_fields(ORG, rows, want=frozenset({"origin", "owner"}))
+    assert sorted(records.calls) == [(OTHER, ["c"]), (NS, ["a", "b"])]
+    assert got["id-a"].people is not None and got["id-a"].people.owner.name == "Ann Lee"
+    assert got["id-b"].people is None and got["id-c"].people is None
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_wants_every_trust_field_reads_no_record(reads, records):
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    assert (await _one(row)).people is None
+    assert records.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_unread_record_leaves_the_people_out_and_says_so(reads, records):
+    row = _row()
+    _with_edge(reads, row, _edge(row))
+    records.error = RuntimeError("down")
+    with degradations.scoped() as noted:
+        t = await _one(row, want=frozenset({"origin", "owner"}))
+    assert (t.origin, t.people) == ("meeting", None)
+    assert any("decision_trust: people_unread" in n for n in noted)
+
+
+def test_a_list_entry_serves_the_people_its_record_holds():
+    from server.memory.domain.decision_people import read_people
+
+    entry = _list_entry("beta-date")
+    people = read_people(
+        {"owner": "Ann Lee", "owner_basis": "stated", "due": "2026-12-01", "due_basis": "stated"},
+        writer_agent=EXTRACTOR_AGENT,
+    )
+    apply_trust(entry, TrustFields(origin="meeting", people=people))
+    dumped = entry.model_dump(mode="json")
+    assert (dumped["owner"], dumped["owner_basis"], dumped["due"]) == (
+        "Ann Lee",
+        "stated",
+        "2026-12-01",
+    )
+    assert "decision_maker" not in dumped and "decision_maker_basis" not in dumped
+
+
+def test_a_search_hit_serves_the_people_and_leaves_them_out_on_another_row():
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.domain.decision_people import read_people
+
+    hit = _MemorySearchHit(
+        memory_key="beta-date",
+        memory_type="decision",
+        content_excerpt="ship Friday",
+        distance=0.1,
+        similarity=0.9,
+    )
+    people = read_people(
+        {"decision_maker": "Ben", "decision_maker_basis": "asserted"}, writer_agent="agent-a"
+    )
+    apply_trust(hit, TrustFields(origin="recorded", people=people))
+    dumped = hit.model_dump(mode="json")
+    assert (dumped["decision_maker"], dumped["decision_maker_basis"]) == ("Ben", "asserted")
+    assert "owner" not in dumped and "due" not in dumped
+    other = _MemorySearchHit(
+        memory_key="a-fact", memory_type="fact", content_excerpt="x", distance=0.5, similarity=0.5
+    )
+    assert not set(models_trust.PEOPLE_SERVED) & set(other.model_dump(mode="json"))

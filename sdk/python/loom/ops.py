@@ -8314,7 +8314,15 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "curator.status": {"audience": "audience"},
     "decision.outcome": {"audience": "audience"},
     "decision.pr_block": {"audience": "audience"},
-    "decision.precedents": {"namespaces": "", "audience": "audience"},
+    "decision.precedents": {
+        "decision_maker": "",
+        "origin": "",
+        "owner": "",
+        "since": "",
+        "until": "",
+        "namespaces": "",
+        "audience": "audience",
+    },
     "decision.record": {"depends_on": "", "supersedes": "", "audience": "audience"},
     "decision.review_queue": {"audience": "audience"},
     "entity.decide": {"audience": "audience"},
@@ -8548,7 +8556,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.instructions_plan": {"audience": "audience"},
     "memory.lineage": {"audience": "audience"},
     "memory.link": {"reaffirm": "", "successor_key": ""},
-    "memory.list": {"audience": "audience"},
+    "memory.list": {
+        "decision_maker": "",
+        "origin": "",
+        "owner": "",
+        "since": "",
+        "until": "",
+        "audience": "audience",
+    },
     "memory.move": {"audience": "audience"},
     "memory.outline": {"audience": "audience"},
     "memory.pin": {
@@ -16322,6 +16337,13 @@ class PrBlockNotCurrent(TypedDict, total=False):
 
 
 class DecisionPrecedentsInput(TypedDict, total=False):
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
@@ -16335,6 +16357,13 @@ class DecisionPrecedentsInput(TypedDict, total=False):
 
 
 class DecisionPrecedentsBody(TypedDict, total=False):
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
@@ -27177,6 +27206,14 @@ class MemoryAskOutput(TypedDict, total=False):
 
 class MemorySearchHit(TypedDict, total=False):
     kind_state: NotRequired[Optional["KindState"]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[
         Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
     ]
@@ -30300,6 +30337,13 @@ class KeptOldEdge(TypedDict, total=False):
 class MemoryListInput(TypedDict, total=False):
     "List memory keys under this identity, optionally filtered."
 
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     org: Required[str]
@@ -30341,6 +30385,13 @@ class MemoryListInput(TypedDict, total=False):
 class MemoryListBody(TypedDict, total=False):
     "List memory keys under this identity, optionally filtered."
 
+    owner: NotRequired[Optional[str]]
+    decision_maker: NotRequired[Optional[str]]
+    origin: NotRequired[
+        Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
+    ]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
@@ -30392,10 +30443,19 @@ class MemoryListOutput(TypedDict, total=False):
     hidden_hint: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     next_cursor: NotRequired[Optional[str]]
+    applied: NotRequired[list["Applied"]]
 
 
 class MemoryListEntry(TypedDict, total=False):
     kind_state: NotRequired[Optional["KindState"]]
+    decision_maker: NotRequired[Optional[str]]
+    decision_maker_basis: NotRequired[
+        Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]
+    ]
+    owner: NotRequired[Optional[str]]
+    owner_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
+    due: NotRequired[Optional[str]]
+    due_basis: NotRequired[Optional[Literal["stated", "field", "asserted", "reviewed", "self"]]]
     origin: NotRequired[
         Optional[Literal["meeting", "chat", "email", "issue", "document", "recorded"]]
     ]

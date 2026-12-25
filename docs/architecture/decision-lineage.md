@@ -273,8 +273,10 @@ documents their citations name (`discussion_reads.item_facts`: the title, the li
 namespace the caller may read as a viewer. A namespace of a decision the search served counts as read; a grant that
 cannot be read counts as none and names `identity: decision_source_unverified` in `degraded`.
 
-The block is built from the row's own edge: its first quote, the speaker, time, offset and link `quote_out` serves,
-and the quoted document's title and address. It is served only when that document's facts were read and the caller
+The block is built from the row's own edge that speaks for it: a `live` edge before a `kept` one before a `refused`
+one, and among edges of one state the newest said (its `said_at`, else its document's item time). A `folded` edge
+keeps no quote of its own and speaks only when the row has no other. The block holds that edge's first quote, the
+speaker, time, offset and link `quote_out` serves, and the quoted document's title and address. It is served only when that document's facts were read and the caller
 reads its namespace, so a hit never names a document its caller cannot read, and a copy the namespace's reads
 withhold has no facts. The quoted words stay on the single-row reads. With the facts read, a check flag on a later
 recording file names the file count ("0:05 into recording 2 of 2") to a reader of the document, as `memory.get` does,
@@ -287,6 +289,41 @@ quote and reads no cited document.
 
 Nothing is stored: a person erasure that rewrites a quote, or a purge that removes its document, changes what the
 next search serves. An older build answers without `quote`.
+
+## Filtering decisions
+
+`decision.precedents` and `memory.list` take five decision filters, each ANDed with the others and with the op's own
+filters (`server/memory/domain/decision_filters.py`):
+
+- **`owner` and `decision_maker`** take a person address (`entity:<kind>/<key>`) or an email. A value of another
+  form, a plain name among them, is refused 422 with `reason` `person_filter_format` before anything is read, so the
+  refusal depends on the value's form alone. The server resolves the person to their person keys, and a decision
+  matches when its `decision:owner:<key>` or `decision:maker:<key>` tag holds one of them: one group of tags per
+  person filter, read with `hasAny`. A person who resolves to no key filters to an empty group, which no row
+  matches, so the answer is the same as for a person with no decisions. The people tags hold keys only. Decisions
+  store their people by name, with no person keys, and the server resolves no address or email to keys
+  (`decision_filters.person_keys`), so a person filter keeps no decision.
+- **`origin`** keeps decisions whose `live` or `kept` lineage edges hold that origin: a semi-join of the row's
+  namespace, identity and key on `loom.decision_sources`, the extractor's rows of the namespaces the read reads.
+  `recorded` keeps decisions with no such edge: those `decision.record` wrote, and mined ones whose sources are all
+  gone. No origin tag is written: a tags-only write is a new memory version of every decision it tags.
+- **`since` and `until`** bound when a decision was said: its `valid_at`, else when it was written. `until` before
+  `since` is refused (`DATE_RANGE_EMPTY`).
+
+`memory.list` applies the filters in its page statement and in its counts, so `total` counts what passes. Its counts
+are not cached under `origin`, since an edge changes state with no memory write. A filter sent with no `memory_type`
+narrows the list to decisions and names it in `applied` (`field` `memory_type`, `served` `decision`, `reason`
+`decision_filters`); one sent beside another type is refused with `reason` `decision_filters_need_decisions`. A list
+at another time refuses the filters, which read today's tags and edges.
+
+`decision.precedents` hands the window to its memory search as `since` and `until`, and the rest of the filter to the
+search's statements as an internal filter that is never a field of `memory.search`: the fact leg, the lexical legs,
+the anchor pool, the key-match arm and the digest descent each apply it with the hard tag filter, so `top_k` counts
+the decisions that pass. The heads the search found are then judged once more by the whole filter, in one statement
+per namespace, since a leg that reads other tables may add a row the filter did not reach.
+
+A server a release behind ignores the filters, serves every decision and names them in `ignored_args`; the SDKs
+raise their not-applied error.
 
 ## The cascade
 

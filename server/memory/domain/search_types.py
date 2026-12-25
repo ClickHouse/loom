@@ -13,6 +13,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from server.core.label_scope import LabelScope
+from server.memory.domain.decision_filters import DecisionFilter
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.external import ExternalData
@@ -127,6 +128,10 @@ class SearchQuery:
     # decides on each row's head (`date_window`).
     since: datetime | None = None
     until: datetime | None = None
+    # Internal, never on the wire: the decision filter of a decision read
+    # (`server/memory/domain/decision_filters.py`), which every leg built on `_build_where`
+    # applies with the request's other filters. None = no such filter.
+    decision_filter: DecisionFilter | None = None
     category_soft: bool = False
     category_boost: float = 0.3
     confidence_weight: float = 0.1

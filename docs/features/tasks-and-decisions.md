@@ -423,11 +423,11 @@ superseded in the record plane and does not keep the record.
   row. The condition is on the row's value, not its pin or status: a `memory.unpin` or a supersession that lands
   between the outcome's read and its write is undone, as the outcome writes the row pinned and serves it again.
 
-| Operation             | Role   | Does                                                                                                                                                           |
-| --------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                      |
-| `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`, in the call's namespace and up to 10 readable `namespaces`. |
-| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on.                                                             |
+| Operation             | Role   | Does                                                                                                                                                                                 |
+| --------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on; supersede up to 5 decisions it replaces.                                                                            |
+| `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category`, `with_outcome_only` or the decision filters, in the call's namespace and up to 10 readable `namespaces`. |
+| `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on.                                                                                   |
 
 `memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
 rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
@@ -460,6 +460,40 @@ by similarity and `top_k` counts them all. Each row names its `namespace` and th
 reads: a later decision on the same key supersedes that version, which stays readable by its id. A server a release
 behind searches `namespace` alone and names `namespaces` in `ignored_args`, and the Python SDK raises
 `NotAppliedError` for it.
+
+### Filtering decisions
+
+`decision.precedents` and `memory.list` keep only the decisions that pass the decision filters, each ANDed with the
+others and with the op's own filters:
+
+| Filter           | Keeps the decisions                                                                                                      |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `owner`          | that person owns: a person address (`entity:<kind>/<key>`) or an email                                                   |
+| `decision_maker` | that person made, in the same two forms                                                                                  |
+| `origin`         | mined from a `meeting`, `chat`, `email`, `issue` or `document` through a source still read or kept, or `recorded` ones   |
+| `since`, `until` | said at or after, or at or before, the time (ISO 8601 with an offset): a decision's `valid_at`, else when it was written |
+
+```python
+mine = await agent.decision.precedents(
+    "how long do we keep transcripts?", owner="ann@example.com", origin="meeting"
+)
+listed = await agent.memory.list(owner="ann@example.com")  # applied: memory_type served as decision
+```
+
+- **A person, not a name**: `owner` and `decision_maker` refuse any other value, a plain name among them, with 422
+  `reason` `person_filter_format`, naming both forms. The check reads only the value's form. A person the server
+  resolves to no decision keys answers as a person with no decisions: an empty page, never an error that says
+  whether the person exists. A decision matches a person through its people tags, which hold person keys only.
+  Decisions store their people by name, with no person keys, so a person filter keeps no decision.
+- **`recorded`** keeps the decisions `decision.record` wrote and mined decisions whose sources are all gone; a mined
+  origin keeps a decision while one of its sources of that origin is still read or kept.
+- **`top_k`** of `decision.precedents` counts the decisions the filters keep.
+- **`memory.list`** lists decisions only under a filter: sent with no `memory_type`, a filter narrows the list to
+  `decision` and the answer says so in `applied` (`field` `memory_type`, `served` `decision`, `reason`
+  `decision_filters`); sent beside another `memory_type`, it is refused with `reason`
+  `decision_filters_need_decisions`. `total` counts what the filters keep. A list at another time refuses them.
+- **During an upgrade**: a server a release behind serves every decision and names the filters in `ignored_args`;
+  the SDKs raise their not-applied error.
 
 ### Superseding a decision
 
@@ -610,8 +644,11 @@ known, which the server sets:
 An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
 basis, in `people`, and every decision row of `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and
 `decision.review_queue` carries them. A field not stored is left out, except `decision_maker`, which is `""` when no
-one is known: a decision the extractor recorded names no decision maker unless a quote of its conversation says who
-decided ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
+one is known. Each decision `memory.search` and `memory.list` serve, and each decision hit of `search.query`'s memory
+section, carries them too, read from the decisions' records in one statement per namespace, and leaves out every
+field not stored, `decision_maker` included; a read of the records that fails leaves them all out and names
+`decision_trust: people_unread` in `degraded`. A decision the extractor recorded names no decision maker unless a
+quote of its conversation says who decided ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Evidence**: each `evidence` entry names a stored meeting or chat document by `source_uri`, in the call's namespace
   or another readable `namespace`, and one `turn` (from 1) or one `offset_ms` in its recording. The server reads the
@@ -668,7 +705,8 @@ decision of a run `code.why` and `code.review_brief` list, answers `quote`, and 
 `content_sha256` and `version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not
 read).
 
-- **`quote`**: the decision's outcome quote, the first of its edge's quotes, with the turn it was said in:
+- **`quote`**: the decision's latest outcome quote, the first quote of its newest-said source (a live source before a
+  kept one), with the turn it was said in:
   `speaker`, `said_at`, `turn_id`, `offset_start_ms` and `offset_end_ms`, `permalink` for a Slack message, and
   `time_precision` (`turn`; `marker` when the transcript gives a turn's start alone; `section` when the quote was not
   found in a turn). A recorded decision, or a mined one whose edge holds no quote, has none.

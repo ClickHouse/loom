@@ -22,7 +22,7 @@ from pydantic import (
 
 from server.core.content_tag import CONTENT
 from server.core.naming import SENTINEL, present
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_citations import Citation
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -37,10 +37,12 @@ from server.memory.api.models_common import (
     without_past_time_fields,
     without_unscoped_fields,
 )
+from server.memory.api.models_decision_filters import DecisionFilterFields
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.api.models_trust import (
+    DecisionPeopleOptional,
     DecisionTrustOptional,
     QuoteOut,
     ReviewEntry,
@@ -1005,7 +1007,7 @@ class MemoryTouchOutput(BaseModel):
     touched_count: int = 0
 
 
-class MemoryListInput(_Identity, ReplyChars, AudienceInput):
+class MemoryListInput(_Identity, ReplyChars, AudienceInput, DecisionFilterFields):
     """List memory keys under this identity, optionally filtered.
 
     Capped at 1000 entries per call and paged by `offset`. `sort_by`:
@@ -1015,6 +1017,10 @@ class MemoryListInput(_Identity, ReplyChars, AudienceInput):
 
     With `known_as_of` or `as_of` the list is read from the version history: the keys
     held at that time, in key order, paged by `cursor`, with a `coverage` block.
+
+    A decision filter (`owner`, `decision_maker`, `origin`, `since`, `until`) lists
+    decisions only: sent with no `memory_type`, it narrows the list to `decision` and says
+    so in `applied`.
     """
 
     # Only keys that start with this string; None or '' = every key.
@@ -1124,7 +1130,9 @@ class MemoryListInput(_Identity, ReplyChars, AudienceInput):
     known_version: int | str | None = None
 
 
-class _MemoryListEntry(ProjectedRow, PastTimeItem, DecisionTrustOptional, KindStateOptional):
+class _MemoryListEntry(
+    ProjectedRow, PastTimeItem, DecisionTrustOptional, DecisionPeopleOptional, KindStateOptional
+):
     # See MemoryGetOutput._projection; `memory_key` always rides.
     @model_serializer(mode="wrap")
     def _omit_past_time_fields_and_project(
@@ -1235,6 +1243,8 @@ class MemoryListOutput(AudienceEcho):
         if self.coverage is None:
             data.pop("coverage", None)
             data.pop("next_cursor", None)
+        if not self.applied:
+            data.pop("applied", None)
         return data
 
     # The matching rows in the requested order; empty on an `unchanged` poll.
@@ -1276,6 +1286,10 @@ class MemoryListOutput(AudienceEcho):
     # On a list at another time, the position after this page: send it as `cursor` with
     # the same time fields and filters. Set exactly when `truncated` is true.
     next_cursor: str | None = None
+    # Request options served differently from how they were asked: a decision filter sent
+    # with no `memory_type` lists decisions only (`memory_type`, reason
+    # `decision_filters`). Left out when every option was served as sent.
+    applied: list[Applied] = Field(default_factory=list)
 
 
 # ============================================================

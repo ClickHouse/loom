@@ -151,11 +151,23 @@ class DecisionClient:
         top_k: int = 5,
         with_outcome_only: bool = False,
         namespaces: Sequence[str] | None = None,
+        owner: str | None = None,
+        decision_maker: str | None = None,
+        origin: str | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> dict[str, Any]:
         """Returns {precedents: [DecisionRow...], embedding_model}; each row names its
         `namespace`. `namespaces`: other namespaces you can read to search too, up to 10;
         `top_k` counts the precedents of all of them. A server that searches only the
-        agent's namespace raises `NotAppliedError`."""
+        agent's namespace raises `NotAppliedError`.
+
+        `owner` and `decision_maker` keep the decisions that person owns or made, each a
+        person address (`entity:<kind>/<key>`) or an email; a plain name is refused.
+        `origin` keeps one origin (`meeting`, `chat`, `email`, `issue`, `document` or
+        `recorded`), and `since` and `until` bound when a decision was said. `top_k` counts
+        the decisions the filters keep. A server that does not apply a filter raises
+        `NotAppliedError`."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -169,6 +181,17 @@ class DecisionClient:
             raise TypeError("namespaces takes a list of namespaces, not one string")
         if namespaces:
             payload["namespaces"] = list(namespaces)
+        for name, value in (
+            ("owner", owner),
+            ("decision_maker", decision_maker),
+            ("origin", origin),
+        ):
+            if value is not None:
+                payload[name] = value
+        if since is not None:
+            payload["since"] = since.isoformat()
+        if until is not None:
+            payload["until"] = until.isoformat()
         return await self._agent.transport.post("/v1/decision.precedents", payload)
 
     async def outcome(

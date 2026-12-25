@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime
 from typing import Any, NamedTuple
 
@@ -58,6 +59,7 @@ from server.memory.app import decision_evidence, decision_gates, upstream_settle
 from server.memory.app import decisions as svc
 from server.memory.app.answer_provenance import record_provenance
 from server.memory.app.auto_resolution import Follow, follow_beside_response
+from server.memory.app.decision_filters import resolve_filters
 from server.memory.app.decision_supersede import (
     SupersedeResult,
     Supersession,
@@ -81,6 +83,7 @@ from server.memory.app.provenance import writer_actor
 from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
+from server.memory.domain.decision_filters import DecisionFilter
 from server.memory.domain.decision_people import (
     NAME_CHARS,
     People,
@@ -115,6 +118,7 @@ from server.memory.store import (
     WriterRecord,
     active_decision_records,
     active_record,
+    decision_filters,
     decision_record_versions,
     get_by_key,
     live_writer_record,
@@ -1047,42 +1051,53 @@ async def _record(
 async def handle_decision_precedents(input: DecisionPrecedentsInput) -> DecisionPrecedentsOutput:
     """The decisions of `namespace` and of each readable namespace `namespaces` names most
     like the query, searched side by side and merged by similarity; a tie keeps the
-    namespace order, then each search's rank. AuthInsufficientError for the first named
-    namespace the caller may not read."""
+    namespace order, then each search's rank. The decision filters (`owner`,
+    `decision_maker`, `origin`, `since`, `until`) apply inside each search, before its
+    `top_k`, and once more on the decisions it found. A person filter of another form is
+    refused before anything is read (`person_filter_format`). AuthInsufficientError for
+    the first named namespace the caller may not read."""
+    decision_filter = await resolve_filters(input.org, input)
     names = await readable_namespaces(input.org, input.namespace, input.namespaces)
     if len(names) > 1:
         note_budget_shape("namespaces")
     # Under the Postgres authority every namespace's search counts on one scan slot claim.
     with scan_slots.counting(input.org):
-        found = await asyncio.gather(*(_precedents_in(input, ns) for ns in names))
+        found = await asyncio.gather(*(_precedents_in(input, ns, decision_filter) for ns in names))
     rows = sorted((r for rs, _ in found for r in rs), key=lambda r: -r.similarity)
     return DecisionPrecedentsOutput(precedents=rows[: input.top_k], embedding_model=found[0][1])
 
 
 async def _precedents_in(
-    input: DecisionPrecedentsInput, namespace: str
+    input: DecisionPrecedentsInput, namespace: str, decision_filter: DecisionFilter | None
 ) -> tuple[list[DecisionRow], str]:
-    """The `top_k` precedents of one namespace, most similar first, and the embedder its
-    search used."""
+    """The `top_k` precedents of one namespace that pass `decision_filter`, most similar
+    first, and the embedder its search used. The search takes the filter's window as its
+    own `since` and `until`, and the rest as its decision filter, so `top_k` counts the
+    decisions that pass; the heads found are judged by the whole filter again
+    (`decision_filters.passing`), since a search leg may add a row its statement did not
+    filter."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
     ch = get_client()
     tags = [_category_tag(input.category)] if input.category.strip() else []
     want = max(input.top_k * 2, 10)  # room for records without an outcome
-    res = await handle_memory_search(
-        MemorySearchInput(
-            org=input.org,
-            namespace=namespace,
-            agent=input.agent or "*",
-            query=input.query,
-            top_k=per_key_fetch(want),
-            memory_type="decision",
-            tags=tags,
-            namespace_scope="this",
-            auto_touch=False,
-        )
+    search = MemorySearchInput(
+        org=input.org,
+        namespace=namespace,
+        agent=input.agent or "*",
+        query=input.query,
+        top_k=per_key_fetch(want),
+        memory_type="decision",
+        tags=tags,
+        namespace_scope="this",
+        auto_touch=False,
+        since=input.since,
+        until=input.until,
     )
+    if decision_filter is not None:
+        search._decision_filter = replace(decision_filter, window=None)
+    res = await handle_memory_search(search)
     best = one_per_key(res.results, namespace, want)
     sims = {h.memory_key: float(getattr(h, "similarity", 0.0) or 0.0) for h in best}
     records = await _decision_records(ch, input.org, namespace, list(sims))
@@ -1092,11 +1107,21 @@ async def _precedents_in(
         if key in records and (records[key].get("realized_outcome") or not input.with_outcome_only)
     }
     heads = await writer_heads(input.org, namespace, kept)
+    if decision_filter is not None:
+        passed = await decision_filters.passing(
+            input.org, namespace, decision_filter, [_row_key(h) for h in heads.values()]
+        )
+        heads = {k: h for k, h in heads.items() if _row_key(h) in passed}
     # A record whose writer's row is gone is no precedent to act on. The trust read, with
     # its links, is made for the served `top_k` alone.
     served = [key for key in kept if key in heads][: input.top_k]
     rows = await _decision_rows(input.org, namespace, {k: kept[k] for k in served}, sims, heads)
     return list(rows.values()), res.embedding_model
+
+
+def _row_key(head: MemoryRow) -> decision_filters.RowKey:
+    """The writer's identity and key of `head`, as `decision_filters.passing` takes it."""
+    return (head.agent, head.user_id, head.session_id, head.memory_key)
 
 
 async def seed_decision(org: str, namespace: str, key: str) -> DecisionRow | None:

@@ -27,6 +27,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_discussion import LowConfidenceSpan
 from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.memory.api.models_common import FileRefs, IdentityName, RecordTime
+from server.memory.api.models_decision_filters import DecisionFilterFields
 from server.memory.api.models_trust import (
     Confirmation,
     DecisionPeopleOut,
@@ -274,7 +275,7 @@ class DecisionRow(DecisionTrustOut):
     lineage_folded: int = 0
 
 
-class DecisionPrecedentsInput(ReplyChars, AudienceInput):
+class DecisionPrecedentsInput(ReplyChars, AudienceInput, DecisionFilterFields):
     org: str
     namespace: str
     agent: str = "*"
@@ -282,7 +283,8 @@ class DecisionPrecedentsInput(ReplyChars, AudienceInput):
     query: str = Field(min_length=1, max_length=2000)
     # Only decisions in this category (case-insensitive); "" searches every category.
     category: str = Field(default="", max_length=120)
-    # At most this many precedents, 1-25.
+    # At most this many precedents, 1-25, taken after the decision filters (`owner`,
+    # `decision_maker`, `origin`, `since`, `until`).
     top_k: int = Field(default=5, ge=1, le=25)
     # Only decisions whose realized outcome is known (decision.outcome called).
     with_outcome_only: bool = False

@@ -33,6 +33,12 @@ _ENTRY_LABEL_FIELDS: dict[str, str] = {
     f"entries[].{name}": "labels_applied" for name in _LABEL_FIELDS
 }
 
+# The filters a decision read keeps decisions by: who owns or made them, their origin and
+# when they were said. Only `ignored_args` tells a server that did not apply them.
+_DECISION_FILTERS: dict[str, str] = dict.fromkeys(
+    ("decision_maker", "origin", "owner", "since", "until"), ""
+)
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document; it names the fields in `ignored_args`.
@@ -72,9 +78,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers the ledger sums without the measures, and names
     # `measures` in `ignored_args`.
     "cost.summary": {"measures": ""},
-    # A server a release behind searches `namespace` alone, and names `namespaces` in
-    # `ignored_args`.
-    "decision.precedents": {"namespaces": ""},
+    # A server a release behind searches `namespace` alone and answers every decision it
+    # finds, whoever owns or made it, wherever it came from and whenever it was said; it
+    # names `namespaces` and the decision filters in `ignored_args`.
+    "decision.precedents": {**_DECISION_FILTERS, "namespaces": ""},
     # A server a release behind writes the decision without its depends_on edges, and
     # supersedes none of the decisions `supersedes` names.
     "decision.record": {"depends_on": "", "supersedes": ""},
@@ -287,6 +294,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # A server a release behind lists every row the other filters keep, of every type, and
+    # names the decision filters in `ignored_args`.
+    "memory.list": _DECISION_FILTERS,
     # A server a release behind answers every hit, whatever its date, any one of `tags`
     # enough and no tag left out, and names the date window and the tag fields in
     # `ignored_args`.

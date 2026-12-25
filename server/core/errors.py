@@ -120,6 +120,11 @@ class ValidationError(LoomServerError):
     use, `pin_repeated` for one that repeats an earlier pin of the case, `pin_not_found`
     for one that names no item of the namespace, and `pin_not_current` for one that asks
     for a revision that is not its item's current one.
+    `decision.precedents` and `memory.list` answer it with `field` and `reason`
+    `person_filter_format` for an `owner` or `decision_maker` that is neither a person
+    address nor an email, and `memory.list` with `reason` `decision_filters_need_decisions`
+    for a decision filter sent beside a `memory_type` other than `decision`; nothing was
+    read.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run.

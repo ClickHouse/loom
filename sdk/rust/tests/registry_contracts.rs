@@ -645,6 +645,11 @@ fn memory_list() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.list:next_cursor"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.list:applied"
+    );
 }
 #[test]
 fn memory_related() {

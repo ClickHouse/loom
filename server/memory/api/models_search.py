@@ -21,9 +21,14 @@ from server.memory.api.models_common import MemoryType, _Identity, without_unsco
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_kinds import KindStateOptional
-from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
+from server.memory.api.models_trust import (
+    DecisionPeopleOptional,
+    DecisionTrustOptional,
+    without_unset_trust,
+)
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
+from server.memory.domain.decision_filters import DecisionFilter
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
@@ -544,6 +549,10 @@ class MemorySearchFields(BaseModel):
     # search.query's memory section and passed on to its repository-decisions pass; a
     # parked page never reads it.
     _serve_quotes: bool = False
+    # Internal: the decision filter of a decision read searching through memory.search
+    # (decision.precedents), applied by every leg the search's filters reach; never on
+    # the wire. None = no such filter.
+    _decision_filter: DecisionFilter | None = None
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.
@@ -624,7 +633,7 @@ def _omit_schema_default(schema: dict[str, Any]) -> None:
     schema.pop("default", None)
 
 
-class _MemorySearchHit(DecisionTrustOptional, KindStateOptional):
+class _MemorySearchHit(DecisionTrustOptional, DecisionPeopleOptional, KindStateOptional):
     @model_serializer(mode="wrap")
     def _omit_unrequested(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         # `tags` is on the wire only when the request asked for it: None = not

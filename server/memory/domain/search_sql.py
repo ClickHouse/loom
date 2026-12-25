@@ -12,6 +12,7 @@ from server.core import label_scope
 from server.core.label_scope import LabelScope
 from server.core.listed_names import quoted_name
 from server.core.tag_sql import TagFilter, exact_tag_filter, tag_where
+from server.memory.domain.decision_filters import DecisionFilter, filter_sql
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_status_sql
 
@@ -49,6 +50,18 @@ def hard_tag_where(q: Any, params: dict[str, Any], alias: str = "e") -> list[str
     if tag_filter is None:
         return []
     return [tag_where(tag_filter, params, f"{alias}.tags" if alias else "tags")]
+
+
+def decision_filter_where(
+    f: DecisionFilter | None, label: LabelScope, params: dict[str, Any], alias: str = "e"
+) -> list[str]:
+    """The predicates of a decision read's filter over a leg's rows (`alias.` on each
+    column; "" for none), [] with none: the edges its origin reads are those of the names
+    `label` reads (`label_scope.key_sql`). `params` gains the values it binds."""
+    if f is None:
+        return []
+    names = label_scope.key_sql(label, params, prefix="dfk")
+    return filter_sql(f, params, names=names, alias=alias)
 
 
 def agent_filter(agent: Any) -> str:
@@ -227,6 +240,7 @@ def _build_where(q: SearchQuery, *, ranked: bool = True) -> tuple[list[str], dic
     # boost (built in vector_search) rather than an eligibility gate. `exclude_tags` is
     # always a hard gate, tags_soft or not.
     where += hard_tag_where(q, params)
+    where += decision_filter_where(q.decision_filter, label_of(q), params)
     where += read_bounds(q, params)
     if q.category and not q.category_soft:
         # Hard-filter to memory_keys linked to a category with this name;

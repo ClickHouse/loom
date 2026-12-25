@@ -31,4 +31,5 @@ def read_filters(input: MemorySearchFields) -> dict[str, Any]:
         "exclude_tags": list(input.exclude_tags or []),
         "category": input.category or "",
         "category_soft": bool(input.category_soft),
+        "decision_filter": getattr(input, "_decision_filter", None),
     }
