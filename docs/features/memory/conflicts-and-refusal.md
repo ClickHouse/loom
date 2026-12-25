@@ -290,13 +290,17 @@ lists it, and `memory.restore` brings it back. When the canonical row was itself
 duplicate since the check, the row it duplicates takes its place. A canonical row deleted or
 ended since the check, or an idea nobody decided that the row restates as decided, leaves
 the row as it is.
-A row replaced, retired or deleted before its search document is stored is owed nothing
-more. A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
+
+The search document follows the row as it is when the document is stored: an attestation, an
+amended field, a lock or a status that another call wrote meanwhile is on it. A row that
+another write retired or marked a duplicate gets its document too, so a search with
+`include_superseded` or a past time finds it, and is not judged. A row that was deleted, given
+another value or made `high` meanwhile is owed neither.
+
+A walk of the graph (`facts.traverse`) in the same process waits for the step, at most
 `LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before then, or a process
 that stops first, leaves the row to the embedding worker, which embeds it with no verdict; a
-later write close to it is judged against it. A row that another write flags while its search
-document is being stored gets the document from the embedding worker too, and still gets its
-verdict. After a hard stop, or while ClickHouse is down,
+later write close to it is judged against it. After a hard stop, or while ClickHouse is down,
 nothing queues the row, so the worker takes it once it is older than
 `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then `memory.get`
 reads it and `memory.search` does not find it. A step that fails records a `set.verdict` drop

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+import server.memory.store as memory_repo
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.memory.app import after_write, embed_queue, learnings, set_after_answer
 from server.memory.app import conflicts as cf
@@ -49,8 +50,8 @@ async def _steps_ran() -> None:
 
 
 def _heads(monkeypatch, ch: Any, *stored: MemoryRow) -> None:
-    """`get_by_id` reads the rows the fake stored, as the late step's head read does, and
-    the rows `stored` before the test."""
+    """`get_by_id`, which reads a duplicate's canonical row, finds the rows the fake stored
+    and the rows `stored` before the test."""
 
     async def by_id(memory_id: str, **_: Any) -> MemoryRow | None:
         rows = [row for row in ch.heads.values() if row["memory_id"] == memory_id]
@@ -145,7 +146,6 @@ async def test_a_new_key_answers_pending_once_its_row_is_stored(monkeypatch) -> 
     the stored row, its files too) and then the check follow the answer. The check judges
     the rows stored before the write's own (`inserted`)."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     outcomes = _counted(monkeypatch)
     out = await write_mod.handle_memory_set(_new(files=["src/deploy.py"]))
     assert (out.conflict_verdict, out.status, out.peers, out.next) == ("pending", "active", [], "")
@@ -173,7 +173,6 @@ async def test_a_new_key_stores_its_label_state_before_its_row(monkeypatch) -> N
     reads) leaves the row in the target, and its entries are stored before it. The graph
     takes no entity of it, since no graph read applies a removal."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     label = LabelSet((), ("org#1:bot",), "bot", "registered_bot")
     recorded: list[tuple[LabelSet, list[str]]] = []
 
@@ -202,7 +201,6 @@ async def test_a_new_key_stores_its_label_state_before_its_row(monkeypatch) -> N
 @pytest.mark.asyncio
 async def test_a_conflict_found_after_the_answer_flags_the_row_and_its_peers(monkeypatch) -> None:
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="conflict", peers=[_peer()]))
-    _heads(monkeypatch, ch)
     outcomes = _counted(monkeypatch)
     out = await write_mod.handle_memory_set(_new())
     assert out.conflict_verdict == "pending" and calls.marked == []
@@ -244,7 +242,6 @@ async def test_a_refinement_found_after_the_answer_retires_its_peers(
     ch, _ = _wire(
         monkeypatch, ConflictResult(verdict="refines", peers=[_peer()], refined_peers=[_peer()])
     )
-    _heads(monkeypatch, ch)
     outcomes = _counted(monkeypatch)
     applied: list[dict[str, Any]] = []
 
@@ -272,7 +269,6 @@ async def test_the_late_check_reads_no_peer_for_a_write_past_its_end(
     """The same sentence with another value is an update to flag, above the duplicate gate
     too, and a fact stored as over disputes nothing."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     reads = _checked_beside(monkeypatch, policy="auto_reinforce")
     marks = _judged(monkeypatch)
     outcomes = _counted(monkeypatch)
@@ -297,7 +293,6 @@ async def test_under_newest_wins_the_late_check_retires_an_updated_value_only(
     monkeypatch, old_key: str, new_key: str, retires: bool
 ) -> None:
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     _checked_beside(monkeypatch, policy="newest_wins", memory_key=old_key)
     applied = _refines(monkeypatch)
     out = await write_mod.handle_memory_set(_new(memory_key=new_key))
@@ -315,7 +310,6 @@ async def test_a_write_the_review_rule_makes_a_proposal_answers_its_verdict(monk
     ch, calls = _wire(
         monkeypatch, ConflictResult(verdict="refines", peers=[_peer()], refined_peers=[_peer()])
     )
-    _heads(monkeypatch, ch)
 
     async def rules(_ch: Any, _org: str, namespaces: Any) -> dict[str, Any]:
         rule = review_policy.NamespaceRules(writer_proposals="required")
@@ -381,7 +375,6 @@ async def test_a_failure_after_the_insert_still_judges_the_stored_row(
     stored row still gets its search document and its check. The write is counted once, as
     the failed request."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     outcomes = _counted(monkeypatch)
     monkeypatch.setattr(write_mod, "count_write", outcomes.append)
 
@@ -472,7 +465,6 @@ async def test_the_step_books_its_embed_on_a_worker_row_of_the_write(
     """The request's row took its total when it answered, so the embed after the answer is
     on a row of its own, however the step ends, and never on both."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     embed_many = _Embedder.embed_many
 
     async def billed(self: Any, texts: Any) -> Any:
@@ -531,7 +523,6 @@ async def test_a_close_pinned_row_found_after_the_answer_flags_the_row_conflicte
     peers = [_peer(pinned=True)] if named else []
     verdict = ConflictResult(verdict="rejected", peers=peers, pinned_blocker_id=_PEER_ID)
     ch, _ = _wire(monkeypatch, verdict)
-    _heads(monkeypatch, ch)
     marks = _judged(monkeypatch)
     outcomes = _counted(monkeypatch)
     monkeypatch.setattr(set_after_answer, "_peer_in_read_scope", lambda _row: named)
@@ -544,56 +535,120 @@ async def test_a_close_pinned_row_found_after_the_answer_flags_the_row_conflicte
     assert outcomes == ["conflicted"]
 
 
+def _documents(ch: Any) -> list[dict[str, Any]]:
+    return [row for table, rows in ch.inserts if table == "loom.memory_embeddings" for row in rows]
+
+
+def _change(ch: Any, **columns: Any) -> None:
+    """Another op writes the next version of the one stored row."""
+    [row] = ch.heads.values()
+    row |= {"version": row["version"] + 10, **columns}
+
+
+def _before_insert(monkeypatch, *ops: Any) -> None:
+    """Run the next of `ops` each time the step sends a document built from the head it read."""
+    insert = memory_repo.insert_embedding_rows
+    waiting = list(ops)
+
+    async def after_op(rows: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
+        if waiting:
+            waiting.pop(0)()
+        return await insert(rows, **kw)
+
+    monkeypatch.setattr(memory_repo, "insert_embedding_rows", after_op)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("head", ["deleted", "revised", "retired"])
+@pytest.mark.parametrize("head", ["deleted", "revised", "made_high"])
 async def test_a_head_replaced_before_its_document_is_owed_nothing(monkeypatch, head: str) -> None:
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
+    queued = _queued(monkeypatch)
     await write_mod.handle_memory_set(_new())
-    [row] = ch.heads.values()
     if head == "deleted":
-        ch.heads.clear()
-    elif head == "revised":
-        row["content_sha256"] = "f" * 64
+        _change(ch, tombstoned_at=_NOW)
     else:
-        row["status"] = "superseded"
+        _change(
+            ch, **({"content_sha256": "f" * 64} if head == "revised" else {"sensitivity": "high"})
+        )
     await _steps_ran()
-    assert calls.check == []
+    assert calls.check == [] and queued == []
     assert _tables(ch) == ["loom.memory"]
 
 
 @pytest.mark.asyncio
-async def test_a_head_flagged_before_its_document_is_still_searched_and_judged(monkeypatch) -> None:
-    """Another write's check flagged the row: a read still serves it."""
+@pytest.mark.parametrize("status", ["superseded", "duplicate", "conflicted"])
+async def test_a_row_another_write_marked_gets_its_document_and_is_judged_if_served(
+    monkeypatch, status: str
+) -> None:
+    """A search for replaced or past facts reads the document of a row retired before its
+    step; only a row a read still serves is judged."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     await write_mod.handle_memory_set(_new())
-    [row] = ch.heads.values()
-    row["status"] = "conflicted"
+    _change(ch, status=status)
     await _steps_ran()
-    [(_, [document])] = [i for i in ch.inserts if i[0] == "loom.memory_embeddings"]
-    assert document["status"] == "conflicted" and len(calls.check) == 1
+    [document] = _documents(ch)
+    assert document["status"] == status
+    assert len(calls.check) == (1 if status == "conflicted" else 0)
 
 
 @pytest.mark.asyncio
-async def test_a_head_flagged_while_its_document_is_written_is_queued_and_judged(
+async def test_a_row_attested_while_its_document_is_written_is_searched_as_reviewed(
     monkeypatch,
 ) -> None:
-    """The insert drops a document whose status is no longer the row's, with no error: the
-    embedding worker gives the served row its document."""
+    """memory.verify found no document to flag: the step writes it again, and once only."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
-    queued = _queued(monkeypatch)
 
-    async def flagged_meanwhile(*_: Any, **__: Any) -> None:
+    def verify() -> None:
         [row] = ch.heads.values()
-        row["status"] = "conflicted"
+        _change(ch, verified_by="human:ann", verified_sha256=row["content_sha256"])
 
-    monkeypatch.setattr(cf, "same_key_mark", flagged_meanwhile)
+    _before_insert(monkeypatch, verify)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    [row] = ch.heads.values()
+    first, second = _documents(ch)
+    assert (first["verified"], second["verified"]) == (0, 1)
+    assert first["version"] < second["version"] == row["version"]
+    assert len(calls.check) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.copy_head_check
+async def test_a_row_deleted_while_its_document_is_written_leaves_none_live(monkeypatch) -> None:
+    """The delete lands after the insert's own read of the row and finds no document."""
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    insert = ch.insert
+
+    async def deleted_first(table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        if table == "loom.memory_embeddings" and not _documents(ch):
+            _change(ch, tombstoned_at=_NOW)
+        await insert(table, rows, **kw)
+
+    monkeypatch.setattr(ch, "insert", deleted_first)
+    await write_mod.handle_memory_set(_new())
+    await _steps_ran()
+    document, tombstone = _documents(ch)
+    assert document["tombstoned_at"] is None and tombstone["tombstoned_at"] is not None
+    assert tombstone["version"] > document["version"]
+    assert calls.check == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changes", [1, 5], ids=["once", "under_every_insert"])
+async def test_a_row_flagged_while_its_document_is_written_is_searched_and_judged(
+    monkeypatch, changes: int
+) -> None:
+    """The insert drops a document whose status is no longer the row's, with no error: the
+    step writes it again, and leaves a row that keeps changing to the embedding worker."""
+    ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
+    queued = _queued(monkeypatch)
+    statuses = ["conflicted", "active"] * changes
+    _before_insert(monkeypatch, *(lambda s=s: _change(ch, status=s) for s in statuses[:changes]))
     out = await write_mod.handle_memory_set(_new())
     await _steps_ran()
-    assert _tables(ch) == ["loom.memory"]
-    assert queued == [[out.memory_id]] and len(calls.check) == 1
+    assert [d["status"] for d in _documents(ch)] == (["conflicted"] if changes == 1 else [])
+    assert queued == ([] if changes == 1 else [[out.memory_id]])
+    assert len(calls.check) == 1
 
 
 @pytest.mark.asyncio
@@ -604,7 +659,6 @@ async def test_a_graph_walk_waits_for_the_verdict_no_longer_than_its_bound(
     """`facts.traverse` settles the namespace's work first (`after_write.settle`), since the
     verdict can retire a peer the walk would serve."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     _queued(monkeypatch)
     outcomes = _counted(monkeypatch)
     if not answers:
@@ -671,7 +725,6 @@ async def test_a_step_that_fails_before_its_document_queues_the_row_for_the_work
     """A provider that does not answer after the answer leaves the row stored, with no
     vector, for the embedding worker."""
     ch, calls = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     outcomes = _counted(monkeypatch)
     queued = _queued(monkeypatch)
     drops = _drops(monkeypatch)
@@ -696,7 +749,6 @@ async def test_a_step_that_fails_before_its_document_queues_the_row_for_the_work
 @pytest.mark.asyncio
 async def test_a_step_that_fails_after_its_document_leaves_the_row_unjudged(monkeypatch) -> None:
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     outcomes = _counted(monkeypatch)
     queued = _queued(monkeypatch)
     drops = _drops(monkeypatch)
@@ -718,7 +770,6 @@ async def test_a_step_still_embedding_at_shutdown_is_cancelled_and_queues_the_ro
     monkeypatch,
 ) -> None:
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     queued = _queued(monkeypatch)
     drops = _drops(monkeypatch)
 
@@ -766,7 +817,6 @@ async def test_a_check_owing_the_resolver_a_judgement_stamps_the_document(monkey
         set_after_answer.conflicts.settings, "memory_conflict_resolver_enabled", True
     )
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[], review=True))
-    _heads(monkeypatch, ch)
     stamped: list[tuple[str, Any]] = []
 
     async def stamp(judged: dict[str, Any], *, mark: Any, **_: Any) -> int:
@@ -831,7 +881,6 @@ async def test_a_new_key_waits_for_its_verdict_while_the_steps_cap_is_reached(
     """Fails when a writer faster than the steps after the answer starts more of them than
     `memory_set_verdict_steps_max`: past it a write waits, so the writer is slowed."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     _queued(monkeypatch)
     _drops(monkeypatch)
 
@@ -852,7 +901,6 @@ async def test_writes_sent_at_once_answer_before_their_verdict_up_to_the_cap(mon
     """Every write decides while the first inserts are still in flight. Fails when a write is
     counted only once its row is stored: all of them then answer early and start a step."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 2)
     decided = 0
     all_decided = asyncio.Event()
@@ -885,7 +933,6 @@ async def test_writes_sent_at_once_answer_before_their_verdict_up_to_the_cap(mon
 async def test_a_write_that_fails_gives_its_place_back(monkeypatch, fails: str) -> None:
     """Before, during or after its insert; after it, once the stored row's step ends."""
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 1)
 
     async def raises(*_: Any, **__: Any) -> None:
@@ -902,7 +949,6 @@ async def test_a_write_that_fails_gives_its_place_back(monkeypatch, fails: str) 
 @pytest.mark.asyncio
 async def test_a_write_cancelled_during_its_insert_gives_its_place_back(monkeypatch) -> None:
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 1)
     inserting = asyncio.Event()
 
@@ -923,7 +969,6 @@ async def test_a_write_cancelled_during_its_insert_gives_its_place_back(monkeypa
 @pytest.mark.asyncio
 async def test_a_step_cancelled_before_it_starts_gives_its_place_back(monkeypatch) -> None:
     ch, _ = _wire(monkeypatch, ConflictResult(verdict="clear", peers=[]))
-    _heads(monkeypatch, ch)
     monkeypatch.setattr(settings, "memory_set_verdict_steps_max", 1)
     schedule = after_write.schedule
 

@@ -307,3 +307,38 @@ async def test_history_names_no_pinned_row_its_reader_cannot_read(
         "conflicted",
         [],
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["verify", "delete"])
+async def test_an_op_that_found_no_document_reaches_the_one_stored_after_it(
+    monkeypatch: pytest.MonkeyPatch, op: str
+) -> None:
+    """The op runs between the step's read of the row and the insert of its document, so it
+    has none to mirror its change onto: the one stored is flagged reviewed, or none is live."""
+    from server.core.ch import get_client
+    from server.memory.api.models_crud import MemoryDeleteInput, MemorySetInput, MemoryVerifyInput
+    from server.memory.app import after_write, conflicts
+    from server.memory.app.handlers import handle_memory_delete
+    from server.memory.app.verify import handle_memory_verify
+    from server.memory.app.write import handle_memory_set
+    from server.memory.store.embeddings import live_embedding_rows_for_key
+
+    await get_client().connect()
+    ns = f"after-{uuid.uuid4().hex[:6]}"
+    key = {"org": ORG, "namespace": ns, "agent": "t", "memory_key": "style"}
+    same_key_mark = conflicts.same_key_mark
+
+    async def op_first(*args: Any, **kwargs: Any) -> Any:
+        if op == "verify":
+            await handle_memory_verify(MemoryVerifyInput(**key, actor="process:ci"))
+        else:
+            await handle_memory_delete(MemoryDeleteInput(**key))
+        return await same_key_mark(*args, **kwargs)
+
+    monkeypatch.setattr(conflicts, "same_key_mark", op_first)
+    out = await handle_memory_set(MemorySetInput(**key, value=FIRST))
+    assert out.conflict_verdict == "pending"
+    await after_write.drain()
+    documents = await live_embedding_rows_for_key(get_client(), **key, user_id="-", session_id="-")
+    assert [d["verified"] for d in documents] == ([1] if op == "verify" else [])

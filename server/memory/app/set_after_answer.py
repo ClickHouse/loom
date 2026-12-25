@@ -15,6 +15,14 @@ cancelled at shutdown records one too (`cancelled`). What the step spends is a
 `worker.set_verdict` ledger row under the write's identity: the request's own row took its
 total when it answered.
 
+Another op can change the row before its document is in, and then finds no document to
+mirror its change onto. So the document is built from the row as it is now, whatever its
+status, and written again when the row has a newer version after the insert
+(`_write_search_document`): it ends as the document of a write that waits does. A row
+retired or made a duplicate meanwhile keeps its document, which a search for replaced or
+past facts reads, and is not judged. A row that was deleted, holds other content or became
+`high` is owed neither.
+
 The check judges only the rows written before its own (`check_on_commit`'s `inserted`): of
 two close writes that both answer before their verdict, the later is judged against the
 earlier once the earlier step's document is in, and the earlier never against the later.
@@ -26,8 +34,8 @@ row; a write never retires the row that retired its own since its check
 A step that fails or is cancelled before its document is in queues the row for the embedding
 worker (`embed_queue.queue_written`), and a process that stops first leaves it to the
 worker's orphan scan: the row gets its vector, with no verdict, and a later write close to
-it is judged against it. A step whose insert drops the document, since another write changed
-the row meanwhile, queues the row too, and still reaches its verdict.
+it is judged against it. A step whose every insert dropped the document, since the row
+kept changing, queues the row too, and still reaches its verdict.
 """
 
 from __future__ import annotations
@@ -63,10 +71,11 @@ from server.memory.app.set_commit import (
     supersede_same_key,
 )
 from server.memory.domain import memory_stage
+from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store.conflict_resolver import OWED_MARK, stamp_judged
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.rows import MemoryRow, build_memory_version_row
+from server.memory.store.rows import MemoryRow, build_memory_version_row, identity_key
 from server.observability import cost_accumulator, degradations
 from server.observability.otel import traced
 from server.settings import settings
@@ -76,6 +85,9 @@ log = logging.getLogger(__name__)
 
 # The step that embeds a new key and reaches its verdict after the answer.
 VERDICT_STEP = "loom-set-verdict"
+
+# not a setting: how often a step writes a document whose row changes under each insert
+_DOCUMENT_WRITES_MAX = 3
 
 # The writes of this process admitted to answer before their verdict, each until its step
 # ends, or until the write ends when it started none.
@@ -199,13 +211,10 @@ async def judge_after_answer(
     cost_accumulator.begin_op()
     try:
         await _set_embed(w, embedder)
-        head = await _live_head(w)
-        if head is None:
-            owed = False
-            return
         cfg = await cfg_task
-        marked, admitted = await _write_search_document(w, ch, cfg, head)
-        owed = not admitted
+        head, marked, owed = await _write_search_document(w, ch, cfg)
+        if head is None or head["status"] not in SERVED_STATUSES:
+            return
         created_s = calendar.timegm(w.memory_row["created_at"].utctimetuple())
         _, result = await conflict_check(w, cfg_task, inserted=(created_s, w.version))
         with traced("memory.set.late_verdict", verdict=result.verdict):
@@ -220,7 +229,7 @@ async def judge_after_answer(
         log.warning(
             "memory.set %s: its step after the answer failed; %s: %s",
             w.memory_id,
-            "the embedding worker embeds it" if owed else "its search document is in",
+            "it is queued for the embedding worker" if owed else "its search document is in",
             error_summary(e),
         )
         record_drop(input.org, input.namespace, "set.verdict", "step_failed", item=input.memory_key)
@@ -335,14 +344,19 @@ async def _land_duplicate(w: _SetWrite, ch: Any, cfg: Any, result: Any, canonica
     return "duplicate"
 
 
-async def _live_head(w: _SetWrite) -> dict[str, Any] | None:
-    """The row as it is now, while a read still serves it with the content written; None once
-    a later write or a delete replaced or retired it."""
-    row = await _stored(w, w.memory_id)
+async def _document_head(w: _SetWrite, ch: Any) -> dict[str, Any] | None:
+    """The row as last written, whatever its status; None when it was deleted, holds other
+    content or is no longer embedded (made `high`): it is owed no document."""
+    key = identity_key(w.memory_row)
+    heads = await memory_repo.memory_rows_by_identity_keys(
+        [key], ch=ch, sequential=memory_repo.read_your_writes_enabled()
+    )
+    row = heads.get(key)
     if (
         row is None
-        or row.status not in SERVED_STATUSES
+        or str(row.memory_id) != w.memory_id
         or str(row.content_sha256 or "") != w.new_sha
+        or not is_embedded(row.memory_type, row.sensitivity)
     ):
         return None
     return build_memory_version_row(row)
@@ -361,34 +375,48 @@ async def _stored(w: _SetWrite, memory_id: str) -> MemoryRow | None:
 
 
 async def _write_search_document(
-    w: _SetWrite, ch: Any, cfg: Any, head: dict[str, Any]
-) -> tuple[bool, bool]:
-    """The row's search document, built from `head`, with the conflict resolver's mark when
-    another session holds the key (`same_key_mark`); its BM25 statistics after it. Whether
-    it carries the mark, and whether the insert took it: one whose row changed its status or
-    content since `head` was read is dropped (`refusals.publication`)."""
-    input = w.input
+    w: _SetWrite, ch: Any, cfg: Any
+) -> tuple[dict[str, Any] | None, bool, bool]:
+    """The row's search document, with the conflict resolver's mark when another session
+    holds the key (`same_key_mark`); its BM25 statistics after it. The row is read again
+    after each insert: an op that changed it before the document was in mirrored nothing,
+    and the insert drops a document whose row changed its status or content
+    (`refusals.publication`), so a newer version writes the document again
+    (`_DOCUMENT_WRITES_MAX` times at most). A later op finds the document. One whose row
+    was deleted meanwhile is retired. Returns the row as last read (`_document_head`),
+    whether the document carries the mark, and whether the row is still owed one."""
+    head = await _document_head(w, ch)
+    if head is None:
+        return None, False, False
     mark = await conflicts.same_key_mark(
         None,
-        org=input.org,
-        namespace=input.namespace,
+        org=w.input.org,
+        namespace=w.input.namespace,
         memory_row=head,
         policy=cfg.policy,
     )
-    document = memory_repo.search_document_row(
-        head,
-        embedding_model=w.embedder.model_name,
-        embedding=w.embedding,
-        key_embedding=w.key_embedding,
-        key_text=w.key_text,
-        excerpt=w.excerpt,
-        conflict_checked_at=mark,
-    )
-    with traced(
-        "ch.insert.memory_embeddings",
-        table="loom.memory_embeddings",
-        embedding_dim=w.embedder.dim,
-    ):
-        admitted = await memory_repo.insert_embedding_rows([document], ch=ch)
-    after_write.index_late_rows(admitted, ch=ch)
-    return mark is not None, bool(admitted)
+    written: list[dict[str, Any]] = []
+    for _ in range(_DOCUMENT_WRITES_MAX):
+        document = memory_repo.search_document_row(
+            head,
+            embedding_model=w.embedder.model_name,
+            embedding=w.embedding,
+            key_embedding=w.key_embedding,
+            key_text=w.key_text,
+            excerpt=w.excerpt,
+            conflict_checked_at=mark,
+        )
+        with traced(
+            "ch.insert.memory_embeddings",
+            table="loom.memory_embeddings",
+            embedding_dim=w.embedder.dim,
+        ):
+            written = await memory_repo.insert_embedding_rows([document], ch=ch) or written
+        head = await _document_head(w, ch)
+        if head is None:
+            await memory_repo.retire_copies_under_unembedded_heads(written, ch=ch)
+            return None, False, False
+        if head["version"] == document["version"]:
+            break
+    after_write.index_late_rows(written, ch=ch)
+    return head, mark is not None, not written

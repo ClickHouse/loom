@@ -61,7 +61,9 @@ class _CH:
 
     async def query_all(self, sql: str, params: Any = None, **__: Any) -> list[dict[str, Any]]:
         if "FROM loom.memory FINAL" in sql and "keys" in (params or {}):
-            return [self.heads[key] for key in params["keys"] if key in self.heads]
+            rows = [self.heads[key] for key in params["keys"] if key in self.heads]
+            live = "tombstoned_at IS NULL" in sql
+            return [r for r in rows if not live or r.get("tombstoned_at") is None]
         if sql == usage_counters.TOTALS_BY_ID:
             return self.usage_totals
         return []
