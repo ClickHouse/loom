@@ -634,6 +634,31 @@ test("a deferred reply writes queued, polls status every 15 s, then lists", asyn
   );
 });
 
+test("a done batch whose list reads no per-item row and finds nothing writes unknown", async () => {
+  const done = () => answer(200, { batches: [{ queue_id: "q1", status: "done" }] });
+  for (const [perItem, entries, outcome] of [
+    [false, [], ["unknown", undefined]],
+    [false, [row("k1", "Kept")], ["done", 1]],
+    ["own", [], ["done", 0]],
+  ]) {
+    const { job, events } = saveJob();
+    const { post } = fakePost({ "memory.extraction_status_mine": done, "memory.list": () => listed(...entries) });
+    const clock = fakeClock();
+    await runReport(job, answer(200, { deferred: true, queue_id: "q1" }), {
+      post,
+      now: clock.now,
+      sleep: clock.sleep,
+      deadline: T0 + 600_000,
+      perItem,
+    });
+    assert.deepEqual(
+      events().map((e) => [e.e, e.n]),
+      [outcome],
+      String(perItem),
+    );
+  }
+});
+
 test("a failed batch, or a queue id the server does not know for the token, writes unknown at once", async () => {
   for (const status of [
     { batches: [{ queue_id: "q1", status: "failed" }], unknown: [] },

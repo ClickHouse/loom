@@ -47,8 +47,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { automaticPerItemSetting } from "./automatic-reads.mjs";
 import { releaseLease } from "./cursor-lease.mjs";
-import { redactSecrets } from "./loom-client.mjs";
+import { loomConfig, redactSecrets } from "./loom-client.mjs";
 import { sendCited } from "./run-citation.mjs";
 import {
   LIST_POLL_MS,
@@ -410,9 +411,16 @@ async function pollUntil(everyMs, deadline, { now, sleep }, poll) {
  *            since the inline write lands as one bulk write
  *   unknown  none of that by `deadline`, a list that failed, or a failed batch, whose
  *            turns are in the queue, not after the cursor; a queue id the server lists
- *            as unknown ends the polling at once, since asking again changes nothing
+ *            as unknown ends the polling at once, since asking again changes nothing;
+ *            and a done batch whose list finds nothing while the lists read no per-item
+ *            row (`perItem` false): no write's answer names the rows that batch kept in
+ *            the person's own memories alone, which such a list leaves out
  */
-export async function runReport(job, result, { post, now = Date.now, sleep = delay, deadline }) {
+export async function runReport(
+  job,
+  result,
+  { post, now = Date.now, sleep = delay, deadline, perItem = automaticPerItemSetting(process.env, loomConfig()).value },
+) {
   const { report, notice } = job ?? {};
   if (!isPathId(notice) || typeof report?.id !== "string") return;
   const headers = job.posts?.[0]?.headers;
@@ -439,6 +447,7 @@ export async function runReport(job, result, { post, now = Date.now, sleep = del
         return s?.done.length ? "done" : s?.failed.length || s?.unknown.length ? "failed" : undefined;
       }));
     if (status === "done") listed = await listSaved(post, report, headers);
+    if (perItem === false && listed && !listed.n && !listed.proposed) listed = null;
   } else {
     // Rows kept in the person's own memories alone are named by the write's answer:
     // the list reads per-item rows as the setting says, so it may leave them out.

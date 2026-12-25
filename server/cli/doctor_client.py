@@ -2012,6 +2012,9 @@ SESSION_STATE = Path(".loom") / "session-protection" / "v1"
 # A session root's directory name (`ROOT_ID` in lib/session-protection.mjs).
 _SESSION_ROOT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _RWX = os.R_OK | os.W_OK | os.X_OK
+# The keys of an alias and of a root's `root.json`, each at version 1 (`readAlias`, `location`).
+_ALIAS_KEYS = frozenset({"version", "identity", "root"})
+_ROOT_KEYS = frozenset({"version", "id"})
 
 
 def _session_state_entries(state: Path) -> Iterator[tuple[Path, bool, int]]:
@@ -2052,6 +2055,44 @@ def _session_state_fault(path: Path, *, directory: bool, access: int) -> str:
     return ""
 
 
+def _session_record(path: Path, keys: frozenset[str]) -> dict[str, Any] | None:
+    """`path` parsed as the hooks parse a record: a JSON object of exactly `keys` at
+    version 1, else None."""
+    try:
+        record = json.loads(path.read_bytes().decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    if not isinstance(record, dict) or record.keys() != keys:
+        return None
+    version = record["version"]
+    return record if version == 1 and not isinstance(version, bool) else None
+
+
+def _session_record_fault(state: Path, path: Path) -> tuple[str, Path | None]:
+    """Why the hooks read an alias or a root's `root.json` as damaged, as `readAlias` and
+    `location` parse it, with what to delete once the sessions it serves are over: the
+    alias, or the root's directory. An alias names its own key (its file name) and a root
+    that is there; a `root.json` its root's id (the directory's name). ('', None) for
+    any other entry and for a record they read."""
+    if path.parent == state / "aliases":
+        alias = _session_record(path, _ALIAS_KEYS)
+        root = alias["root"] if alias else None
+        if (
+            not alias
+            or alias["identity"] != path.name.removesuffix(".json")
+            or not isinstance(root, str)
+            or not _SESSION_ROOT.fullmatch(root)
+        ):
+            return f"{tilde(path)} is not an alias the hooks can read", path
+        if not (state / root).is_dir():
+            return f"{tilde(path)} names a root that is not there", path
+    elif path.name == "root.json":
+        manifest = _session_record(path, _ROOT_KEYS)
+        if not manifest or manifest["id"] != path.parent.name:
+            return f"{tilde(path)} is not a root record the hooks can read", path.parent
+    return "", None
+
+
 def session_state_check(home: Path) -> Check:
     """The plugins' session rule state (`lib/session-protection.mjs`): the hooks keep it
     only in directories and files private to the user, and a session whose state they
@@ -2081,12 +2122,22 @@ def session_state_check(home: Path) -> Check:
             "can write in.",
         )
     fault = ""
+    damaged: Path | None = None
     try:
         for path, directory, access in _session_state_entries(state):
             if fault := _session_state_fault(path, directory=directory, access=access):
                 break
+            fault, damaged = _session_record_fault(state, path)
+            if fault:
+                break
     except OSError as e:
-        fault = f"{tilde(Path(e.filename or state))} cannot be listed ({e.strerror})"
+        fault = f"{tilde(Path(e.filename or state))} cannot be read ({e.strerror})"
+    if fault and damaged:
+        return (
+            name,
+            FAIL,
+            f"{fault}: {cost} Fix: once the sessions it serves are over, delete {tilde(damaged)}.",
+        )
     if fault:
         return (
             name,

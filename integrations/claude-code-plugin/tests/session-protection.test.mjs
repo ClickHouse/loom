@@ -468,4 +468,22 @@ if (process.platform === "win32") {
     fs.rmSync(path.join(base, young.id), { recursive: true });
     assert.equal(sweepProtection({ base, now: now + day - 1, keepMs: 0 }), 0);
   });
+
+  test("an alias the sweep cannot read is kept, and keeps no old, unflagged pair beside it", () => {
+    const base = directory();
+    const now = Date.now();
+    const old = new Date(now - 100 * 24 * 60 * 60 * 1000);
+    const root = startProtection("claude-code", "old", { base, env: {} }).root;
+    const aliases = path.join(base, "aliases");
+    const [pair] = fs.readdirSync(aliases);
+    for (const file of [path.join(aliases, pair), path.join(base, root.id, "state")]) fs.utimesSync(file, old, old);
+    // An alias a start stopped part way left empty: its session reads flagged.
+    const damaged = path.join(aliases, `${"d".repeat(64)}.json`);
+    fs.writeFileSync(damaged, "", { mode: 0o600 });
+    fs.utimesSync(damaged, old, old);
+    assert.equal(sweepProtection({ base, now, keepMs: 1000 }), 2);
+    assert.deepEqual(fs.readdirSync(aliases), [path.basename(damaged)]);
+    assert.equal(fs.existsSync(path.join(base, root.id)), false);
+    assert.equal(sessionProtection("claude-code", "old", { base, env: {} }).root, null);
+  });
 }

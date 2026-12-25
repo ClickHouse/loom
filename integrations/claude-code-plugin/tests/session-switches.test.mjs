@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { durablePath, readDurable, writeDurable } from "../lib/durable-state.mjs";
+import { unsharedNotice } from "../lib/session-env.mjs";
 import { newRecord, offholdPath, sessionView } from "../lib/session-lineage.mjs";
 import {
   A_OFF,
@@ -98,6 +99,10 @@ test("a session the session rule flags reads off; nothing typed lifts it, and it
   const first = offStartAnswer(flagged, { systemMessage: true });
   assert.deepEqual([first.section, first.notice], ["", PROTECTED_LINE]);
   assert.equal(offStartAnswer(flagged, { systemMessage: true }).notice, "");
+  // A further notice comes once the flagged line is said.
+  const unshared = unsharedNotice("kept-1");
+  assert.equal(offStartAnswer(flagged, { systemMessage: true, also: unshared }).notice, unshared.text);
+  assert.equal(offStartAnswer(flagged, { systemMessage: true, also: unshared }).notice, "");
   // Off the record as well: the off-record start, whose agent line holds the tools.
   b.apply("loom: off-record", { sid: "kept-1" });
   const both = view();

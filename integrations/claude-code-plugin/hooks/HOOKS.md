@@ -402,8 +402,9 @@ render a block and get the header alone. The run ledger's marks and the
 captures that answer no content (`run.*`, `observe.crystallize`,
 `conversation.append`, `working_memory.*`, `cost.record_turns`, `code.outcome`,
 `code.hook_events` and the like) get neither. A script under `bin/` that the
-agent runs sends neither; the MCP headers helper, which Claude Code runs,
-marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
+agent runs sends neither; the MCP headers helper, which Claude Code runs, and
+SessionStart's detached `loom-instructions offer-refresh` mark their reads as
+the hooks do (`hostRunsThisProcess`).
 
 - **The session rule.** An answer with `mirrored: true` served per-item
   content. When one reaches an automatic read, `requestJson` flags the
@@ -425,7 +426,9 @@ marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
   and, under Claude Code, writes `LOOM_SESSION_PROTECTION_ROOT` to
   `CLAUDE_ENV_FILE`, so a `claude -p` started from the session's shell shares
   its root; state that could not be kept is named `unkept`, which reads
-  flagged, and a file that cannot be written flags the session. Every hook
+  flagged. Where that file cannot be written, the shell's children start with
+  state of their own, and the session says so once (`unsharedNotice` in
+  `lib/session-env.mjs`). Every hook
   reads the alias, then that variable; an alias or root that cannot be read is
   flagged. The variable is not `LOOM_SESSION_PROTECTION`, which the CLI reads
   as a host's declaration. A flag that
@@ -433,8 +436,10 @@ marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
   withholds the answer that set it, `PROTECTION_UNKEPT`, and holds the process
   it reached. SessionStart removes, at most once a day, the aliases of a root
   never flagged once each is 90 days past its session's last start, and then
-  the root. A root no alias names, such as one the Python SDK's
-  `SessionProtection` keeps in the same directory, is never removed.
+  the root. An alias it cannot read is kept, and keeps no root: its session
+  reads flagged whatever the root holds. A root no alias names, such as one
+  the Python SDK's `SessionProtection` keeps in the same directory, is never
+  removed.
 - **Holds.** The host starts each hook process, so none sees the environment
   SessionStart sets. A session whose start could not bind or flag its root,
   or whose flag could not be kept, is held instead by
@@ -445,8 +450,9 @@ marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
   state could not be kept says so at every start, naming
   `~/.loom/session-protection/v1` and what it needs (`unkeptNotice`), after
   the off-the-record line where the person switched the session off, and
-  `loom doctor --client` checks that directory, every root and alias in it,
-  and, before it is made, the directory it is made in (`client:session-state`). The
+  `loom doctor --client` checks that directory, the modes and records of every
+  root and alias in it, and, before it is made, the directory it is made in
+  (`client:session-state`). The
   stale sweep removes a hold as it does an offhold file.
 - **What the person sees.** A flagged session starts, and its next prompt
   answers, with one line, once: "Loom keeps nothing from this session
@@ -461,7 +467,9 @@ marks its checkout lookup as the hooks do (`hostRunsThisProcess`).
 - **The MCP endpoint.** When `server_url` names another `include_per_item`
   than `automatic_per_item`, or none while the option is not `own`, the
   SessionStart primer says so (`endpointPerItemNotice`): the plugin cannot
-  change the URL Claude Code connects to.
+  change the URL Claude Code connects to. The value applies to the
+  connection with the server release that reads `include_per_item` from the
+  MCP URL.
 
 ## Events, in firing order
 
@@ -4148,9 +4156,11 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   whose outcome is unknown until one finds rows, for at most 10 minutes from
   the post's answer, each request bounded at 15 seconds. It writes the counts
   kept and held, the first three titles and the first 20 keys, or why the save
-  failed, or that its outcome could not be learned: at the deadline, or at
+  failed, or that its outcome could not be learned: at the deadline, at
   once for a batch that failed or that the server does not know for the
-  token. SessionEnd removes the file. The
+  token, and for a done batch whose list finds nothing while
+  `automatic_per_item` is `false`, since that list leaves out the rows the
+  batch kept in the person's own memories alone. SessionEnd removes the file. The
   server keeps the facts of a session's earlier windows
   ahead of a later one's in the session summary; one that predates windows
   writes each window's own, so the summary there holds the last window's

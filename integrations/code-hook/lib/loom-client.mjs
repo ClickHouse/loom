@@ -1223,18 +1223,19 @@ const _hookScript = new AsyncLocalStorage();
 // Set in asHookScript: the requests serve no hook call.
 const _noCall = new AsyncLocalStorage();
 const hookCall = () => (_noCall.getStore() ? NO_CALL : _hookCall);
-// Set by a bin/ script the host runs on its own (the MCP headers helper).
+// Set by a bin/ script the host or a hook starts on its own (the MCP headers
+// helper, SessionStart's offer refresh).
 let _hostRun = false;
 // Whether this process's requests are made without the agent choosing them: a
 // process started from hooks/ (a hook, a flusher), one that read a hook's
-// payload, a hook script its host runs in its own process, or a script the
-// host runs. A script the agent runs from its shell is none of them
-// (lib/automatic-reads.mjs).
+// payload, a hook script its host runs in its own process, or a bin/ script
+// the host or a hook starts. A script the agent runs from its shell is none of
+// them (lib/automatic-reads.mjs).
 const automaticCall = () =>
   Boolean(_hookCall.payload || _hookScript.getStore() || _hostRun || Object.keys(_hookEntryHeaders).length);
 
 /** Marks this process's requests as the plugin's own: for a bin/ script the
- *  host runs, never one the agent runs. */
+ *  host or a hook starts, never one the agent runs. */
 export function hostRunsThisProcess() {
   _hostRun = true;
 }

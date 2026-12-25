@@ -65,3 +65,16 @@ export function exportProtection(
   if (!isRootName(name)) return false;
   return appendEnvLine(env.CLAUDE_ENV_FILE, protectionEnvLine(name), { marker: PROTECTION_MARKER });
 }
+
+/** What a start whose shell file could not name the root (exportProtection false)
+ *  says once for `session`: the children of its shell start with state of their
+ *  own, so they do not stop sending when the session does (lib/attention.mjs). */
+export const unsharedNotice = (session) => ({
+  priority: 2,
+  key: `session-protection-unshared:${String(session ?? "").toLowerCase()}`,
+  text:
+    "Loom could not write CLAUDE_ENV_FILE, so a `claude -p` started from this session's shell does not " +
+    "share this session's rule: once this session keeps nothing automatically, such a child still may.",
+  once: true,
+  machine: true,
+});

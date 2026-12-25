@@ -11,7 +11,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   AUTOMATIC_READ_HEADERS,
@@ -34,6 +34,7 @@ import {
   sessionProtection,
   unkeptNotice,
 } from "../lib/session-protection.mjs";
+import { unsharedNotice } from "../lib/session-env.mjs";
 import { A_OFF } from "../lib/session-switches.mjs";
 import { hostEnv } from "./host-env.mjs";
 import { runSession } from "./mode-session.mjs";
@@ -175,6 +176,61 @@ test("the MCP headers helper the host runs looks the checkout up as the plugin's
       body: { consumer: "claude-code-mcp-headers", repos: ["github.com/acme/app"], include_per_item: "own" },
     },
   ]);
+});
+
+test("SessionStart's detached offer refresh asks its count-only plan as the plugin's own read", async (t) => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      seen.push({ url: req.url, read: req.headers["x-loom-read"], body: JSON.parse(body || "null") });
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ scanned: { addable: 2 } }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const made = (prefix) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const home = made("loom-automatic-home-");
+  const cwd = made("loom-automatic-checkout-");
+  const bare = made("loom-automatic-bare-");
+  t.after(() => {
+    for (const dir of [home, cwd, bare]) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const git = (dir, ...args) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
+  git(bare, "init", "-q", "--bare");
+  git(cwd, "init", "-q", "-b", "main");
+  git(cwd, "remote", "add", "origin", "https://github.com/acme/app.git");
+  // The remote's URL stays the repository's; git reaches the local one, which has no rules branch.
+  git(cwd, "config", `url.${pathToFileURL(bare).href}.insteadOf`, "https://github.com/acme/app.git");
+  fs.writeFileSync(path.join(cwd, "AGENTS.md"), "# Rules\n");
+  git(cwd, "add", "-A");
+  git(cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base");
+  const job = path.join(home, "loom-instructions-offer-1-1.json");
+  fs.writeFileSync(job, JSON.stringify({ root: cwd, client: "claude-code" }));
+  const bin = fileURLToPath(new URL("../bin/loom-instructions.mjs", import.meta.url));
+  const env = hostEnv({
+    PATH: process.env.PATH,
+    HOME: home,
+    TMPDIR: home,
+    LOOM_AUTO_SIGNUP: "off",
+    LOOM_API_KEY: "t",
+    LOOM_ORG: "acme",
+    LOOM_NAMESPACE: "dev",
+    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    LOOM_AUTOMATIC_PER_ITEM: "true",
+  });
+  await new Promise((resolve, reject) =>
+    execFile(process.execPath, [bin, "offer-refresh", job], { cwd: home, env, timeout: 20000 }, (e) =>
+      e ? reject(e) : resolve(),
+    ),
+  );
+  const plans = seen.filter((r) => r.url === "/v1/memory.instructions_plan");
+  assert.equal(plans.length, 1, JSON.stringify(seen));
+  assert.equal(plans[0].read, "automatic");
+  assert.equal(plans[0].body.count_only, true);
+  assert.equal("include_per_item" in plans[0].body, false);
 });
 
 test("a hook's requests carry the setting and the mark beside the toolset", async () => {
@@ -350,8 +406,11 @@ test("each post a session makes on its own carries the setting, none true by def
         if (r.op === "/oauth/token" || !r.raw) continue;
         const body = JSON.parse(r.raw);
         const label2 = `${label} ${setting}: ${r.op}`;
-        if (RENDERED_BLOCKS.has(r.op) || NO_FIELD.has(r.op)) assert.equal("include_per_item" in body, false, label2);
-        else {
+        if (NO_FIELD.has(r.op)) assert.equal("include_per_item" in body, false, label2);
+        else if (RENDERED_BLOCKS.has(r.op)) {
+          assert.equal("include_per_item" in body, false, label2);
+          assert.equal(r.read, "automatic", label2);
+        } else {
           assert.equal(body.include_per_item, value, label2);
           assert.equal(r.read, "automatic", label2);
         }
@@ -405,6 +464,19 @@ test("a session whose start cannot bind its alias sends only the ledger mark, an
     onlyMarks(session.requests, label);
     assert.ok(session.startText.includes(unkeptNotice(true).text), `${label}: ${session.startText}`);
   }
+});
+
+test("a start whose shell file cannot name its root says so once and flags nothing", POSIX, async () => {
+  const envFile = path.join(os.homedir(), "missing", "env.sh");
+  // Without the code hook's recording notice, which outranks the line.
+  const session = await runSession({ helper: false, env: { CLAUDE_ENV_FILE: envFile, LOOM_SHUNT_REPORT: "off" } });
+  assert.ok(session.startText.includes(unsharedNotice("s").text), session.startText);
+  // The session's hooks still send what an unflagged session sends.
+  const sent = session.rounds.flat().filter(({ op }) => op !== "/oauth/token");
+  assert.ok(
+    sent.some(({ op, raw }) => !offAllows(op, JSON.parse(raw || "{}"))),
+    sent.map((r) => r.op).join(" "),
+  );
 });
 
 test(

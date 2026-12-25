@@ -91,9 +91,9 @@ import {
   removeExitedProjects,
 } from "../lib/mcp-project.mjs";
 import { sweepDurable } from "../lib/durable-state.mjs";
-import { armSendGate, holdProtected } from "../lib/off-record-gate.mjs";
+import { armSendGate } from "../lib/off-record-gate.mjs";
 import { sessionParent, startSession } from "../lib/session-lineage.mjs";
-import { flagSession, protectedNotice, startProtection, sweepProtection } from "../lib/session-protection.mjs";
+import { protectedNotice, startProtection, sweepProtection } from "../lib/session-protection.mjs";
 import { recordRoot } from "../lib/main-root.mjs";
 import { NO_NATIVE, nativeAttention } from "../lib/native-memory.mjs";
 import {
@@ -195,7 +195,7 @@ import {
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
 import { startFlags } from "../lib/command-flags.mjs";
-import { exportProtection, exportRunId } from "../lib/session-env.mjs";
+import { exportProtection, exportRunId, unsharedNotice } from "../lib/session-env.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import {
@@ -255,7 +255,7 @@ async function main() {
   // process's requests and the ones it starts read it from the environment;
   // the session's later hooks read a hold where it could not be kept.
   const sid = String(payload.session_id ?? "");
-  let protection = startProtection(hookClient(), sid, {
+  const protection = startProtection(hookClient(), sid, {
     parents: [sessionParent(sid), view.lineage],
     forked: view.forked,
     transcript: String(payload.transcript_path || ""),
@@ -288,14 +288,11 @@ async function main() {
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
   // The session rule's root in the session's shell, for the children started
-  // there: one that could not be named there is unkept state, which flags the
-  // session. And the session's run id, which the commit trailer hook reads
+  // there (`claude -p`). Where the file cannot name it, they start with state
+  // of their own whatever this session holds, and the session says so once.
+  // And the session's run id, which the commit trailer hook reads
   // (lib/session-env.mjs); none for a session that starts off the record.
-  if (!exportProtection(protection)) {
-    flagSession(hookClient(), sid);
-    holdProtected();
-    protection = { ...protection, protected: true };
-  }
+  const unshared = exportProtection(protection) ? null : unsharedNotice(sid);
   exportRunId(payload, { view });
   // A session is counted for the repository's command conventions only from
   // the state this writes (lib/command-flags.mjs): for a new session whose
@@ -305,7 +302,11 @@ async function main() {
   if (payload.session_id) startFlags(payload.session_id, payload.source);
   const startView = protectedView(view, protection.protected);
   if (startView.off) {
-    const { section, notice } = offStartAnswer(startView, { systemMessage: ownsMcpEntry(), notice: protection.unkept });
+    const { section, notice } = offStartAnswer(startView, {
+      systemMessage: ownsMcpEntry(),
+      notice: protection.unkept,
+      also: unshared,
+    });
     process.stdout.write(sessionStartOutput(`${section}\n`, notice));
     scheduleExit(0);
     return;
@@ -536,6 +537,7 @@ async function main() {
     sessionId: payload.session_id,
     // The primer's reads may have flagged the session: it says so once.
     flagged: offView(payload).protected === true,
+    unshared,
     startWriteLost: view.startWriteLost,
     switches,
     native: memory ? nativeAttention(payload, { client }) : NO_NATIVE,
@@ -623,7 +625,8 @@ async function main() {
 }
 
 /** The "needs attention" section and the person's notice (lib/attention.mjs):
- *  the conflicts line and review notice, the team vocabulary's possibly stale
+ *  the session rule's once-said lines (`flagged`, `unshared`), the conflicts
+ *  line and review notice, the team vocabulary's possibly stale
  *  terms (`vocabularyStale`, an admin's count), the server's operator gaps, the
  *  person's user-correction offers and the notice that Loom counts them
  *  (lib/user-corrections.mjs), native memory beside Loom
@@ -660,6 +663,7 @@ function attentionFor(
     providedItems,
     sessionId,
     flagged,
+    unshared,
     startWriteLost,
     switches,
     native,
@@ -690,6 +694,7 @@ function attentionFor(
     items: offerYields(items, sessionId),
     notices: [
       ...(flagged ? [protectedNotice(sessionId)] : []),
+      ...(unshared ? [unshared] : []),
       ...startNotices(scope, nsState, startWriteLost),
       ...(presence ? [presence] : []),
       ...offers.notices,

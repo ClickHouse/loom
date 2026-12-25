@@ -55,7 +55,14 @@ import {
   targetFile,
   textLines,
 } from "../lib/instructions.mjs";
-import { gitToplevel, postBoundedResult, redactSecrets, resolveScope, resolveToken } from "../lib/loom-client.mjs";
+import {
+  gitToplevel,
+  hostRunsThisProcess,
+  postBoundedResult,
+  redactSecrets,
+  resolveScope,
+  resolveToken,
+} from "../lib/loom-client.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, useHooksServer } from "../lib/plugin-options.mjs";
 import { readJsonFile, removeFile } from "../lib/tmp-state.mjs";
@@ -925,9 +932,11 @@ function offer(args) {
 
 /** SessionStart's detached offer plan: the job file holds {root, client};
  *  it is read and removed first, then the count-only plan runs
- *  (lib/instructions.mjs maybeRefreshOffer). Nothing is printed: no one reads
- *  a detached process's output. */
+ *  (lib/instructions.mjs maybeRefreshOffer). Only SessionStart starts it, so
+ *  its plan is the plugin's own read, marked as the hooks' are. Nothing is
+ *  printed: no one reads a detached process's output. */
 async function offerRefresh(args) {
+  hostRunsThisProcess();
   const file = args.args[0];
   if (!file) throw stop(2, "Loom: name the offer job file.");
   const job = readJsonFile(file, null);

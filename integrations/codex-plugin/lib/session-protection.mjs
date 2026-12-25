@@ -474,8 +474,9 @@ const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
  *  an unflagged root once each of them is older than `keepMs` (a start dates its
  *  session's alias again), then that root. A root and its aliases go together, so
  *  no session loses its alias while another still binds its root. A flagged or
- *  damaged root, and every alias that names one, is kept whatever its age; while
- *  any alias cannot be read, no root is removed. A root no alias names is never
+ *  damaged root, and every alias that names one, is kept whatever its age. An
+ *  alias that cannot be read is kept, and does not keep a root: its session reads
+ *  flagged whatever the root it may name holds. A root no alias names is never
  *  removed: the SDK's SessionProtection keeps its roots in the same directory
  *  and binds them with no alias. A session resumed after its state went reads as
  *  one with no state: unflagged. The number of entries removed. */
@@ -509,7 +510,6 @@ export function sweepProtection({ base = defaultBase(), now = Date.now(), keepMs
     }
   };
   let removed = 0;
-  let unread = false;
   let directory = "";
   let names = [];
   try {
@@ -524,7 +524,7 @@ export function sweepProtection({ base = defaultBase(), now = Date.now(), keepMs
     try {
       aliases.push([file, readAlias(file, name.replace(/\.json$/, ""))]);
     } catch {
-      unread = true;
+      /* kept: its session reads flagged */
     }
   }
   // The roots kept, with every alias that names them: a flagged or damaged one, and one a young alias names.
@@ -541,7 +541,6 @@ export function sweepProtection({ base = defaultBase(), now = Date.now(), keepMs
       named.add(id); // still there: it names its root
     }
   }
-  if (unread) return removed;
   for (const id of freed) {
     if (named.has(id) || !old(path.join(base, id, "state")) || !unflagged(id)) continue;
     try {

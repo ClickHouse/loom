@@ -573,7 +573,8 @@ neither, so the server's defaults apply to them.
 Set it with the option, with `"automatic_per_item": "<value>"` in `~/.loom/config.json`,
 which outranks the option, or for one session with `LOOM_AUTOMATIC_PER_ITEM`, which
 outranks both. Name the same value as `include_per_item` in `server_url`, beside `toolset`,
-for the MCP connection: the plugin cannot change the URL Claude Code connects to, so where
+for the MCP connection, which reads it with the server release that reads `include_per_item`
+from the MCP URL: the plugin cannot change the URL Claude Code connects to, so where
 `server_url` names another value than the option (none counts as `own`), the SessionStart
 primer says so.
 
@@ -597,8 +598,9 @@ since they share the state. A session also starts flagged when a session it desc
 is flagged or its state cannot be read, and when it is a fork of a session the plugin cannot
 name. `loom: on-record` does not lift the flag, and `loom: save` and `loom: work` answer with
 the same line. The state is content-free and private to your user, in
-`~/.loom/session-protection/v1`; state that cannot be read counts as flagged, and so does a
-start that cannot name the state in the session's shell file. A start that cannot keep the
+`~/.loom/session-protection/v1`; state that cannot be read counts as flagged. A start that
+cannot name the state in the session's shell file says once that a `claude -p` started from
+that shell does not share the session's rule. A start that cannot keep the
 session's state holds the session through a file in the temp directory, which its hooks and
 the sessions forked from it read as flagged, and says why at every start, naming the
 directory and what it needs; `loom doctor --client` checks that directory and what it
@@ -616,7 +618,9 @@ A forked session's run begins with the run of the session it was made from as
 The report of a `loom: save` says which of the memories it kept are in your own memories
 alone, as the write's answer names them (`withheld.kept_in`). Its list of what the save kept
 reads per-item rows as `automatic_per_item` says, so with `false` it counts those memories
-apart from the ones it lists.
+apart from the ones it lists. A save the server extracts later has no such answer: with
+`false`, its report counts only the memories its list returns, and where the list returns
+none, it says Loom could not confirm what the save kept.
 
 ## Requirements
 

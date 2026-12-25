@@ -1604,7 +1604,10 @@ def test_session_state_names_the_first_root_entry_the_hooks_read_as_damaged(
     root.mkdir(parents=True)
     for directory in (tmp_path / ".loom" / "session-protection", state, root):
         directory.chmod(0o700)
-    for file, text in (("state", "0\n"), ("root.json", "{}")):
+    for file, text in (
+        ("state", "0\n"),
+        ("root.json", json.dumps({"version": 1, "id": root.name})),
+    ):
         (root / file).write_text(text)
         (root / file).chmod(0o600)
     # Not a root's name: the hooks never read it.
@@ -1621,6 +1624,56 @@ def test_session_state_names_the_first_root_entry_the_hooks_read_as_damaged(
     )
     root.chmod(0o750)
     assert dc.session_state_check(tmp_path)[2].startswith(f"{dc.tilde(root)} has mode 750")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
+def test_session_state_names_a_record_the_hooks_cannot_parse(tmp_path: Path) -> None:
+    """Fails when an alias or a `root.json` whose content the hooks read as damaged
+    passes, or the line does not name it and what to delete."""
+    state = tmp_path / ".loom" / "session-protection" / "v1"
+    aliases = state / "aliases"
+    root = state / "0b0e5f4e-1c2d-4e3f-8a9b-0c1d2e3f4a5b"
+    aliases.mkdir(parents=True)
+    root.mkdir()
+    for directory in (tmp_path / ".loom" / "session-protection", state, aliases, root):
+        directory.chmod(0o700)
+
+    def private(file: Path, text: str) -> None:
+        file.write_text(text)
+        file.chmod(0o600)
+
+    manifest = root / "root.json"
+    private(root / "state", "0\n")
+    private(manifest, json.dumps({"version": 1, "id": root.name}))
+    key = "a" * 64
+    alias = aliases / f"{key}.json"
+    private(alias, json.dumps({"version": 1, "identity": key, "root": root.name}))
+    assert dc.session_state_check(tmp_path)[1] == "PASS"
+    # Left empty by a start stopped between its create and its write.
+    for text in ("", json.dumps({"version": 1, "identity": "b" * 64, "root": root.name})):
+        private(alias, text)
+        _name, grade, detail = dc.session_state_check(tmp_path)
+        assert grade == "FAIL"
+        assert detail.startswith(f"{dc.tilde(alias)} is not an alias the hooks can read: ")
+        assert detail.endswith(
+            f"Fix: once the sessions it serves are over, delete {dc.tilde(alias)}."
+        )
+    gone = "1" * 8 + "-1111-4111-8111-" + "1" * 12
+    private(alias, json.dumps({"version": 1, "identity": key, "root": gone}))
+    assert dc.session_state_check(tmp_path)[2].startswith(
+        f"{dc.tilde(alias)} names a root that is not there"
+    )
+    alias.unlink()
+    for text in (
+        "{}",
+        json.dumps({"version": True, "id": root.name}),
+        json.dumps({"version": 1, "id": gone}),
+    ):
+        private(manifest, text)
+        _name, grade, detail = dc.session_state_check(tmp_path)
+        assert grade == "FAIL"
+        assert detail.startswith(f"{dc.tilde(manifest)} is not a root record the hooks can read: ")
+        assert detail.endswith(f"delete {dc.tilde(root)}.")
 
 
 @pytest.mark.skipif(
