@@ -57662,7 +57662,7 @@
                 "status": {
                  "prog": "loom knowledge source push status",
                  "usage": null,
-                 "description": "Print a source's notification setup: its status, its callback address, its generation, its channels' expiry and the last notification that started a sync (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
+                 "description": "Print a source's notification setup: its status, its signing scheme, its callback address, its generation, its channels' expiry, the last notification that started a sync and the share of written documents the notifications' syncs wrote (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
                  "epilog": null,
                  "formatter_class": "argparse:HelpFormatter",
                  "add_help": true,
@@ -57836,7 +57836,7 @@
                 "enable": {
                  "prog": "loom knowledge source push enable",
                  "usage": null,
-                 "description": "Start a new notification setup for a gdrive, notion or linear source and print its status, the address to give the provider and the next step (knowledge.source.push_configure). A source that has a setup gets a new one: its address changes, and a notion or linear source is confirmed again.",
+                 "description": "Start a new notification setup and print its status, the address to give the sender and the next step (knowledge.source.push_configure): signed by the provider's own scheme (source kinds gdrive, linear, notion), or with --scheme standard_webhooks (source kinds github, linear, recording, slack). A source that has a setup gets a new one: its address changes, and a setup other than gdrive's is confirmed again.",
                  "epilog": null,
                  "formatter_class": "argparse:HelpFormatter",
                  "add_help": true,
@@ -57862,7 +57862,8 @@
                     "token",
                     "profile",
                     "name",
-                    "json"
+                    "json",
+                    "scheme"
                    ]
                   }
                  ],
@@ -57989,13 +57990,31 @@
                    "required": false,
                    "help": "Print the answer as JSON",
                    "metavar": null
+                  },
+                  {
+                   "option_strings": [
+                    "--scheme"
+                   ],
+                   "dest": "scheme",
+                   "action": "_StoreAction",
+                   "default": "provider",
+                   "const": null,
+                   "choices": [
+                    "provider",
+                    "standard_webhooks"
+                   ],
+                   "nargs": null,
+                   "type": null,
+                   "required": false,
+                   "help": "How the sender signs each notification: the provider's own scheme (default) or Standard Webhooks",
+                   "metavar": null
                   }
                  ]
                 },
                 "confirm": {
                  "prog": "loom knowledge source push confirm",
                  "usage": null,
-                 "description": "Activate the pending setup of a notion or linear source (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint and a linear one --signing-secret-file: the secret itself is never an argument.",
+                 "description": "Activate the pending setup of a notion or linear source, or a Standard Webhooks setup (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint; a linear or Standard Webhooks one --signing-secret-file, whose file holds the signing secret (a whsec_ value for Standard Webhooks): the secret itself is never an argument.",
                  "epilog": null,
                  "formatter_class": "argparse:HelpFormatter",
                  "add_help": true,
@@ -58201,7 +58220,7 @@
                    "nargs": null,
                    "type": null,
                    "required": false,
-                   "help": "linear: the file holding the webhook's signing secret; - reads it from stdin",
+                   "help": "linear or Standard Webhooks: the file holding the signing secret; - reads it from stdin",
                    "metavar": "FILE"
                   }
                  ]
@@ -58375,17 +58394,17 @@
                "choices_help": [
                 {
                  "dest": "status",
-                 "help": "Print a source's notification setup: its status, its callback address, its generation, its channels' expiry and the last notification that started a sync (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
+                 "help": "Print a source's notification setup: its status, its signing scheme, its callback address, its generation, its channels' expiry, the last notification that started a sync and the share of written documents the notifications' syncs wrote (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
                  "metavar": "status"
                 },
                 {
                  "dest": "enable",
-                 "help": "Start a new notification setup for a gdrive, notion or linear source and print its status, the address to give the provider and the next step (knowledge.source.push_configure). A source that has a setup gets a new one: its address changes, and a notion or linear source is confirmed again.",
+                 "help": "Start a new notification setup and print its status, the address to give the sender and the next step (knowledge.source.push_configure): signed by the provider's own scheme (source kinds gdrive, linear, notion), or with --scheme standard_webhooks (source kinds github, linear, recording, slack). A source that has a setup gets a new one: its address changes, and a setup other than gdrive's is confirmed again.",
                  "metavar": "enable"
                 },
                 {
                  "dest": "confirm",
-                 "help": "Activate the pending setup of a notion or linear source (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint and a linear one --signing-secret-file: the secret itself is never an argument.",
+                 "help": "Activate the pending setup of a notion or linear source, or a Standard Webhooks setup (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint; a linear or Standard Webhooks one --signing-secret-file, whose file holds the signing secret (a whsec_ value for Standard Webhooks): the secret itself is never an argument.",
                  "metavar": "confirm"
                 },
                 {

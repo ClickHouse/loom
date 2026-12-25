@@ -3272,6 +3272,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
+    ("knowledge.source.push_configure", &[("scheme", "")]),
     (
         "knowledge.source.sync_now",
         &[("qualify", ""), ("profile_digest", "")],
@@ -74812,6 +74813,10 @@ pub struct KnowledgeSourceSync {
     pub last_full_at: String,
     #[serde(default = "default_knowledge_source_sync_first_full_at")]
     pub first_full_at: String,
+    #[serde(default = "default_knowledge_source_sync_last_hint_at")]
+    pub last_hint_at: String,
+    #[serde(default = "default_knowledge_source_sync_hint_share")]
+    pub hint_share: Option<f64>,
     #[serde(default = "default_knowledge_source_sync_absent_held")]
     pub absent_held: Integer,
     #[serde(default = "default_knowledge_source_sync_copies")]
@@ -77695,6 +77700,8 @@ pub struct PushStatusOutput {
     pub status: String,
     #[serde(default = "default_push_status_output_provider")]
     pub provider: String,
+    #[serde(default = "default_push_status_output_scheme")]
+    pub scheme: String,
     #[serde(default = "default_push_status_output_generation")]
     pub generation: String,
     #[serde(default = "default_push_status_output_callback_url")]
@@ -77711,6 +77718,8 @@ pub struct PushStatusOutput {
     pub expires_at: f64,
     #[serde(default = "default_push_status_output_last_delivery_at")]
     pub last_delivery_at: String,
+    #[serde(default = "default_push_status_output_hint_share")]
+    pub hint_share: Option<f64>,
 }
 impl std::fmt::Debug for PushStatusOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -77718,6 +77727,7 @@ impl std::fmt::Debug for PushStatusOutput {
             .field("enabled", &self.enabled)
             .field("status", &self.status)
             .field("provider", &self.provider)
+            .field("scheme", &self.scheme)
             .field("generation", &self.generation)
             .field("callback_url", &self.callback_url)
             .field("provider_id", &self.provider_id)
@@ -77725,8 +77735,18 @@ impl std::fmt::Debug for PushStatusOutput {
             .field("channels", &self.channels)
             .field("expires_at", &self.expires_at)
             .field("last_delivery_at", &self.last_delivery_at)
+            .field("hint_share", &self.hint_share)
             .finish_non_exhaustive()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PushConfigureInputScheme {
+    #[serde(rename = "provider")]
+    Provider,
+    #[serde(rename = "standard_webhooks")]
+    StandardWebhooks,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77756,6 +77776,12 @@ pub struct PushConfigureInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub scheme: Option<PushConfigureInputScheme>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub agent: Option<String>,
     #[serde(
         default,
@@ -77777,6 +77803,7 @@ impl PushConfigureInput {
             namespace: None,
             name: name.into(),
             enabled: None,
+            scheme: None,
             agent: None,
             user_id: None,
             session_id: None,
@@ -77792,6 +77819,10 @@ impl PushConfigureInput {
     }
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = Some(enabled);
+        self
+    }
+    pub fn scheme(mut self, scheme: PushConfigureInputScheme) -> Self {
+        self.scheme = Some(scheme);
         self
     }
     pub fn agent(mut self, agent: impl Into<String>) -> Self {
@@ -169203,6 +169234,12 @@ fn default_knowledge_source_sync_last_full_at() -> String {
 fn default_knowledge_source_sync_first_full_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_last_hint_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_hint_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_sync_absent_held() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -169673,7 +169710,7 @@ fn default_knowledge_source_sync_identities() -> Option<KnowledgeSourceIdentitie
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -170519,7 +170556,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"last_full_at\":\"\",\"first_full_at\":\"\",\"last_hint_at\":\"\",\"hint_share\":null,\"absent_held\":0,\"copies\":0,\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"verified_gap_seconds\":0,\"outside_bound\":\"\",\"next_due_at\":\"\",\"paused_until\":\"\",\"reader_stats\":{},\"dropped_elements\":{},\"profile_changed\":false,\"api_version_held\":null,\"fields\":null,\"slack_changes_reflected_at\":\"\",\"slack_reply_edits_reflected_at\":\"\",\"slack_old_reply_edits_reflected_at\":\"\",\"revoked_since\":\"\",\"revoked_purge_at\":\"\",\"rolling_since\":\"\",\"rederived_total\":0,\"rederive_queued\":0,\"max_derived_age_s\":0,\"purged_unrederived\":0,\"window_phase\":null,\"days_listed\":null,\"days_total\":null,\"users_walked\":null,\"users_total\":null,\"window_end\":null,\"window_advanced_at\":null,\"page_token_expired\":null,\"users_not_found\":null,\"summaries_written\":null,\"summary_gone\":null,\"summary_withheld\":null,\"no_transcript\":null,\"store_deleted\":null,\"store_deleted_held\":null,\"pending_transcription\":null,\"transcription_codes\":null,\"revocation\":null,\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"failed_reasons\":{},\"objects_audio\":0,\"objects_video\":0,\"objects_document\":0,\"too_large\":0,\"comments_cut\":0,\"comments_unread\":0,\"skipped_blocks\":{},\"secrets_masked\":0,\"secrets_held\":0,\"documents_refused\":0,\"bot_threads_left_out\":0,\"bot_threads_forgotten\":0,\"links_written\":0,\"links_retracted\":0,\"links_invalid\":0,\"links_capped\":0,\"links_refused\":{},\"facets_written\":0,\"facets_dropped\":0,\"facet_rules\":{},\"block_issues\":[],\"skipped\":0,\"error\":\"\",\"checks_held\":[],\"checks_held_total\":0,\"repositories\":[],\"traversal\":null,\"unshare\":null,\"held_now\":null,\"dependency_hold\":null,\"disabled\":null,\"probe\":null,\"failed_counts\":null,\"health\":null,\"last_success_age_s\":null,\"lag_bound_s\":null,\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\",\"identities\":null}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -170929,6 +170966,9 @@ fn default_push_status_output_status() -> String {
 fn default_push_status_output_provider() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_push_status_output_scheme() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_push_status_output_generation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -170952,6 +170992,9 @@ fn default_push_status_output_expires_at() -> f64 {
 }
 fn default_push_status_output_last_delivery_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_push_status_output_hint_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_remove_output_documents_pending() -> Integer {
     serde_json::from_str("0").expect("schema default")

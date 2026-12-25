@@ -21113,7 +21113,31 @@ in ClickHouse as before.
      needs no step. `tests/unit/test_older_notes.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-870. **Mail sources and the personal-mailbox guard** (`431_person_address_history.sql`: the
+870. **A Standard Webhooks push setup is written once every process verifies its
+     deliveries** (migration `431_standard_webhooks_gate.sql`, which holds no
+     statement): `knowledge.source.push_configure` with `scheme: standard_webhooks`
+     refuses with `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s: 30`)
+     and writes nothing until every live process runs migration 431
+     (`machines.require_fleet`, `STANDARD_WEBHOOKS_MIGRATION`): N-1 knows no
+     `standard_webhooks` provider and refuses every delivery to such a setup with 403,
+     so a sender's events would be dropped by whichever replica took them. The setup
+     schemes N-1 knows are configured as before. A call with `scheme` that N-1 serves
+     sets up a linear source's provider scheme and names `scheme` in `ignored_args`,
+     which the CLI, the dashboard and every SDK report as not applied
+     (`APPLIED_FIELDS`). The 401 that N answers an unproven Standard Webhooks delivery
+     needs no gate: no sender signs for a setup before it exists. N writes
+     `hint_requested_at` and `hints` in a source's sync state, and N-1 copies keys it
+     does not know when it rewrites a state. `hint_requested_at` holds the stamp of the
+     request a delivery recorded, and N reads a turn as a notification's only while the
+     request it serves has that stamp, so the key a turn N-1 ran leaves behind names no
+     later request. N-1's turns add nothing to `hints`, so while both builds run the
+     hint share counts the turns N runs. A rollback leaves both keys, which nothing
+     reads, and a setup N-1 refuses deliveries to until an admin disables it.
+     `tests/unit/test_source_push.py` checks the gate; the mixed-version gate does not
+     check this rule, since its processes run with source push off and no public HTTPS
+     origin, which every setup and delivery needs.
+
+871. **Mail sources and the personal-mailbox guard** (`432_person_address_history.sql`: the
      table `loom.person_address_history`, the column `mail` of
      `loom.knowledge_source_cards` and the index `addresses_bloom_idx` of
      `loom.scim_users`, which N-1's reads ignore; `mail_guard.MAIL_SOURCES_MIGRATION`;
@@ -21125,7 +21149,7 @@ in ClickHouse as before.
      knows no mail source: it reads the card without the column and would claim such a
      source's turns naming no mailbox. So every mail field is refused with 503 `OVERLOADED`
      and reason `rollout_incomplete` (`retry_after_s` 30) until `machines.fleet_at` says
-     every live replica runs migration 431, and a claim lists `mail_sources`, and reads a
+     every live replica runs migration 432, and a claim lists `mail_sources`, and reads a
      source's card for its mailboxes, only then: while N-1 serves, no source holds a
      mailbox. N-1 names the new fields in `ignored_args`, so the dashboard saves no mail
      source an answer without `mailboxes` describes, and a worker sends `mailbox_evidence`

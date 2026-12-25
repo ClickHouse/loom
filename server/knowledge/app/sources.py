@@ -253,6 +253,7 @@ from server.knowledge.domain.source_links import (
     parse_links,
 )
 from server.knowledge.domain.source_passes import counts_shown
+from server.knowledge.domain.source_push import hint_share
 from server.knowledge.domain.source_rules import Rule, RuleSet, parse_rule
 from server.knowledge.domain.sources import GroupEvidence, KnowledgeSource
 from server.knowledge.domain.sync_health import success_age_s
@@ -1899,6 +1900,25 @@ def mirror_figures_shown() -> bool:
     return not reach.narrowed() and authz.is_platform_admin(current_auth())
 
 
+async def _fill_hints(
+    src: KnowledgeSource,
+    sync: KnowledgeSourceSync,
+    detail: dict[str, Any],
+    viewer: _WorkerViewer,
+) -> None:
+    """When a change notification last recorded a sync request for `src` and the share of
+    its written documents a notification's turn wrote, from its sync-state `detail`, on
+    its sync block `sync`: for a source push serves, to a namespace administrator alone,
+    who alone reads its push setup. A source no notification reached asks no grant."""
+    hinted = detail.get("push_delivered_at")
+    last = hinted if isinstance(hinted, str) else ""
+    share = hint_share(detail.get("hints"))
+    if not (last or share is not None) or not domain.served(src):
+        return
+    if await viewer.admin(src):
+        sync.last_hint_at, sync.hint_share = last, share
+
+
 def _sync_block_shown(src: KnowledgeSource, details: bool) -> bool:
     """Whether the caller is shown `src`'s sync block (`_shown_sync`), and with it the
     source's last good passes: a source whose details it is shown, or one assigned to a
@@ -2042,6 +2062,7 @@ async def handle_knowledge_source_list(
                 **shown,
             )
         )
+        await _fill_hints(s, entries[-1].sync, detail, viewer)
     rates = await _list_rates(input.org, rated, viewer)
     _fill_rates(found, entries, rates, sync_details, now)
     await _count_withheld(input.org, input.namespace, found, entries)
@@ -2619,6 +2640,7 @@ async def handle_knowledge_source_inspect(
             **_participants(detail),
             **shown,
         )
+        await _fill_hints(src, output.sync, detail, viewer)
         if output.sync.copies_withheld is not None:
             output.sync.copies_withheld = await store.count_assigned_copies(
                 src.org, src.namespace, src.source_id

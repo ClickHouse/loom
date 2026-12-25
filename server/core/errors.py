@@ -945,15 +945,16 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     (`assistant.ask` refuses such a bot that names none 400 `audience_required` first).
     Ask without one; such a bot cannot ask yet.
     `knowledge.download` answers `reason: field_class_not_granted` for an original file
-    whose item holds a value of a field class the caller's access does not include: its
+    whose item holds a value of a field class the request does not read: its
     bytes cannot be masked, and `knowledge.get` serves the masked text. `knowledge.query`,
     and `knowledge.synthesize` with `datasets`, answer it for a source's dataset whose item
     holds such a value, and `knowledge.inspect`, `knowledge.source.inspect`, the profile
-    preview of `knowledge.source.update` (`dry_run`), and an `insights.query` that names
-    `doc_sets` or whose statement may read the documents table, in a namespace with a
-    field of such a class: they mask no value. A search's `facets` condition, and a
-    facets dataset's `where`, answer it, with `field`, for a facet field of such a class:
-    the items a filter keeps would confirm its value.
+    preview of `knowledge.source.update` (`dry_run`), `knowledge.dedup_list`, the list
+    and a release or purge without its confirm of `knowledge.source.held`, and an
+    `insights.query` that names `doc_sets` or whose statement may read the documents
+    table, in a namespace with a field of such a class: they mask no value. A search's
+    `facets` condition, and a facets dataset's `where`, answer it, with `field`, for a
+    facet field of such a class: the items a filter keeps would confirm its value.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -2180,10 +2181,11 @@ class OverloadedError(LoomServerError):
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
     `.update`), an assignment or its preview with `access: mirrored`, a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
-    `webhook.register` with `source.erasure_notice`, a source's environment tier (a
-    `knowledge.source.add` that stores a `tier`, and every `knowledge.source.update` with
-    `tier` or `tier_override_reason`), a live source's environment tier or override (a
-    `live.source.add` that changes either), a
+    `webhook.register` with `source.erasure_notice`, a
+    `knowledge.source.push_configure` with `scheme: standard_webhooks`, a source's
+    environment tier (a `knowledge.source.add` that stores a `tier`, and every
+    `knowledge.source.update` with `tier` or `tier_override_reason`), a live source's
+    environment tier or override (a `live.source.add` that changes either), a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
     links or aliases before every live replica runs the link writers, a `grants.create`
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or

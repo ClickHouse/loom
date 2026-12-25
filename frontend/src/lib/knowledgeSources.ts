@@ -83,6 +83,12 @@ export interface KnowledgeSourceSync {
   /** When the source's first complete listing ended, set once; "" until then, and absent
    *  from an older server. */
   first_full_at?: string;
+  /** When a change notification last recorded a sync request; answered to a namespace
+   *  admin alone, "" for anyone else and when none has, and absent from an older server. */
+  last_hint_at?: string;
+  /** The share of written documents the notifications' syncs wrote, 0 to 1; null until one
+   *  wrote any and for anyone but a namespace admin, absent from an older server. */
+  hint_share?: number | null;
   /** Only on an assigned source: how many copies its last full listing no longer named
    *  and did not retire, because they were more than the share one turn may retire; 0
    *  when none is held. Absent from an older server. */
@@ -6076,6 +6082,15 @@ export function acceptAbsentRequested(name: string): string {
 
 /** The label before the time a source's last full listing completed, in its details. */
 export const LAST_FULL_LISTING = "Last full listing";
+
+/** The label of the time a change notification last asked for a sync, in a source's details. */
+export const LAST_HINT = "Last hint";
+
+/** What follows that time: the share of written documents the notifications' syncs wrote,
+ *  or "" while the server answers none. */
+export function hintShareText(share: number | null | undefined): string {
+  return share == null ? "" : ` · ${Math.round(share * 100)}% first seen by a hint`;
+}
 
 // A map, so a word that happens to name an object member has no sentence.
 const COPIES_WORDS = new Map([

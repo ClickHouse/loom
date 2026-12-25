@@ -384,6 +384,41 @@ def test_a_revoked_last_commit_on_a_card_a_later_build_wrote_retires_its_copies(
     assert world.detail()[mail_guard.STATE_KEY] == stored
 
 
+def test_a_revoked_last_commit_stores_no_evidence_on_a_readable_card(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a last commit that reports revoked access stores the evidence it sent
+    while the card reads: its credential just lost access, so the entries the last pass
+    stored stay until a turn after the source is written again reports evidence."""
+    src = world.assign()
+    card = MailConfig(rules.SHAPE, (A,)).as_json()
+
+    async def read_mail(org: str, namespace: str, keys: Any) -> dict[Any, str]:
+        return {(src.name, src.source_id): card}
+
+    async def facts_for(org: str, boxes: Any) -> Facts:
+        return Facts()
+
+    monkeypatch.setattr(catalog_store, "read_mail", read_mail)
+    monkeypatch.setattr(mail_guard, "facts_for", facts_for)
+    world.fleet.add(rules.MAIL_SOURCES_MIGRATION)
+    machines._fleet.clear()
+    shared = {"address": A, "type": "shared", "credential_scope": "mailboxes"}
+    _done(_claim().claim, mailbox_evidence=[shared])
+    stored = world.detail()[mail_guard.STATE_KEY]
+    assert stored[A]["verdict"] == "ok"
+    world.now += timedelta(days=1)
+    answer = _done(
+        _claim().claim,
+        error="access_revoked",
+        listing="partial",
+        mailbox_evidence=[{"address": A, "type": "user"}],
+    )
+    assert answer.status == "ok"
+    assert world.purges == [(src.source_id, "access_revoked")]
+    assert world.detail()[mail_guard.STATE_KEY] == stored
+
+
 class _Viewer:
     def __init__(self, admin: bool) -> None:
         self.is_admin = admin

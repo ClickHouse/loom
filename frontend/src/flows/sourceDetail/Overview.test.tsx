@@ -4,11 +4,15 @@
 // the clocks and the mode alone, and is made again with each read of the details; a server
 // without the card or the catalogue shows none of their lines, and a failed read says so
 // with its request id. Edit card… is the place's administrator's, over a card that was read.
+// Right after Last sync, the place's administrator's details say when a change notification
+// last asked for a sync, and the share of written documents the notifications' syncs wrote.
+// The server answers both to namespace administrators alone, so a viewer's details, and an
+// older server's, carry neither and show no Last hint.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeCatalogOutput } from "../../api/catalog";
 import fixture from "../../api/catalog.fixture.json";
-import type { KnowledgeSourceDetail } from "../../lib/knowledgeSources";
+import type { KnowledgeSourceDetail, KnowledgeSourceSync } from "../../lib/knowledgeSources";
 import { axeViolations } from "../../test/axe";
 import { useStore } from "../../lib/state";
 import { renderAsRoles, ROLE_NAMESPACE } from "../../test/renderAsRoles";
@@ -207,5 +211,50 @@ describe("the Overview's card", () => {
     expect(await screen.findByText(CLOCKS_UNREAD, {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.getByText("request id req-123")).toBeInTheDocument();
     expect(screen.getByText(CARD.description)).toBeInTheDocument();
+  });
+});
+
+const HINTED = "2026-12-01T09:30:00Z";
+/** The Overview of DETAIL with the sync block `sync`, for `renderAsRoles`. */
+const synced = (sync: KnowledgeSourceSync) => () => overview({ ...DETAIL, sync });
+/** The labels of the Overview's rows, in order. */
+const labels = () => Array.from(document.querySelectorAll("dt"), (dt) => dt.textContent);
+
+describe("Overview's Last hint", () => {
+  it("shows an administrator the time and the share right after Last sync", async () => {
+    await renderAsRoles(
+      synced({ ...DETAIL.sync, last_hint_at: HINTED, hint_share: 0.42 }),
+      ["admin"],
+      async (_role, view) => {
+        const shown = labels();
+        expect(shown[shown.indexOf("Last sync") + 1]).toBe("Last hint");
+        const row = view.getByText("Last hint").nextElementSibling;
+        expect(row?.querySelector("time")).toHaveAttribute("datetime", "2026-12-01T09:30:00.000Z");
+        expect(row).toHaveTextContent(/ · 42% first seen by a hint$/);
+        expect(await axeViolations(document.body)).toEqual([]);
+      },
+    );
+  });
+
+  it("shows the time alone while no share is counted", async () => {
+    await renderAsRoles(
+      synced({ ...DETAIL.sync, last_hint_at: HINTED, hint_share: null }),
+      ["admin"],
+      (_role, view) => {
+        const row = view.getByText("Last hint").nextElementSibling;
+        expect(row?.querySelector("time")).not.toBeNull();
+        expect(row).not.toHaveTextContent("first seen");
+      },
+    );
+  });
+
+  it("shows a viewer and an older server's details no Last hint", async () => {
+    // The server sends a viewer an empty time; an older server sends neither field.
+    for (const sync of [{ ...DETAIL.sync, last_hint_at: "", hint_share: null }, DETAIL.sync]) {
+      await renderAsRoles(synced(sync), ["viewer", "admin"], (_role, view) => {
+        expect(view.getByText("Last sync")).toBeInTheDocument();
+        expect(view.queryByText("Last hint")).toBeNull();
+      });
+    }
   });
 });

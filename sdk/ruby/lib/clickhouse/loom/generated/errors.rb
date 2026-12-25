@@ -1130,6 +1130,11 @@ module ClickHouse
       CODE = "PUBLICATION_PENDING"
     end
 
+    # `PUSH_UNVERIFIED`: Server code
+    class PushUnverified < Error
+      CODE = "PUSH_UNVERIFIED"
+    end
+
     # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`.
     class QuestionAnswered < Error
       CODE = "QUESTION_ANSWERED"
@@ -1887,6 +1892,7 @@ module ClickHouse
       "PROVIDER_REFUSED" => ProviderRefused,
       "PROVIDER_UNAVAILABLE" => ProviderUnavailable,
       "PUBLICATION_PENDING" => PublicationPending,
+      "PUSH_UNVERIFIED" => PushUnverified,
       "QUESTION_ANSWERED" => QuestionAnswered,
       "QUESTION_DISMISSED" => QuestionDismissed,
       "QUESTION_INBOX_TAKEN" => QuestionInboxTaken,
