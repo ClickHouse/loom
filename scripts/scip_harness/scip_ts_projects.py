@@ -2101,25 +2101,28 @@ _SCOPE_FIELDS = ("imports", "type")
 _IDENTITY_FIELDS = ("name", "version", "peerDependencies")
 
 
-def _alias_fields(data: object) -> tuple[str, ...]:
-    """A manifest's `_ALIAS_FIELDS`, each as its JSON text, every one `null` for no JSON
+def _field_texts(data: object, names: tuple[str, ...]) -> tuple[str, ...]:
+    """A manifest's fields `names`, each as its JSON text, every one `null` for no JSON
     object, as for no manifest. The text keeps the order of an object's keys, which the
     rewrite and the compiler read: a condition no standard one matches takes the first
     target (`scip_ts_paths._pick`)."""
     fields = data if isinstance(data, dict) else {}
-    return tuple(json.dumps(fields.get(field)) for field in _ALIAS_FIELDS)
+    return tuple(json.dumps(fields.get(field)) for field in names)
+
+
+def _alias_fields(data: object) -> tuple[str, ...]:
+    """A manifest's `_ALIAS_FIELDS` (`_field_texts`)."""
+    return _field_texts(data, _ALIAS_FIELDS)
 
 
 def _scope_fields(data: object) -> tuple[str, ...]:
-    """A manifest's `_SCOPE_FIELDS`, read as `_alias_fields` reads its own."""
-    fields = data if isinstance(data, dict) else {}
-    return tuple(json.dumps(fields.get(field)) for field in _SCOPE_FIELDS)
+    """A manifest's `_SCOPE_FIELDS` (`_field_texts`)."""
+    return _field_texts(data, _SCOPE_FIELDS)
 
 
 def _identity_fields(data: object) -> tuple[str, ...]:
-    """A manifest's `_IDENTITY_FIELDS`, read as `_alias_fields` reads its own."""
-    fields = data if isinstance(data, dict) else {}
-    return tuple(json.dumps(fields.get(field)) for field in _IDENTITY_FIELDS)
+    """A manifest's `_IDENTITY_FIELDS` (`_field_texts`)."""
+    return _field_texts(data, _IDENTITY_FIELDS)
 
 
 def exports_moved(checkout: Path, base: str | None, paths: Iterable[str]) -> bool:
@@ -2484,16 +2487,17 @@ def sources_moved_for(
         project for pkg, reaching in moving if pkg[1] in naming for project in reaching
     )
     reach = _Reach(aliased, linked, patching, suffixes, unknown, bare, own_at)
-    # a package id counts where a config resolves the package through a link: an alias the
-    # rewrite writes names a file, which every importer, a copy's own files among them,
-    # resolves the name to, so no copy is merged or split by it (tsc 5.9.3)
-    ids = {path for path in identity_moved if (root / path).parent in linked}
     # with the rewrite or without it: a link on the way from an entry, or a copy (`_Links`)
     moved = (
-        links.leads_into(scope_moved | ids | manifests)
+        links.leads_into(scope_moved | manifests)
         or (bool(relinked) and links.passed(relinked))
         or links.copied(touched | manifests)
         or _aliased_moved(root, rewrite, reach, at_base, touched, relinked)
+        # a package id counts where a config resolves the package through a link, the
+        # entries a patched config takes so among them, which `_aliased_moved` adds to
+        # `linked`: an alias the rewrite writes names a file, which every importer, a
+        # copy's own files too, resolves the name to, so it merges or splits no copy
+        or links.leads_into(p for p in identity_moved if (root / p).parent in linked)
     )
     return SourcesMoved(moved, by_name)
 

@@ -7913,17 +7913,31 @@ def test_a_member_s_import_moves_by_a_tracked_copy_s_manifest_alone(
     assert [p for p in out.stdout.decode().split("\0") if p] == ["apps/web"]
 
 
+@pytest.mark.parametrize("entry", ["types", "pattern", "aliased"])
 def test_a_member_s_import_moves_by_the_version_of_a_package_a_workspace_link_leads_to(
-    tmp_path: Path,
+    tmp_path: Path, entry: str
 ) -> None:
     """`web` imports `@x/lib`, which the root's `node_modules/@x` links to `packages`, and
     `thirdparty`, which re-exports `g` from its own tracked copy of `@x/lib`. Both are
     `1.0.0`, so the compiler merges them, and the window bumps `packages/lib` to `1.0.1`
     alone: the copy's `other.d.ts` then enters the program (tsc 5.9.3 `--listFiles`), so
-    the bump moves the import, and the filter selects `web`, under Node10. Under the
-    workspace rewrite, whose alias every importer takes, the bump moves nothing."""
+    the bump moves the import, and the filter selects `web`, under Node10. So it does
+    under the workspace rewrite where the import resolves through the link: by `types`
+    where the rewrite writes no alias, or by a subpath of a pattern export
+    (`@x/lib/index` by `./*`), which it never aliases. Where it aliases the bare name to
+    the package's source (`aliased`, in a pnpm workspace), every importer, `thirdparty`
+    too, takes that file, no copy is read, and the bump moves nothing."""
     _copies_of_lib(tmp_path)
-    lib = {"name": "@x/lib", "types": "./index.d.ts", "version": "1.0.0"}
+    lib: dict[str, Any] = {"name": "@x/lib", "types": "./index.d.ts", "version": "1.0.0"}
+    spec = "@x/lib"
+    if entry == "pattern":
+        lib = {"name": "@x/lib", "exports": {"./*": "./*.d.ts"}, "version": "1.0.0"}
+        spec = "@x/lib/index"
+    elif entry == "aliased":
+        lib["exports"] = {".": "./dist/index.js"}
+        _write(tmp_path, "pnpm-workspace.yaml", 'packages:\n  - "packages/*"\n  - "apps/*"\n')
+        _write(tmp_path, "packages/lib/tsconfig.json", json.dumps({"include": ["src"]}))
+        _write(tmp_path, "packages/lib/src/index.ts", "export const a = 1;\nexport const g = 1;\n")
     _write(
         tmp_path,
         "packages/lib/index.d.ts",
@@ -7939,11 +7953,11 @@ def test_a_member_s_import_moves_by_the_version_of_a_package_a_workspace_link_le
     third = {"name": "thirdparty", "types": "index.d.ts"}
     nested = "apps/node_modules/thirdparty/node_modules/@x/lib"
     _write(tmp_path, "apps/node_modules/thirdparty/package.json", json.dumps(third))
-    _write(tmp_path, "apps/node_modules/thirdparty/index.d.ts", 'export { g } from "@x/lib";\n')
+    _write(tmp_path, "apps/node_modules/thirdparty/index.d.ts", f'export {{ g }} from "{spec}";\n')
     _write(tmp_path, f"{nested}/package.json", json.dumps(lib))
     _write(tmp_path, f"{nested}/index.d.ts", 'export * from "./other";\n')
     _write(tmp_path, f"{nested}/other.d.ts", "export declare const g: 2;\n")
-    use = 'import { a } from "@x/lib";\nimport { g } from "thirdparty";\nexport { a, g };\n'
+    use = f'import {{ a }} from "{spec}";\nimport {{ g }} from "thirdparty";\nexport {{ a, g }};\n'
     _write(tmp_path, "apps/web/src/use.ts", use)
     manifest = "packages/lib/package.json"
     _write(tmp_path, manifest, json.dumps(lib))
@@ -7953,9 +7967,7 @@ def test_a_member_s_import_moves_by_the_version_of_a_package_a_workspace_link_le
     out = _run("filter", tmp_path, manifest, "--base", base, "--", "apps/web")
     assert out.returncode == 0, out.stderr
     assert [p for p in out.stdout.decode().split("\0") if p] == ["apps/web"]
-    # under the rewrite, `web`'s alias names `packages/lib`'s file, which `thirdparty`'s
-    # import takes too, so no copy of `@x/lib` is read and the bump moves nothing
-    for paths, moved in ((False, True), (True, False)):
+    for paths, moved in ((False, True), (True, entry != "aliased")):
         found = _MOD.sources_moved_for(tmp_path, base, [manifest], [], ["apps/web"], paths=paths)
         assert found == (moved, frozenset())
 
