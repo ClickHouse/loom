@@ -25,8 +25,16 @@ _HELD: ContextVar[bool] = ContextVar("probation_held", default=False)
 
 
 def is_probationary(hit: Any) -> bool:
-    """An `external` hit nobody attested, unless it is a figure computed for memory.ask's
-    pool, which counted no such row (`_probation_read`)."""
+    """Whether the text `hit` shows comes from an `external` row nobody attested. A hit
+    whose text repeats other rows (a chunk, a session digest, a current-state observation,
+    a fact that shows a set chunk's passage) is held when one of them is such a row
+    (`_repeats_unattested_external`), whatever class it names, since a strictest class of
+    `imported` hides an `external` row beside it. Any other hit is held when it names
+    `external` and no attestation is live on it (`verified`), unless it is a figure
+    computed for memory.ask's pool, which counted no such row (`_probation_read`)."""
+    repeats = getattr(hit, "_repeats_unattested_external", None)
+    if repeats is not None:
+        return bool(repeats)
     return (
         str(getattr(hit, "source_class", "") or "") == "external"
         and not bool(getattr(hit, "verified", False))
