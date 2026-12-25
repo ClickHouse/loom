@@ -76,7 +76,10 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
         ("qa_item_embeddings", "embedding"): "tracker",
         ("categories", "embedding"): "other",
         ("query_nodes", "embedding"): "other",
-        ("events", "embedding"): "other",
+        ("events", "embedding"): Excluded(
+            "the request telemetry stream, whose rows record that a call ran: no writer"
+            " fills the column and no search ranks it"
+        ),
         ("chunk_vectors", "embedding"): Excluded(
             "the documents graph table: a copy of chunks.embedding"
         ),
@@ -129,7 +132,7 @@ CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProx
         ),
         "tracker": (ClassTables("loom.qa_item_embeddings", _CHUNK_STATE),),
         "other": tuple(
-            ClassTables(f"loom.{t}", _CHUNK_STATE) for t in ("categories", "query_nodes", "events")
+            ClassTables(f"loom.{t}", _CHUNK_STATE) for t in ("categories", "query_nodes")
         ),
     }
 )

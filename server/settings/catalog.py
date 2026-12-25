@@ -3461,7 +3461,7 @@ class KnowledgeSettings(BaseModel):
     # The default vector search method of tracker items: `exact` or `codes_first` (exact on
     # a table without a codec). No search reads it.
     vector_method_default_tracker: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The default vector search method of categories, query nodes and events: `exact` or
+    # The default vector search method of categories and query nodes: `exact` or
     # `codes_first` (exact on a table without a codec). No search reads it.
     vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
     # Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's
@@ -3506,7 +3506,7 @@ class KnowledgeSettings(BaseModel):
     vector_method_threshold_tracker: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
+    # The scan threshold of categories and query nodes, 10,000 to 50,000,000.
     # Reserved: nothing reads it yet.
     vector_method_threshold_other: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
@@ -10555,6 +10555,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # that changes ref rows takes the repositories' refs leases, waiting at most 2 s, and
     # leaves owed items when they are held: it is never refused for a busy lease.
     "namespace.register_ontology": 250,
+    # Two reads (the live category and the grouped link count), each made again under the
+    # name's claim, the version read and one insert; no embedding.
+    "namespace.remove_category": 300,
     "namespace.restore": 3000,
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.
     "namespace.rollback": 10000,
