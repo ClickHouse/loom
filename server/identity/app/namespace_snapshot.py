@@ -10,7 +10,7 @@ from typing import Any
 
 from server.auth import field_access, identity_index, namespace_rows
 from server.auth.grant_claims import account_change
-from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_registry
+from server.core import audit_label, grant_cache, org_quota, pg, pg_namespace_types, pg_registry
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.field_classes import check_defined
@@ -113,6 +113,12 @@ async def handle_namespace_snapshot(
                 "n": input.include_audit_tail_n,
             },
         )
+    # A row that names a labelled row only when the caller's label scope admits its label,
+    # as the memories hold only the rows it admits.
+    shown = await audit_label.served(
+        input.org, [str(a.get("subject_json") or "") for a in audit_rows]
+    )
+    audit_rows = [a for a, kept in zip(audit_rows, shown, strict=True) if kept]
     events = [(str(a["event_type"]), str(a.get("subject_json") or "")) for a in audit_rows]
     # A copy's source is named only to a reader of it, in a row's lineage and in the audit
     # tail alike, with one check per source: for any other caller the row carries no

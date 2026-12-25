@@ -146,6 +146,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
+        "writer_proposals": "writer_proposals",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
         "working_for": "",

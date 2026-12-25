@@ -10,14 +10,14 @@ import functools
 import json
 import logging
 import math
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import pg, pg_lease
+from server.core import audit_label, pg, pg_lease
 from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -687,11 +687,13 @@ async def _audit_set_receipt(
     source_class: str,
     verdict: str,
     actor: str,
+    memory_row: Mapping[str, Any],
 ) -> None:
     """A committed point write's receipt, never its value, and of a `high` one no hash
     (`sensitivity.receipt_hash`), under the op that wrote it (`_audited_as`): with the
     write's label fields, and the references it cited, when its wire handler computed
-    one."""
+    one, and the label of `memory_row`, the version row it stored, when that row is
+    labelled (`audit_label.subject_field`)."""
     from server.memory.app import labels
     from server.observability import audit as _audit_mod
 
@@ -713,6 +715,7 @@ async def _audit_set_receipt(
                 "verdict": verdict,
                 "pinned": bool(input.pinned),
                 **labels.audit_fields(input._label),
+                **audit_label.subject_field(memory_row),
             },
             **destination,
         )
@@ -770,6 +773,7 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
             source_class=w.source_class,
             verdict=verdict,
             actor=w.writer_actor or "-",
+            memory_row=w.memory_row,
         )
     except BackendUnavailableError as error:
         w.pending = w.pending or error

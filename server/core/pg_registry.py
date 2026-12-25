@@ -119,6 +119,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("memory_protection", "LowCardinality(String)"),
     ("clean_up_auto", "LowCardinality(String)"),
     ("facet_person_grouping", "LowCardinality(String)"),
+    ("writer_proposals", "LowCardinality(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)

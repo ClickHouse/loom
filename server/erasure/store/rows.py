@@ -131,6 +131,10 @@ class MemoryExportRow(TypedDict):
     created_at: datetime
     expires_at: datetime | None
     sensitivity: str
+    # The label columns, for the audit row of a high row; the export serves none of them.
+    input_namespaces: list[str]
+    label_set_id: int
+    reach_removed: list[str]
 
 
 class ChunkExportRow(TypedDict):

@@ -792,6 +792,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.namespaces", "classification"): namespace_classification.CLASSIFICATIONS,
         # The stored words of the rule (schemas/migrations/364_context_plane_columns.sql).
         ("loom.namespaces", "memory_protection"): ("", "people"),
+        ("loom.namespaces", "writer_proposals"): ("", "required"),
         ("loom.legal_holds", "state"): HOLD_STATES,
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.knowledge_sources", "group_evidence"): EVIDENCE_MODES,

@@ -570,3 +570,41 @@ def test_the_audit_row_names_the_review_and_never_the_note() -> None:
         "review_id": "r1",
         "changed": True,
     }
+
+
+async def test_a_review_names_a_decision_carrying_a_removal_only_to_its_readers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The store's read by id notes the reviewed head: the review's audit row, which names
+    the decision by id, carries its label when it carries a removal, and none when it is
+    plain."""
+    import json
+
+    from server.memory.store import reads
+    from server.observability.audit import audit_row
+
+    removal = "finance#0:default_label"
+    removed = [True]
+
+    async def namespace_for_id(org: str, mid: str, role: Any, **kw: Any) -> str | None:
+        return "ns"
+
+    async def row_by_id(memory_id: str, **kw: Any) -> MemoryRow | None:
+        reach = (removal,) if removed[0] else ()
+        return _decision().model_copy(update={"reach_removed": reach})
+
+    monkeypatch.setattr(dr, "namespace_for_id", namespace_for_id)
+    monkeypatch.setattr(reads, "_row_by_id", row_by_id)
+    label = {
+        "namespace": "ns",
+        "input_namespaces": [],
+        "label_set_id": 0,
+        "reach_removed": [removal],
+    }
+    for labels in ([label], None):
+        removed[0] = labels is not None
+        with request_work.bind(request_work.RequestWork()):
+            row = await dr._reviewed_row("o", MID)
+            subject = {"memory_id": str(row.memory_id), "action": "confirm"}
+            stored = json.loads(audit_row("decision.review", "o", "ns", "x", subject)["subject"])
+        assert stored.get("row_labels") == labels, stored
