@@ -60,6 +60,7 @@ from server.memory.domain.copy_rules import CopyRuleConditions
 from server.settings import settings
 from tests.integration import _in_process
 from tests.integration._eventually import wait_until
+from tests.integration._older_notes import make_older
 from tests.integration._resources import past_rate_limit_sync, unique_org
 
 U, V, W = "user-u", "user-v", "user-w"
@@ -1855,6 +1856,62 @@ def test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope(
         assert r.status_code == 200, f"{op}: {r.status_code} {r.text}"
         for secret in (canon_key, canon_id, nonce):
             assert secret not in r.text, f"{op} named {secret}: {r.text}"
+
+
+def test_older_lists_no_memory_of_another_session_under_own_session(
+    control_plane_url: str, seed: _Seed, ch_client: Any
+) -> None:
+    """Two memories of U, each near enough to a new one and old enough for `memory.set` to
+    list it as `older`: one in the token's session and one, with the canary in key and text,
+    in another. A token narrowed to its session is listed the first alone. Positive control:
+    a namespace-wide token that writes for U in the same session is listed both."""
+    ns, nonce = f"rs-older-{uuid.uuid4().hex[:8]}", f"OTHER{uuid.uuid4().hex[:10]}"
+    whole = _mint(seed.org, ns)
+    narrowed = _mint(seed.org, ns, read_scope="own_session", read_user_id=U)
+
+    def saved(tok: str, session: str, key: str, value: str) -> dict[str, Any]:
+        body = {"org": seed.org, "namespace": ns, "agent": "a", "user_id": U}
+        body |= {"session_id": session, "memory_key": key, "value": value}
+        body |= {"memory_type": "semantic", "wait_for_verdict": True}
+        out = _write(control_plane_url, tok, "memory.set", body)
+        assert (out["status"], out["conflict_verdict"]) == ("active", "clear"), out
+        return out
+
+    saved(
+        whole,
+        "sess-1",
+        "own",
+        "Read access to the production database needs a ticket to the platform team, which "
+        "takes a day to approve it",
+    )
+    saved(
+        whole,
+        "sess-2",
+        f"{nonce}/elsewhere",
+        f"Since the {nonce} audit nobody gets read access to the production database from a "
+        "laptop: queries run in the review notebook",
+    )
+    make_older(ch_client, seed.org, ns, "own", f"{nonce}/elsewhere")
+
+    for tok, key, value, expected in (
+        (
+            narrowed,
+            "new/incident",
+            "The on-call engineer gives read access to the production database during an "
+            "incident, without a ticket",
+            {"own"},
+        ),
+        (
+            whole,
+            "new/copy",
+            "Every engineer has read access to a copy of the production database that holds "
+            "no personal data",
+            {"own", f"{nonce}/elsewhere"},
+        ),
+    ):
+        out = saved(tok, "sess-1", key, value)
+        assert {note["memory_key"] for note in out.get("older", [])} == expected, out
+        assert (nonce in json.dumps(out)) == (tok == whole), out
 
 
 def _mark_superseded(org: str, ns: str, user: str, key: str, successor_id: str) -> None:
