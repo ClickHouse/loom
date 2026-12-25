@@ -133,7 +133,7 @@ function flatClaim(whoami: WhoAmI): NamespaceRole | null {
  *  the gate answered with no role, as on a restricted namespace the claim names, from one
  *  it was not asked about (`lib/ownReach.ts` adds such a row to the list); and a `*` claim
  *  below admin over a lower grant row, which reads the grant where the gate admits the
- *  claim. */
+ *  claim: `callReason` says the server decides there (`starReaches`). */
 export function rowRole(whoami: WhoAmI, row: MyNamespaceEntry): NamespaceRole | null {
   if (row.status === "pending") return null;
   if (row.token_role) return row.token_role;
