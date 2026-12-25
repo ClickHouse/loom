@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import Counter, defaultdict
+from collections.abc import Awaitable, Callable
 
 from server.code.api.models_common import _safe_path
 from server.code.api.models_read import CodeReadRange
@@ -624,17 +625,17 @@ def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> 
     _price(answer)
 
 
-async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
+async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     async with shipments.fan_out_round(repo, org, [ns]) as shipment:
         if shipment is None:
             with sequential_reads():
-                return await _stable_read(read, input)
+                return await _stable_read(read, operation)
         before = shipment.watch(ns)
         if before.unread or before.unfinished:
             return dict(status="drift", stop="shipment_unfinished")
         with sequential_reads():
-            flow = await _stable_read(read, input)
+            flow = await _stable_read(read, operation)
         await shipment.settle([ns])
         after = shipments.watch_of(shipment.latest(ns))
         if after.unread or before.moved(after) or ("head" in flow and flow["head"] != after.head):
@@ -642,7 +643,7 @@ async def _snapshot(read: _Read, input: CodeEditContextInput) -> Row:
         return flow
 
 
-async def _stable_read(read: _Read, input: CodeEditContextInput) -> Row:
+async def _stable_read(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     generation, (head, gap) = await asyncio.gather(
         repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
@@ -651,7 +652,7 @@ async def _stable_read(read: _Read, input: CodeEditContextInput) -> Row:
         return dict(status="drift", stop=gap)
     if not generation or not head:
         return dict(status="drift", stop="unpublished")
-    flow = await read.find(input)
+    flow = await operation()
     stop = await read.evidence.check(
         flow, read.aliases, read.checked, read.stale, read.remaining_edges
     )
@@ -697,7 +698,7 @@ async def edit_flow(input: CodeEditContextInput) -> CodeSymbolOutput:
     try:
         with code_span("edit_context.flow"):
             async with asyncio.timeout(remaining):
-                flow = await _snapshot(read, input)
+                flow = await _snapshot(read, lambda: read.find(input))
                 if input.source_mode == "local_read" and "symbols" in flow:
                     flow["source_mode"] = "local_read"
                 answer = CodeSymbolOutput(

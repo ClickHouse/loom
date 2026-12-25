@@ -11609,6 +11609,8 @@ class CodeCallersOutput(TypedDict, total=False):
     candidate_sites: NotRequired[Optional["CodeCandidateSitesWire"]]
     registrations: NotRequired[list["RegistrationWire"]]
     registrations_more: NotRequired[int]
+    boundaries: NotRequired[list[dict[str, Any]]]
+    boundaries_more: NotRequired[int]
     cross_repo: NotRequired[Optional["CrossRepoBlock"]]
     trace_run_id: NotRequired[str]
 
@@ -13480,6 +13482,8 @@ class CodeImpactOutput(TypedDict, total=False):
     paths_seen: NotRequired[list[dict[str, str]]]
     registrations: NotRequired[list["RegistrationWire"]]
     registrations_more: NotRequired[int]
+    boundaries: NotRequired[list[dict[str, Any]]]
+    boundaries_more: NotRequired[int]
     note: NotRequired[str]
     overlay: NotRequired[bool]
     overlay_head_sha: NotRequired[str]
@@ -15984,6 +15988,8 @@ class CodeVerifyOutput(TypedDict, total=False):
     index_verdict: NotRequired[str]
     registrations: NotRequired[list["RegistrationWire"]]
     registrations_more: NotRequired[int]
+    boundaries: NotRequired[list[dict[str, Any]]]
+    boundaries_more: NotRequired[int]
     trace_run_id: NotRequired[str]
 
 

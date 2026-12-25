@@ -134,9 +134,9 @@ class RegistrationWire(BaseModel):
     line: int
 
 
-def _drop_no_registrations(data: dict[str, Any]) -> dict[str, Any]:
-    """`registrations` and `registrations_more` stay off the wire until they say something."""
-    for key in ("registrations", "registrations_more"):
+def _drop_empty_sites(data: dict[str, Any]) -> dict[str, Any]:
+    """Leave empty lists of sites and zero counts off the wire."""
+    for key in ("registrations", "registrations_more", "boundaries", "boundaries_more"):
         if not data.get(key):
             data.pop(key, None)
     return data
@@ -301,7 +301,7 @@ class CodeEditContextTarget(BaseModel):
         data: dict[str, Any] = handler(self)
         if not data.get("picked_by"):
             data.pop("picked_by", None)
-        return _drop_no_registrations(data)
+        return _drop_empty_sites(data)
 
     name: str
     status: Literal["resolved", "ambiguous", "dependency", "not_found"]
@@ -366,7 +366,7 @@ class CodeSymbolOutput(_WorkingTreeOut, AudienceEcho):
             data.pop("names_not_read", None)
         if not data.get("names_not_listed"):
             data.pop("names_not_listed", None)
-        return _lead_first(_drop_unset_overlay(_drop_no_registrations(data)))
+        return _lead_first(_drop_unset_overlay(_drop_empty_sites(data)))
 
     # code.symbol only (code.edit_context never reads it), first on the wire: for the
     # first function, method, class or type definition outside test files and documents,
@@ -674,7 +674,7 @@ class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
         for key in ("candidate_sites", "cross_repo"):
             if data.get(key) is None:
                 data.pop(key, None)
-        data = _drop_no_registrations(_drop_unset_resolved_by(data))
+        data = _drop_empty_sites(_drop_unset_resolved_by(data))
         return _drop_empty_lessons(_drop_unset_overlay(data))
 
     # The call-graph edges found, hop by hop; the far end (`from_*` for callers, `to_*`
@@ -778,6 +778,11 @@ class CodeCallersOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # code.callers: how many registrations were read and not listed, a floor when more than
     # 200 rows have the name; off the wire when 0.
     registrations_more: int = 0
+    # Dynamic dispatch in the indexed body. Each row names its owner, path, line,
+    # form, literal key when visible, and one line of source.
+    boundaries: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
+    # Sites read beyond the eight shown.
+    boundaries_more: int = 0
     # With `repo_group`: callers in the group's other members through HTTP routes, IDL and
     # published packages. Without it, when a group holds the namespace beside another
     # repository and the seed carries a contract: no rows, the
@@ -864,7 +869,7 @@ class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
             data.pop("cross_repo", None)
         if not data.get("note"):
             data.pop("note", None)
-        data = _drop_no_registrations(_drop_unset_resolved_by(data))
+        data = _drop_empty_sites(_drop_unset_resolved_by(data))
         return _drop_empty_lessons(_drop_unset_overlay(data))
 
     # Each row {qualified_name, path, hop, tier}; a row whose function is a
@@ -996,6 +1001,11 @@ class CodeImpactOutput(_LessonsOut, _WorkingTreeOut, AudienceEcho):
     # How many registrations were read and not listed, a floor when more than 200 rows have
     # the name; off the wire when 0.
     registrations_more: int = 0
+    # Dynamic dispatch in the indexed body. Each row names its owner, path, line,
+    # form, literal key when visible, and one line of source.
+    boundaries: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
+    # Sites read beyond the eight shown.
+    boundaries_more: int = 0
     # Says that a function without a direct call is registered, so it can be called
     # indirectly; "" and off the wire when no entry of `registrations` is surely about one
     # of the functions.

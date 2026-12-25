@@ -18452,6 +18452,16 @@ fn code_callers() {
         "code.callers:registrations_more"
     );
     assert_eq!(
+        encoded["boundaries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.callers:boundaries"
+    );
+    assert_eq!(
+        encoded["boundaries_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.callers:boundaries_more"
+    );
+    assert_eq!(
         encoded["cross_repo"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.callers:cross_repo"
@@ -18600,6 +18610,16 @@ fn code_callees() {
         encoded["registrations_more"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.callees:registrations_more"
+    );
+    assert_eq!(
+        encoded["boundaries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.callees:boundaries"
+    );
+    assert_eq!(
+        encoded["boundaries_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.callees:boundaries_more"
     );
     assert_eq!(
         encoded["cross_repo"],
@@ -18752,6 +18772,16 @@ fn code_impact() {
         encoded["registrations_more"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.impact:registrations_more"
+    );
+    assert_eq!(
+        encoded["boundaries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.impact:boundaries"
+    );
+    assert_eq!(
+        encoded["boundaries_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.impact:boundaries_more"
     );
     assert_eq!(
         encoded["note"],
@@ -20870,6 +20900,16 @@ fn code_verify() {
         encoded["registrations_more"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "code.verify:registrations_more"
+    );
+    assert_eq!(
+        encoded["boundaries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.verify:boundaries"
+    );
+    assert_eq!(
+        encoded["boundaries_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.verify:boundaries_more"
     );
     assert_eq!(
         encoded["trace_run_id"],

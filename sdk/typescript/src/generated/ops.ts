@@ -1392,6 +1392,8 @@ export interface CodeCallersOutput {
   candidate_sites?: CodeCandidateSitesWire | null;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   cross_repo?: CrossRepoBlock | null;
   trace_run_id?: string;
 }
@@ -2614,6 +2616,8 @@ export interface CodeImpactOutput {
   paths_seen?: Array<Record<string, string>>;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   note?: string;
   overlay?: boolean;
   overlay_head_sha?: string;
@@ -4364,6 +4368,8 @@ export interface CodeVerifyOutput {
   index_verdict?: string;
   registrations?: RegistrationWire[];
   registrations_more?: number;
+  boundaries?: Array<Record<string, unknown>>;
+  boundaries_more?: number;
   trace_run_id?: string;
 }
 
