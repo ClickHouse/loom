@@ -497,6 +497,9 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         ("server/memory/store/decision_purge.py", "delete_after_graph"): 1,
         ("server/memory/store/decision_purge.py", "delete_derived"): 1,
         ("server/memory/store/decision_purge.py", "delete_key_derived"): 2,
+        # What an entry holds of another repository's change history, table by table
+        # (`pr_history._HISTORY_TABLES`).
+        ("server/code/store/index/pr_history.py", "delete_pr_history"): 1,
     }
 )
 

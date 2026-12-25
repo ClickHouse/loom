@@ -8,12 +8,13 @@ import asyncio
 import time
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from server.code.store.index import CodeRepo
 from server.core import governance_journal
 from server.erasure.store import steps_lineage
 from server.memory.app import speaker_decisions
@@ -366,3 +367,35 @@ async def test_a_decision_is_the_named_authors_or_else_the_citations(
     assert await speaker_decisions.authors_named("o", ["docs", "x"], ["ORG"], limit=9) == {
         "docs": ["Org"]
     }
+
+
+@pytest.mark.parametrize("edge_zone", [None, UTC])
+@pytest.mark.parametrize("row_zone", [None, UTC])
+async def test_an_author_is_found_whichever_side_names_the_zone(
+    monkeypatch: pytest.MonkeyPatch, edge_zone: Any, row_zone: Any
+) -> None:
+    """Fails when a merge time read with its zone and one read without are two changes: the
+    author would not be kept, and the row that names them is deleted next."""
+    edge = _edge("old", OLD, item_time=AT.replace(microsecond=5000, tzinfo=edge_zone))
+    kept: list[tuple[LineageEdge, str]] = []
+
+    async def pages(*a: Any, **kw: Any) -> list[LineageEdge]:
+        return [edge]
+
+    async def keep(pairs: list[tuple[LineageEdge, str]]) -> int:
+        kept.extend(pairs)
+        return len(pairs)
+
+    class Ledger:
+        async def query_all(self, *a: Any, **kw: Any) -> list[dict[str, Any]]:
+            return [{"pr_number": 4, "merged_at": AT.replace(tzinfo=row_zone), "login": "Org"}]
+
+    monkeypatch.setattr(store, "pr_edges", pages)
+    monkeypatch.setattr(store, "set_person_key", keep)
+    repo = CodeRepo(Ledger())
+
+    async def authors(numbers: list[int]) -> dict[speaker_decisions.Change, str]:
+        return await repo.pr_authors("o", "code", numbers)
+
+    assert await speaker_decisions.name_authors("o", "docs", {"github.com/org/app"}, authors)
+    assert kept == [(edge, "uid:github:Org")]

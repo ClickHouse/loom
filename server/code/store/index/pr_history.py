@@ -23,7 +23,7 @@ from server.code.store.index.sql import (
     _head_bound_having,
     _hex,
 )
-from server.core.datetimes import to_naive_utc
+from server.core.datetimes import to_naive_utc_second
 from server.core.repo_base import query_all_sliced
 
 
@@ -124,7 +124,10 @@ class PrHistoryMixin(CodeRepoBase):
             " AND pr_number IN {prs:Array(UInt32)} GROUP BY pr_number, merged_at",
             {"org": org, "ns": ns, "prs": sorted(set(pr_numbers))},
         )
-        return {(int(r["pr_number"]), to_naive_utc(r["merged_at"])): str(r["login"]) for r in rows}
+        return {
+            (int(r["pr_number"]), to_naive_utc_second(r["merged_at"])): str(r["login"])
+            for r in rows
+        }
 
     async def merge_commits_of(self, org: str, ns: str, pr_numbers: list[int]) -> dict[int, str]:
         """The ledger's merge commit for each PR, one statement."""

@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from server.core import pg
+from server.core.datetimes import to_naive_utc_second
 from server.core.ifc import copied_class
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import CODE_HOST_KIND, names_person, quoted_runs
@@ -438,7 +439,7 @@ async def name_authors(
         for e in page:
             cited = None if e.speaker_keys else parse_pr_citation(e.source_uri)
             if cited is not None and e.item_time and cited.repo.lower() in repositories:
-                of.append((e, (cited.number, e.item_time.replace(microsecond=0))))
+                of.append((e, (cited.number, to_naive_utc_second(e.item_time))))
         logins = await authors(sorted({number for _edge, (number, _at) in of}))
         pairs = [(e, author_key(login)) for e, change in of if (login := logins.get(change))]
         whole = await store.set_person_key(pairs) == len(pairs) and whole

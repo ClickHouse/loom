@@ -42,7 +42,7 @@ from server.code.store.index.pr_decision_reads import BLANK, ReadRow
 from server.core import leases, org_registry
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, to_naive_utc_second
 from server.core.logging_config import log_value
 from server.llm import customer
 from server.memory.app.decision_extract import PERMANENT_REFUSALS, ExtractReport, finish_writes
@@ -410,7 +410,7 @@ async def _pr_text(cfg: Any, row: ReadRow) -> PrText:
     author = ""
     if pr_history_source.may_be_replaced(cfg):
         found = await CodeRepo().pr_authors(cfg.org, cfg.namespace, [row.pr_number])
-        author = found[(row.pr_number, row.merged_at.replace(microsecond=0))]
+        author = found[(row.pr_number, to_naive_utc_second(row.merged_at))]
     return PrText(
         repo=display_repo(cfg),
         repo_id=row.repo_id,
