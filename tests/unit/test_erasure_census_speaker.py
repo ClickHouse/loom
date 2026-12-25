@@ -18,7 +18,7 @@ def test_the_speaker_erasure_gate_names_its_migration() -> None:
     assert int(migration.name.split("_", 1)[0]) == SPEAKER_ERASURE_MIGRATION
 
 
-def test_eight_tables_belong_to_a_speaker_step() -> None:
+def test_nine_tables_belong_to_a_speaker_step() -> None:
     owned = {s.table: s.speaker_step for s in census._CENSUS if s.speaker_step}
     assert owned == {
         "loom.memory": "speaker.decisions",
@@ -29,6 +29,7 @@ def test_eight_tables_belong_to_a_speaker_step() -> None:
         "loom.discussion_turns": "speaker.rewrite",
         "loom.read_receipts": "speaker.receipts",
         "loom.read_receipts_private": "speaker.receipts",
+        "loom.citation_credits": "speaker.receipts",
     }
     assert census.census_tables("speaker") == [s.table for s in census._CENSUS if s.speaker_step]
 
@@ -48,6 +49,7 @@ def test_the_suppressions_are_a_guard_a_speaker_census_does_not_count() -> None:
         ({"notes:loom.knowledge_source_rules": 1}, {"speaker.rewrite"}),
         ({"loom.decision_sources": 3}, {"speaker.decisions"}),
         ({"loom.read_receipts_private": 1}, {"speaker.receipts"}),
+        ({"loom.citation_credits": 1}, {"speaker.receipts"}),
         ({"events:loom.agent_events": 2}, {"speaker.receipts"}),
         ({"events:loom.agent_spend_hourly": 1}, {"speaker.receipts"}),
         ({"loom.documents": 0, "versions:loom.chunks": 0}, set()),

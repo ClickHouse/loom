@@ -797,8 +797,9 @@ When writing a statement over the table:
   session's run labels an op whose input has a `run_id` field (`run.*` and `code.*`
   apart) and, by name, each receipted op whose input has none: `search.query`,
   `knowledge.search`, `knowledge.get`, `knowledge.list`, `memory.get_by_id`,
-  `memory.for_file`, `procedure.match` and `skill.get` (`_LABELLED_READS` in
-  `server/transport/mcp_runs.py`). The op ledger row of
+  `memory.for_file`, `procedure.match` and `skill.get`, with
+  `knowledge.citations.check`, whose credits are filed the same way (`_LABELLED_READS`
+  in `server/transport/mcp_runs.py`). The op ledger row of
   a call names the run its receipts name, and no run where they name `-`: both read
   the run from the op's input, so a `run_id` named on an op whose input has no such
   field, as on the reads listed by name, names no run on either. Three kinds of call
@@ -1774,11 +1775,13 @@ observations, and a count of them counts distinct citers.
 
 The run is the one the call declared (an assistant answer's own run, which its tool reads
 file their receipts under), else the run bound to the request, else `req:<request id>`.
-So a run's served items and its credits pair up: `uncited_for_run` in
-`server/knowledge/store/citation_credits.py` gives the items a run was served in a
-namespace that it credited none of, for tests and benchmarks
-(`bench/relied_on_set.py --kind document`). No op reads credits, and no answer carries a
-credit or a count of them.
+Over MCP the session's run labels a citation check by name, as it labels the receipted
+reads whose input has no `run_id`. So a run's served items and its credits pair up:
+`uncited_for_run` in `server/knowledge/store/citation_credits.py` gives the documents and
+memories a run was served in a namespace that it credited none of, for tests and
+benchmarks (`bench/relied_on_set.py --kind document`); a served item of another kind,
+such as a list entry or a skill, can take no credit and is left out. No op reads
+credits, and no answer carries a credit or a count of them.
 
 The citer is the caller: `actor` is `kind:subject` from the token, and the agent, user
 and session are read as a receipt reads them. `user_bound` is 1 when the credential
@@ -1807,16 +1810,19 @@ and a failed credit are each logged at most once a minute.
 Credits are kept for `retention_read_receipts_days`, as the receipts they are read
 against are: the retention pass puts the same window on the table
 ([retention](#retention)). A namespace erasure deletes the credits filed under the
-namespace, and a user erasure the citations the user made, as the end user (`user_id`) or
-the writer (`actor`), under any spelling the directory ties to the user
+namespace, and a user erasure the citations the user made, as the end user (`user_id`)
+or the writer (`actor`), under any spelling the directory ties to the user
 (`CREDIT_CITER`), in one `citation_credits.delete` step in each scope; the census counts
-a user's credits stamped up to the second the erasure was recorded in, and a re-verify of
-a completed erasure deletes the late ones as it does receipts
-([erasure](#erasure)). Deleting a document is not an erasure scope: its credits stay until
-retention expires them, and nothing counts them, since a count of credits is asked only
-for items a read still serves. A label never writes a credit into an erased namespace:
-the namespace erasure removes every answer that read it, and a label of a removed answer
-answers as missing.
+a user's credits stamped up to the second the erasure was recorded in, and a re-verify
+of a completed erasure deletes the late ones as it does receipts ([erasure](#erasure)).
+A person erasure's `speaker.receipts` step deletes, with their receipts, the credits
+that name the person by an identifier that is no Loom user id, as the end user or the
+subject a trusted caller acted for, and that name no Loom user id
+(`SPEAKER_CREDIT_SQL`). Deleting a document is not an erasure scope: its credits stay
+until retention expires them, and nothing counts them, since a count of credits is asked
+only for items a read still serves. A label never writes a credit into an erased
+namespace: the namespace erasure removes every answer that read it, and a label of a
+removed answer answers as missing.
 
 ## Invariants
 

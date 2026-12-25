@@ -469,6 +469,20 @@ SPEAKER_EVENT_SQL = " AND ".join(
         f" AND NOT has({{sp:Array(String)}}, {_user_named('audience')}))",
     ]
 )
+# The subject a citation credit's `actor` (`kind:subject`) names.
+CREDIT_SUBJECT = f"replaceRegexpOne(actor, '{PRINCIPAL_KINDS}', '')"
+# The same rule over a citation credit, which names the person in `user_id`, the end user
+# the citing call ran as, or in `actor`, as the subject a trusted caller acted for. A
+# credit that also names a Loom user id in either stays, and an unmapped end user's credit
+# skips `actor`, the trusted caller, as a ledger row skips `subject`.
+SPEAKER_CREDIT_SQL = " AND ".join(
+    [
+        "(lowerUTF8(user_id) IN {sp:Array(String)}"
+        f" OR lowerUTF8({CREDIT_SUBJECT}) IN {{sp:Array(String)}})",
+        f"(startsWith(user_id, '{UNMAPPED}') OR NOT {_other_principal(CREDIT_SUBJECT)})",
+        f"NOT {_other_principal('user_id')}",
+    ]
+)
 # A namespace's receipts that a re-verify of its completed erasure counts and deletes:
 # those stamped before the second the census finished in (`verified_at`). That second
 # counts as later, as for an orphan row link: keeping one receipt is safer than deleting

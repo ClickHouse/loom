@@ -4,17 +4,18 @@ decisions that quote them deleted, and an entry per namespace that keeps the per
 words out of every later discussion write (docs/architecture/speaker-erasure.md).
 
 Steps, in order: `speaker.suppress` (entries first, closing the race with a sync),
-`speaker.decisions` (quotes are matched on the person's turn text, so before the rewrite),
-`speaker.rewrite`, `speaker.receipts` (the read receipts and ledger rows that name the
-person by an identifier that is no Loom user id), `speaker.purge_versions`, then
-`verify.residue`. Each step is idempotent per page. `speaker.suppress` first copies the
-preview record under the erasure's id: each document the preview listed with every name
-it matched, which the stored edits narrow. The decisions and rewrite steps record what
-they are about to change in `loom.speaker_erasure_items` before the write, and the purge
-acts on what they recorded; the receipts step records nothing and finds its rows again on
-each run. Every list is read page by page, so no count of the person's items stops an
-erasure. A legal hold wins: a held document is listed, left, and erased by the release
-runner registered at the end of this module.
+`speaker.decisions` (quotes are matched on the person's turn text, so before the
+rewrite), `speaker.rewrite`, `speaker.receipts` (the read receipts, citation credits and
+ledger rows that name the person by an identifier that is no Loom user id),
+`speaker.purge_versions`, then `verify.residue`. Each step is idempotent per page.
+`speaker.suppress` first copies the preview record under the erasure's id: each document
+the preview listed with every name it matched, which the stored edits narrow. The
+decisions and rewrite steps record what they are about to change in
+`loom.speaker_erasure_items` before the write, and the purge acts on what they recorded;
+the receipts step records nothing and finds its rows again on each run. Every list is
+read page by page, so no count of the person's items stops an erasure. A legal hold
+wins: a held document is listed, left, and erased by the release runner registered at
+the end of this module.
 """
 
 from __future__ import annotations
@@ -1380,11 +1381,11 @@ async def receipt_scope(run: SpeakerRun) -> tuple[list[str], list[str]]:
     """(namespaces, spellings) of `speaker.receipts`. The namespaces: the stored scope's
     and every mirror they have had, a deleted one included, since a private receipt of a
     mirrored item is filed under the mirror's name. The spellings: the values those
-    namespaces' receipts, ledger rows and spend rollup rows name the person by, lower-cased,
-    less each address that names a Loom principal (`aliases.held_by_loom_principal`), whose
-    rows only a user erasure takes. Every address is checked before the step sends a
-    statement, once per run (`run.principals`), and a check that cannot be read raises, so
-    the step never runs on a partial list."""
+    namespaces' receipts, citation credits, ledger rows and spend rollup rows name the
+    person by, lower-cased, less each address that names a Loom principal
+    (`aliases.held_by_loom_principal`), whose rows only a user erasure takes. Every address
+    is checked before the step sends a statement, once per run (`run.principals`), and a
+    check that cannot be read raises, so the step never runs on a partial list."""
     from server.erasure.app.saga_steps import mirrors_of  # it imports this module
 
     mirrors = await mirrors_of(run.org, list(run.scope.namespaces))
@@ -1399,10 +1400,10 @@ async def receipt_scope(run: SpeakerRun) -> tuple[list[str], list[str]]:
 
 
 async def step_receipts(run: SpeakerRun) -> int:
-    """The receipts that name the person by an identifier that is no Loom user id, and
-    their ledger rows scrubbed (`SPEAKER_RECEIPT_SQL`, `SPEAKER_EVENT_SQL`). A person found
-    only by a transcript name, or only by a Loom principal's address, has no spelling:
-    nothing is sent."""
+    """The receipts and citation credits that name the person by an identifier that is no
+    Loom user id, and their ledger rows scrubbed (`SPEAKER_RECEIPT_SQL`,
+    `SPEAKER_CREDIT_SQL`, `SPEAKER_EVENT_SQL`). A person found only by a transcript name,
+    or only by a Loom principal's address, has no spelling: nothing is sent."""
     namespaces, spellings = await receipt_scope(run)
     if not spellings:
         return 0
@@ -1516,7 +1517,7 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
     namespaces, spellings = await receipt_scope(run)
     counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
     for table, n in counted.items():
-        _bump(out, table if table in steps_ledgers.RECEIPT_TABLES else f"events:{table}", n)
+        _bump(out, table if table in steps_ledgers.SPEAKER_TABLES else f"events:{table}", n)
     return out
 
 

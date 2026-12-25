@@ -12,10 +12,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, get_args
 
 Basis = Literal["quote_verified", "citation_check", "person_label"]
 CreditKind = Literal["document", "memory"]
+# The kinds of item a credit can name: a run served other kinds too, which none credits.
+CREDIT_KINDS: Final[tuple[CreditKind, ...]] = get_args(CreditKind)
 
 # The op each basis is written by: a count of credits by basis is a count by op.
 BASIS_OPERATION: Final[Mapping[Basis, str]] = {

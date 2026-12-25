@@ -214,22 +214,23 @@ keeps failing. `--completed-since <ISO timestamp>` takes the completed sagas who
 census ran at or after that time instead of the failed ones (UTC unless the timestamp
 names an offset): after a rollout, the erasures the previous build ran, and any erasure
 whose census a read receipt landed after. For those it counts, and with `--resume`
-deletes, three things in the saga's scope: the orphan row links (rows of
-`entity_triple_rows`, `entity_edge_rows` and `entity_type_rows` whose memory has no live
-row and no row written since the saga's census), the read receipts that landed after the
-census: a namespace's stamped before the second its census finished in, a user's stamped
-up to the second the erasure was recorded in
-([read receipts](../architecture/read-receipts.md#erasure)), and the
-rows of the history of shared copies (`loom.shared_versions`) stamped before the second
-the census finished in, which an erasure run by a build without the table left: a
+deletes, in the saga's scope: the orphan row links (rows of `entity_triple_rows`,
+`entity_edge_rows` and `entity_type_rows` whose memory has no live row and no row
+written since the saga's census), the read receipts and citation credits that landed
+after the census: a namespace's stamped before the second its census finished in, a
+user's stamped up to the second the erasure was recorded in
+([read receipts](../architecture/read-receipts.md#erasure),
+[citation credits](../architecture/read-receipts.md#citation-credits)), and the rows of
+the history of shared copies (`loom.shared_versions`) stamped before the second the
+census finished in, which an erasure run by a build without the table left: a
 namespace's rows, or the rows of the copies promoted from a user's memories. The
-receipts leave through the saga's `read_receipts.delete` step and the history rows
-through its `shared_versions.delete` step, each bounded to that time; no other step
-runs again, so data written after the erasure stays, even once `memory.delete` has
-tombstoned it. A user saga's receipt count reads every receipt of
-the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
-`--resume`, when it finds rows, the step's delete and a recount read them again:
-`--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported
+receipts leave through the saga's `read_receipts.delete` step, the credits through its
+`citation_credits.delete` step and the history rows through its `shared_versions.delete`
+step, each bounded to that time; no other step runs again, so data written after the
+erasure stays, even once `memory.delete` has tombstoned it. A user saga's receipt count
+reads every receipt of the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per
+saga; with `--resume`, when it finds rows, the step's delete and a recount read them
+again: `--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported
 and skipped, and the run exits 1. With `--completed-since`, a count that exceeds its
 deadline, or a delete still running after `LOOM_ERASURE_MUTATION_WAIT_S`
 (`MutationStillRunning`), ends the run with that error at that saga: sagas are taken
@@ -256,7 +257,8 @@ the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a 
 `--resume` deletes them: what the saga hid. A user's rows are deleted by the user steps as
 they find them, limited to those stamps. A row written since, served or stamped later,
 stays, so a scope used again after its erasure is cleaned too. Postgres needs nothing, as
-its steps always deleted. The orphan links and late read receipts are `--completed-since`'s.
+its steps always deleted. The orphan links, late read receipts and late citation credits
+are `--completed-since`'s.
 The ledger keeps a saga for 90 days, so an erasure older than that is not found.
 
 ### ClickStack erasure index

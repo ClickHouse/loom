@@ -126,12 +126,6 @@ def test_propensity_curve_counts_every_labelled_trace_once() -> None:
     assert q3["gold_shown_ranks"] == {"e": 1, "f": 2}
 
 
-if __name__ == "__main__":
-    import pytest
-
-    raise SystemExit(pytest.main([__file__, "-q"]))
-
-
 def _served(run: str, keys: list[str], ns: str = "kb", dt: int = 0) -> dict:
     return {
         "namespace": ns,
@@ -201,3 +195,9 @@ def test_a_document_dataset_says_its_gold_is_credits() -> None:
     )
     assert "credited" in ds["_about"] and "--kind document" in ds["_about"]
     assert ds["questions"][0]["gold_keys"] == ["kb://acme/a.md"]
+
+
+if __name__ == "__main__":
+    import pytest
+
+    raise SystemExit(pytest.main([__file__, "-q"]))

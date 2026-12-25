@@ -68,16 +68,18 @@ class World:
         assert r.status_code == 200, r.text[:400]
         return CitedItem("document", namespace, uri, 1, -1, True)
 
-    async def erased(self, namespace: str) -> None:
+    async def erased(self, namespace: str) -> dict[str, Any]:
+        """The receipt of the namespace's erasure, sent again while a step left rows."""
         body = {"scope_type": "namespace", "scope_value": namespace, "requester": "ops@example.com"}
-        status = ""
+        receipt: dict[str, Any] = {}
         for _ in range(3):
             r = await self.call("erasure.request", body)
             assert r.status_code == 200, r.text[:400]
-            status = r.json()["status"]
-            if status == "completed":
-                return
-        assert status == "completed", namespace
+            receipt = r.json()
+            if receipt["status"] == "completed":
+                break
+        assert receipt["status"] == "completed", receipt
+        return receipt
 
 
 @pytest.fixture
@@ -161,7 +163,9 @@ async def test_after_an_erasure_a_label_of_the_run_answers_as_missing_and_credit
     home_doc, read_doc = await w.document(w.home), await w.document(w.read)
     answer = finished_answer(w.org, w.home, read=[w.read], citations=[home_doc, read_doc])
     seed_answer(ch_client, answer, asker=w.asker)
-    await w.erased(w.read)
+    receipt = await w.erased(w.read)
+    census = receipt["census"]
+    assert (census["loom.citation_credits"], census["loom.answer_feedback"]) == (0, 0), census
     asker = w.person(w.asker, [w.home])
     r = await submit_label(w.client, asker, w.org, answer.run_id, "correct")
     assert r.status_code == 404, r.text[:400]

@@ -580,12 +580,14 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     # Which item a checked citation credited against its run: the namespace's credits, and
     # in the user scope the citations the user made up to the second the erasure was
-    # recorded in.
+    # recorded in. A person erasure takes the credits that name the person by an
+    # identifier that is no Loom user id, with their receipts.
     Substrate(
         "loom.citation_credits",
         CREDIT_CITER_UP_TO,
         "citation_credits.delete",
         "citation_credits.delete",
+        speaker_step="speaker.receipts",
     ),
     # An answer's record names its asker and audience, and every namespace it read with the
     # items it cited there; a label holds its labeler's words. The namespace scope counts
@@ -1969,9 +1971,9 @@ async def table_residue(
         params["label_actors"] = label_actors(spellings)
         # The user's person entity as link ends name it, and their person asserters.
         params |= person_ends(org, spellings)
-        # Where the count of the user's read receipts, code calls and answer feedback stops
-        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`,
-        # `FEEDBACK_PERSON_UP_TO`).
+        # Where the count of the user's read receipts, citation credits, code calls and
+        # answer feedback stops (`RECEIPT_READER_UP_TO`, `CREDIT_CITER_UP_TO`,
+        # `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`, `FEEDBACK_PERSON_UP_TO`).
         params["recorded_at"] = recorded_at()
     # The rows a legal hold keeps are not residue: the document steps skipped them.
     await steps_held.bind_held(params, org, scope_type, scope_value, ch=ch)

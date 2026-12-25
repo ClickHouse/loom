@@ -10,7 +10,7 @@ from typing import Any
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain.citation_credits import Basis, CreditItem
+from server.knowledge.domain.citation_credits import CREDIT_KINDS, Basis, CreditItem
 
 TABLE = "loom.citation_credits"
 # The migration that creates TABLE (tests/unit/test_citation_credits.py ties it to the
@@ -105,20 +105,21 @@ async def credit_counts(
 async def uncited_for_run(
     org: str, namespace: str, run_id: str, *, ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
-    """The (kind, item_key) pairs the run was served in `namespace` that it credited none
-    of, in order. For tests and benchmarks: no op reads credits. The run's rows are found
-    by `run_id_bloom_idx` in both tables."""
+    """The (kind, item_key) pairs of a kind a credit can name (`CREDIT_KINDS`) that the run
+    was served in `namespace` and credited none of, in order. For tests and benchmarks: no
+    op reads credits. The run's rows are found by `run_id_bloom_idx` in both tables."""
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT kind, item_key
         FROM {RECEIPTS_TABLE}
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id = {{run:String}}
+          AND kind IN {{kinds:Array(String)}}
         GROUP BY kind, item_key
         HAVING (kind, item_key) NOT IN (
             SELECT kind, item_key FROM loom.citation_credits
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND run_id = {{run:String}})
         ORDER BY kind, item_key
         """,
-        params={"org": org, "ns": namespace, "run": run_id},
+        params={"org": org, "ns": namespace, "run": run_id, "kinds": list(CREDIT_KINDS)},
     )
     return [(str(r["kind"]), str(r["item_key"])) for r in rows]

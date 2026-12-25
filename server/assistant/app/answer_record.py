@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from server.assistant.app import evidence
-from server.assistant.domain.feedback import FinishedAnswer, answer_digest
+from server.assistant.domain.feedback import CitedItem, FinishedAnswer, answer_digest
 from server.assistant.store import feedback as feedback_store
 from server.core import instances
 from server.knowledge.app import citation_credits
@@ -56,17 +56,21 @@ async def record_answer(answer: FinishedAnswer, *, asker: Labeler, answered_at: 
     return True
 
 
+def credit_item(cited: CitedItem) -> CreditItem:
+    """The credit an answer's citation gives its item: where it is, the version cited and
+    the chunk."""
+    return CreditItem(
+        cited.kind, cited.namespace, cited.item_key, cited.version, chunk_idx=cited.chunk_idx
+    )
+
+
 def credit_quotes(answer: FinishedAnswer, *, asker: Labeler) -> int:
     """Credit each item `answer` cited with a quote its reads verified against its run,
     under the asker when the credential stands for a person. The credits queued; never
     raises."""
     return citation_credits.record(
         "quote_verified",
-        (
-            CreditItem(c.kind, c.namespace, c.item_key, c.version, chunk_idx=c.chunk_idx)
-            for c in answer.citations
-            if c.quoted
-        ),
+        (credit_item(c) for c in answer.citations if c.quoted),
         org=answer.org,
         run_id=answer.run_id,
         bound_user=asker.user_id if asker.kind == "person" else "",

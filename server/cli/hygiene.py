@@ -597,15 +597,15 @@ async def _spellings_or_none(
 
 async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool) -> int:
     """A completed saga gets no second run: everything in its scope may have been written
-    after it finished. Five things are counted (and with `resume`, deleted): the row links
-    an older build's erasure did not know, whose memory has no live row and no row written
-    since the census, the read receipts and citation credits that landed after the census
-    (`_late_tables`), the rows of the history of shared copies and the parse records,
-    anchors, marks, drafts and turn maps
-    of documents written before the census, the lineage edges written before it, and for a
-    user the documents that name them as their publisher, protector or hidden-passage
-    reviewer since before it (`PERSON_COLUMNS`), which an older build's erasure did not
-    know either. 1 while any are left or a user saga's directory cannot be read, else 0."""
+    after it finished. Counted, and with `resume` deleted: the row links an older build's
+    erasure did not know, whose memory has no live row and no row written since the
+    census; the read receipts and citation credits that landed after the census
+    (`_late_tables`); the rows of the history of shared copies and the parse records,
+    anchors, marks, drafts and turn maps of documents written before the census; the
+    lineage edges written before it; and for a user the documents that name them as their
+    publisher, protector or hidden-passage reviewer since before it (`PERSON_COLUMNS`),
+    which an older build's erasure did not know either. 1 while any are left or a user
+    saga's directory cannot be read, else 0."""
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
 
@@ -1071,7 +1071,7 @@ async def _orphan_row_links_left(
 
 
 @dataclass(frozen=True)
-class LateTable:
+class _LateTable:
     """A table whose rows a completed erasure's scope can gain after its census, re-verified
     by the saga's own bounded step: printed as `name`, deleted under the step `step`."""
 
@@ -1082,20 +1082,20 @@ class LateTable:
     delete_user: Callable[..., Awaitable[int]]
 
 
-def _late_tables() -> tuple[LateTable, ...]:
+def _late_tables() -> tuple[_LateTable, ...]:
     """The read receipts and the citation credits, whose rows a reader or citer still at
     work writes after the census. Built when a run reads them."""
     from server.erasure.store import steps_ledgers as steps
 
     return (
-        LateTable(
+        _LateTable(
             "read_receipts",
             "read_receipts.delete",
             steps.count_late_read_receipts,
             steps.delete_read_receipts_by_namespace,
             steps.delete_read_receipts_by_user,
         ),
-        LateTable(
+        _LateTable(
             "citation_credits",
             "citation_credits.delete",
             steps.count_late_citation_credits,
@@ -1114,7 +1114,7 @@ async def _late_rows_left(
     cut: datetime,
     *,
     resume: bool,
-    late: LateTable,
+    late: _LateTable,
 ) -> int:
     """The saga's rows of `late` that landed after its census, counted and with `resume`
     deleted by the saga's own step, bounded: how many are left."""
@@ -1465,11 +1465,11 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         help="Re-verify the completed sagas whose census ran at or after this time, not "
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt landed after. "
-        "Four things are counted: their orphan row links (entity_triple_rows, "
-        "entity_edge_rows, entity_type_rows and memory_event_refs rows whose memory has no "
-        "live row and no row written since the census), the read receipts that landed after "
-        "the census (a namespace's stamped before the second the census finished in, a "
-        "user's stamped up to the second the erasure was recorded in), the "
+        "Counted: their orphan row links (entity_triple_rows, entity_edge_rows, "
+        "entity_type_rows and memory_event_refs rows whose memory has no live row and no "
+        "row written since the census), the read receipts and citation credits that landed "
+        "after the census (a namespace's stamped before the second the census finished in, "
+        "a user's stamped up to the second the erasure was recorded in), the "
         "shared_versions rows of the scope stamped before that second, and the "
         "document_parses, document_anchors, document_open_marks, document_marks, "
         "document_mark_events and discussion_turns rows of the scope written before the "

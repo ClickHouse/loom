@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.assistant.api.models import AssistantFeedbackSubmitInput, AssistantFeedbackSubmitOutput
-from server.assistant.app import answer_judge, runtime
+from server.assistant.app import answer_judge, answer_record, runtime
 from server.assistant.domain.feedback import (
     CREDITING_LABELS,
     AnswerRecord,
@@ -194,9 +194,7 @@ async def label_credits(org: str, record: AnswerRecord) -> list[CreditItem]:
     by_namespace: dict[str, list[CreditItem]] = {}
     for c in record.citations:
         if c.version > 0 and c.namespace in read:
-            by_namespace.setdefault(c.namespace, []).append(
-                CreditItem(c.kind, c.namespace, c.item_key, c.version, chunk_idx=c.chunk_idx)
-            )
+            by_namespace.setdefault(c.namespace, []).append(answer_record.credit_item(c))
     items: list[CreditItem] = []
     for namespace, cited in by_namespace.items():
         # A refusal, and one that could not be verified, credits nothing there (fail

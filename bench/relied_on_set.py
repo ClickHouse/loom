@@ -235,7 +235,7 @@ _ABOUT = {
     "document": "Relevance set labelled by USE, not by a judge: each gold key is the "
     "source URI of a document a run was served and then credited, by document credits "
     "(a checked citation: a verified quote, a found citation check or a person's "
-    "correct label). Built by bench/relied_on_set.py --kind document.",
+    "correct or partly_correct label). Built by bench/relied_on_set.py --kind document.",
 }
 
 

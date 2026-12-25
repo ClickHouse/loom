@@ -1,9 +1,9 @@
 """Citation credits: one row per distinct item a citing call cited and checked, against
 the citing run, written by the quote check's op, a recorded assistant answer's verified
-quotes and a person's `correct` label. A mirror's item takes none, nothing is written
-under private work or while a live replica lacks the table, a user counts as a citer only
-where the credential vouches for it, and a credit never fails its call. CH-free
-(`tests/unit/ch_fake.py`)."""
+quotes and a person's `correct` or `partly_correct` label. A mirror's item takes none,
+nothing is written under private work or while a live replica lacks the table, a user
+counts as a citer only where the credential vouches for it, and a credit never fails its
+call. CH-free (`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
 
@@ -342,7 +342,9 @@ async def test_the_uncited_set_is_the_runs_receipts_less_its_credits() -> None:
         "HAVING (kind, item_key) NOT IN ( SELECT kind, item_key FROM loom.citation_credits" in sql
     )
     assert sql.count("run_id = {run:String}") == 2
-    assert read.params == {"org": ORG, "ns": HOME, "run": "r1"}
+    # Only the kinds a credit can name: a served list entry or skill is never uncited.
+    assert "AND kind IN {kinds:Array(String)} GROUP BY kind, item_key" in sql
+    assert read.params == {"org": ORG, "ns": HOME, "run": "r1", "kinds": ["document", "memory"]}
 
 
 class _Local:
@@ -387,8 +389,18 @@ async def test_one_token_naming_many_users_counts_once_on_clickhouse(tmp_path: P
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_the_uncited_set_on_clickhouse(tmp_path: Path) -> None:
     served = ", ".join(
-        f"('{ORG}', '{HOME}', 'document', 'kb://acme/{k}.md', 'knowledge.search', '{run}')"
-        for k, run in (("a", "r1"), ("b", "r1"), ("c", "r1"), ("b", "r1"), ("d", "r2"))
+        f"('{ORG}', '{HOME}', '{kind}', '{key}', 'knowledge.search', '{run}')"
+        for kind, key, run in (
+            ("document", "kb://acme/a.md", "r1"),
+            ("document", "kb://acme/b.md", "r1"),
+            ("document", "kb://acme/c.md", "r1"),
+            ("document", "kb://acme/b.md", "r1"),
+            ("document", "kb://acme/d.md", "r2"),
+            ("memory", "refunds/window", "r1"),
+            # Served, but of kinds no credit names.
+            ("list_entry", "kb://acme/e.md", "r1"),
+            ("skill", "triage", "r1"),
+        )
     )
     setup = [
         clickhouse_local.ddl("read_receipts"),
@@ -402,6 +414,7 @@ async def test_the_uncited_set_on_clickhouse(tmp_path: Path) -> None:
     assert await store.uncited_for_run(ORG, HOME, "r1", ch=ch) == [  # type: ignore[arg-type]
         ("document", "kb://acme/a.md"),
         ("document", "kb://acme/c.md"),
+        ("memory", "refunds/window"),
     ]
 
 

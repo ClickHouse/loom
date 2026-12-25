@@ -447,7 +447,9 @@ and, under the Postgres authority, Postgres too, read as the union. A resume rea
 items back and acts on exactly what was recorded, and a replay after a restore of either
 store finds the lists in the other. `speaker.purge_versions` purges below the recorded
 heads. `speaker.receipts` records nothing: the receipts step finds its rows again on each
-run.
+run. Beside the receipts it deletes the citation credits that name the person by an
+identifier that is no Loom user id, as the end user or the subject a trusted caller acted
+for, and name no Loom user id ([citation credits](read-receipts.md#citation-credits)).
 
 No count of the person's items refuses a request or stops a saga. Every list is read a
 page at a time in (namespace, address) order: the recorded items 1,000 a read (both
@@ -487,6 +489,7 @@ out:
 | `decisions:pg:<table>`                             | Under the Postgres authority, their heads in `memory_current` and revisions in `memory_journal`.                                                                             | `speaker.decisions`      |
 | `notes:loom.knowledge_source_rules`                | `document` exclusion rule notes the retitle would still change.                                                                                                              | `speaker.rewrite`        |
 | `loom.read_receipts`, `loom.read_receipts_private` | Receipts that still name the person as the person read for or the audience by an identifier that is no Loom user id, in the scope's namespaces and their mirrors.            | `speaker.receipts`       |
+| `loom.citation_credits`                            | The same of the citation credits, which name the person as the end user or the subject a trusted caller acted for.                                                           | `speaker.receipts`       |
 | `events:<table>`                                   | The same of the ledger rows (`loom.agent_events`, `loom.agent_events_private`) and the person's rows of `loom.agent_spend_hourly`, tables no census row of their own counts. | `speaker.receipts`       |
 
 A census that finds residue reopens the step that owns its key and drops that step's
@@ -748,7 +751,9 @@ receipt columns and the private store that `speaker.receipts` erases, which a re
 below it would skip on a resume while its census passed with the receipts left. Until
 then `erasure.request` answers 503 `OVERLOADED`, reason `rollout_incomplete`, with the
 message `machines.ROLLOUT_INCOMPLETE` and a retry in 30 seconds
-([rolling upgrades](rolling-upgrades.md), rule 505). A non-empty `reference` is written
+([rolling upgrades](rolling-upgrades.md), rule 505). The citation credits the step also
+deletes need no gate of their own: none is written while a replica below their migration
+serves (`409_citation_credits.sql`). A non-empty `reference` is written
 only once every live replica runs migration 261, which stores it; until then the request
 answers 503 `OVERLOADED` with its own message and a retry in 30 seconds. After a
 rollback, a build N-1 reads an unfinished speaker saga as an unknown scope: memory intake

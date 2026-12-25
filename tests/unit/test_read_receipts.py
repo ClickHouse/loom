@@ -2436,7 +2436,9 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     name for a receipted op whose input has none. A receipt is filed under the label of
     its request and cannot take one later, so no receipted op is left without it: the
     design page names the ops labelled by name. A receipted op is labelled, never
-    stamped: a `run_id` the transport added would narrow the read to that run's rows."""
+    stamped: a `run_id` the transport added would narrow the read to that run's rows.
+    The citation check is labelled by name too: it writes no receipt, but its credits
+    are filed under the label of its request in the same way."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
@@ -2444,14 +2446,16 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     assert {name for name in RECEIPTED if not takes_run(ops[name])} == set()
     assert {name for name in RECEIPTED if stamps_run(ops[name])} == set()
     without_field = {n for n in RECEIPTED if "run_id" not in ops[n].input_model.model_fields}
+    assert "run_id" not in ops["knowledge.citations.check"].input_model.model_fields
     assert (
-        without_field
+        without_field | {"knowledge.citations.check"}
         == _LABELLED_READS
         == {
             "search.query",
             "knowledge.search",
             "knowledge.get",
             "knowledge.list",
+            "knowledge.citations.check",
             "memory.get_by_id",
             "memory.for_file",
             "procedure.match",

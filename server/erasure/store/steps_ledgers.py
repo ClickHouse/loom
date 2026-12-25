@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -40,6 +41,7 @@ from server.erasure.store.predicates import (
     CORRECTION_PEOPLE,
     CREDIT_CITER,
     CREDIT_CITER_UP_TO,
+    CREDIT_SUBJECT,
     DECISION_REVOKER,
     ERASED_SAVED_EMBEDDINGS,
     FEEDBACK_NS_EQ,
@@ -61,6 +63,7 @@ from server.erasure.store.predicates import (
     REPORT_WRITER,
     RUN_READ_READER,
     RUN_READ_READER_UP_TO,
+    SPEAKER_CREDIT_SQL,
     SPEAKER_RECEIPT_SQL,
     STEWARD_OR_ACTOR,
     SUPPORTED_LEARNINGS,
@@ -498,13 +501,20 @@ def _namespace_receipts(
     return RECEIPT_NS_BEFORE, {"ns": namespace, "verified_at": before}
 
 
-def _reader_receipts(spellings: Sequence[str], up_to_recorded: bool) -> tuple[str, dict[str, Any]]:
-    """A reader's receipts: all of them, or those stamped up to the second the erasure was
-    recorded in (`recorded_at`, as the census binds it)."""
+def _user_rows(
+    spellings: Sequence[str], up_to_recorded: bool, *, every: str, up_to: str
+) -> tuple[str, dict[str, Any]]:
+    """The rows naming a user under any of `spellings`: all of them (`every`), or those
+    stamped up to the second the erasure was recorded in (`up_to`, with `recorded_at` as
+    the census binds it)."""
     params: dict[str, Any] = {"spellings": list(spellings)}
     if not up_to_recorded:
-        return RECEIPT_READER, params
-    return RECEIPT_READER_UP_TO, {**params, "recorded_at": erasure_mutations.recorded_at()}
+        return every, params
+    return up_to, {**params, "recorded_at": erasure_mutations.recorded_at()}
+
+
+# A reader's receipts.
+_reader_receipts = partial(_user_rows, every=RECEIPT_READER, up_to=RECEIPT_READER_UP_TO)
 
 
 async def delete_read_receipts_by_namespace(
@@ -551,15 +561,8 @@ async def delete_read_receipts_by_user(
 # the user made. Both deletes are lightweight, run unbounded by the saga and bounded by a
 # re-verify of a completed erasure, as for receipts.
 CREDITS_TABLE = "loom.citation_credits"
-
-
-def _credit_citers(spellings: Sequence[str], up_to_recorded: bool) -> tuple[str, dict[str, Any]]:
-    """A citer's credits: all of them, or those stamped up to the second the erasure was
-    recorded in (`recorded_at`, as the census binds it)."""
-    params: dict[str, Any] = {"spellings": list(spellings)}
-    if not up_to_recorded:
-        return CREDIT_CITER, params
-    return CREDIT_CITER_UP_TO, {**params, "recorded_at": erasure_mutations.recorded_at()}
+# A citer's credits.
+_credit_citers = partial(_user_rows, every=CREDIT_CITER, up_to=CREDIT_CITER_UP_TO)
 
 
 async def delete_citation_credits_by_namespace(
@@ -741,10 +744,11 @@ async def _count_late(
 # A person erasure's receipts (`speaker.receipts`): those that name the person by an
 # identifier that is no Loom user id, as the person read for or in the audience, and name
 # no Loom user id in any role (`SPEAKER_RECEIPT_SQL`), in the scope's namespaces and their
-# mirrors. A speaker scope stores the person's identifiers as hashes only, so the step
-# first reads the clear values these rows hold whose hash the scope holds. Every value is
-# read raw, as the hash compares it after its own normalization; only an unmapped id or an
-# address can be one of the person's identifiers.
+# mirrors, and the citation credits that name them so as the citer (`SPEAKER_CREDIT_SQL`).
+# A speaker scope stores the person's identifiers as hashes only, so the step first reads
+# the clear values these rows hold whose hash the scope holds. Every value is read raw, as
+# the hash compares it after its own normalization; only an unmapped id or an address can
+# be one of the person's identifiers.
 _PERSON_VALUE = f"(position(v, '{UNMAPPED}') > 0 OR position(v, '@') > 0)"
 _SPEAKER_VALUES = " UNION ALL ".join(
     [
@@ -757,6 +761,11 @@ _SPEAKER_VALUES = " UNION ALL ".join(
             f" AND {_PERSON_VALUE}"
             for t in RECEIPT_TABLES
         ),
+        # A credit names them in `user_id` (the end user the citing call ran as) or as the
+        # subject of `actor` (the subject a trusted caller acted for).
+        f"SELECT arrayJoin([user_id, {CREDIT_SUBJECT}]) AS v FROM {CREDITS_TABLE}"
+        " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
+        f" AND {_PERSON_VALUE}",
         # A ledger row names them in `user_id`, `subject` or `audience`.
         *(
             f"SELECT arrayJoin([user_id, subject, audience]) AS v FROM {t}"
@@ -798,11 +807,12 @@ async def speaker_values(
     slack_ids: Collection[str],
     ch: _CHClient | None = None,
 ) -> list[str]:
-    """The distinct unmapped ids and addresses the receipts, the ledger rows and the spend
-    rollup rows of `namespaces` name a person by that may be the person's, whose address
-    hashes are `emails` and chat member id hashes `slack_ids` (`person_hash`): each
-    receipt's `person`, `user_id`, `actor` and audience entries, each ledger row's
-    `user_id`, `subject` and `audience`, and each spend rollup row's user. Hashed in the
+    """The distinct unmapped ids and addresses the receipts, the citation credits, the
+    ledger rows and the spend rollup rows of `namespaces` name a person by that may be the
+    person's, whose address hashes are `emails` and chat member id hashes `slack_ids`
+    (`person_hash`): each receipt's `person`, `user_id`, `actor` and audience entries,
+    each credit's `user_id` and the subject of its `actor`, each ledger row's `user_id`,
+    `subject` and `audience`, and each spend rollup row's user. Hashed in the
     statement, so a namespace's other users do not come back; a value with a character
     outside printable ASCII does, which `speaker_match.receipt_spellings` folds. No
     namespace or no hash: no statement. Read with sequential consistency: a value another
@@ -822,8 +832,16 @@ async def speaker_values(
     return sorted({str(r["v"]) for r in rows if r.get("v")})
 
 
-# A person erasure's receipts in `ns`, under `sp`.
+# A person erasure's receipts and credits in `ns`, under `sp`.
 _SPEAKER_RECEIPTS = f"{NS_IN} AND {SPEAKER_RECEIPT_SQL}"
+_SPEAKER_CREDITS = f"{NS_IN} AND {SPEAKER_CREDIT_SQL}"
+# The tables a person erasure deletes rows of, each with the rows it takes, which its
+# census counts under the table's own name.
+_SPEAKER_DELETES = {
+    **dict.fromkeys(RECEIPT_TABLES, _SPEAKER_RECEIPTS),
+    CREDITS_TABLE: _SPEAKER_CREDITS,
+}
+SPEAKER_TABLES = tuple(_SPEAKER_DELETES)
 
 
 async def delete_speaker_receipts(
@@ -833,17 +851,15 @@ async def delete_speaker_receipts(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """One lightweight delete per receipt table of the rows `SPEAKER_RECEIPT_SQL` takes
-    under `spellings` (lower-cased) in `namespaces`. No spelling or no namespace: no
-    statement."""
+    """One lightweight delete per receipt table of the rows `SPEAKER_RECEIPT_SQL` takes,
+    and one of the credits `SPEAKER_CREDIT_SQL` takes, under `spellings` (lower-cased) in
+    `namespaces`. No spelling or no namespace: no statement."""
     if not spellings or not namespaces:
         return 0
     params = {"ns": list(namespaces), "sp": list(spellings)}
     total = 0
-    for table in RECEIPT_TABLES:
-        total += await delete_scoped(
-            table, org=org, scope_where=_SPEAKER_RECEIPTS, params=params, ch=ch
-        )
+    for table, where in _SPEAKER_DELETES.items():
+        total += await delete_scoped(table, org=org, scope_where=where, params=params, ch=ch)
     return total
 
 
@@ -855,10 +871,10 @@ async def delete_speaker_receipts(
 # watermark is at or before the bound sums no later call. That second counts; a ledger
 # row's `ts` and the watermark hold milliseconds, so each is cut to its second.
 _SPEAKER_CENSUS = {
-    **dict.fromkeys(
-        RECEIPT_TABLES,
-        f"org = {{org:String}} AND {_SPEAKER_RECEIPTS} AND ts <= {{recorded_at:DateTime}}",
-    ),
+    **{
+        table: f"org = {{org:String}} AND {where} AND ts <= {{recorded_at:DateTime}}"
+        for table, where in _SPEAKER_DELETES.items()
+    },
     **dict.fromkeys(
         EVENT_TABLES, f"{SPEAKER_EVENTS} AND toDateTime(ts) <= {{recorded_at:DateTime}}"
     ),
@@ -878,7 +894,8 @@ async def count_speaker_rows(
     """The rows `delete_speaker_receipts` and `steps_memory.scrub_speaker_events` take that
     are still there, per table, up to the second the erasure was recorded in
     (`recorded_at()`, which the caller binds): a person erasure's census of its receipts,
-    its ledger rows and its spend rollup rows. Sequential, as every other census count."""
+    its credits, its ledger rows and its spend rollup rows. Sequential, as every other
+    census count."""
     if not spellings or not namespaces:
         return {}
     out: dict[str, int] = {}

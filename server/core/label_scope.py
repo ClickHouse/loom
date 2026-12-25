@@ -1229,6 +1229,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
                 "loom.agent_run_claims",
                 "loom.agent_runs",
                 "loom.agent_spend_hourly",
+                "loom.citation_credits",
                 "loom.code_hook_events",
                 "loom.code_run_links",
                 "loom.code_search_outcome",
