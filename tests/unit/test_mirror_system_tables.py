@@ -46,8 +46,10 @@ SITES = {
     "server/code/app/index/retire.py::refresh_code_views": (
         "SYSTEM REFRESH VIEW, which the guard passes as touching no rows"
     ),
-    "server/code/app/index/store_sweep.py::_free_claimed": "the code chunk tables",
-    "server/code/app/index/store_sweep.py::held_stores": "the code chunk tables",
+    "server/code/store/index/content_store.py::drop_chunk_rows": "the code chunk tables",
+    "server/code/store/index/content_store.py::holds_own_rows": "the code chunk tables",
+    "server/code/store/index/content_store.py::own_chunk_rows": "the code chunk tables",
+    "server/code/store/index/content_store.py::table_sql": "the code chunk tables",
     "server/core/backup_groups.py::_table_list": "a backup or restore statement",
     "server/core/backup_groups.py::restore_statement": "a backup or restore statement",
     "server/core/backup_groups.py::structure_statement": "a backup or restore statement",

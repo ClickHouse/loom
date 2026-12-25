@@ -231,6 +231,8 @@ class _CH:
         return dict(found) if found else None
 
     async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "system.columns" in sql:  # the tables that hold chunk rows: the mapped ones alone
+            return []
         # The caller holds an admin grant given there, unless a test says otherwise.
         return [
             {

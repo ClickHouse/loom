@@ -268,7 +268,7 @@ def test_a_command_that_loses_the_claim_of_a_shared_branch_exits_1_and_says_so(
     from server.code.app.index.entry_lock import EntryLockLost
 
     @contextlib.asynccontextmanager
-    async def lost(_org: str, _ns: str) -> AsyncIterator[Any]:
+    async def lost(*_: Any) -> AsyncIterator[Any]:
         yield SimpleNamespace(values="", lease=leases.Lease(_NAME, ttl_s=180.0))
         raise EntryLockLost(f"entry lease {_NAME} lost")
 

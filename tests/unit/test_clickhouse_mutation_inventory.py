@@ -926,6 +926,8 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
 # adding a table to `_PROJECTED`.
 _UNREAD_HELPER_CALLS = Counter(
     {
+        # The two lexical tables and the chunk tables (`content_store.store_tables`).
+        ("server/code/app/index/store_pin.py", "pin", "drop_chunk_rows"): 1,
         # A Postgres statement, for each table of the lists the loop unpacks.
         ("server/core/authority_copy.py", "forget_org", "_batch_sql"): 1,
         # A method's parameter: the ClickStack backend's OpenTelemetry tables, in the
