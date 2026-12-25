@@ -46,7 +46,7 @@ from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
-from server.core.principals import SERVICE_ACCOUNT, USER, bot_of, principal_id
+from server.core.principals import SERVICE_ACCOUNT, USER, bot_of, is_public, principal_id
 from server.core.ttl_cache import TtlCache
 
 # Re-export from operations.base so there's one canonical Role definition.
@@ -2030,10 +2030,13 @@ async def gate_spellings(org: str, subject: str, grants: GrantMap) -> list[str]:
     accounts' ties (`subject_aliases`), then the others `grants`, the subject's grant map,
     holds (`GrantMap.held`, the only read that ties an alias). The gate's uncached read
     (`grant_role_for`) and a ClickHouse-only namespace list (`context._person_spellings`)
-    both take them, so the list names what the read admits."""
+    both take them, so the list names what the read admits. A row under `public` is the
+    public principal's alone, as the cached map ranks it (`grant_cache._read`): the
+    spelling is left out for a person an account ties to it."""
     from server.auth.aliases import subject_aliases
 
-    return list(dict.fromkeys([*await subject_aliases(org, subject), *grants.held]))
+    found = dict.fromkeys([*await subject_aliases(org, subject), *grants.held])
+    return [s for s in found if is_public(subject) or not is_public(s)]
 
 
 async def grant_role_for(org: str, namespace: str, subject: str) -> Role | None:

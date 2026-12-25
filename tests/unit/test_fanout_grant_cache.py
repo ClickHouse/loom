@@ -364,6 +364,29 @@ def test_the_gates_uncached_read_and_the_list_take_one_set_of_spellings(
     assert listed == ["alice", "Alice@Corp.example", "alice@corp.example", "a@old.example"]
 
 
+def test_the_gates_spellings_leave_public_to_the_public_principal(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the gate's uncached read or the ClickHouse-only list counts a grant row
+    under `public` for a person whose account's handle is `public`: the cached map ranks
+    that row for the public principal alone, and the two reads would disagree."""
+    from server.auth.context import _person_spellings
+
+    async def _aliases(org: str, subject: str, **_: Any) -> list[str]:
+        return [subject, "Public"] if subject == "a@corp.example" else [subject]
+
+    monkeypatch.setattr("server.auth.aliases.subject_aliases", _aliases)
+    world.held["a@corp.example"] = ("public", "a@old.example")
+
+    async def _spellings() -> tuple[list[str], list[str]]:
+        person = await _person_spellings(ORG, "a@corp.example", None)
+        return person, await _person_spellings(ORG, "public", None)
+
+    person, principal = asyncio.run(_spellings())
+    assert person == ["a@corp.example", "a@old.example"]
+    assert principal == ["public"]
+
+
 def test_clickhouse_only_sends_a_delegated_tokens_grant_read_over_its_creators_map(
     world: World,
 ) -> None:
