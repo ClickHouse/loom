@@ -1659,16 +1659,15 @@ instead of `object_missing`.
   from its bucket or answered `unchanged`, costs only the turn's time, so files that
   fail at every turn never keep it from the rows after them.
 - **It reads a file only when the turn has time for it.** The time is the file's size at
-  4 MiB a second, plus two minutes, which the put after the upload keeps. With less left,
-  a turn that already spent one of its uploads or committed something ends `partial`
-  before the read, and the next turn starts at that row. A turn that reached the row
-  with nothing done first would reach it no sooner the next time: it counts the file
-  `too_large`, commits its place in the listing past that row and goes on. A later file
-  it has no time for then ends the turn, and the next turn starts at the row after the
-  file it gave up. A file larger than any turn can carry is counted `too_large` and
-  passed. A read slower than 4 MiB a second that is still going two minutes before the
-  turn's end is cut there, Loom stores nothing of it, and the turn treats the file as one
-  it had no time for.
+  4 MiB a second, plus two minutes, which the put after the upload keeps. With less
+  left, a turn that finished a row before this one commits its place in the listing
+  right before this row and ends `partial` before the read, so the next turn starts at
+  the row with the whole of its time. A turn whose first row it is would reach it no
+  sooner the next time: it counts the file `too_large`, commits its place past that row
+  and goes on. A file larger than any turn can carry is counted `too_large` and passed.
+  A read slower than 4 MiB a second that is still going two minutes before the turn's
+  end is cut there, Loom stores nothing of it, and the turn treats the file as one it
+  had no time for.
 - **It retires a copy by its row.** A row marked deleted loses its copy, and with
   `deletion_mode: snapshot` so does a row the table no longer holds. An object missing
   from its bucket never retires a copy.
@@ -1697,31 +1696,33 @@ from the server (`withheld_n1`). The Sources page shows them as
 `Failed objects: <n>`, with each reason in the counts line's tip. Each count below is a
 reason of `sync.unconverted_reasons`, except a file waiting for its transcription.
 
-| In the bucket or the row                                                                                              | Result                                                                                                                                                        |
-| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| An object outside the profile's buckets and prefixes                                                                  | Counted `object_outside` with no request to the bucket; the copy stays as it is.                                                                              |
-| An object the bucket does not hold (404, such as `NoSuchKey`)                                                         | Counted `object_missing`; the copy stays and nothing is retired. The row is read again when a listing next names it, at the next full listing at the latest.  |
-| A bucket the store does not hold (404 `NoSuchBucket`)                                                                 | The turn ends `failed` with `upstream_unavailable` at that row, and the cursor stays before it. Fix the profile's `buckets` or create the bucket.             |
-| An object the bucket refuses: 401, 403 or another 4xx answer but 404, 408 and 429, such as `AccessDenied`             | Counted `object_refused`; the copy stays. Check the bucket policy, and whether the object is encrypted under a key the request must send.                     |
-| An object whose size or SHA-256 differs from its row, by the worker's or Loom's check, or one served encoded          | Counted `object_mismatch`, and the file is not put. An object the bucket serves under a content encoding such as `gzip` is not the row's file.                |
-| A file no extractor or transcriber of the deployment reads                                                            | Counted `no_extractor`, and the object is not read.                                                                                                           |
-| A file whose extraction or transcription failed                                                                       | Counted `extraction_failed`. A document is read again at each listing that names its row; an audio or video file only when Loom would transcribe it again.    |
-| An audio or video file waiting for transcription                                                                      | Counted in `sync.pending_transcription`, and not read again while it waits.                                                                                   |
-| The upload was gone before its put                                                                                    | Counted `failed`.                                                                                                                                             |
-| Loom answers `OVERLOADED` to the file's put or upload, or `extractor_unavailable` to a put of it (below)              | The turn ends `failed` with `internal` at that row, and the cursor stays before it: the next turn, after its wait, lists the row again and the rows after it. |
-| `extractor_unavailable` to the put naming the upload, before the turn spent an upload (stored or queued) or committed | Counted `failed`; the turn commits its place past the row and goes on. A later row answered so ends the turn `internal`.                                      |
-| 429, or 503 with `Retry-After`                                                                                        | The turn ends `failed` with `rate_limited`.                                                                                                                   |
-| A connection that fails, a private address the block does not allow, a redirect, 408, 5xx or another status not 200   | The turn ends `failed` with `upstream_unavailable`.                                                                                                           |
-| A credential file that cannot be read                                                                                 | The turn ends `needs_reconnect`.                                                                                                                              |
-| A refusal whose error code is the credential's, the signature's or the clock's (below)                                | The turn ends `needs_reconnect` at that row, and the cursor stays before it.                                                                                  |
-| `SignatureDoesNotMatch` for one object alone (below)                                                                  | Counted `object_refused`; the copy stays.                                                                                                                     |
+| In the bucket or the row                                                                                            | Result                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| An object outside the profile's buckets and prefixes                                                                | Counted `object_outside` with no request to the bucket; the copy stays as it is.                                                                               |
+| An object the bucket does not hold (404, such as `NoSuchKey`)                                                       | Counted `object_missing`; the copy stays and nothing is retired. The row is read again when a listing next names it, at the next full listing at the latest.   |
+| A bucket the store does not hold (404 `NoSuchBucket`)                                                               | The turn ends `failed` with `upstream_unavailable` at that row, and the cursor stays before it. Fix the profile's `buckets` or create the bucket.              |
+| An object the bucket refuses: 401, 403 or another 4xx answer but 404, 408 and 429, such as `AccessDenied`           | Counted `object_refused`; the copy stays. Check the bucket policy, and whether the object is encrypted under a key the request must send.                      |
+| An object whose size or SHA-256 differs from its row, by the worker's or Loom's check, or one served encoded        | Counted `object_mismatch`, and the file is not put. An object the bucket serves under a content encoding such as `gzip` is not the row's file.                 |
+| A file no extractor or transcriber of the deployment reads                                                          | Counted `no_extractor`, and the object is not read.                                                                                                            |
+| A file whose extraction or transcription failed                                                                     | Counted `extraction_failed`. A document is read again at each listing that names its row; an audio or video file only when Loom would transcribe it again.     |
+| An audio or video file waiting for transcription                                                                    | Counted in `sync.pending_transcription`, and not read again while it waits.                                                                                    |
+| The upload was gone before its put                                                                                  | Counted `failed`.                                                                                                                                              |
+| Loom answers `OVERLOADED` to the file's put or upload, or `extractor_unavailable` to a put of it (below)            | The turn ends `failed` with `internal` at that row, and the cursor stays before it: the next turn, after its wait, lists the row again and the rows after it.  |
+| `extractor_unavailable` to the put naming the upload, at a turn's first row                                         | Counted `failed`; the turn commits its place past the row and goes on. A later row answered so ends the turn `internal`, with its place right before that row. |
+| 429, or 503 with `Retry-After`                                                                                      | The turn ends `failed` with `rate_limited`.                                                                                                                    |
+| A connection that fails, a private address the block does not allow, a redirect, 408, 5xx or another status not 200 | The turn ends `failed` with `upstream_unavailable`.                                                                                                            |
+| A credential file that cannot be read                                                                               | The turn ends `needs_reconnect`.                                                                                                                               |
+| A refusal whose error code is the credential's, the signature's or the clock's (below)                              | The turn ends `needs_reconnect` at that row, and the cursor stays before it.                                                                                   |
+| `SignatureDoesNotMatch` for one object alone (below)                                                                | Counted `object_refused`; the copy stays.                                                                                                                      |
 
 Loom answers `OVERLOADED` while it is busy or in a rollout, and `extractor_unavailable`
-when no extractor answered: it is busy or unreachable, or did not finish the file. A turn
-that reached a row with none of its uploads spent and nothing committed before it would
-reach it no sooner the next time, so a file the extractor never finishes would hold
-every turn at its row: that turn passes the row instead. The row is read again when a
-listing next names it, at the next full listing at the latest.
+when no extractor answered: it is busy or unreachable, or did not finish the file. A
+file the extractor never finishes is answered so at each turn, and would hold every turn
+at its row. So when the put naming a file's upload is answered `extractor_unavailable`,
+a turn whose first row it is passes the row, and a turn that finished a row before it
+commits its place right before the row and ends `internal`, so the next turn starts at
+the row. A passed row is read again when a listing next names it, at the next full
+listing at the latest.
 
 A store refuses every request the credential signs, not one object, with the error codes
 `InvalidAccessKeyId`, `SignatureDoesNotMatch` (a wrong secret), `ExpiredToken`,
@@ -1741,18 +1742,18 @@ A store that writes some character of a key otherwise than the worker in the sig
 answers `SignatureDoesNotMatch` for that object alone. Once the store has taken a read
 the credential signed during the turn, by serving it or by refusing it with a code other
 than those above, such as `NoSuchKey` or `AccessDenied`, the code counts the row
-`object_refused`. Before that, a key with a character other than letters, digits, `.`, `_`, `-` and `/` is handled
-as a file the turn has no time for: at a row before which the turn spent none of its
-uploads and committed nothing, it counts `object_refused`, and the turn commits its place
-past the row and goes on. Otherwise the turn ends `needs_reconnect` at the row, and the
-next turn reaches it first.
+`object_refused`. Before that, a key with a character other than letters, digits, `.`,
+`_`, `-` and `/` is handled as a file the turn has no time for: at the turn's first row
+it counts `object_refused`, and the turn commits its place past the row and goes on.
+Otherwise the turn commits its place right before the row and ends `needs_reconnect`,
+and the next turn starts at the row.
 
-A turn passes none of these rows on a page where a row before it failed with `timeout`
-or `upstream_unavailable` while Loom lets the turn keep its cursor on that page: its
-place past the row would pass the failed row too. The turn ends `partial` at the row
-with its cursor kept, whatever stopped it at the row, so Loom starts the next turn after
-its short wait for a kept cursor, and the first turn that Loom no longer lets keep it
-passes the row.
+A turn commits no place inside a page where a row failed with `timeout` or
+`upstream_unavailable` while Loom lets the turn keep its cursor on that page: the place
+would pass the failed row too. At any of these rows the turn then ends `partial` with
+its cursor kept, whatever stopped it at the row, so Loom starts the next turn after its
+short wait for a kept cursor. The first turn that Loom no longer lets keep it commits
+its place right before the row and ends as above.
 
 #### Check a manifest against its objects
 
@@ -1788,9 +1789,11 @@ and a turn's error code, such as `upstream_unavailable` or `reconnect_required`,
 read that failed as a turn's would. The checks have two minutes, plus the time
 `--max-bytes` takes at 4 MiB a second, the slowest read a turn plans for. The rows
 checked by then are reported, and the rest, a read still going among them, count as
-`<n> rows not fetched: out of time`. A check that left every row unread, for the bound
-or for the time, prints `INFO object_rows: <n> rows not fetched: past --max-bytes
-<bound>` or `out of time`, and counts neither way.
+`<n> rows not fetched: out of time`, which fails the check: the store or the table
+answered slower than a turn plans for, and a turn would cut those reads too. A check
+whose byte bound alone left every row unread prints
+`INFO object_rows: <n> rows not fetched: past --max-bytes <bound>`, and counts neither
+way.
 
 ## Documents an owner's service pushes
 

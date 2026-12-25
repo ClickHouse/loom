@@ -365,26 +365,26 @@ def judge_object_rows(
 ) -> Finding:
     """`object_rows`, over `matched` rows that match their objects, the `failed` rows by
     id and reason, `unread` rows whose objects `max_bytes` left unread and `late` rows
-    the check's time ran out before, `read` bytes read: a FAIL with a detail line for
-    each failed row, else a PASS when a row matched, else an INFO, which counts neither
-    way. The rows left unread or late are named in each."""
-    left = "; ".join(
+    the check's time ran out before, `read` bytes read. A failed row, which has a detail
+    line, or a late one fails the check: the store or the table answered slower than a
+    turn plans for, and a turn would cut such reads too. Else a row that matched passes
+    it, and the byte bound alone, or a table with no current row, is an INFO, which
+    counts neither way. The rows left unread or late are named in each."""
+    shown = []
+    if failed:
+        shown.append(f"{len(failed)} of {_rows(matched + len(failed))} failed")
+    elif matched:
+        agree = "matches its object" if matched == 1 else "match their objects"
+        shown.append(f"{_rows(matched)} {agree} ({_size(read)} read)")
+    shown += [
         f"{_rows(n)} not fetched: {why}"
         for n, why in ((unread, f"past --max-bytes {_size(max_bytes)}"), (late, "out of time"))
         if n
-    )
-    if failed:
-        text = f"{len(failed)} of {_rows(matched + len(failed))} failed"
-        details = tuple(f"{document_id}: {reason}" for document_id, reason in failed)
-    elif matched:
-        agree = "matches its object" if matched == 1 else "match their objects"
-        text = f"{_rows(matched)} {agree} ({_size(read)} read)"
-        details = ()
-    else:
-        return Finding("object_rows", "INFO", left or "the table has no current row to check")
-    if left:
-        text += f"; {left}"
-    return Finding("object_rows", "FAIL" if failed else "PASS", text, details)
+    ]
+    status: Status = "FAIL" if failed or late else "PASS" if matched else "INFO"
+    details = tuple(f"{document_id}: {reason}" for document_id, reason in failed)
+    text = "; ".join(shown) or "the table has no current row to check"
+    return Finding("object_rows", status, text, details)
 
 
 def _rows(n: int) -> str:

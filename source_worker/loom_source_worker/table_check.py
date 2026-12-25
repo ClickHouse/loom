@@ -60,7 +60,7 @@ _DESCRIPTION: Final = (
     "0 when no check fails, 1 when one does, 2 when the profile cannot be read."
 )
 # The seconds the checks may take together, besides the reads of a manifest's objects:
-# the rows `object_rows` has not reached by then are counted as not fetched.
+# the rows `object_rows` has not reached by then are counted as not fetched, and fail it.
 CHECK_SECONDS: Final = 120
 _NOT_TABLE: Final = "table-check reads a table profile"
 

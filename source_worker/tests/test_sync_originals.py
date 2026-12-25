@@ -35,6 +35,7 @@ from loom_source_worker.sync_types import (
     Page,
     ReaderError,
     SignatureRefused,
+    StepSpent,
     SyncAccess,
     SyncDocument,
     ToolResult,
@@ -196,8 +197,11 @@ class _Files(_Upstream):
         # Whether a read compares the bytes with the row, as the bucket reader does.
         self.checks = True
         self.opened: list[str] = []
-        # What a row's fetch costs on the clock besides `fetch_s`.
+        # What a row's fetch costs on the clock besides `fetch_s`, and what its read costs.
         self.fetch_costs: dict[str, float] = {}
+        self.read_costs: dict[str, float] = {}
+        # The rows whose fetch the reader's pace leaves no time for (`StepSpent`).
+        self.paced_out: set[str] = set()
         # Whether each listed row names the checkpoint after it.
         self.checkpoints = True
 
@@ -218,6 +222,8 @@ class _Files(_Upstream):
             yield dataclasses.replace(page, items=items)
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
+        if document_id in self.paced_out:
+            raise StepSpent(1.0, 1.0)
         if self.clock is not None:
             self.clock.t += self.fetch_costs.get(document_id, 0.0)
         document = await super().fetch(document_id, deadline=deadline)
@@ -241,6 +247,8 @@ class _Files(_Upstream):
         self.opened.append(document_id)
         if document_id in self.open_fails:
             raise self.open_fails[document_id]
+        if self.clock is not None:
+            self.clock.t += self.read_costs.get(document_id, 0.0)
         body = self.store[document_id]
         if self.checks and len(body) != original.size_bytes:
             raise ObjectMismatch("size")
@@ -535,20 +543,13 @@ async def test_a_deleted_row_is_gone_and_a_row_a_complete_listing_left_out_is_ab
     assert report.retired == 2 and sorted(server.copies) == ["a"]
 
 
-@pytest.mark.parametrize(
-    ("media_type", "sent"), [("application/pdf", "uploaded"), ("audio/mp4", "queued")]
-)
-async def test_a_turn_without_time_for_a_file_ends_before_reading_it(
-    media_type: str, sent: str
-) -> None:
+async def test_a_turn_without_time_for_a_file_ends_before_reading_it() -> None:
     """Fails when a file the rest of the turn cannot carry at the least rate is read, when
-    a turn that stored a file before it, or sent one to its transcription, does not end
-    there but gives the file up, or when the next turn does not put it first. The next
-    turn reaches it sooner: a copy at its revision is not put again, and a file in
-    transcription is answered without a read."""
+    a turn that finished a row before it gives the file up rather than ending there, or
+    when the cursor it commits is not the position right before the file, where the next
+    turn starts with the whole of its time and puts the file first."""
     clock = _LoopClock()
-    server = _FileServer()
-    files = _Files({"a": b"a", "b": b"b"}, media=dict.fromkeys("ab", media_type))
+    server, files = _FileServer(), _Files({"a": b"a", "b": b"b"})
     # The fetch of `a` leaves the time to carry it; the fetch of `b` does not.
     files.clock = clock
     window = server.turn_ends_in_s - COMMIT_RESERVE_S
@@ -557,24 +558,24 @@ async def test_a_turn_without_time_for_a_file_ends_before_reading_it(
     report = await _file_turn(server, files, clock=clock)
 
     assert (report.outcome, report.listing) == ("done", "partial")
-    assert files.opened == ["a"] and server.checkpoint == ""
+    assert files.opened == ["a"] and server.checkpoint == "1"
     assert [put["document_id"] for put in server.sent("put")] == ["a", "a", "b"]
-    assert (report.counts[sent], report.counts["too_large"]) == (1, 0)
+    assert (report.counts["uploaded"], report.counts["too_large"]) == (1, 0)
 
     server.requests.clear()
     files.fetch_s = 0.0
     report = await _file_turn(server, files, clock=clock)
 
-    queued = sent == "queued"
-    assert [put["document_id"] for put in server.sent("put")] == ["a"] * queued + ["b", "b"]
-    assert files.opened == ["a", "b"] and report.counts[sent] == 1 + queued
+    assert files.started[-1] == "1" and files.opened == ["a", "b"]
+    assert [put["document_id"] for put in server.sent("put")] == ["b", "b"]
+    assert sorted(server.copies) == ["a", "b"] and report.counts["uploaded"] == 1
 
 
-async def test_a_file_a_turn_reaches_short_of_time_with_nothing_done_is_too_large() -> None:
-    """Fails when a turn that reached a file with nothing stored or committed before it,
-    and too little time left to carry it, ends there: every turn would reach it as late,
-    and no row listed after it would be synced again. The listing's position after the
-    file is committed before the turn goes on."""
+async def test_a_turns_first_row_reached_short_of_time_is_too_large() -> None:
+    """Fails when a turn whose first row is a file it has too little time left to carry
+    ends there: every turn would reach it as late, and no row listed after it would be
+    synced again. The listing's position after the file is committed before the turn
+    goes on."""
     clock = _LoopClock()
     server, files = _FileServer(), _Files({"a": b"a", "b": b"b"})
     files.clock, files.fetch_s = clock, 10.0
@@ -586,7 +587,11 @@ async def test_a_file_a_turn_reaches_short_of_time_with_nothing_done_is_too_larg
 
     assert (report.outcome, report.listing) == ("done", "complete")
     assert files.opened == ["b"]
-    assert [commit["checkpoint"] for commit in server.sent("commit")] == ["1", "2", "2"]
+    # The commit that passes the file counts the rows up to it, the page's the rest.
+    assert [
+        (c["checkpoint"], c["counts"]["pages"], c["counts"]["passed"])
+        for c in server.sent("commit")
+    ] == [("1", 0, 1), ("2", 1, 2), ("2", 1, 2)]
     assert report.counts == {
         **_NO_COUNTS,
         "listed": 2,
@@ -608,9 +613,10 @@ async def test_a_file_a_turn_reaches_short_of_time_with_nothing_done_is_too_larg
 
 
 async def test_a_file_given_up_moves_the_cursor_past_it_and_a_later_one_ends_the_turn() -> None:
-    """Fails when a turn that gave up a file with nothing done before it also gives up a
-    later file it has no time left for, which the next turn would reach in time, or when
-    the next turn does not start past the file given up."""
+    """Fails when a turn that gave up the first row it reached also gives up a later file
+    it has no time left for, which the next turn would reach in time, when the next turn
+    does not start past the file given up, or when the rows the turn passed on a page it
+    did not finish are not counted, nor those the next turn lists after them."""
     clock = _LoopClock()
     server, files = _FileServer(), _Files({"a": b"a", "b": b"b", "c": b"c"})
     files.clock, files.page_size = clock, 3
@@ -632,18 +638,20 @@ async def test_a_file_given_up_moves_the_cursor_past_it_and_a_later_one_ends_the
     assert files.started[-1] == "1" and files.opened == ["b", "c"]
     assert (report.listing, server.checkpoint) == ("complete", "3")
     assert report.counts == {**_NO_COUNTS, "listed": 2, "uploaded": 2, "objects_document": 2}
+    # Each turn's commits count its own rows: the first turn's up to the file it passed.
+    assert [c["counts"]["passed"] for c in server.commits] == [1, 1, 2, 2]
 
 
 @pytest.mark.parametrize("cut", ["turn", "reader"])
-async def test_a_file_read_too_slowly_with_nothing_done_first_is_too_large(
+async def test_a_file_read_too_slowly_as_a_turns_first_row_is_too_large(
     cut: Literal["turn", "reader"],
 ) -> None:
-    """Fails when a turn that stored or committed nothing before a file ends at the cut
-    of its read without passing it: every turn would read the file again at once, be cut
-    at the same point, and sync no row listed after it. The cut is the turn's own bound,
-    or the reader's timeout at the deadline the turn gave it. Fails too when the rows
-    after the file are given up in that turn, which has no time left for them, rather
-    than read by the next turn, which starts past the file."""
+    """Fails when a turn whose first row is a file ends at the cut of its read without
+    passing it: every turn would read the file again at once, be cut at the same point,
+    and sync no row listed after it. The cut is the turn's own bound, or the reader's
+    timeout at the deadline the turn gave it. Fails too when the rows after the file are
+    given up in that turn, which has no time left for them, rather than read by the next
+    turn, which starts past the file."""
     server, files = _FileServer(), _Files({"a": b"a slow file", "b": b"b", "c": b"c"})
     _cut_turn(server, files, "a")
     files.pages_per_call = 1
@@ -664,8 +672,8 @@ async def test_a_file_read_too_slowly_with_nothing_done_first_is_too_large(
 
 async def test_a_file_cut_after_the_turn_stored_another_ends_the_turn_there() -> None:
     """Fails when a turn that stored a file before the one whose read was cut does not
-    end there, or when the next turn, which reaches the file sooner, does not read it
-    first."""
+    end there with the cursor right before it, or when the next turn does not start at
+    the file and read it first."""
     server, files = _FileServer(), _Files({"a": b"a", "b": b"b slow"})
     _cut_turn(server, files, "b")
     files.stalls["b"] = "turn"
@@ -673,14 +681,49 @@ async def test_a_file_cut_after_the_turn_stored_another_ends_the_turn_there() ->
     report = await _file_turn(server, files, clock=files.clock)
 
     assert (report.outcome, report.error, report.listing) == ("done", "", "partial")
-    assert files.opened == ["a", "b"] and server.checkpoint == ""
+    assert files.opened == ["a", "b"] and server.checkpoint == "1"
     assert (report.counts["uploaded"], report.counts["too_large"]) == (1, 0)
 
     del files.stalls["b"]
     report = await _file_turn(server, files)
 
-    assert files.opened == ["a", "b", "b"] and report.counts["uploaded"] == 1
+    assert files.started[-1] == "1" and files.opened == ["a", "b", "b"]
+    assert report.counts["uploaded"] == 1
     assert server.copies["b"]["revision"] == files.revision("b")
+
+
+async def test_a_file_after_a_row_that_took_the_turn_is_read_by_the_next_turn() -> None:
+    """Fails when a turn gives up as `too_large` a file a whole turn carries because a row
+    before it on the same page took the turn's time and spent none of its uploads: an
+    object read whole and then refused for its SHA-256. The turn commits the position
+    right after that row and ends, and the next turn starts at the file and stores it."""
+    clock = _LoopClock()
+    server, files = _FileServer(), _Files({"a": b"a", "b": b"b"})
+    files.clock, files.store["a"] = clock, b"A"
+    window = server.turn_ends_in_s - COMMIT_RESERVE_S
+    # Reading `a` takes the turn but for the time `b` needs, and fetching `b` takes more.
+    files.read_costs["a"] = window - ORIGINAL_RESERVE_S - 5
+    files.fetch_costs["b"] = 10.0
+
+    report = await _file_turn(server, files, clock=clock)
+
+    assert (report.outcome, report.error, report.listing) == ("done", "", "partial")
+    assert files.opened == ["a"] and server.checkpoint == "1" and server.copies == {}
+    assert [
+        (c["checkpoint"], c["counts"]["pages"], c["counts"]["passed"]) for c in server.commits
+    ] == [("1", 0, 1), ("1", 0, 1)]
+    assert report.counts == {
+        **_NO_COUNTS,
+        "listed": 2,
+        "object_mismatch": 1,
+        "objects_document": 2,
+    }
+
+    report = await _file_turn(server, files, clock=clock)
+
+    assert files.started[-1] == "1" and files.opened == ["a", "b"]
+    assert sorted(server.copies) == ["b"]
+    assert report.counts == {**_NO_COUNTS, "listed": 1, "uploaded": 1, "objects_document": 1}
 
 
 @pytest.mark.parametrize("refusal", [ReaderError("timeout"), ReaderError("reconnect_required")])
@@ -765,6 +808,29 @@ async def test_a_file_the_server_cannot_take_for_now_ends_the_turn_before_its_ro
     assert [put["document_id"] for put in server.sent("put")[1:]] == ["c", "c", "d", "d"]
     assert sorted(server.copies) == list("abcd")
     assert report.counts == {**_NO_COUNTS, "listed": 2, "uploaded": 2, "objects_document": 2}
+
+
+@pytest.mark.parametrize("moved", ["unchanged", "passed"])
+async def test_a_turn_that_moved_a_file_on_is_not_held_back_by_the_readers_pace(
+    moved: str,
+) -> None:
+    """Fails when a turn the reader's pace cut is judged to have moved nothing on after
+    the server wrote a held copy at its row's revision, answering `unchanged` to the put
+    that names no upload, or after the turn passed a file: the report would leave the
+    profile out of the claims until the pace lets the next request start, as for a turn
+    that stalled."""
+    server, files = _FileServer(), _Files({"a": b"a", "b": b"b"})
+    if moved == "unchanged":
+        server.hold("a", "r-before", "a")
+        server.probe = "unchanged"
+    else:
+        server.upload_answers["a"] = "extractor_unavailable"
+    files.paced_out.add("b")
+
+    report = await _file_turn(server, files)
+
+    assert (report.error, report.listing, report.paced_until) == ("", "partial", None)
+    assert report.counts[moved if moved == "unchanged" else "failed"] == 1
 
 
 @pytest.mark.parametrize("refusal", [ObjectMissing(), ObjectRefused()])
@@ -866,9 +932,9 @@ async def test_an_extractor_that_finishes_no_file_ends_the_turn_after_passing_on
     `extractor_unavailable`: a busy or unreachable extractor answers so for every file,
     and a turn that went on would read and upload each of them for nothing and commit
     the cursor past rows an incremental listing names again only at the next full
-    listing. The first file, reached with nothing done, is passed as one the extractor
-    never finishes; the second ends the turn `internal` with the cursor right after the
-    first, and the next turn starts there."""
+    listing. The first file, the turn's first row, is passed as one the extractor never
+    finishes; the second ends the turn `internal` with the cursor right after the first,
+    and the next turn starts there."""
     server, files = _FileServer(), _Files({key: key.encode() for key in "abc"})
     server.upload_answers = dict.fromkeys("abc", "extractor_unavailable")
 
@@ -887,22 +953,23 @@ async def test_an_extractor_that_finishes_no_file_ends_the_turn_after_passing_on
 
 
 @pytest.mark.parametrize(
-    ("refusal", "passed"),
+    ("refusal", "error", "passed"),
     [
-        ("extractor", {"failed": 2}),
-        ("signature", {"failed": 1, "object_refused": 1}),
+        ("extractor", "internal", "failed"),
+        ("signature", "reconnect_required", "object_refused"),
     ],
 )
 async def test_a_file_on_a_page_that_keeps_its_cursor_is_passed_once_no_hold_is_left(
-    refusal: str, passed: dict[str, int]
+    refusal: str, error: str, passed: str
 ) -> None:
-    """Fails when a turn passes a file it gives up on a page where a row before it failed
-    for now, while the claim lets the turn keep the cursor there: the position after the
-    file would pass that row too, which no turn would then read again before the next
-    full listing. Each such turn ends `partial` at the file and says it kept the cursor,
-    with no error that would wait for a person or a back-off, such as the
-    `reconnect_required` of a refused signature, so the turn that may keep it no more
-    passes the file and stores the rows after it."""
+    """Fails when a turn commits a position past a row that failed for now while the
+    claim lets the turn keep the cursor on its page, at a file it gives up after that
+    row: the position would pass the row, which no turn would then read again before the
+    next full listing. Each such turn ends `partial` at the file and says it kept the
+    cursor, with no error that would wait for a person or a back-off, such as the
+    `reconnect_required` of a refused signature. The turn that may keep it no more
+    commits the position after the failed row and ends as the file's refusal does, and
+    the next turn, whose first row is the file, passes it and stores the rows after it."""
     server, files = _FileServer(), _Files({key: key.encode() for key in "abc"})
     server.hold_left, files.page_size = HOLD_PASSES, 3
     files.fails["a"] = "timeout"
@@ -911,19 +978,21 @@ async def test_a_file_on_a_page_that_keeps_its_cursor_is_passed_once_no_hold_is_
     else:
         files.open_fails["b"] = SignatureRefused()
 
-    reports = [await _file_turn(server, files) for _ in range(HOLD_PASSES + 1)]
+    reports = [await _file_turn(server, files) for _ in range(HOLD_PASSES + 2)]
 
     assert [(report.error, report.listing, report.held) for report in reports] == [
         *[("", "partial", True)] * HOLD_PASSES,
+        (error, "partial", False),
         ("", "complete", False),
     ]
-    assert files.started == [None] * (HOLD_PASSES + 1)
-    assert files.fetched == ["a", "b"] * HOLD_PASSES + ["a", "b", "c"]
+    assert files.started == [None] * (HOLD_PASSES + 1) + ["1"]
+    assert files.fetched == ["a", "b"] * (HOLD_PASSES + 1) + ["b", "c"]
     assert server.checkpoint == "3" and sorted(server.copies) == ["c"]
+    assert reports[-2].counts == {**_NO_COUNTS, "listed": 3, "failed": 1, "objects_document": 1}
     assert reports[-1].counts == {
         **_NO_COUNTS,
-        **passed,
-        "listed": 3,
+        passed: 1,
+        "listed": 2,
         "uploaded": 1,
         "objects_document": 2,
     }

@@ -1052,12 +1052,13 @@ listing by change after a walk is open. The listing by change's position is the 
 first row until that listing starts. A position with an empty id is a finished listing
 by change, which the next call starts 60 seconds before. Under `body_format: object`
 each listed row also carries the checkpoint after it (`Listed.checkpoint`), the walk
-going on below a row of the walk and the listing by change above a row of that listing,
-which a turn that gives up the row's file commits before it goes on. One id of 2,048
-bytes fits a commit whatever characters it holds; when both positions hold ids too long
-for the commit together, the listing by change keeps only its time, so the next call
-lists some of its rows again and skips none. A checkpoint the reader did not write, one
-of an earlier worker release included, starts a walk, in which the rows whose copies
+going on below a row of the walk and the listing by change above a row of that listing.
+A turn that gives up a row's file commits the checkpoint of the row listed before it and
+ends; when the row is the turn's first, it commits the row's own and goes on. One id of
+2,048 bytes fits a commit whatever characters it holds; when both positions hold ids too
+long for the commit together, the listing by change keeps only its time, so the next
+call lists some of its rows again and skips none. A checkpoint the reader did not write,
+one of an earlier worker release included, starts a walk, in which the rows whose copies
 have their revision upload nothing. A listed row without a time or an id raises
 `upstream_unavailable`, because no cursor can pass it. A row out of its leg's order
 raises `protocol`: the cursor holds milliseconds, so no later page would name that row.
@@ -1391,10 +1392,10 @@ turn commits the page and moves on, the document counted failed until a listing 
 again. A commit that moves the checkpoint gives the passes back, and a server that
 answers no `cursor_hold_left` holds no cursor. A full listing held on any page but its
 first goes on from that page's cursor, so, as for any listing that does not fit one
-turn, that pass reports no `absent`. A turn that would pass a file it gives up on such a
-page, committing the checkpoint after it (`Listed.checkpoint`), ends at the file
-instead, and its last commit says `held`: that checkpoint would pass the failed
-document too. The file is passed once `cursor_hold_left` is 0.
+turn, that pass reports no `absent`. A turn that gives up a file on such a page commits
+no checkpoint inside it (`Listed.checkpoint`), which would pass the failed document too:
+it ends at the file, and its last commit says `held`. Once `cursor_hold_left` is 0, it
+commits the checkpoint before the file.
 
 After `over_cap` and `over_budget` the turn still updates what it can, reports
 removals and ends without an error. When an answer that asks for a wait ends the turn,

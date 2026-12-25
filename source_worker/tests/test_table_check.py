@@ -715,17 +715,22 @@ def test_a_large_sample_is_read_a_batch_of_rows_a_statement(
     assert "object" not in table.kinds() and len(store.requests) == 40
 
 
+@pytest.mark.parametrize("mismatched", [True, False])
 def test_rows_left_when_the_time_runs_out_are_counted_beside_those_judged(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     password: Path,
     tmp_path: Path,
+    mismatched: bool,
 ) -> None:
-    """Fails when an object read the check's deadline cuts is judged, or when the rows
-    judged before it, a failed one among them, are lost to a bare timeout."""
+    """Fails when an object read the check's deadline cuts is judged, when the rows
+    judged before it, a failed one among them, are lost to a bare timeout, or when rows
+    the time ran out before let the check pass beside rows that matched: the store
+    answered slower than a turn plans for."""
     store = Bucket()
     rows = _clean(store, 5)
-    store.put("calls/week-5.pdf", b"the deck of week 6")
+    if mismatched:
+        store.put("calls/week-5.pdf", b"the deck of week 6")
     store.stalled.add(("team-recordings", "calls/week-3.pdf"))
     held = _manifest(password, credential(tmp_path / "objects.json"))
     monkeypatch.setattr(table_check, "CHECK_SECONDS", 1)
@@ -734,14 +739,19 @@ def test_rows_left_when_the_time_runs_out_are_counted_beside_those_judged(
         monkeypatch, capsys, Table(rows), held, "--max-bytes", "1024", store=store
     )
 
-    assert (code, lines[-4:]) == (
-        1,
-        [
-            _ENDPOINT_PASSED,
+    if mismatched:
+        found = [
             "FAIL object_rows: 1 of 2 rows failed; 3 rows not fetched: out of time",
             "    row-5: sha256 differs",
-            "table-check: 10 passed, 1 failed",
-        ],
+        ]
+    else:
+        found = [
+            "FAIL object_rows: 2 rows match their objects (36 B read); 3 rows not fetched: "
+            "out of time"
+        ]
+    assert (code, lines[-2 - len(found) :]) == (
+        1,
+        [_ENDPOINT_PASSED, *found, "table-check: 10 passed, 1 failed"],
     )
     assert [request.url.path.rsplit("/", 1)[-1] for request in store.requests] == [
         "week-5.pdf",
@@ -793,17 +803,27 @@ def test_an_object_line_and_its_details_are_counted_once() -> None:
     ]
 
 
-def test_rows_not_fetched_are_named_and_count_neither_way_alone() -> None:
-    """Fails when the rows the byte bound or the check's time left are not named, or
-    when a check that judged no row passes or fails."""
-    found = table_kit.judge_object_rows(0, [], 2, 0, 1024, late=3)
+def test_rows_not_fetched_are_named_and_only_the_byte_bound_counts_neither_way() -> None:
+    """Fails when the rows the byte bound or the check's time left are not named, when a
+    check the byte bound alone left without a judged row passes or fails, or when rows
+    the check's time ran out before do not fail it, whatever it judged first: a turn
+    would cut those reads too."""
+    found = table_kit.judge_object_rows(0, [], 2, 0, 1024)
+    assert (found.status, found.text) == ("INFO", "2 rows not fetched: past --max-bytes 1 KiB")
+    found = table_kit.judge_object_rows(1, [], 2, 18, 1024)
     assert (found.status, found.text) == (
-        "INFO",
+        "PASS",
+        "1 row matches its object (18 B read); 2 rows not fetched: past --max-bytes 1 KiB",
+    )
+    found = table_kit.judge_object_rows(0, [], 2, 0, 1024, late=3)
+    assert (found.status, found.text, found.details) == (
+        "FAIL",
         "2 rows not fetched: past --max-bytes 1 KiB; 3 rows not fetched: out of time",
+        (),
     )
     found = table_kit.judge_object_rows(1, [], 0, 18, 1024, late=1)
     assert (found.status, found.text) == (
-        "PASS",
+        "FAIL",
         "1 row matches its object (18 B read); 1 row not fetched: out of time",
     )
     found = table_kit.judge_object_rows(0, [], 0, 0, 1024)

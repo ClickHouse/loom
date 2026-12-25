@@ -189,10 +189,11 @@ answering a put of it (`extractor_unavailable`), ends the turn `internal` at its
 a busy server ends a text put's: the cursor stays before the row, and the next turn,
 after the source's back-off, lists it again.
 
-A turn that reached a file with no upload spent and nothing committed before it would
-reach it no sooner the next time. In three cases where a turn that did either ends at the
-file, such a turn passes it instead: it counts the file, commits the listing's position
-after it (`Listed.checkpoint`) and goes on, and the next turn starts past it.
+In three cases a turn gives up a file it reached. After a row it finished, it commits
+the listing's position after that row (`Listed.checkpoint`) and ends, so the next turn
+starts at the file with the whole of its time. A turn whose first row is the file would
+reach it no sooner the next time, so it passes the file instead: it counts the file,
+commits the position after it and goes on, and the next turn starts past it.
 
 - No time left for the file ends the turn `partial`; a passed file counts `too_large`.
 - A put that names the file's upload answered `extractor_unavailable`, as for a file the
@@ -204,10 +205,10 @@ after it (`Listed.checkpoint`) and goes on, and the next turn starts past it.
   that key alone, so only a key with a character other than letters, digits, `.`, `_`,
   `-` and `/` is passed.
 
-No file is passed on a page where a document before it failed for now while the claim
-lets the turn keep its cursor there, as the position after the file would pass that
-document too: in each case the turn ends `partial` at the file with its cursor kept, and
-the first turn the claim no longer lets keep it passes the file.
+No position inside a page where a document failed for now is committed while the claim
+lets the turn keep its cursor there, as it would pass that document too: in each case
+the turn ends `partial` at the file with its cursor kept, and the first turn the claim no
+longer lets keep it commits the position before the file.
 
 Each document the turn fetched as a file counts once in `objects_audio`, `objects_video`
 or `objects_document`, by its media type. A row the reader refused to fetch, such as one
@@ -232,7 +233,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple, NoReturn
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, NamedTuple
 
 from . import field_profile
 from .budget import Pacer, Step
@@ -604,9 +605,13 @@ class _Spent(Exception):
     """The turn reached its document or time bound."""
 
 
-class _PassedOver(Exception):
-    """The turn gave up a file it reached as late as the next turn would reach it: the
-    listing's position after the file is committed, and the turn goes on."""
+class _GivenUp(Exception):
+    """The turn gave up a file it cannot carry now (`_Turn._give_up`): a file the turn
+    passes counts `count`, and a turn that stops at the file ends with `ended`."""
+
+    def __init__(self, count: str, ended: Exception) -> None:
+        super().__init__(count)
+        self.count, self.ended = count, ended
 
 
 class _Live:
@@ -1075,7 +1080,9 @@ class _Turn(_Paced):
         # they named, excluded and removed ones too, as the reader's estimate counts them:
         # how far the source's listing has come, which every commit carries. A page a
         # deadline cut, whose cursor the turn held, or whose commit failed is listed again
-        # by the next turn, so it counts in neither.
+        # by the next turn, so it counts in neither. A commit of a position inside a page,
+        # at a file the turn gave up (`_give_up`), counts the rows listed up to it, and
+        # the page's own commit the rest.
         self._pages = self._passed = 0
         # The upstream's estimate of the documents the listing names, from its last page
         # that gave one; every commit carries it.
@@ -1107,8 +1114,8 @@ class _Turn(_Paced):
         self._absence_retires = True
         # Until when, on `now`, the claims leave the profile out for its reader's pace (`_rest`).
         self._paced_until: float | None = None
-        # Whether the turn moved its source on: a page committed, or an upload the next
-        # turn finds current (`_rest`).
+        # Whether the turn moved its source on: a page committed, a file passed, or an
+        # upload the next turn finds current (`_rest`).
         self._moved_on = False
         # The bound reader, when it paces itself, and its pace once the turn's share
         # allowed the listing's first request (`_rest`).
@@ -1492,36 +1499,35 @@ class _Turn(_Paced):
         error: str = "",
         observations: list[tuple[str, str]] | None = None,
         checkpoint: str | None = None,
-        passed: int | None = None,
+        passed: int = 0,
+        ends_page: bool = False,
         disabled_action: str = "",
         observed_api_version: str | None = None,
     ) -> None:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
-        never carries one that a failed commit asked for. A commit that carries a page's
-        checkpoint counts the page and the `passed` rows it named, and the turn keeps
-        them only when it landed too, as it keeps the cursor. The last commit carries the
-        reader's options and counts, from a reader that reports them, its table contract
-        and what the contract checks found, from a reader that reads under one,
-        `absence_cut` when the deadline cut the absence check, `absence_checked` when that
-        check ran to its end, `absence_retires` false when the turn retires no copy by
-        absence (`_absence_retires`), `held` when the turn kept its cursor on a page with
-        a document that may read at the next pass, and the evidence of a mail source's
-        mailboxes (`mailbox_evidence`). Each commit once the reader is bound names the
-        digest of its field profile, '' for none (`fields_digest`), each once a document
-        failed says why the turn's failed so far (`failed_reasons`), each once a
-        conversion left an element out carries the turn's `dropped_elements` so far, and
-        each once the reader estimated the listing's documents the estimate
-        (`total_estimate`). A server that does not read these names them ignored and
-        records the rest. `disabled_action`, sent only when set, says what an upstream
-        admin does to turn the API on again after `upstream_disabled`;
-        `observed_api_version`, sent unless None, the version the upstream reported with
-        `api_version_changed`."""
+        never carries one that a failed commit asked for. A commit counts the `passed`
+        rows the listing named up to its checkpoint and, with `ends_page`, the page that
+        checkpoint ends; the turn keeps them only when it landed too, as it keeps the
+        cursor. The last commit carries the reader's options and counts, from a reader
+        that reports them, its table contract and what the contract checks found, from a
+        reader that reads under one, `absence_cut` when the deadline cut the absence
+        check, `absence_checked` when that check ran to its end, `absence_retires` false
+        when the turn retires no copy by absence (`_absence_retires`), `held` when the
+        turn kept its cursor on a page with a document that may read at the next pass,
+        and the evidence of a mail source's mailboxes (`mailbox_evidence`). Each commit
+        once the reader is bound names the digest of its field profile, '' for none
+        (`fields_digest`), each once a document failed says why the turn's failed so far
+        (`failed_reasons`), each once a conversion left an element out carries the
+        turn's `dropped_elements` so far, and each once the reader estimated the
+        listing's documents the estimate (`total_estimate`). A server that does not read
+        these names them ignored and records the rest. `disabled_action`, sent only when
+        set, says what an upstream admin does to turn the API on again after
+        `upstream_disabled`; `observed_api_version`, sent unless None, the version the
+        upstream reported with `api_version_changed`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
-        pages, rows = self._pages, self._passed
-        if passed is not None:
-            pages, rows = pages + 1, rows + passed
+        pages, rows = self._pages + ends_page, self._passed + passed
         self._seq += 1
         arguments: dict[str, Any] = {
             **self._scope(),
@@ -1596,17 +1602,24 @@ class _Turn(_Paced):
         self._absent_held = self._absent_held or (type(held) is int and held > 0)
 
     async def _page(
-        self, observations: list[tuple[str, str]], checkpoint: str, *, passed: int | None = None
+        self,
+        observations: list[tuple[str, str]],
+        checkpoint: str,
+        *,
+        passed: int = 0,
+        ends_page: bool = False,
     ) -> None:
         """Commit `observations`, OBSERVATIONS_PER_COMMIT a commit, and `checkpoint` with
-        the last of them: the cursor never passes a removal that was not reported. A page
-        the listing passed counts, with the `passed` rows it named, once that last commit
-        landed; a page a deadline cut, or whose cursor the turn held (None), counts in
-        neither."""
+        the last of them: the cursor never passes a removal that was not reported. The
+        `passed` rows the listing named up to `checkpoint` count, and with `ends_page` the
+        page it ends, once that last commit landed; a page a deadline cut, or whose cursor
+        the turn held, counts in neither."""
         while len(observations) > OBSERVATIONS_PER_COMMIT:
             await self._commit(observations=observations[:OBSERVATIONS_PER_COMMIT])
             observations = observations[OBSERVATIONS_PER_COMMIT:]
-        await self._commit(observations=observations, checkpoint=checkpoint, passed=passed)
+        await self._commit(
+            observations=observations, checkpoint=checkpoint, passed=passed, ends_page=ends_page
+        )
 
     async def _stored(self, ids: list[str] | None = None) -> dict[str, _Copy]:
         """The source's copies by document id: those of the documents `ids`, at most
@@ -1681,6 +1694,9 @@ class _Turn(_Paced):
         reader stopped before it."""
         seen: set[str] = set()
         complete = more = False
+        # Whether the turn finished a listed row: a file it gives up after one is not the
+        # first row it reached (`_give_up`).
+        reached = False
         # A removal the reader reports before the harness proved its removals is no
         # evidence.
         gone_counts = self._removes(REMOVAL_EVIDENCE)
@@ -1707,23 +1723,28 @@ class _Turn(_Paced):
                     stored = await self._held(page)
                     self._observed = [(gone, "gone") for gone in page.gone if gone in stored]
                     self._page_transient = False
+                    # The rows of the page a commit counted, and the listing's position
+                    # after the last row the turn finished on it, the page's start before
+                    # the first.
+                    counted, after = 0, self._checkpoint
                     for item in page.items:
                         seen.add(item.id)
                         try:
                             kind, moved = await self._document(reader, item, stored.get(item.id))
-                        except _PassedOver:
-                            # The cursor passes the file and what the page showed before
-                            # it, so the next turn starts at the document after it.
-                            await self._flush()
-                            await self._page(self._observed, item.checkpoint)
-                            self._observed = []
-                            continue
+                        except _GivenUp as given:
+                            # Returns only once the file is passed, and counted with the
+                            # rows listed before it.
+                            place = listed.items.index(item)
+                            before = after if reached else None
+                            await self._give_up(given, item.checkpoint, before, place - counted)
+                            counted, kind, moved = place + 1, "", ""
                         if moved:
                             # The document lives at the id it moved to: the absence
                             # check must not report a copy there.
                             seen.add(moved)
                         if kind:
                             self._observed.append((item.id, kind))
+                        after, reached = item.checkpoint, True
                     await self._flush()
                     if self._page_transient and self._hold_left:
                         # The next turn lists the page again, for a document the upstream
@@ -1735,7 +1756,8 @@ class _Turn(_Paced):
                     await self._page(
                         self._observed,
                         page.checkpoint,
-                        passed=len(listed.items) + len(listed.gone),
+                        passed=len(listed.items) + len(listed.gone) - counted,
+                        ends_page=True,
                     )
                     self._observed = []
                     self._moved_on = True
@@ -1919,10 +1941,10 @@ class _Turn(_Paced):
         `timeout`. The reader sends nothing after the cut, so its pace is still the one
         that cut the turn.
 
-        The turn moved its source on once it committed a page, or once the server stored
-        one of its uploads or answered `unchanged` for a copy the source held: the next
-        turn finds that copy current. An `unchanged` answer for a document with no copy,
-        as for one the server keeps out, stored nothing.
+        The turn moved its source on once it committed a page or passed a file, or once
+        the server stored one of its uploads or answered `unchanged` for a copy the
+        source held: the next turn finds that copy current. An `unchanged` answer for a
+        document with no copy, as for one the server keeps out, stored nothing.
 
         The report names the profile with the time the pace lets the unsent request
         start (`TurnReport.paced_until`), and a worker's claims leave the profile out
@@ -2064,7 +2086,7 @@ class _Turn(_Paced):
         self._dropped.update(dict(document.dropped))
         if document.original is not None:
             # A file is put at the id it was listed at: a reader of files follows no move.
-            await self._original(reader, document, held, item.checkpoint)
+            await self._original(reader, document, held)
             return "", ""
         if document.id == item.id:
             await self._put(document, held)
@@ -2320,7 +2342,7 @@ class _Turn(_Paced):
         return True
 
     async def _original(
-        self, reader: SourceReader, document: SyncDocument, held: _Copy | None, checkpoint: str
+        self, reader: SourceReader, document: SyncDocument, held: _Copy | None
     ) -> None:
         """Put the file `document` names, whose stored copy is `held`. The first put
         names the file without its bytes; the server's answer is counted, and only
@@ -2331,8 +2353,7 @@ class _Turn(_Paced):
         listed after them. The read and the upload end ORIGINAL_RESERVE_S before the
         turn's deadline, which bounds the put that follows. A file this turn has no time
         left for at ORIGINAL_MIN_BYTES_PER_S is not read, and one read slower than that is
-        cut at that end (`_out_of_time`). `checkpoint` is the listing's position after the
-        file, where a turn that gives the file up passes it (`_give_up`)."""
+        cut at that end: the turn gives either up as `too_large` (`_give_up`)."""
         original = document.original
         assert original is not None  # the caller's test
         assert isinstance(reader, OriginalReader)  # a reader that names a file opens it
@@ -2353,14 +2374,14 @@ class _Turn(_Paced):
             **self._scope(),
             **original_put(document, with_access=with_access, with_dates=self._dates),
         }
-        if await self._put_original(arguments) != "upload_required":
+        if await self._put_original(arguments, held) != "upload_required":
             return
         need = original.size_bytes / ORIGINAL_MIN_BYTES_PER_S + ORIGINAL_RESERVE_S
         if self._deadline - self._now() < need:
             if self._length_s < need:
                 counts["too_large"] += 1  # no turn of this length carries it
                 return
-            self._out_of_time(checkpoint)
+            raise _GivenUp("too_large", _Spent())
         # When the read and the upload end, on `now`'s clock and on the running loop's:
         # the put after them keeps ORIGINAL_RESERVE_S.
         cut = self._deadline - ORIGINAL_RESERVE_S
@@ -2390,18 +2411,18 @@ class _Turn(_Paced):
         except SignatureRefused:
             # A wrong secret ends the turn. A key whose path the store writes otherwise is
             # refused at each turn, so the turn that reached it first passes it.
-            self._give_up("object_refused", ReaderError("reconnect_required"), checkpoint)
+            raise _GivenUp("object_refused", ReaderError("reconnect_required")) from None
         except ObjectRefused:
             counts["object_refused"] += 1
             return
         except TimeoutError:
-            self._out_of_time(checkpoint)
+            raise _GivenUp("too_large", _Spent()) from None
         except ReaderError as e:
             # The reader's own deadline is the cut: a timeout before it is the store's,
             # which fails the turn as any reader's does.
             if e.code != "timeout" or self._now() < cut:
                 raise
-            self._out_of_time(checkpoint)
+            raise _GivenUp("too_large", _Spent()) from None
         except LoomError as e:
             if e.code == _UPLOAD_MISMATCH:
                 counts["object_mismatch"] += 1
@@ -2415,47 +2436,57 @@ class _Turn(_Paced):
         # The put extracts the file before it answers: it takes the rest of the turn at
         # most, a wait the server asks for included, so the claim outlasts it.
         timeout_s = min(ORIGINAL_TIMEOUT_S, self._deadline - self._now())
-        answer = await self._put_original(arguments, timeout_s=timeout_s, checkpoint=checkpoint)
+        answer = await self._put_original(arguments, held, timeout_s=timeout_s)
         if answer == "upload_required":
             # The upload was gone before the put read it: the next listing sends it again.
             counts["failed"] += 1
 
-    def _out_of_time(self, checkpoint: str) -> NoReturn:
-        """End the turn at a file it has no time left to read and upload, unread or cut,
-        or pass the file as `too_large` (`_give_up`)."""
-        self._give_up("too_large", _Spent(), checkpoint)
+    async def _give_up(
+        self, given: _GivenUp, checkpoint: str, before: str | None, rows: int
+    ) -> None:
+        """Pass a file the turn gave up (`_GivenUp`), or end the turn at it by raising
+        `given.ended`. `checkpoint` is the listing's position after the file, `before` the
+        position after the last row the turn finished, None when the file is the first
+        row the turn reached, and `rows` the rows of the page listed before the file that
+        no commit counted yet.
 
-    def _give_up(self, count: str, ended: Exception, checkpoint: str) -> NoReturn:
-        """End the turn at a file it cannot carry now by raising `ended`, once the turn
-        spent one of its uploads (`_put_original`) or committed: the next turn lists the
-        file's page first and reaches it sooner. A turn that did neither reached the file
-        as late as the next one would, and ending there would meet the file again at each
-        turn and stall every document after it: the file counts `count`, and the
-        listing's position after it, `checkpoint`, is committed (`_PassedOver`). A later
-        file the turn gives up then ends the turn, and the next one starts past the file it
-        passed. Without a position after the file the turn ends too: committing '' would
-        start the listing over, and meet the file again. On a page whose cursor the turn
-        may keep for a document that failed for now (`_sync`), that position would pass
-        the document too: whatever `ended` is, the turn ends `partial` at the file and says
-        it kept the cursor, so the server starts the next one after its short wait and the
-        file is passed once the claim allows no more such turns."""
-        if self._seq or self._puts or not checkpoint:
-            raise ended
+        A turn that finished a row before the file commits the position after that row
+        and ends, so the next turn starts at the file with the whole of its time. A turn
+        whose first row is the file would reach it no sooner the next time, and ending
+        there would meet the file again at each turn and stall every document after it:
+        the file counts `given.count`, the position after it is committed, and the turn
+        goes on. Without a position after the file the turn ends where it is: committing
+        '' would start the listing over, and meet the file again. On a page whose cursor
+        the turn may keep for a document that failed for now (`_sync`), either position
+        would pass that document too: whatever `given.ended` is, the turn ends `partial`
+        at the file and says it kept the cursor, so the server starts the next one after
+        its short wait. Once the claim allows no more such turns, the turn commits the
+        position before the file."""
+        if not checkpoint:
+            raise given.ended
         if self._page_transient and self._hold_left:
             self._cursor_held = True
             raise _Spent
-        self._counts[count] += 1
-        raise _PassedOver
+        await self._flush()
+        if before is not None:
+            if before != self._checkpoint or self._observed:
+                await self._page(self._observed, before, passed=rows)
+                self._observed = []
+            raise given.ended
+        self._counts[given.count] += 1
+        await self._page(self._observed, checkpoint, passed=rows + 1)
+        self._observed = []
+        self._moved_on = True
 
     async def _put_original(
-        self, arguments: dict[str, Any], *, timeout_s: float | None = None, checkpoint: str = ""
+        self, arguments: dict[str, Any], held: _Copy | None, *, timeout_s: float | None = None
     ) -> str:
-        """Send one put of a file and count its answer, but `upload_required`, which the
-        caller acts on; '' for a put the server refused for this one document. A put
-        answered `stored`, or one that names an upload answered `queued`, spends one of
-        the turn's uploads. `extractor_unavailable` ends the turn at the file, as a server
-        busy for now does; the put that names the file's upload may pass the file at
-        `checkpoint` instead (`_give_up`)."""
+        """Send one put of a file whose stored copy is `held`, and count its answer, but
+        `upload_required`, which the caller acts on; '' for a put the server refused for
+        this one document. A put answered `stored`, or one that names an upload answered
+        `queued`, spends one of the turn's uploads. `extractor_unavailable` ends the turn
+        at the file, as a server busy for now does; the turn may pass a file the put that
+        names its upload is answered so for instead (`_give_up`)."""
         sent = "upload_id" in arguments
         send = functools.partial(self._loom.put, timeout_s=timeout_s)
         try:
@@ -2475,13 +2506,17 @@ class _Turn(_Paced):
             # passes it. The probe sent before the upload carries no file the extractor
             # could fail on, so it passes nothing.
             if sent:
-                self._give_up("failed", LoomError(_NO_EXTRACTOR), checkpoint)
+                raise _GivenUp("failed", LoomError(_NO_EXTRACTOR))
             raise LoomError(_NO_EXTRACTOR)
         self._count_put(status, _ORIGINAL_COUNTED)
-        if status == "stored" or (sent and status == "queued"):
+        spent = status == "stored" or (sent and status == "queued")
+        if spent:
             # The next turn sends neither file again: a copy at its revision is not put,
             # and a file still in transcription is answered without a read.
             self._puts += 1
+        if spent or (status == "unchanged" and held is not None):
+            # An `unchanged` answer for a held copy writes it at the put's revision, so
+            # the next turn finds it current; one for a file with no copy stored nothing.
             self._moved_on = True
         return str(status)
 
