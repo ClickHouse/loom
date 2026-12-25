@@ -159,6 +159,8 @@ async def test_an_item_of_a_private_repository_it_does_not_cover_reads_hidden(
         ("DATE", "soon", ""),
         ("SINGLE_SELECT", " Done ", "Done"),
         ("SINGLE_SELECT", "x" * 300, "x" * 256),
+        # A cut that lands on a space keeps none: the link writer stores keywords stripped.
+        ("ITERATION", "x" * 255 + " yz", "x" * 255),
         ("TEXT", "free text", ""),
     ],
 )

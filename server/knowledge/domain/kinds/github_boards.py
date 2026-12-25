@@ -17,6 +17,7 @@ it, is counted, never fetched another way.
 from __future__ import annotations
 
 import fnmatch
+import re
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
@@ -36,8 +37,11 @@ AUTHORITY_RULE: Final = "default:board_membership"
 RELATION: Final = "member_of"
 STATUS_ATTRIBUTE: Final = "status"
 FIELD_ATTRIBUTE: Final = "field."  # a field's attribute is `field.<field id>`
-# What a board listing counts of its items besides its members.
+# The counts a board listing keeps of its items, members included.
 COUNTS: Final = ("member", "withheld", "not_indexed", "drafts", "pending")
+# The kind of a board's node in a links read: no item stands for a board.
+NODE_KIND: Final = "board"
+_ADDRESS: Final = re.compile(rf"{re.escape(ADDRESS_ROOT)}([^/]+)/projects/([0-9]+)")
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -63,6 +67,12 @@ def board_of(text: str) -> BoardId | None:
 def board_address(b: BoardId) -> str:
     """`github://<owner>/projects/<number>`."""
     return f"{ADDRESS_ROOT}{b.owner}/projects/{b.number}"
+
+
+def board_at(address: str) -> BoardId | None:
+    """The board `address` names (`board_address`); None for any other address."""
+    m = _ADDRESS.fullmatch(address)
+    return BoardId(m[1], int(m[2])) if m else None
 
 
 def asserter(source: str, b: BoardId) -> str:
@@ -243,6 +253,7 @@ __all__ = [
     "CARRIED_TYPES",
     "COUNTS",
     "FIELD_ATTRIBUTE",
+    "NODE_KIND",
     "OWNER_LIST_PAGES",
     "PROPOSAL_REFRESH_S",
     "RELATION",
@@ -254,6 +265,7 @@ __all__ = [
     "asserter",
     "attributes",
     "board_address",
+    "board_at",
     "board_of",
     "candidates",
     "item_address",

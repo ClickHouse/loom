@@ -559,6 +559,7 @@ async def plan(
     retract: bool = False,
     facets: bool = False,
     lineage: bool = False,
+    relabel: bool = False,
 ) -> Plan:
     """What replaces the live rows of `entries` (owners of `namespace`) that `asserters`
     and `aliases` own, and with `facets` their facet values: one keyed read of the
@@ -566,7 +567,9 @@ async def plan(
     for a write that states none and owns none. A pending record (`records`) rewrites
     every wanted row and sends every owned link tombstone again, and so does one written
     under other label columns than the owner head's (`_relabelled`) for the links and
-    facet values, which carry them. With `retract` a live
+    facet values, which carry them; with `relabel`, a write that keeps no record does so
+    for an owner whose live links of `asserters` carry other label columns than its own
+    (`_links_relabelled`). With `retract` a live
     row of a retired relation is tombstoned too. Only decision lineage passes `lineage`,
     which lets its assertions state the decision relations. It writes nothing: a preview
     runs it alone."""
@@ -610,7 +613,11 @@ async def plan(
         pending = record is not None and record.state == "pending"
         # An owner whose label columns changed writes its links and facet values again,
         # which carry them; an alias carries none.
-        rewrite = pending or (record is not None and _relabelled(record, e))
+        rewrite = pending or (
+            _relabelled(record, e)
+            if record is not None
+            else relabel and _links_relabelled(owned, e.item, asserters)
+        )
         links = diff(
             owned,
             kept,
@@ -789,6 +796,21 @@ def _relabelled(record: DerivationRecord, e: Entry) -> bool:
     )
 
 
+def _links_relabelled(
+    owned: Mapping[OwnedKey, LiveRow], item: ItemRef, asserters: AsserterClass
+) -> bool:
+    """Whether a live link of `asserters` the owner holds was written under other label
+    columns than `item` carries, its head's: how a write that keeps no record finds an
+    owner whose head took other label columns since."""
+    label = (item.label_set_id, tuple(item.reach_removed))
+    return any(
+        not r.removed
+        and owns(r.asserter, asserters)
+        and (r.label_set_id, tuple(r.reach_removed)) != label
+        for r in owned.values()
+    )
+
+
 def _settled(o: Owned, state: RecordState) -> bool:
     """Whether the owner's record needs no new version once its rows are written: it
     reads `state` at the owner's revision, text, source, label columns and the profile
@@ -957,8 +979,10 @@ async def assert_batch(
     """`assert_links` for many owners of one (org, namespace), every row written as
     `writer`: ASSERT_BATCH_OWNERS owners at a time, each chunk one `plan` (one keyed read
     of its owners' live rows) and one `_write`, so its rows, versions and counters are
-    `assert_links`'s. The counts summed. Raises OverloadedError(rollout_incomplete)
-    before the gate, and any store error, as `assert_links` does."""
+    `assert_links`'s. Each owner's `ItemRef` carries its head's label columns, and a live
+    row of the class written under others is written again with them (`relabel`). The
+    counts summed. Raises OverloadedError(rollout_incomplete) before the gate, and any
+    store error, as `assert_links` does."""
     if not owned:
         return WriteCounts()
     if not await links_open():
@@ -971,7 +995,13 @@ async def assert_batch(
         for chunk in batched(owned, ASSERT_BATCH_OWNERS):
             entries = [Entry(o.item, writer, links=tuple(o.assertions)) for o in chunk]
             p = await plan(
-                org, namespace, entries, asserters=asserters, aliases=frozenset(), records=False
+                org,
+                namespace,
+                entries,
+                asserters=asserters,
+                aliases=frozenset(),
+                records=False,
+                relabel=True,
             )
             await _write(p, records=None)
             counts += p.counts.values()

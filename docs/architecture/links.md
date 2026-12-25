@@ -1486,6 +1486,8 @@ The other end of each row resolves at read, so an item stored after the link tha
 it resolves on the next read, with no job:
 
 - an entity address is a node of state `unresolved`, with the entity's kind;
+- a board address, `github://<owner>/projects/<n>`, is a node of state `unresolved` and
+  kind `board`, since no item is stored at it (`github_boards.board_at`);
 - otherwise one alias read by key over the owner namespaces picks the alias of each key:
   a move before a lookup form before an external key, then the newest, then the first by
   namespace, address and asserting item. An alias counts only when the reader may read

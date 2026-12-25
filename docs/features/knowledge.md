@@ -5900,6 +5900,15 @@ source's removal removes every board link it wrote and its boards' state. A sour
 and removes only its own links: two sources of a namespace that select one board each link
 their own items, and neither's listing, deselection or removal removes the other's.
 
+A read of a board item serves its link with the board as a node of kind `board` and state
+`unresolved`, since no item is stored at the board's address. The link carries its item's
+labels ([derived rows](../architecture/labels.md#derived-rows)): a relabelled item's link
+is written again at the board's next listing, and an item that is a shadow or carries a
+label or removals gets no link until every process runs the build that copies them. A
+board selected since the last turn is listed only once the turn has stored its state, so
+its deselection always finds the links to remove. A board pass that fails keeps what the
+turn read of the repositories, and the turn's error names it, `boards: <error type>`.
+
 An item the installation may not see, or one of a repository outside it, is counted
 `withheld` and never fetched another way. A repository of the source counts as inside it
 until its status is `withdrawn_pending`, so a turn whose read of the repository failed

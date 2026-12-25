@@ -12,10 +12,13 @@ board's rows nor those another source of the namespace writes for the same board
 (`item_links_write.assert_batch`); a board whose links the writer refused reads `failed`.
 A listing a failed page, a rate limit, the page bound or the pass cut short writes nothing
 and removes nothing, and a board whose item count is past the bound is not read past its
-first page; an item listed but not stored yet keeps its live link. A board no item selects
-any more has its links retracted and its entry dropped. A proposal lists the owners'
-boards, titles only, every PROPOSAL_REFRESH_S at most and at the first turn after the
-rules change: a proposed board's items are never read. Without the installation's
+first page; an item listed but not stored yet keeps its live link. Each link and tombstone
+carries its item head's label columns, and a member whose head carries a label set or
+removals has no link until every live build copies them (docs/architecture/labels.md,
+"Derived rows"). A board no item selects any more has its links retracted and its entry
+dropped, so a board's entry is stored before its first listing. A proposal lists the
+owners' boards, titles only, every PROPOSAL_REFRESH_S at most and at the first turn after
+the rules change: a proposed board's items are never read. Without the installation's
 organization projects read, no board is read, every selected board reads `no_permission`,
 and nothing is removed but the links of a board no item selects any more.
 
@@ -36,12 +39,14 @@ from typing import Any, Final
 
 from server.clients import github_issues
 from server.clients.github_issues import Installation
+from server.core import ch_params, label_scope
 from server.core.ch import query_step_tag, sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import OverloadedError
-from server.knowledge.app import item_links_read, item_links_write, link_targets
+from server.knowledge.app import item_links_read, item_links_write
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
+from server.knowledge.app.item_links_read import OwnedEnd
 from server.knowledge.domain import kinds
 from server.knowledge.domain.item_links import (
     INVALIDS,
@@ -56,9 +61,12 @@ from server.knowledge.domain.item_links import (
 from server.knowledge.domain.kinds import github, github_boards
 from server.knowledge.domain.kinds.github_boards import BoardId
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.store import documents as documents_store
 from server.knowledge.store import source_boards
 from server.knowledge.store.source_boards import BoardsState
-from server.observability.metrics import record_board_items
+from server.memory.app import labels
+from server.memory.domain.labels import derivable
+from server.observability.metrics import count_labels_derivation_skipped, record_board_items
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -68,6 +76,12 @@ BOARD_WRITER: Final = Writer(actor=SYNC_WORKER_ACTOR, source_class="imported")
 # The sync-state key of whether the board state holds a board or a proposal.
 HELD: Final = "github_boards_held"
 NO_PERMISSION_NOTE: Final = "boards: organization projects read missing"
+# The columns of a board item's head its link is written with: the revision asserted at,
+# and the label columns every row derived from the item copies.
+_HEAD_COLUMNS: Final = ("revision", *label_scope.DEPENDENT_COLUMNS)
+# The derivation a held-back member counts under (`loom.labels.derivation_skipped`), as
+# the item's other links do.
+_DERIVE_WORKER: Final = "item_links"
 _closed_logged = False  # the links' write gate read closed: logged once a process
 
 
@@ -101,8 +115,9 @@ async def step(
             state = await source_boards.read(src.org, src.namespace, src.name, src.source_id)
         before = source_boards.encoded(state)
         boards = state["boards"]
-        for b in chosen:
-            boards.setdefault(b.text(), {"status": "pending", "listed_at": ""})
+        fresh = {b.text() for b in chosen} - boards.keys()
+        for text in fresh:
+            boards[text] = {"status": "pending", "listed_at": ""}
         state["proposed"] = github_boards.open_proposals(state["proposed"], chosen)
         if not rules:
             state.update(
@@ -115,27 +130,36 @@ async def step(
                 boards[b.text()]["status"] = "no_permission"
             result.note = "; ".join(filter(None, [result.note, NO_PERMISSION_NOTE]))
         else:
-            await _read(src, inst, inside, chosen, rules, state, run, result, complete=complete)
+            # A deselection finds a board's links through its stored entry alone: a board
+            # first selected is listed once its entry is stored.
+            if fresh and await _save(src, state):
+                before, fresh = source_boards.encoded(state), set()
+            listed = [b for b in chosen if b.text() not in fresh]
+            await _read(
+                src, inst, inside, chosen, listed, rules, state, run, result, complete=complete
+            )
         await _deselected(src, set(boards) - {b.text() for b in chosen}, state)
         if source_boards.encoded(state) != before:
             await _save(src, state)
     result.kind_state[HELD] = bool(state["boards"] or state["proposed"])
 
 
-async def _save(src: KnowledgeSource, state: BoardsState) -> None:
+async def _save(src: KnowledgeSource, state: BoardsState) -> bool:
     """Write the board state under the namespace's sources lease while the source is still
     registered: a removal empties the state under that lease once it retired the row
     (`source_boards.forget`), so a turn still running then writes none of it back. A lease
     or a store busy past its wait writes nothing: the next turn lists the boards again,
-    and writes their links only where they changed."""
+    and writes their links only where they changed. True once written."""
     try:
         async with source_ops.sources_lease(src.org, src.namespace):
             with sequential_reads():
                 if await source_ops.current_native_source(src) is None:
-                    return
+                    return False
             await source_boards.write(src.org, src.namespace, src.name, state)
+            return True
     except OverloadedError:
         log.info("github boards: %s/%s: state not written, busy", src.namespace, src.name)
+        return False
 
 
 async def _read(
@@ -143,6 +167,7 @@ async def _read(
     inst: Installation,
     inside: frozenset[str],
     chosen: Sequence[BoardId],
+    listed: Sequence[BoardId],
     rules: Sequence[str],
     state: BoardsState,
     run: sync.Pass,
@@ -150,9 +175,9 @@ async def _read(
     *,
     complete: bool,
 ) -> None:
-    """The proposals when due, then each selected board due a listing, the one whose last
-    listing started longest ago first, while the pass has time and no rate limit ended
-    the step."""
+    """The proposals when due, then each board of `listed`, those of the selected boards
+    `chosen` whose entry is stored, due a listing, the one whose last listing started
+    longest ago first, while the pass has time and no rate limit ended the step."""
     now = utc_now()
     # Rules changed since the last listing list the owners' boards again at once.
     if rules and (
@@ -162,7 +187,7 @@ async def _read(
         if not await _propose(src, inst, chosen, rules, state, run, result):
             return
     boards = state["boards"]
-    order = sorted(chosen, key=lambda b: (str(boards[b.text()].get("tried_at") or ""), b))
+    order = sorted(listed, key=lambda b: (str(boards[b.text()].get("tried_at") or ""), b))
     for b in order:
         if run.cut_by():
             return
@@ -320,7 +345,9 @@ async def _refresh(
     does. A repository not `inside` is outside the installation when its list was
     `complete`; after a list that stopped early, only one the board's last listing
     counted so is, and the others are `not_indexed`, so the counts do not move between
-    turns that read the list whole and turns that do not."""
+    turns that read the list whole and turns that do not. The heads of the board's items
+    and of its live links' owners are read once, for what the source stores and the label
+    columns each link carries."""
     started = utc_now()
     entry["tried_at"] = started.isoformat()
     try:
@@ -336,25 +363,25 @@ async def _refresh(
         for key, item in github.repositories_of(src).items()
     }
     wanted = github_boards.candidates(page.items, inside, indexed)
-    heads = await link_targets.document_heads(src.org, [(src.namespace, u) for u in wanted])
-    revisions = {uri: h.revision for (_, uri), h in heads.items()}
-    planned = github_boards.plan(
-        page.items,
-        fields=page.fields,
-        inside=inside,
-        indexed=indexed,
-        stored=frozenset(revisions),
-        attribute_cap=settings.knowledge_relation_attributes_max,
-        outside=None if complete else frozenset(entry.get("withheld_by_repository") or ()),
-    )
+    board, cls = github_boards.board_address(b), github_boards.asserter(src.name, b)
     try:
-        counts = await _written(src, b, planned, revisions)
+        if (live := await _live(src, board, cls)) is None:
+            entry.update(status="too_large", error="")
+            return True
+        heads = await _heads(src, {*wanted, *live})
+        planned = github_boards.plan(
+            page.items,
+            fields=page.fields,
+            inside=inside,
+            indexed=indexed,
+            stored=frozenset(u for u, h in heads.items() if h.get("superseded_at") is None),
+            attribute_cap=settings.knowledge_relation_attributes_max,
+            outside=None if complete else frozenset(entry.get("withheld_by_repository") or ()),
+        )
+        counts = await _written(src, board, cls, planned, live, heads)
     except OverloadedError:
         _log_closed()
         entry.update(status="pending", error="")
-        return True
-    if counts is None:
-        entry.update(status="too_large", error="")
         return True
     carried = {
         fid: name
@@ -397,21 +424,22 @@ def _refused(counts: WriteCounts) -> str:
 
 async def _written(
     src: KnowledgeSource,
-    b: BoardId,
+    board: str,
+    cls: str,
     planned: github_boards.Plan,
-    revisions: Mapping[str, int],
-) -> WriteCounts | None:
-    """Write the members whose link is new or whose attributes changed, and tombstone the
-    live links of items the listing no longer holds, an item listed but not stored yet
-    (`pending`) excepted: the writer's counts. None, writing nothing, when the board holds
-    more live links than one read returns (`too_large`)."""
-    board, cls = github_boards.board_address(b), github_boards.asserter(src.name, b)
-    live = await _live(src, board, cls)
-    if live is None:
-        return None
+    live: Mapping[str, OwnedEnd],
+    heads: Mapping[str, Mapping[str, Any]],
+) -> WriteCounts:
+    """Write the members whose link is new, or whose attributes or head's label columns
+    changed, and tombstone the `live` links of items the listing no longer holds, an item
+    listed but not stored yet (`pending`) excepted, and of members held back until every
+    live build copies their label columns (`_held_back`): the writer's counts."""
+    owners = {uri: _owner(src, uri, heads.get(uri)) for uri in {*planned.members, *live}}
+    held = await _held_back(src.namespace, [owners[uri] for uri in planned.members])
+    members = {uri: attrs for uri, attrs in planned.members.items() if uri not in held}
     owned = [
         item_links_write.Asserted(
-            _owner(src, uri, revisions),
+            owners[uri],
             [
                 LinkAssertion(
                     github_boards.RELATION,
@@ -425,20 +453,46 @@ async def _written(
                 )
             ],
         )
-        for uri, attrs in planned.members.items()
-        if live.get(uri) != attrs
+        for uri, attrs in members.items()
+        if not _holds(live.get(uri), attrs, owners[uri])
     ]
     owned += [
-        item_links_write.Asserted(_owner(src, uri, revisions), ())
+        item_links_write.Asserted(owners[uri], ())
         for uri in live
-        if uri not in planned.members and uri not in planned.pending
+        if uri not in members and uri not in planned.pending
     ]
     return await item_links_write.assert_batch(owned, writer=BOARD_WRITER, asserters=cls)
 
 
-async def _live(src: KnowledgeSource, board: str, cls: str) -> dict[str, Mapping[str, str]] | None:
-    """The attributes of each live link of the source's asserter of the board, by owner;
-    None when the board holds as many as one read returns, so not every one was read."""
+def _holds(end: OwnedEnd | None, attrs: Mapping[str, str], owner: ItemRef) -> bool:
+    """Whether the live link `end` carries `attrs` under its owner head's label columns."""
+    return end is not None and (end.attributes, end.label_set_id, end.reach_removed) == (
+        attrs,
+        owner.label_set_id,
+        owner.reach_removed,
+    )
+
+
+async def _held_back(namespace: str, owners: Sequence[ItemRef]) -> frozenset[str]:
+    """The members whose links wait until every live build copies an owner head's label
+    columns onto the rows derived from it (`labels.derivation_gated`): one whose head
+    carries a label set or removals, which an older build's rewrite would drop, as
+    `item_links_write` holds such an item's other links back. Counted in
+    `loom.labels.derivation_skipped`; the gate is read only when there is one."""
+    held = frozenset(
+        o.owner_uri
+        for o in owners
+        if not derivable([{"namespace": namespace, **o.label_columns()}], gated=False)[0]
+    )
+    if not held or await labels.derivation_gated():
+        return frozenset()
+    count_labels_derivation_skipped(_DERIVE_WORKER, len(held))
+    return held
+
+
+async def _live(src: KnowledgeSource, board: str, cls: str) -> dict[str, OwnedEnd] | None:
+    """Each live link of the source's asserter of the board, by owner; None when the
+    board holds as many as one read returns, so not every one was read."""
     found = await item_links_read.owned_ends(
         src.org,
         src.namespace,
@@ -450,18 +504,41 @@ async def _live(src: KnowledgeSource, board: str, cls: str) -> dict[str, Mapping
     rows = found.get(board, [])
     if len(rows) >= item_links_read.OWNED_ENDS_MAX:
         return None
-    return {r.owner_uri: r.attributes for r in rows}
+    return {r.owner_uri: r for r in rows}
 
 
-def _owner(src: KnowledgeSource, uri: str, revisions: Mapping[str, int]) -> ItemRef:
-    """The item that owns a board link, at its stored revision (0 for one not stored)."""
-    return ItemRef(src.org, src.namespace, uri, revisions.get(uri, 0), src.name)
+async def _heads(src: KnowledgeSource, uris: Collection[str]) -> dict[str, dict[str, Any]]:
+    """The newest head of each of `uris` in the source's namespace, a deleted one too, its
+    address, version, `superseded_at` and `_HEAD_COLUMNS`: one read per form field's
+    worth of addresses."""
+    found: dict[str, dict[str, Any]] = {}
+    for part in ch_params.chunks(sorted(uris)):
+        found |= await documents_store.head_columns(
+            src.org, src.namespace, part, _HEAD_COLUMNS, deleted=True
+        )
+    return found
+
+
+def _owner(src: KnowledgeSource, uri: str, head: Mapping[str, Any] | None) -> ItemRef:
+    """The item that owns a board link, at its head's revision and with the head's label
+    columns, which its links and their tombstones copy; revision 0 and none for an item
+    with no stored row."""
+    label = label_scope.carried(head or {}, label_scope.DEPENDENT_COLUMNS)
+    return ItemRef(
+        src.org,
+        src.namespace,
+        uri,
+        int((head or {}).get("revision") or 0),
+        src.name,
+        label_set_id=label["label_set_id"],
+        reach_removed=tuple(label["reach_removed"]),
+    )
 
 
 async def _deselected(src: KnowledgeSource, gone: set[str], state: BoardsState) -> None:
-    """Retract the links of each board no item selects any more, and drop its entry; one
-    whose links cannot be written yet, or that holds more than one read returns, keeps
-    its entry for a later turn."""
+    """Retract the links of each board no item selects any more, each tombstone with its
+    owner head's label columns, and drop its entry; one whose links cannot be written
+    yet, or that holds more than one read returns, keeps its entry for a later turn."""
     for text in sorted(gone):
         b = github_boards.board_of(text)
         if b is None:
@@ -471,7 +548,8 @@ async def _deselected(src: KnowledgeSource, gone: set[str], state: BoardsState) 
         live = await _live(src, board, cls)
         if live is None:
             continue
-        owned = [item_links_write.Asserted(_owner(src, uri, {}), ()) for uri in live]
+        heads = await _heads(src, live)
+        owned = [item_links_write.Asserted(_owner(src, uri, heads.get(uri)), ()) for uri in live]
         try:
             await item_links_write.assert_batch(owned, writer=BOARD_WRITER, asserters=cls)
         except OverloadedError:

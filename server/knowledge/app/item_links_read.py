@@ -107,6 +107,7 @@ from server.knowledge.domain.item_links import (
     take_steps,
     walk_digest,
 )
+from server.knowledge.domain.kinds import github_boards
 from server.knowledge.domain.link_checks import Holder
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.domain.sources import (
@@ -666,7 +667,8 @@ async def resolve[K: Hashable](
     """What each of `ends` names now, and which of `owners` the reader may read, each with
     its admission when it is a mirrored copy (`visible`), in the same head reads. An
     entity is `unresolved` until the answer that serves its link resolves it
-    (`_with_entities`). An item is found through its alias, then by its stored forms
+    (`_with_entities`), and so is a board (`github_boards.board_at`), of kind `board`,
+    which no item stands for. An item is found through its alias, then by its stored forms
     in the namespace of each item asserting its link that the reader may read (one of
     `readable`, or of `owners` once checked) and in the seed's, the first live head the
     reader may read winning, else a deleted one (`gone`); an end no readable head answers
@@ -687,6 +689,8 @@ async def resolve[K: Hashable](
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
+        elif github_boards.board_at(end.address) is not None:
+            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
         elif end.address in records:
             if (node := records[end.address]) is not None:
                 out[k] = _finding_end(end.address, node)
@@ -2249,7 +2253,8 @@ OWNED_ENDS_MAX: Final = 20_000  # not a setting: a bound on one read, not a page
 @dataclass(frozen=True, slots=True)
 class OwnedEnd:
     """One live row a writer's class holds at an end: the item owning it, the asserter,
-    the other end, the stored authority, the attributes and the revision asserted at."""
+    the other end, the stored authority, the attributes, the revision asserted at and the
+    owner head's label columns the row was written with."""
 
     owner_uri: str
     asserter: str
@@ -2257,6 +2262,8 @@ class OwnedEnd:
     authority: Authority
     attributes: Mapping[str, str]
     asserted_revision: int
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
 
 
 async def owned_ends(
@@ -2301,6 +2308,8 @@ async def owned_ends(
                 Authority(str(r["authority"])),
                 dict(r["attributes"] or {}),
                 int(r["asserted_revision"]),
+                int(r.get("label_set_id") or 0),
+                tuple(r.get("reach_removed") or ()),
             )
         )
     return out

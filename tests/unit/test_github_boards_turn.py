@@ -3,8 +3,9 @@ step after its repositories, with the repositories known inside the installation
 whether the installation's list it read was whole, and keeps the step's flag of whether the
 board state holds anything in its sync state; a repository whose read failed on the turn
 is still inside, one withdrawn from the installation is not, a turn that read the list
-only as far as the source's own repositories says so, and a turn a rate limit ended runs
-no board step. Over the world and GitHub API of test_knowledge_source_sync_github; every
+only as far as the source's own repositories says so, a turn a rate limit ended runs
+no board step, and a board step that fails is noted while the turn's repository state
+stands. Over the world and GitHub API of test_knowledge_source_sync_github; every
 repository is made up here."""
 
 from __future__ import annotations
@@ -111,3 +112,21 @@ def test_a_turn_a_rate_limit_ended_runs_no_board_step(
     _sync()
     assert _detail(world)["status"] == "rate_limited"
     assert steps == []
+
+
+def test_a_board_step_that_fails_leaves_the_turns_repository_state(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store error in the board step fails no turn: the repositories' cursors the turn
+    moved are kept, so the next turn does not list them again from the old stamps."""
+
+    async def step(*_: Any, **__: Any) -> None:
+        raise ConnectionError("store unavailable")
+
+    monkeypatch.setattr(github_boards, "step", step)
+    hub.issue(API, 1, updated=10)
+    done = _sync()
+    detail = _detail(world)
+    assert done.failed == 0 and detail["status"] == "ok"
+    assert _repositories(world)[API]["stamp"]
+    assert "boards: ConnectionError" in detail["error"]

@@ -27,7 +27,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Literal
@@ -777,25 +777,35 @@ def _elsewhere(error: Any, key: str) -> bool:
 
 
 def _graphql_field(data: Any, what: str, key: str) -> dict[str, Any]:
-    """The repository's field `key` in a query's answer: NotFound for a `NOT_FOUND` error
-    or a null field, VendorError for any other error and for a null repository, which
-    the installation no longer reads (or GitHub no longer holds): no answer about the
-    field. An error under a field that names other repositories' items (`_elsewhere`)
-    fails nothing: its value is null."""
-    if not isinstance(data, dict):
-        raise VendorError(f"{what}: unexpected answer")
-    answered = data.get("data")
+    """The repository's field `key` in a query's answer (`_answered_field`); VendorError
+    for a null repository, which the installation no longer reads (or GitHub no longer
+    holds): no answer about the field. An error under a field that names other
+    repositories' items (`_elsewhere`) fails nothing: its value is null."""
+    answered = data.get("data") if isinstance(data, dict) else None
     if isinstance(answered, dict) and "repository" in answered and answered["repository"] is None:
         raise VendorError(f"{what}: repository_unreadable")
+    return _answered_field(data, what, ("repository", key), lambda e: _elsewhere(e, key))
+
+
+def _answered_field(
+    data: Any, what: str, path: tuple[str, str], ignored: Callable[[Any], bool]
+) -> dict[str, Any]:
+    """The field at `path`, (root, field), of a GraphQL query's answer: NotFound for a
+    `NOT_FOUND` error or a null root or field, VendorError for any other error and for an
+    answer of another shape. An error `ignored` holds for, at a value GitHub answers null
+    beside the rest of the answer, fails nothing."""
+    if not isinstance(data, dict):
+        raise VendorError(f"{what}: unexpected answer")
     errors = data.get("errors")
     if isinstance(errors, list):
-        errors = [e for e in errors if not _elsewhere(e, key)]
+        errors = [e for e in errors if not ignored(e)]
     if isinstance(errors, list) and errors:
         if any(isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors):
             raise NotFound(f"{what}: not_found", status=404)
         raise VendorError(f"{what}: graphql_error")
+    root, key = path
     try:
-        found = data["data"]["repository"][key]
+        found = data["data"][root][key]
     except (KeyError, TypeError):
         raise NotFound(f"{what}: not_found", status=404) from None
     if not isinstance(found, dict):
@@ -1089,10 +1099,11 @@ class BoardPage:
 
 def board_value(data_type: str, raw: Any) -> str:
     """A field value's text as a link carries it: a single select's option name and an
-    iteration's title cut to BOARD_TITLE_CHARS, a number as Python writes a float with no
-    trailing `.0`, a date as `YYYY-MM-DD`; '' for a value of another type or shape."""
+    iteration's title cut to BOARD_TITLE_CHARS with no space around them, as the link
+    writer stores a keyword, a number as Python writes a float with no trailing `.0`, a
+    date as `YYYY-MM-DD`; '' for a value of another type or shape."""
     if data_type in ("SINGLE_SELECT", "ITERATION"):
-        return raw.strip()[:BOARD_TITLE_CHARS] if isinstance(raw, str) else ""
+        return raw.strip()[:BOARD_TITLE_CHARS].rstrip() if isinstance(raw, str) else ""
     if data_type == "NUMBER":
         if isinstance(raw, bool) or not isinstance(raw, int | float) or not math.isfinite(raw):
             return ""
@@ -1117,27 +1128,11 @@ def _hidden_content(error: Any) -> bool:
     )
 
 
-def _owner_field(data: Any, what: str, key: str) -> Any:
-    """The owner's field `key` in a board query's answer. RateLimited is `_send`'s;
-    NotFound for an owner or a field GitHub answers null or `NOT_FOUND` for, as it answers
-    one the installation may not see; VendorError for any other error or shape. An error
+def _owner_field(data: Any, what: str, key: str) -> dict[str, Any]:
+    """The owner's field `key` in a board query's answer (`_answered_field`): NotFound for
+    an owner GitHub answers null, as it answers one the installation may not see. An error
     at a board item's content (`_hidden_content`) fails nothing: that item is hidden."""
-    if not isinstance(data, dict):
-        raise VendorError(f"{what}: unexpected answer")
-    errors = data.get("errors")
-    if isinstance(errors, list):
-        errors = [e for e in errors if not _hidden_content(e)] or None
-    if errors is not None:
-        if isinstance(errors, list) and all(
-            isinstance(e, dict) and e.get("type") == "NOT_FOUND" for e in errors
-        ):
-            raise NotFound(f"{what}: not_found", status=404)
-        raise VendorError(f"{what}: graphql_error")
-    found = data.get("data")
-    owner = found.get("repositoryOwner") if isinstance(found, dict) else None
-    if not isinstance(owner, dict) or not isinstance(owner.get(key), dict):
-        raise NotFound(f"{what}: not_found", status=404)
-    return owner[key]
+    return _answered_field(data, what, ("repositoryOwner", key), _hidden_content)
 
 
 def _next_cursor(connection: Mapping[str, Any]) -> str:

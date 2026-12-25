@@ -1,19 +1,20 @@
 """A writer's read-back of its own rows at an end (`item_links_read.owned_ends`) and its
 write of many owners at once (`item_links_write.assert_batch`). The read answers only the
-live rows of the asserter class asked, at their stored authority, in the namespace asked,
-on every replica's writes, and refuses an empty class; its statement, on clickhouse-local,
+live rows of the asserter class asked, at their stored authority and with the label
+columns they were written with, in the namespace asked, on every replica's writes, and
+refuses an empty class; its statement, on clickhouse-local,
 leaves another class, another namespace, another relation and a tombstone out, and reads
 by the end table's primary key at most the granules of the end's rows of the relation and
 direction, those of every namespace, plus one. The batch writes every row as the writer
-given, one plan and one write per chunk of owners, nothing for an unchanged set, and with
-no assertions tombstones only the class it was given; before the write gate it refuses as
-`assert_links` does.
+given, one plan and one write per chunk of owners, nothing for an unchanged set, the set
+again for an owner whose label columns changed, and with no assertions tombstones only
+the class it was given; before the write gate it refuses as `assert_links` does.
 
 A defect these fail on: a read that returns another writer's, another board's or another
 source's rows, a tombstone, or a row of another namespace, that a replica behind the
 writer's last write answers, or that reads past its end's key range; a batch that writes
-as another writer, reads the live rows once per owner, or retracts another class's
-rows."""
+as another writer, reads the live rows once per owner, keeps a row under label columns
+its owner no longer carries, or retracts another class's rows."""
 
 from __future__ import annotations
 
@@ -97,6 +98,8 @@ async def test_the_read_answers_its_rows_by_end(monkeypatch: pytest.MonkeyPatch)
                 "authority": "strong",
                 "attributes": {"status": "Done"},
                 "asserted_revision": 3,
+                "label_set_id": 9,
+                "reach_removed": ["eng#1:legal"],
             }
         ]
 
@@ -118,6 +121,7 @@ async def test_the_read_answers_its_rows_by_end(monkeypatch: pytest.MonkeyPatch)
         {"status": "Done"},
         3,
     )
+    assert (end.label_set_id, end.reach_removed) == (9, ("eng#1:legal",))
     assert asked[0]["prefixes"] == (SEVEN,) and asked[0]["authority"] == "strong"
     assert asked[0]["limit"] == item_links_read.OWNED_ENDS_MAX
 
@@ -193,6 +197,7 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
 
     found = {r["owner_uri"]: r for r in await read()}
     assert sorted(found) == [_issue(1), _issue(6)]
+    assert (found[_issue(1)]["label_set_id"], list(found[_issue(1)]["reach_removed"])) == (0, [])
     assert (found[_issue(1)]["authority"], dict(found[_issue(1)]["attributes"])) == (
         "strong",
         {"status": "Done"},
@@ -279,6 +284,25 @@ async def test_a_batch_writes_every_row_as_its_writer(links: Store) -> None:
     mark = links.mark()
     again = await assert_batch(owned, writer=WRITER, asserters=SEVEN)
     assert (again.written, links.since(mark)) == (0, [])
+
+
+async def test_an_owner_whose_label_columns_changed_is_written_again(links: Store) -> None:
+    """The batch keeps no record to compare its owners' label columns with: an unchanged
+    assertion whose live row carries other label columns than its owner is written again
+    with the owner's, and one that already carries them writes nothing."""
+    plain = [Asserted(_owner(n), [_member(n)]) for n in (1, 2)]
+    await assert_batch(plain, writer=WRITER, asserters=SEVEN)
+    labelled = ItemRef(ORG, NS, _issue(1), 1, "widgets", reach_removed=("eng#1:legal",))
+    mark = links.mark()
+    counts = await assert_batch(
+        [Asserted(labelled, [_member(1)]), plain[1]], writer=WRITER, asserters=SEVEN
+    )
+    [(table, rows)] = links.calls[mark:]
+    assert table == "links" and [r["owner_uri"] for r in rows] == [_issue(1)]
+    assert list(rows[0]["reach_removed"]) == ["eng#1:legal"] and counts.written == 1
+    mark = links.mark()
+    await assert_batch([Asserted(labelled, [_member(1)])], writer=WRITER, asserters=SEVEN)
+    assert links.since(mark) == []
 
 
 async def test_a_chunk_is_one_plan_and_one_write(

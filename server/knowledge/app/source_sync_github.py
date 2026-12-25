@@ -114,6 +114,7 @@ from typing import Any, Final, Literal
 
 from server.clients import github_feed, github_issues, page_step, upstream_draw
 from server.clients.github_issues import Installation, InstalledRepo
+from server.core import leases
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import github_boards, native_write, sync_health
@@ -321,14 +322,26 @@ async def _boards(
     credential ended the turn. Inside the installation are the repositories its list
     named and each of the source's own not withdrawn from it, whatever this turn's read of
     it answered, so a page that failed once withholds none of its board items and removes
-    no link; a list that stopped once it named the source's own leaves the rest unknown."""
+    no link; a list that stopped once it named the source's own leaves the rest unknown.
+    A step that fails is noted and logged, and the turn's repository state stands: the
+    next turn lists the boards again."""
     if result.status in _TURN_ENDED:
         return
     held = {
         k for k in github.repositories_of(src) if (states.get(k) or {}).get("status") != WITHDRAWN
     }
     inside = frozenset(installed.by_name) | held
-    await github_boards.step(src, inst, inside, detail, run, result, complete=installed.complete)
+    try:
+        await github_boards.step(
+            src, inst, inside, detail, run, result, complete=installed.complete
+        )
+    except (sync.SourceGone, leases.LeaseLost):
+        raise
+    except Exception as e:  # noqa: BLE001 — the repositories' cursors must survive a board failure
+        log.warning(
+            "github source %s/%s: board step failed: %s", src.namespace, src.name, type(e).__name__
+        )
+        result.note = "; ".join(filter(None, [result.note, f"boards: {type(e).__name__}"]))
 
 
 async def _installation(

@@ -6,20 +6,25 @@ board, carrying its status and fields; a move rewrites that one row; an item gon
 complete listing is tombstoned, and a listing that fails, is cut or runs past its bound
 removes nothing and is not asked for again before the board's interval, and a board whose
 item count is past the bound is not read past its first page; links the writer refuses
-fail the board; a board no item selects any more has its rows retracted, and no other
-board's nor another source's; items the installation may not see are counted, never
-fetched, and a turn that read only part of the installation's list counts a repository
-past it as the last listing did; a rule proposes a board without reading its items, an
-owner whose list fails or that a cut pass leaves unlisted keeps its proposals and its
-count of capped boards and stops no other owner's; without the projects permission
-nothing is read; and the state is read on every replica's writes, written only when
-changed, under the sources lease and never once the source is removed, and none of it is
-read by a source added again under the name. Every board and item is made up here.
+fail the board; each link and tombstone carries its item head's label columns, written
+again when they change, and a member whose head carries removals has no link until every
+live build copies them; a board no item selects any more has its rows retracted, and no
+other board's nor another source's, and a board is listed only once its entry is stored;
+items the installation may not see are counted, never fetched, and a turn that read only
+part of the installation's list counts a repository past it as the last listing did; a
+rule proposes a board without reading its items, an owner whose list fails or that a cut
+pass leaves unlisted keeps its proposals and its count of capped boards and stops no
+other owner's; without the projects permission nothing is read; and the state is read on
+every replica's writes, written only when changed, under the sources lease and never once
+the source is removed, and none of it is read by a source added again under the name.
+Every board and item is made up here.
 
 A defect these fail on: a link written for an item the source does not store or one the
 installation may not see; a rewrite of an unchanged row; a removal after an incomplete
 listing; a board whose listing never ends asked for on every turn; every page of a board
-read only to find it too large; a board shown `ok` while every link was refused; a
+read only to find it too large; a board shown `ok` while every link was refused; a link
+without its head's label set or removals, or kept under ones the head no longer carries;
+a board's links written before its entry, which a deselection then never finds; a
 refresh or a deselection that retracts another board's or another source's rows; counts
 that move between turns that read the installation's list whole and turns that do not; a
 proposed board's items read; one owner's failed list dropping every owner's proposals or
@@ -41,16 +46,16 @@ import pytest
 
 from server.clients import github_issues
 from server.core.ch import sequential_reads_active
+from server.core.errors import OverloadedError
 from server.identity.domain import relations
 from server.identity.domain.relations import AttributeDef, RelationDef
 from server.knowledge.app import github_boards as step_module
-from server.knowledge.app import item_links_write, link_targets, source_sync
+from server.knowledge.app import item_links_write, source_sync
 from server.knowledge.domain.item_links import owns
 from server.knowledge.domain.kinds import github, github_boards
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import item_links as links_store
 from server.knowledge.store import source_boards
-from server.knowledge.store.documents import DocumentHead
 from server.settings import settings
 from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHub, pem
 from tests.unit.test_item_links_write import NS, ORG, Store
@@ -79,12 +84,14 @@ def hub(key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
 
 @dataclasses.dataclass
 class World:
-    """The board state rows by source name, the addresses the sources store, the ids of
-    the sources removed, how many state rows were written, whether each state read saw
-    every replica's writes, and whether each write held the sources lease."""
+    """The board state rows by source name, the addresses the sources store and the label
+    columns of those stored with any, the ids of the sources removed, how many state rows
+    were written, whether each state read saw every replica's writes, and whether each
+    write held the sources lease."""
 
     states: dict[str, str] = dataclasses.field(default_factory=dict)
     stored: set[str] = dataclasses.field(default_factory=set)
+    labels: dict[str, dict[str, Any]] = dataclasses.field(default_factory=dict)
     removed: set[str] = dataclasses.field(default_factory=set)
     writes: int = 0
     sequential: list[bool] = dataclasses.field(default_factory=list)
@@ -116,8 +123,21 @@ def world(links: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def registered(src: KnowledgeSource) -> KnowledgeSource | None:
         return None if src.source_id in held.removed else src
 
-    async def heads(org: str, targets: Any, **_: Any) -> dict[Any, DocumentHead]:
-        return {t: DocumentHead(1, "", "-", 2) for t in targets if t[1] in held.stored}
+    async def heads(
+        org: str, namespace: str, uris: Any, columns: Any, *, deleted: bool, **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        assert deleted and {"revision", "label_set_id", "reach_removed"} <= set(columns)
+        return {
+            u: {
+                "source_uri": u,
+                "version": 1,
+                "superseded_at": None,
+                "revision": 2,
+                **held.labels.get(u, {"label_set_id": 0, "reach_removed": []}),
+            }
+            for u in uris
+            if u in held.stored
+        }
 
     async def owned_end_rows(
         org: str,
@@ -140,6 +160,8 @@ def world(links: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
                 "authority": r["authority"],
                 "attributes": r["attributes"],
                 "asserted_revision": r["asserted_revision"],
+                "label_set_id": r["label_set_id"],
+                "reach_removed": r["reach_removed"],
             }
             for r in links.newest_links().values()
             if (r["org"], r["namespace"], r["relation"]) == (org, namespace, relation)
@@ -153,7 +175,7 @@ def world(links: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(source_boards, "write", write)
     monkeypatch.setattr(step_module.source_ops, "sources_lease", lease)
     monkeypatch.setattr(step_module.source_ops, "current_native_source", registered)
-    monkeypatch.setattr(link_targets, "document_heads", heads)
+    monkeypatch.setattr(step_module.documents_store, "head_columns", heads)
     monkeypatch.setattr(links_store, "owned_end_rows", owned_end_rows)
     yield held
 
@@ -596,15 +618,16 @@ async def test_the_state_is_read_fresh_and_written_only_when_it_changed(
     world: World, hub: FakeGitHub, links: Store
 ) -> None:
     """A state read from a replica behind the last turn's write would undo that turn; a
-    turn with no listing due changes nothing, so it writes no row."""
+    turn with no listing due changes nothing, so it writes no row. A board first selected
+    has its entry written before its listing, and the listing's after it."""
     hub.board_item("acme", 7, repo=REPO, n=1)
     world.stored = {_issue(1)}
     await _step(world, _src())
-    assert (world.writes, world.sequential) == (1, [True])
+    assert (world.writes, world.sequential) == (2, [True])
     await _step(world, _src(), due=False)
-    assert world.writes == 1
+    assert world.writes == 2
     await _step(world, _src(_repo()), due=False)
-    assert world.writes == 2 and _state(world)["boards"] == {}
+    assert world.writes == 3 and _state(world)["boards"] == {}
 
 
 async def test_a_source_added_again_under_the_name_reads_none_of_the_removed_ones_state(
@@ -626,16 +649,103 @@ async def test_a_turn_still_running_at_its_sources_removal_writes_no_state(
     world: World, hub: FakeGitHub, links: Store
 ) -> None:
     """The removal emptied the state under the sources lease once it retired the row: a
-    turn that ran past it writes none of its listing back, and a registered source's
-    state is written under that lease."""
+    turn that ran past it writes none of its listing back, nor lists a board whose entry
+    it could not store, and a registered source's state is written under that lease."""
     hub.board_item("acme", 7, repo=REPO, n=1)
     world.stored = {_issue(1)}
     world.removed.add(_src().source_id)
     await _step(world, _src())
     assert (world.writes, world.states) == (0, {})
+    assert hub.board_queries() == [] and links.calls == []
     world.removed.clear()
     await _step(world, _src())
-    assert world.leased == [True]
+    assert world.leased == [True, True]
+
+
+async def test_a_board_whose_entry_is_not_stored_is_not_listed(
+    world: World, hub: FakeGitHub, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deselection finds a board's links through its stored entry alone: a board first
+    selected whose entry a busy lease kept from the state writes no link, so deselecting
+    it before a later turn stores the entry leaves none behind."""
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    busy = [True]
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
+        if busy[0]:
+            raise OverloadedError("sources busy", retry_after_s=1)
+        yield
+
+    monkeypatch.setattr(step_module.source_ops, "sources_lease", lease)
+    await _step(world, _src())
+    assert (world.writes, hub.board_queries(), links.calls) == (0, [], [])
+    busy[0] = False
+    await _step(world, _src())
+    assert _link() in _live(links, _issue(1))
+    await _step(world, _src(_repo()))
+    assert _live(links, _issue(1)) == {} and _state(world)["boards"] == {}
+
+
+async def test_a_link_carries_its_heads_label_columns_and_follows_their_change(
+    world: World, hub: FakeGitHub, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every link and tombstone of an item copies its head's label set and removals; a
+    head that takes other ones has its unchanged link written again with them."""
+
+    async def gated() -> bool:
+        return True
+
+    monkeypatch.setattr(step_module.labels, "derivation_gated", gated)
+    hub.board_item("acme", 7, repo=REPO, n=1, values={"PVTSSF_status": "Todo"})
+    hub.board_item("acme", 7, repo=REPO, n=2, values={"PVTSSF_status": "Todo"})
+    world.stored = {_issue(1), _issue(2)}
+    world.labels[_issue(1)] = {"label_set_id": 7, "reach_removed": ["eng#1:legal"]}
+    await _step(world, _src())
+    row = _live(links, _issue(1))[_link()]
+    assert (row["label_set_id"], list(row["reach_removed"])) == (7, ["eng#1:legal"])
+    before = links.mark()
+    world.labels[_issue(1)] = {"label_set_id": 0, "reach_removed": ["eng#1:hr"]}
+    await _step(world, _src())
+    [(table, rows)] = links.calls[before:]
+    assert table == "links" and [r["owner_uri"] for r in rows] == [_issue(1)]
+    assert (rows[0]["label_set_id"], list(rows[0]["reach_removed"])) == (0, ["eng#1:hr"])
+    assert rows[0]["attributes"] == {"status": "Todo"}
+    # Gone from the board: its tombstone carries the head's label columns too.
+    hub.boards[("acme", 7)].items.pop(0)
+    before = links.mark()
+    await _step(world, _src())
+    [(_, [gone])] = links.calls[before:]
+    assert (gone["owner_uri"], gone["removed"]) == (_issue(1), 1)
+    assert (gone["label_set_id"], list(gone["reach_removed"])) == (0, ["eng#1:hr"])
+
+
+async def test_a_labelled_member_waits_until_every_build_copies_its_labels(
+    world: World, hub: FakeGitHub, links: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before every live build copies an owner head's label columns, a member whose head
+    carries removals has no link, and the one it held is retracted; it is still counted a
+    member, and the plain member beside it is linked."""
+    gate = [False]
+
+    async def gated() -> bool:
+        return gate[0]
+
+    monkeypatch.setattr(step_module.labels, "derivation_gated", gated)
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    hub.board_item("acme", 7, repo=REPO, n=2)
+    world.stored = {_issue(1), _issue(2)}
+    await _step(world, _src())
+    assert _link() in _live(links, _issue(1))
+    world.labels[_issue(1)] = {"label_set_id": 0, "reach_removed": ["eng#1:legal"]}
+    await _step(world, _src())
+    assert _live(links, _issue(1)) == {} and _link() in _live(links, _issue(2))
+    assert _state(world)["boards"]["acme/7"]["counts"]["member"] == 2
+    gate[0] = True
+    await _step(world, _src())
+    row = _live(links, _issue(1))[_link()]
+    assert list(row["reach_removed"]) == ["eng#1:legal"]
 
 
 async def test_a_source_with_no_board_reads_no_state(world: World, hub: FakeGitHub) -> None:

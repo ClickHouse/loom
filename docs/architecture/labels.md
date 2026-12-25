@@ -1204,13 +1204,14 @@ carry its head's label:
   `conversation_threads` (and its Postgres twin), is written with `label_set_id = 0` and
   the sorted union of its sources' removals (`labels.removals_of`). The conversation
   titler titles a thread from its plain turns and stores their removals on the thread. An
-  item's links, facets and derivation record (`item_links`, `document_facets`,
-  `item_derivations`) copy the owner document head's label columns, its set id included,
-  tombstones too, so a shadow owner's rows carry its set id; `item_link_ends` takes them
-  through its view, and a source removal's facet tombstone takes them from the item's
-  record, since the item-keyed facet copy holds none. An owner whose head took other label
-  columns since its record was written writes its links and facet values again. These
-  seven tables are the `carries_removals` tables.
+  item's links, a board listing's among them, facets and derivation record (`item_links`,
+  `document_facets`, `item_derivations`) copy the owner document head's label columns, its
+  set id included, tombstones too, so a shadow owner's rows carry its set id;
+  `item_link_ends` takes them through its view, and a source removal's facet tombstone
+  takes them from the item's record, since the item-keyed facet copy holds none. An owner
+  whose head took other label columns since its record was written writes its links and
+  facet values again, and a board listing writes again a member link whose owner's label
+  columns changed. These seven tables are the `carries_removals` tables.
 - Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
   is a shadow row or carries a label set or removals derives no link, facet or record: the
   rows its source wrote are tombstoned and its record reads `pending`, so the sync's

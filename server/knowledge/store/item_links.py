@@ -399,7 +399,8 @@ def _owns_term(column: str) -> str:
 # direction, in every namespace, and the rest filters inside that range.
 _OWNED_END_ROWS: Final = (
     "SELECT end_address, owner_uri, asserter, other_address, "
-    "toString(authority) AS authority, attributes, asserted_revision "
+    "toString(authority) AS authority, attributes, asserted_revision, label_set_id, "
+    "reach_removed "
     f"FROM {ENDS_TABLE} FINAL "
     "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} "
     "AND relation = {relation:String} AND direction = {direction:String} "
