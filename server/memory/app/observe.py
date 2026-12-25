@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core import pg
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, get_client, own_write_reads
 from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value as _content_sha256
@@ -348,7 +348,9 @@ async def _set_capture_expiry(
     if not pg.enabled():
         if settings.retention_memory_days > 0:
             return "table_retention"
-        namespace = await registration.namespace_row(input.org, input.namespace, ch=ch)
+        # A newly configured window must be visible on the next capture, even on a replica.
+        with own_write_reads():
+            namespace = await registration.namespace_row(input.org, input.namespace, ch=ch)
         if namespace and int(namespace.get("retention_days") or 0) > 0:
             return "table_retention"
     row.update(

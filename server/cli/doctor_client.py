@@ -638,7 +638,9 @@ def namespace_check(namespace: str, rows: list[dict[str, Any]], token: str, auth
     writers = sorted(
         str(r["namespace"])
         for r in rows
-        if r.get("role") in _HOOK_WRITERS and r.get("namespace") and r.get("kind") != "code"
+        if r.get("role") in _HOOK_WRITERS
+        and r.get("namespace")
+        and (r.get("kind") or "memory") == "memory"
     )
     fix = (
         f"Set LOOM_NAMESPACE or `namespace` in ~/.loom/config.json to one of {writers}."

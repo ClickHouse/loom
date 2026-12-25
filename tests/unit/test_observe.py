@@ -142,7 +142,10 @@ async def test_capture_keeps_the_table_deletion_schedule(
     ch = install_ch(StubCH())
 
     async def namespace_row(org, namespace, **kw):
+        from server.core.ch import query_settings
+
         assert not postgres and not deployment_days
+        assert query_settings()["select_sequential_consistency"] == 1
         assert (org, namespace, kw["ch"]) == ("org", "team", ch)
         return {"retention_days": local_days} if local_days is not None else None
 
