@@ -3374,7 +3374,7 @@
           "default": 600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit reads, the labelled tables' full reads) waits; past it the line fails."
+          "description": "Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit reads, the labelled tables' full reads, the working-memory blocks stored in a shadow) waits; past it the line fails."
         },
         "document_blob_gc_enabled": {
           "default": true,
@@ -4131,7 +4131,7 @@
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
           "type": "number",
-          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
+          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
         },
         "jwt_trusted_issuers": {
           "default": "",

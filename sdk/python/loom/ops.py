@@ -9080,6 +9080,21 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
     "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
+    "working_memory.append": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+    },
+    "working_memory.replace": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+    },
+    "working_memory.set": {
+        "derived_from_complete": "label_checked",
+        "derived_from_run": "label_checked",
+        "labels": "label_checked",
+    },
     "agents.connected": {"reply_offset": ""},
     "assistant.ask": {"audience": "audience"},
     "blacklist.list": {"reply_offset": "", "audience": "audience"},
@@ -9964,6 +9979,9 @@ STORES_CONTENT: frozenset[str] = frozenset(
         "knowledge.upsert",
         "memory.pin",
         "memory.set",
+        "working_memory.append",
+        "working_memory.replace",
+        "working_memory.set",
     }
 )
 
@@ -18744,6 +18762,7 @@ class RestingDocumentOut(TypedDict, total=False):
     namespace: Required[str]
     source_uri: Required[str]
     title: Required[str]
+    source_class: NotRequired[str]
 
 
 class DecisionPrBlockInput(TypedDict, total=False):
@@ -32359,6 +32378,7 @@ class MemorySetPeer(TypedDict, total=False):
     excerpt: NotRequired[str]
     valid_at: NotRequired[Optional[str]]
     similarity: NotRequired[float]
+    source_class: NotRequired[str]
 
 
 class OntologyNote(TypedDict, total=False):
@@ -33076,6 +33096,7 @@ class BacklinkEdge(TypedDict, total=False):
 class BacklinkRelated(TypedDict, total=False):
     memory_key: Required[str]
     shared_entities: NotRequired[list[str]]
+    source_class: NotRequired[str]
 
 
 class MemoryBriefInput(TypedDict, total=False):
@@ -34678,6 +34699,7 @@ class DigestRow(TypedDict, total=False):
     valid_at: NotRequired[Optional[str]]
     created_at: NotRequired[Optional[str]]
     version: NotRequired[int]
+    source_class: NotRequired[str]
 
 
 class MemoryEvidenceInput(TypedDict, total=False):
@@ -34810,6 +34832,7 @@ class EvidenceChunk(TypedDict, total=False):
     line_end: NotRequired[int]
     created_at: NotRequired[str]
     source_url: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class EvidenceDigest(TypedDict, total=False):
@@ -34821,6 +34844,7 @@ class EvidenceDigest(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     valid_at: NotRequired[str]
     created_at: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class EvidenceEdge(TypedDict, total=False):
@@ -34832,6 +34856,7 @@ class EvidenceEdge(TypedDict, total=False):
     confidence: NotRequired[float]
     explanation: NotRequired[str]
     created_at: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryExposureSummaryInput(TypedDict, total=False):
@@ -35134,6 +35159,7 @@ class CheckoutLinesOut(TypedDict, total=False):
 class HookMarkRow(TypedDict, total=False):
     "An open mark of the repository document read."
 
+    source_class: NotRequired[str]
     location: Required[str]
     section: Required[str]
     section_path: NotRequired[list[str]]
@@ -35976,6 +36002,7 @@ class MemoryInstructionsPlanOutput(TypedDict, total=False):
     already_stated: NotRequired[list["InstructionLine"]]
     close: NotRequired[list["InstructionLine"]]
     refused: NotRequired[list["InstructionRefusal"]]
+    copied: NotRequired[list["InstructionCopied"]]
     reason: NotRequired[
         Literal[
             "",
@@ -36047,6 +36074,16 @@ class InstructionRefusal(TypedDict, total=False):
         ]
     ]
     detail: NotRequired[str]
+
+
+class InstructionCopied(TypedDict, total=False):
+    "A memory whose text was copied from outside Loom, which the plan writes into no"
+
+    memory_id: Required[str]
+    key: Required[str]
+    namespace: Required[str]
+    source_class: Required[str]
+    reason: NotRequired[str]
 
 
 class InstructionsScanned(TypedDict, total=False):
@@ -36204,6 +36241,7 @@ class MemoryLineageOutput(TypedDict, total=False):
     rationale: NotRequired[str]
     source_trace: NotRequired[str]
     source_resource_id: NotRequired[str]
+    source_class: NotRequired[str]
     mechanism: NotRequired[Literal["auto", "review", "import", "unknown"]]
     supporters: NotRequired[list["LineageSupporter"]]
     candidate: NotRequired[Optional["LineageCandidate"]]
@@ -36762,6 +36800,7 @@ class OutlineSession(TypedDict, total=False):
     headline: NotRequired[str]
     key_facts: NotRequired[int]
     rows: NotRequired[int]
+    source_class: NotRequired[str]
 
 
 class OutlineHub(TypedDict, total=False):
@@ -37679,6 +37718,7 @@ class MemoryRelatedOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     results: Required[list["MemoryRelatedHit"]]
     source_entities: Required[list[str]]
+    source_class: NotRequired[str]
     reason: NotRequired[str]
     identity: NotRequired[Optional[list["IdentityEntry"]]]
 
@@ -37692,6 +37732,7 @@ class MemoryRelatedHit(TypedDict, total=False):
     content_excerpt: Required[str]
     overlap_count: Required[int]
     shared_entities: Required[list[str]]
+    source_class: NotRequired[str]
 
 
 class MemoryResolveOrphanDuplicatesInput(TypedDict, total=False):
@@ -38291,6 +38332,7 @@ class SearchTraceHit(TypedDict, total=False):
     rank: Required[int]
     source: NotRequired[str]
     parent_memory_key: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemorySearchTraceLogInput(TypedDict, total=False):
@@ -38337,6 +38379,7 @@ class SearchTraceLogRow(TypedDict, total=False):
     ts: Required[str]  # date-time as ISO-8601 text
     agent: Required[str]
     query: Required[str]
+    source_class: NotRequired[str]
     returned_keys: Required[list[str]]
     returned_scores: Required[list[float]]
     top_k: Required[int]
@@ -38899,6 +38942,7 @@ class MemoryTimelineEntry(TypedDict, total=False):
     valid_at: NotRequired[Optional[str]]
     created_at: Required[str]  # date-time as ISO-8601 text
     namespace: NotRequired[str]
+    source_class: NotRequired[str]
 
 
 class MemoryTouchInput(TypedDict, total=False):
@@ -48421,6 +48465,9 @@ class WebhookRemoveOutput(TypedDict, total=False):
 class WorkingMemoryAppendInput(TypedDict, total=False):
     "Append text to a working-memory block, creating it when missing."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -48435,6 +48482,9 @@ class WorkingMemoryAppendInput(TypedDict, total=False):
 class WorkingMemoryAppendBody(TypedDict, total=False):
     "Append text to a working-memory block, creating it when missing."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -48447,6 +48497,9 @@ class WorkingMemoryAppendBody(TypedDict, total=False):
 
 
 class WorkingMemoryMutationOutput(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     block_key: Required[str]
     version: Required[int]
     char_limit: Required[int]
@@ -48575,6 +48628,9 @@ class WorkingMemoryBlock(TypedDict, total=False):
 
 
 class WorkingMemoryReplaceInput(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -48587,6 +48643,9 @@ class WorkingMemoryReplaceInput(TypedDict, total=False):
 
 
 class WorkingMemoryReplaceBody(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]
@@ -48601,6 +48660,9 @@ class WorkingMemoryReplaceBody(TypedDict, total=False):
 class WorkingMemorySetInput(TypedDict, total=False):
     "Overwrite one working-memory block."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: Required[str]
     namespace: Required[str]
     agent: Required[str]
@@ -48615,6 +48677,9 @@ class WorkingMemorySetInput(TypedDict, total=False):
 class WorkingMemorySetBody(TypedDict, total=False):
     "Overwrite one working-memory block."
 
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     org: NotRequired[str]
     namespace: NotRequired[str]
     agent: NotRequired[str]

@@ -446,6 +446,20 @@ test("named refusals print one line each, with the skill pointer for a procedure
   ]);
 });
 
+test("an x line names each memory left out for its copied text, with the reason the server gives", () => {
+  const reason = "copied from outside Loom, so never written into an instruction file";
+  const copied = [
+    { memory_id: "m-1", key: "deploy/order", namespace: "ns", source_class: "imported", reason },
+    { memory_id: "m-2", key: "release/tags", namespace: "ns", source_class: "external" },
+  ];
+  const out = base({ reason: "all_stated", copied, scanned: { namespaces: ["ns"], marked: 1 } });
+  const lines = cli.renderPlan(out, WORDS).split("\n");
+  assert.deepEqual(lines.slice(1, 3), [
+    `  x Left out deploy/order (m-1): ${reason}.`,
+    "  x Left out release/tags (m-2): copied from outside Loom.",
+  ]);
+});
+
 test("one ! line lists every private rule, and an = line not applied carries the entry's marker", () => {
   const own = { own_namespace: true };
   const out = base({

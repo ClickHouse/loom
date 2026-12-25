@@ -683,7 +683,9 @@ class AuthSettings(BaseModel):
     # every refresh reads them in full.
     jwt_revocation_full_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Oldest revocation snapshot a process still trusts, seconds. Past it
-    # (refreshes keep failing) every bearer is refused with a retryable 503.
+    # (refreshes keep failing) every bearer is refused with a retryable 503 and,
+    # with auth required, /v1/health/ready answers 503; the turn of a crawl
+    # source is refused and the weekly reminder pass holds.
     # A subject's cached grants, and an org's namespace classifications, are trusted
     # as long when a re-read fails.
     jwt_revocation_max_stale_seconds: float = 600.0
@@ -1357,7 +1359,8 @@ class ClickHouseSettings(BaseModel):
     # fails unrecorded and the view stays stopped until a retry.
     migrate_view_drain_timeout_s: int = 900
     # Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit reads,
-    # the labelled tables' full reads) waits; past it the line fails.
+    # the labelled tables' full reads, the working-memory blocks stored in a shadow) waits;
+    # past it the line fails.
     doctor_rollback_scan_timeout_s: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
     # --- vector search ---

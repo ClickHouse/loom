@@ -2669,13 +2669,14 @@ name, then registrations, then repository sets), the waiting channels (the longe
 waiting first), the described items, the other items (each the most documents first),
 the summary lines, and the pushed sets (per namespace, the most documents first). A page
 holds at most 5,000 entries and, under a reply budget (`reply_chars`, or an MCP
-connection's), the entries that fit; over HTTP with no `reply_chars` it is the whole
-answer up to 5,000 entries. A cut page is `truncated`: `cut` names why (`reply_budget`,
-`transport_ceiling`, or `cap` at 5,000 entries) and how many entries remain, and `next`,
-the same call as `cut.next`, reads on with the request's own fields and a `cursor`. A
-page takes the entries after the cursor in order and stops at the first that does not
-fit, so following `next` to the end serves each entry once while no page says
-`set_changed` (below). An entry too long for a
+connection's), the entries that fit, each measured as dumped with a live operation's
+`example` as the connection calls it (through `loom_op` it is longer than its dump);
+over HTTP with no `reply_chars` it is the whole answer up to 5,000 entries. A cut page
+is `truncated`: `cut` names why (`reply_budget`, `transport_ceiling`, or `cap` at 5,000
+entries) and how many entries remain, and `next`, the same call as `cut.next`, reads on
+with the request's own fields and a `cursor`. A page takes the entries after the cursor
+in order and stops at the first that does not fit, so following `next` to the end serves
+each entry once while no page says `set_changed` (below). An entry too long for a
 cursor to name, such as a pushed set whose tag runs to thousands of characters, is left
 out of every answer. An item or waiting channel whose card the page does not serve
 brings the card's header: its `type`, `namespace`, `name`, `kind`, `engine`, `owner` and
@@ -5176,14 +5177,15 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   transcripts (`transcripts: all`, with the credential's scope for them) answers
   `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
   written from that transcript and not transcribed, so its hours are at most the figure.
-  A count stopped at 2,000 files or meetings, by the time bound
-  or a rate limit, by a search the store did not finish, or at a recursive folder's
-  subfolders, which it does not walk, answers `cut: true`: like an estimated one, its
-  hours are a floor. A Drive source whose copies are not derived again (strict mode, or a
-  source that is not rolling) transcribes each file once, as it is new or changed: its
-  `audio_hours_per_window` and `window_days` are null, `fits` is true, and only the first
-  sync is projected. A read that fails otherwise answers no `transcription` and
-  `transcription_unread: true`; the dry run or check answers as it would without it. A
+  A count stopped at 2,000 files or meetings, by the time bound or a rate limit, by a
+  search or listing the store did not finish, or at a recursive folder's subfolders, which
+  it does not walk, answers `cut: true`, its hours a floor. A recording scope's hours
+  scaled from the people read answer `cut: true` too, and like `estimated` lengths they
+  are an estimate, not a floor. A Drive source whose copies are not derived again (strict
+  mode, or a source that is not rolling) transcribes each file once, as it is new or
+  changed: its `audio_hours_per_window` and `window_days` are null, `fits` is true, and
+  only the first sync is projected. A read that fails otherwise answers no `transcription`
+  and `transcription_unread: true`; the dry run or check answers as it would without it. A
   connected source answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after the
   answer, `loom knowledge source check` after its text, and the dashboard under the
@@ -7950,8 +7952,9 @@ that still did not fit, names no continuation or `cut.remaining`, leaves out the
 `hidden_passages` and `bidi_controls` it no longer holds and says `complete: false`. When
 the transport cuts one of the answer's lists instead, `cut.dropped` counts the entries
 left out and the page's text, `range`, `cut.next` and `complete` stay as they were. An HTTP call that sends no `reply_chars` gets the whole span in one
-answer, and a budget too small for any text is refused with
-`reason: "reply_budget_too_small"` and the least budget that serves a page.
+answer. A budget that leaves a page less than 256 characters of room, as the reply
+escapes the text, is refused with `reason: "reply_budget_too_small"` and the least budget
+that serves a page, unless the rest of the span fits in that room.
 
 ```bash
 loom docs cat docs/runbook.md --chars 100:200
@@ -9705,6 +9708,12 @@ Each source answers on its own: `moved: true`, or a `reason`:
 | `busy`       | Another write of the source or the place holds it or took it since it was read, a publication or an ingest of it is still to land, its original was refused by the object store, its claim was cut off, or its copy did not finish and was taken back; a cut-off can leave it in both places; try again shortly.                                                                                                                               |
 | `erased`     | An erasure that has not finished may reach the document or the place it goes, or an erasure that skipped a document under legal hold still waits on the document's address or on the one it would take ([documents under legal hold](#documents-under-legal-hold)); the document stays where it was.                                                                                                                                           |
 | `suppressed` | The place it goes keeps out a person's words this meeting or chat holds ([a speaker erasure](memory/retention-and-erasure.md#erasing-a-persons-words)): the copy would need its text or title changed, which a move cannot do. A document of any kind is refused too when an erasure there deleted the document at its source whole and its text still names the person. `suppression_entry` names the entry; the document stays where it was. |
+
+A document with a label set, entries or any removal refuses the whole call with 422
+`LABELLED_COPY_REFUSED`, and nothing moves: its copy would be stored in `to_namespace`
+itself and served to every reader there, whatever its label allows. The refusal names each
+such document (`labelled`). A document stored in the namespace's derived shadow answers
+`not_found`: the move reads only `namespace` ([labels](../architecture/labels.md)).
 
 A move takes the source's claim in both namespaces, as a restore does in one. It writes the
 new place first and deletes the old one last, so a move cut off between the two leaves the
