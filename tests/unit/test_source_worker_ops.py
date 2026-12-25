@@ -2272,7 +2272,10 @@ def test_an_inflating_payload_is_refused_at_the_bound(world: _World, library: _L
     assert library.writes == writes and library.embedder.calls == 1
     # A text at the bound inflates whole, and the bounds are the ones the op states.
     at = "a" * MAX_LIVE_TEXT_BYTES
-    assert observations.inflate(_gzip(at), "gzip", limit=MAX_LIVE_TEXT_BYTES) == at
+    assert observations.inflate(_gzip(at), "gzip", limit=MAX_LIVE_TEXT_BYTES) == (
+        at,
+        MAX_LIVE_TEXT_BYTES,
+    )
     assert (MAX_LIVE_TEXT_BYTES, observations.MAX_PAYLOAD_CHARS) == (4_000_000, 8_000_000)
 
 

@@ -705,8 +705,10 @@ The label is gathered from:
   with `setting: label_person_writes`, on every op;
 - the run the write cites in `derived_from_run`, once the writer may cite it: a run of its
   own family, or of a bot that names the writer its companion writer, begun within
-  `LOOM_RUN_READS_RETENTION_DAYS`. Any other run is refused 422 `derivation_unknown`, with
-  one body for every case;
+  `LOOM_RUN_READS_RETENTION_DAYS`. That bot's run must hold a read, in it or a run it
+  continues. The writer's own run that read nothing adds nothing: with no other evidence,
+  the write is stored as content from outside Loom. Any other run is refused 422
+  `derivation_unknown`, with one body for every case;
 - each `derived_from` item the writer reads (`memory:<namespace>/<key>` or
   `knowledge:<namespace>/<source_uri>` on the memory writes, a source document on
   `knowledge.upsert`): its namespace, the namespaces that namespace's default label names,
@@ -818,7 +820,8 @@ the bots that wrote.
 entry's label before anything is written (`bulk_labels.write_labelled`,
 `writes.handle_knowledge_bulk_add_op`). The run evidence is read once per call: inside
 `labels.one_call`, the request run's record, the token run's, a cited run's, each
-`derived_from` item and whether the target labels people's writes are each read once, and
+`derived_from` item and whether the target labels people's writes are each read once (a
+cited run refused 422 `derivation_unknown` is read again for each entry that cites it), and
 each entry adds the items it cites and its declarations. Each entry's label also keeps the
 label of the version it replaces when the writer is served that version: a memory key's
 versions under the target and its shadow are read for every key at once

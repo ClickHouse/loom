@@ -391,6 +391,10 @@ operation.
   the worker package calls it while a turn's reader holds a page;
   `loom call knowledge.source.worker.renew`; over MCP, through `loom_op`. Not in the
   dashboard: no person renews a turn's share ([turns](#turns)).
+- `knowledge.source.worker.put_batch` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerput_batch)):
+  a worker subject calls it inside a turn to upload up to 500 documents at once;
+  `loom call knowledge.source.worker.put_batch`; over MCP, through `loom_op`. Not in the
+  dashboard: no person uploads a turn's documents ([turns](#turns)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential. A Slack source's private channels
@@ -1769,7 +1773,17 @@ document id, revision and link in its metadata, and the worker subject that uplo
 as `source_worker_subject`. An imported document is never mined into memories. `put`
 answers `stored`, `unchanged`, `too_large` (a text over 4,000,000 bytes), `over_cap`
 or `over_budget`, and 409 `SOURCE_ADDRESS_TAKEN` when a document the source does not
-own is at the document's address.
+own is at the document's address. A worker whose claim lists `put_batch` in
+`server_features` can upload up to 500 documents in one call with
+`knowledge.source.worker.put_batch` (experimental), and send a document type the
+deployment's extractor converts, such as a PDF, as its bytes. Each entry is decided as
+its `put` would be, except that a new revision of a copy's text, or a list due a
+refresh, is written whole and answers `stored` where `put` rewrites the row alone and
+answers `unchanged`. Each entry is written whole or not at all, and the call stops at the
+first entry that fails: that entry answers `failed` with its error code and every later
+one `not_attempted`. A call sent again with its idempotency key answers what the first
+answered and writes nothing
+([a worker subject's turn](../architecture/document-sources.md#a-worker-subjects-turn)).
 
 A `put` of new text under an address a
 [required regression suite](regression-suites.md#a-document) covers answers 409
@@ -8234,9 +8248,11 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `more: --cursor <cursor>` on a page ordered by date,
   `--machine-authored demote|include|exclude` for the passages bots and agents wrote,
   and `--explain`, and any other field of `knowledge.search` as `name=value` after the
-  query. When the answer's coverage is not complete, its gaps and its sentence go to
-  stderr, with `--json` too. It exits 0 when a passage was printed, 1 when none matched
-  and 2 when the search could not run.
+  query. `--namespace docs,docs-internal` searches those namespaces alone: the search acts
+  in the first and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so
+  a `namespaces=` token beside the list is refused. When the answer's coverage is not
+  complete, its gaps and its sentence go to stderr, with `--json` too. It exits 0 when a
+  passage was printed, 1 when none matched and 2 when the search could not run.
 - `loom docs cat <address>` prints a document as stored; `--lines A:B` (or `A:` to the
   end, or `A` alone) prints a range, and `-n` prints each line as `path:line:text`.
   [Several addresses](#several-documents-in-one-call) are read in one call, each under a
@@ -8245,9 +8261,11 @@ loom docs search 'token validation' --folder docs/ --top-k 5
   `path:line:text`, `-E` reads the pattern as RE2, `-i` ignores case, and `-C N` prints
   context lines as `path-line-text` with `--` between groups that do not touch. It
   follows the cursors up to `--limit` lines (10,000 by default).
-- `--in NS ...` reads more namespaces; a path is then
-  `knowledge:<namespace>/<source_uri>`, which `cat` reads back. A path may hold `:`: split
-  a line at the first `:<digits>:`.
+- `--in NS ...` reads more namespaces, as does a comma-separated `--namespace`
+  (`--namespace docs,docs-internal`), which acts in its first name. `ls`, `grep`,
+  `covering` and `search` take such a list, each name stripped and a repeat read once;
+  every other command takes one name. A path is then `knowledge:<namespace>/<source_uri>`,
+  which `cat` reads back. A path may hold `:`: split a line at the first `:<digits>:`.
 - On a terminal, a character that is not printable is shown escaped; piped output is the
   text as stored.
 - Exit codes are grep's: 0 when something was printed, 1 when nothing was (an empty

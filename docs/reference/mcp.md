@@ -684,6 +684,10 @@ part does not list them; a call that sends them is served.
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
 
+`include_superseded: true` also serves the memories a later write replaced, each labelled
+as replaced ([replaced facts](../features/unified-search.md#replaced-facts)). No listing
+names it; a call that sends it is served.
+
 `expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
 as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
 with a `coding` or `tasks` part does not list it, and `context` alone hides it
@@ -905,6 +909,7 @@ does.
 | `live_deadline_ms`    | hidden | Milliseconds `live` may take.                                                                     |
 | `reviewed_only`       | hidden | Only memory a person other than its writer verified.                                              |
 | `include_scoped`      | hidden | Also memories kept for one session, branch or person.                                             |
+| `include_superseded`  | hidden | Also memories a later write replaced, each labelled as replaced.                                  |
 | `include_turns`       | hidden | Every cited turn of a meeting or chat document hit.                                               |
 | `coverage`            | hidden | `full` lists every leg, source and namespace.                                                     |
 | `lifecycle`           | hidden | How hits of archived sources rank.                                                                |
@@ -1096,12 +1101,12 @@ The default listing is 9 tools, 22,677 bytes (22.7 KB) and 5,669 tokens. The bud
 | `core`, `compact` | 9 | 14,040 | 14.0 | 3,510 |
 | `core`, `full` | 9 | 106,019 | 106.0 | 26,504 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,541 | 36.5 | 9,135 |
-| `coding`, `standard` | 24 | 42,625 | 42.6 | 10,656 |
-| `coding`, `compact` | 24 | 29,775 | 29.8 | 7,443 |
-| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,118 | 16.1 | 4,029 |
-| `coding`, `plugin` | 21 | 26,868 | 26.9 | 6,717 |
+| `coding`, `standard` | 24 | 42,503 | 42.5 | 10,625 |
+| `coding`, `compact` | 24 | 29,623 | 29.6 | 7,405 |
+| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 15,966 | 16.0 | 3,991 |
+| `coding`, `plugin` | 21 | 26,716 | 26.7 | 6,679 |
 | `coding`, `plugin`, `mode=memory` | 7 | 10,549 | 10.5 | 2,637 |
-| `coding`, `plugin`, `mode=code` | 14 | 16,186 | 16.2 | 4,046 |
+| `coding`, `plugin`, `mode=code` | 14 | 16,034 | 16.0 | 4,008 |
 | `atomic`, `standard` | 11 | 24,972 | 25.0 | 6,243 |
 | `tasks`, `standard` | 16 | 19,434 | 19.4 | 4,858 |
 | `tracker`, `standard` | 16 | 24,984 | 25.0 | 6,246 |
@@ -1110,7 +1115,7 @@ The default listing is 9 tools, 22,677 bytes (22.7 KB) and 5,669 tokens. The bud
 | `all`, `standard` | 80 | 125,406 | 125.4 | 31,351 |
 | `context`, `standard` | 4 | 12,809 | 12.8 | 3,202 |
 | `core+context`, `standard` | 11 | 30,408 | 30.4 | 7,602 |
-| `coding+context`, `standard` | 26 | 51,829 | 51.8 | 12,957 |
+| `coding+context`, `standard` | 26 | 51,707 | 51.7 | 12,926 |
 
 Other combinations of the selectors:
 
@@ -1124,15 +1129,15 @@ Other combinations of the selectors:
 | `all`, `compact` | 80 | 92,375 | 92.4 | 23,093 |
 | `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
 | `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
-| `coding+context`, `compact` | 26 | 39,636 | 39.6 | 9,909 |
+| `coding+context`, `compact` | 26 | 39,484 | 39.5 | 9,871 |
 | `all`, `full` | 80 | 535,744 | 535.7 | 133,936 |
-| `coding+tracker`, `standard` | 34 | 53,683 | 53.7 | 13,420 |
+| `coding+tracker`, `standard` | 34 | 53,561 | 53.6 | 13,390 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 148,278 | 148.3 | 37,069 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,536 | 81.5 | 20,384 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,272 | 44.3 | 11,068 |
 | `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 149,313 | 149.3 | 37,328 |
-| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,754 | 26.8 | 6,688 |
-| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,072 | 16.1 | 4,018 |
+| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,602 | 26.6 | 6,650 |
+| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,920 | 15.9 | 3,980 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: mcp_footprint -->
