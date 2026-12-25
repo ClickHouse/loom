@@ -182,7 +182,7 @@ def _legs(out: ContextPackOutput) -> list[tuple[str, str, str | None]]:
     return [(leg.leg, leg.state, leg.reason) for leg in out.coverage.legs]
 
 
-@pytest.mark.parametrize("deadline_ms", [0, 60000])
+@pytest.mark.parametrize("deadline_ms", [0, 60000], ids=["no_deadline", "deadline"])
 async def test_the_pack_waits_for_an_advisory_section_only_while_its_other_sections_run(
     monkeypatch: pytest.MonkeyPatch, deadline_ms: int
 ) -> None:
