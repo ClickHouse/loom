@@ -23,7 +23,8 @@ LOOM_BASE_URL=http://localhost:7777 pytest tests/integration -q \
   --ignore=tests/integration/test_mirror_checked_list_http.py \
   --ignore=tests/integration/test_per_item_reads.py \
   --ignore=tests/integration/test_cross_principal_leakage.py \
-  --ignore=tests/integration/test_read_scope_isolation.py
+  --ignore=tests/integration/test_read_scope_isolation.py \
+  --ignore=tests/integration/test_role_matrix.py
 ```
 
 The CI job (`.github/workflows/ci.yml`, job `integration`) sets these
@@ -128,6 +129,9 @@ masked by `_redact.redact`.
 - `test_read_scope_isolation.py` sends every operation under a token narrowed to
   one user; an operation it cannot build a body for fails it. It seeds and reads
   memory through Loom's store, so under the Postgres authority it checks the heads.
+- `test_role_matrix.py` checks every role, alone and held together, against every
+  kind of namespace an org holds, and every path across orgs against a made-up name or
+  id.
 - `test_restricted_namespace_leakage.py` covers restricted namespaces and
   their audit rows.
 - `test_read_ops_never_5xx.py` covers a purged namespace.

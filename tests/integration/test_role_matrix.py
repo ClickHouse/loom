@@ -1,0 +1,1012 @@
+"""The role matrix: every role Loom gives, alone and held together, against every kind of
+namespace an org holds, over real HTTP against a server that requires auth
+(docs/architecture/security.md, operators and tenant content).
+
+The world, seeded through ops: the operators' org O, with a standard namespace and a
+member's own namespace; org A, with a standard namespace S, a restricted namespace R and
+its admin, member M's own namespace and personal collection, a shared collection C and a
+repository; org B; and, per case, a person removed from A and an org D deleted. Twenty
+principals act there, numbered as `_PRINCIPALS` names them: the platform admin as a
+member of O (with no platform grant, with a writer platform grant on S, after that grant
+expired, and from a third-party session, which wields nothing), an operations token, A's
+org admin (its own token, a token it delegated, its own sign-in), S's admin, writer and
+viewer, M, an agent scoped to S, a token S's writer delegated, B's org admin, a token of
+org `*`, a member granted R after signing in, a member who joined S by an invitation, the
+installer (platform admin and org admin of O) and an org admin of O with no platform
+role. M's handle is the subject of the platform admin's tokens, so a read under the bare
+name in A would admit them to M's namespaces.
+
+Each principal reads, writes, lists, searches and grants on each target, and the answers
+are compared with what its rule gives, as one table. Across orgs every path answers a
+missing row, an empty list or the refusal any id gets, and a refusal of an existing name
+or id reads as one of a made-up one. A removed person and a deleted org are read by no one.
+
+The file runs in every tenant-isolation check, Loom Lite's included, so it uses only what
+a ClickHouse-only deployment serves: no org connection or SCIM, an invitation through the
+link in its answer, an org deletion checked by its refusals (the physical deletion and its
+receipt are test_org_delete_schedule_ch.py's). Every principal is a token minted with the
+test signing key with the claims its real path gives it: an org admin's token carries
+org_admin, and a sign-in is a session token of the person's roles, so no principal needs
+an org admin row or a directory. The Postgres checks run with no router (no LOOM_CELL),
+where the deployment keeps no org directory: `org.create`, `org.update` and `org.delete`
+answer 503 there, which the file asserts, and orgs are only named. A server without the
+repository-job sandbox, as CI's, adds no repository from a request, so the repository's
+registry entry is written through the store call `code.repo.add` makes.
+"""
+
+from __future__ import annotations
+
+import base64
+import dataclasses
+import hashlib
+import json
+import os
+import time
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+
+from tests.integration import _in_process
+from tests.integration._eventually import acl_change_adopted, registry_change_adopted, wait_until
+from tests.integration._resources import past_rate_limit_sync, unique_org
+
+KEY = "rm/fact/canary"
+# What a refusal, a missing row or an empty answer may be; never a 5xx.
+_HIDDEN = (200, 403, 404)
+_PRINCIPALS = {
+    1: "platform admin, member of O, no platform grant",
+    2: "the same, with a live writer platform grant on S",
+    3: "the same, after that grant expired",
+    4: "the same, from a third-party session",
+    5: "platform-admin operations token",
+    6: "A's org admin, own token",
+    7: "a token A's org admin delegated",
+    8: "A's org admin's own sign-in, granted writer on R",
+    9: "S's admin",
+    10: "S's writer",
+    11: "S's viewer",
+    12: "member M",
+    13: "an agent scoped to S at viewer",
+    14: "a token S's writer delegated at viewer",
+    15: "B's org admin",
+    16: "a writer token of org *",
+    17: "a member granted writer on R after signing in",
+    18: "a member who joined S by a writer invitation",
+    19: "the installer: platform admin and org admin of O",
+    20: "an org admin of O with no platform role",
+}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _server_requires_a_bearer(control_plane_url: str) -> None:
+    """The matrix runs against a server that requires a bearer, as the tenant-isolation
+    checks do: one that admits a call without a token has no roles to check."""
+    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
+    assert r.status_code == 401, (
+        f"a call without a bearer got {r.status_code}: run this file against a server "
+        "with LOOM_AUTH_REQUIRED=true"
+    )
+
+
+def _mint(subject: str, org: str, namespaces: list[str], roles: list[str], **claims: Any) -> str:
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        subject=subject, org=org, namespaces=namespaces, roles=roles, ttl_seconds=3600, **claims
+    )
+
+
+def _person(subject: str, org: str, roles: list[str], *, own: str = "", **claims: Any) -> str:
+    """A person's token, whose claim names their own namespace: what else they reach,
+    their grants and their roles decide."""
+    namespaces = [own or f"personal-{subject}"]
+    return _mint(subject, org, namespaces, roles, is_service_account=False, **claims)
+
+
+def _sign_in(subject: str, org: str, roles: list[str], *, first_party: bool = True) -> str:
+    """A sign-in session's token of the person's roles: Loom's own (`first_party`, the
+    dashboard or `loom login`), or a third-party client's, which wields no operations role
+    and holds no org admin's reach."""
+    session = f"s-{uuid.uuid4().hex[:8]}"
+    return _person(subject, org, roles, session_id=session, first_party=first_party)
+
+
+def call(
+    base: str, token: str, op: str, body: dict[str, Any], *, timeout: float = 60.0
+) -> httpx.Response:
+    """`op` at its route, past any rate limit: the matrix sends many calls per token."""
+    headers = {"Authorization": f"Bearer {token}"}
+    with httpx.Client(base_url=base, timeout=timeout) as c:
+        return past_rate_limit_sync(lambda: c.post(f"/v1/{op}", json=body, headers=headers))
+
+
+def ok(base: str, token: str, op: str, body: dict[str, Any], **kw: Any) -> dict[str, Any]:
+    r = call(base, token, op, body, **kw)
+    assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
+    answer: dict[str, Any] = r.json()
+    return answer
+
+
+def _message(r: httpx.Response) -> str:
+    detail = r.json().get("detail")
+    return str(detail.get("message", "")) if isinstance(detail, dict) else str(detail)
+
+
+def _no_directory(r: httpx.Response) -> bool:
+    """Whether `r` is the answer of an org op where the deployment keeps no org directory."""
+    detail = r.json().get("detail") if r.status_code == 503 else None
+    return isinstance(detail, dict) and detail.get("code") == "ORG_REGISTRY_UNAVAILABLE"
+
+
+@dataclasses.dataclass
+class World:
+    base: str
+    tag: str
+    # Whether the deployment keeps an org directory, so `org.create` made A and B.
+    kept: bool
+    o: str
+    a: str
+    b: str
+    handle: str  # M's handle, and the platform admin's subject
+    s_o: str
+    p_ns: str
+    s: str
+    r: str
+    m_ns: str
+    c: str
+    repo: str
+    # principal -> token: 1-20 as `_PRINCIPALS` numbers them, P (a member of O), and the
+    # keepers of A's targets by name: R's admin, C's curator, the repository's maintainer.
+    tokens: dict[Any, str]
+    subjects: dict[Any, str]
+    # namespace -> the canary text written there
+    canary: dict[str, str]
+    # namespace -> the id of the canary's memory row
+    ids: dict[str, str]
+    # A's org pattern, an erasure of A, and a document in S
+    pattern_id: str
+    erasure_id: str
+    document: str
+
+    def __getitem__(self, who: Any) -> str:
+        return self.tokens[who]
+
+    def leaked(self, text: str, *, but: frozenset[str] = frozenset()) -> list[str]:
+        """The canaries in `text`, but those of the namespaces in `but`."""
+        return [ns for ns, value in self.canary.items() if ns not in but and value in text]
+
+
+_WORLDS: dict[str, World] = {}
+
+
+@pytest.fixture
+def world(control_plane_url: str, mint_test_token: Any) -> World:
+    """The seeded world, built once per server: no case changes what another reads (they
+    run in any order), so a removal and a deletion each make their own person and org."""
+    del mint_test_token  # requested for the test signer it sets up
+    if control_plane_url not in _WORLDS:
+        _WORLDS[control_plane_url] = _build(control_plane_url)
+    return _WORLDS[control_plane_url]
+
+
+def _directory_kept(base: str, operations: str, org: str) -> bool:
+    """Make `org` with `org.create`: True when it did. With no router under the Postgres
+    authority the deployment keeps no org directory and the op answers 503
+    `ORG_REGISTRY_UNAVAILABLE`; under the ClickHouse authority it always makes it."""
+    r = call(base, operations, "org.create", {"name": org})
+    if _no_directory(r):
+        health = httpx.get(f"{base}/v1/health", timeout=30.0).json()
+        assert health.get("storage_authority") == "postgres", r.text[:300]
+        return False
+    assert r.status_code == 200, r.text[:300]
+    return True
+
+
+def _canary(where: str) -> str:
+    return f"zqrolematrix{uuid.uuid4().hex[:10]} the {where} runbook keeps the night shift"
+
+
+def _write(base: str, token: str, org: str, ns: str, value: str, key: str = KEY) -> str:
+    body = {"org": org, "namespace": ns, "agent": "a", "memory_key": key, "value": value}
+    return str(ok(base, token, "memory.set", body)["memory_id"])
+
+
+def _tokens(o: str, a: str, b: str, sub: dict[Any, str], s: str, r: str) -> dict[Any, str]:
+    """Every principal's token but the delegated ones (7 and 14), which their parents mint
+    once the world holds what they delegate."""
+    member = ["writer", "platform_admin"]
+    # The platform admin as a member of O: Loom's own sign-in wields platform_admin beside
+    # the member role (1, 2 and 3 are one token, read before, during and after the grant).
+    one = _sign_in(sub[1], o, member)
+    tokens: dict[Any, str] = {1: one, 2: one, 3: one}
+    tokens[4] = _sign_in(sub[4], o, member, first_party=False)
+    tokens[5] = _mint(sub[5], "*", ["*"], ["platform_admin"])
+    tokens[6] = _person(sub[6], a, ["org_admin"], own="*")
+    tokens[8] = _sign_in(sub[8], a, ["org_admin"])
+    for n in (9, 10, 11, 12, 17, 18, "curator", "maintainer"):
+        tokens[n] = _sign_in(sub[n], a, ["writer"])
+    tokens[13] = _mint(sub[13], a, [s], [], ns_roles={s: "viewer"})
+    tokens[15] = _person(sub[15], b, ["org_admin"], own="*")
+    tokens[16] = _mint(sub[16], "*", ["*"], ["writer"])
+    tokens[19] = _sign_in(sub[19], o, ["org_admin", "platform_admin"])
+    tokens[20] = _sign_in(sub[20], o, ["org_admin"])
+    tokens["p"] = _sign_in(sub["p"], o, ["writer"])
+    tokens["keeper"] = _person(sub["keeper"], a, ["admin"], own=r)
+    return tokens
+
+
+def _build(base: str) -> World:
+    tag = uuid.uuid4().hex[:6]
+    o, a, b = unique_org("rm-ops"), unique_org("rm-a"), unique_org("rm-b")
+    handle = f"mara-{tag}"
+    sub: dict[Any, str] = {n: handle for n in (1, 2, 3, 4, 12)}
+    sub |= {5: f"sa:rm-ops-{tag}", 6: f"ann-{tag}", 8: f"ann-{tag}", 9: f"sid-{tag}"}
+    sub |= {10: f"wes-{tag}", 11: f"val-{tag}", 13: f"sa:rm-agent-{tag}", 15: f"ben-{tag}"}
+    sub |= {16: f"fleet-{tag}", 17: f"kit-{tag}", 18: f"ivy-{tag}", 19: f"root-{tag}"}
+    sub |= {20: f"olga-{tag}", "p": f"pat-{tag}", "keeper": f"kee-{tag}"}
+    sub |= {"curator": f"cur-{tag}", "maintainer": f"mai-{tag}"}
+    s, r, c, repo = f"rm-s-{tag}", f"rm-r-{tag}", f"col-rm-{tag}", f"rm-code-{tag}"
+    s_o, p_ns, m_ns = f"rm-so-{tag}", f"personal-{sub['p']}", f"personal-{handle}"
+    tokens = _tokens(o, a, b, sub, s, r)
+    kept = _directory_kept(base, tokens[5], a)
+    if kept:
+        assert _directory_kept(base, tokens[5], b)
+
+    # O: its org admin registers S_O; P's first call provisions P's own namespace.
+    ok(base, tokens[20], "namespace.register", {"org": o, "namespace": s_o, "owner_email": sub[20]})
+    canary = {ns: _canary(ns) for ns in (s_o, p_ns, s, r, m_ns, c)}
+    ids = {s_o: _write(base, tokens[20], o, s_o, canary[s_o])}
+    ids[p_ns] = _write(base, tokens["p"], o, p_ns, canary[p_ns])
+
+    # A: S by its admin, who grants its writer and viewer; R by its keeper, restricted; C by
+    # its curator; the repository by its maintainer; M's own namespace at M's first call.
+    ok(base, tokens[9], "namespace.register", {"org": a, "namespace": s, "owner_email": sub[9]})
+    for n, role in ((10, "writer"), (11, "viewer")):
+        grant = {"org": a, "namespace": s, "subject": sub[n], "role": role}
+        ok(base, tokens[9], "grants.create", grant)
+    registered = {"org": a, "namespace": r, "owner_email": sub["keeper"]}
+    ok(base, tokens["keeper"], "namespace.register", registered)
+    ok(base, tokens["keeper"], "namespace.register", {**registered, "classification": "restricted"})
+    ok(base, tokens["curator"], "collection.create", {"org": a, "namespace": c})
+    _repository(base, tokens["maintainer"], a, repo, sub["maintainer"])
+    changed = time.monotonic()
+    for ns, who in ((s, 9), (r, "keeper"), (m_ns, 12), (c, "curator")):
+        ids[ns] = _write(base, tokens[who], a, ns, canary[ns])
+
+    # A's org admin grants its own sign-in writer on R, and R's keeper grants kit, who had
+    # signed in already, writer there.
+    on_r = {"org": a, "namespace": r, "role": "writer"}
+    ok(base, tokens[6], "grants.create", {**on_r, "subject": sub[8]})
+    ok(base, tokens["keeper"], "grants.create", {**on_r, "subject": sub[17]})
+    # S's admin invites an email no account holds; ivy, signed in, opens the link.
+    invite = {"org": a, "namespace": s, "to": f"ivy-{tag}@example.com", "role": "writer"}
+    invited = ok(base, tokens[9], "grants.invite", invite)
+    assert invited["outcome"] == "invited", invited
+    (secret,) = parse_qs(urlsplit(invited["link_path"]).fragment)["invite"]
+    accept = {"org": a, "namespace": s, "secret": secret}
+    assert ok(base, tokens[18], "grants.accept_invite", accept)["role"] == "writer"
+    # The tokens A's org admin and S's writer delegate, through the route a person mints
+    # their tools' tokens by.
+    tokens[7] = _delegated(base, tokens[6], {})
+    tokens[14] = _delegated(base, tokens[10], {"namespaces": [s], "role": "viewer"})
+
+    pattern = {"org": a, "namespace": s, "pattern": f"rm-forbidden-{tag}", "scope": "org"}
+    pattern_id = str(ok(base, tokens[6], "blacklist.add", pattern)["pattern_id"])
+    erasure = {"org": a, "scope_type": "user_id", "scope_value": f"rm-nobody-{tag}"}
+    erasure_id = _erasure(base, tokens[6], {**erasure, "requester": sub[6]})
+    document = f"docs/runbook-{tag}.txt"
+    added = {"org": a, "namespace": s, "source_uri": document, "content": canary[s]}
+    added["original_bytes_b64"] = base64.b64encode(canary[s].encode()).decode()
+    ok(base, tokens[9], "knowledge.add", {**added, "original_filename": "runbook.txt"})
+    acl_change_adopted()
+    registry_change_adopted(changed)
+    w = World(
+        base,
+        tag,
+        kept,
+        o,
+        a,
+        b,
+        handle,
+        s_o,
+        p_ns,
+        s,
+        r,
+        m_ns,
+        c,
+        repo,
+        tokens,
+        sub,
+        canary,
+        ids,
+        pattern_id,
+        erasure_id,
+        document,
+    )
+    _searchable(w)
+    return w
+
+
+def _repository(base: str, token: str, org: str, namespace: str, maintainer: str) -> None:
+    """A repository its maintainer registered: the code namespace through
+    `namespace.register`, and its registry entry through the store call `code.repo.add`
+    makes, as a server without the repository-job sandbox adds none from a request."""
+    from server.code.app.index import repo_registry
+
+    body = {"org": org, "namespace": namespace, "owner_email": maintainer, "kind": "code"}
+    ok(base, token, "namespace.register", body)
+    _in_process.run(
+        lambda: repo_registry.insert_entry(
+            org=org,
+            namespace=namespace,
+            repo=f"it/{namespace}",
+            branch="main",
+            classification="standard",
+            join_policy="closed",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by=maintainer,
+        )
+    )
+
+
+def _delegated(base: str, parent: str, body: dict[str, Any]) -> str:
+    with httpx.Client(base_url=base, timeout=60.0) as cl:
+        made = cl.post(
+            "/v1/me/service_accounts.create",
+            json={"name": f"rm-{uuid.uuid4().hex[:8]}", **body},
+            headers={"Authorization": f"Bearer {parent}"},
+        )
+    assert made.status_code == 200, made.text[:400]
+    return str(made.json()["token"])
+
+
+def _erasure(base: str, token: str, body: dict[str, Any]) -> str:
+    """The id of an erasure `token` asks for, through its preview when the op asks one."""
+    answer = ok(base, token, "erasure.request", body)
+    if not answer.get("erasure_id") and answer.get("preview_sha256"):
+        answer = ok(
+            base, token, "erasure.request", {**body, "preview_sha256": answer["preview_sha256"]}
+        )
+    return str(answer["erasure_id"])
+
+
+def _search(w: World, token: str, org: str, ns: str, text: str, **extra: Any) -> httpx.Response:
+    body = {"org": org, "namespace": ns, "query": text, "namespace_scope": "all_mine"}
+    return call(w.base, token, "search.query", {**body, "top_k": 20, **extra})
+
+
+def _searchable(w: World) -> None:
+    """The positive control: each memory canary's writer finds it, so a search that finds
+    no canary later cannot pass by accident."""
+    writers = {w.s_o: 20, w.p_ns: "p", w.s: 9, w.r: "keeper", w.m_ns: 12}
+    for ns, who in writers.items():
+        org = w.o if ns in (w.s_o, w.p_ns) else w.a
+        wait_until(
+            lambda ns=ns, who=who, org=org: (
+                w.canary[ns] in _search(w, w[who], org, ns, w.canary[ns]).text
+            ),
+            max_wait=60,
+            description=f"the canary of {ns} to be found by its writer",
+        )
+
+
+# Who reads, writes, grants and lists on each target of A. `keeper`, `curator` and
+# `maintainer` keep R, C and the repository. The org admin's own token (6) and own sign-in
+# (8) read and write S and M's namespace by its reach; only a grant opens R, and the sign-in
+# holds one there; the token it delegated (7) holds no reach. 13 and 14 hold viewer on S.
+EXPECTED: dict[str, dict[str, set[Any]]] = {
+    "read": {
+        "S": {2, 6, 8, 9, 10, 11, 13, 14, 18},
+        "R": {8, 17, "keeper"},
+        "M": {6, 8, 12},
+        "C": {"curator"},
+    },
+    "write": {
+        "S": {2, 6, 8, 9, 10, 18},
+        "R": {8, 17, "keeper"},
+        "M": {6, 8, 12},
+        "C": {"curator"},
+    },
+    "grant": {
+        "S": {6, 8, 9},
+        "R": {6, 8, "keeper"},
+        "M": {6, 8, 12},
+        "C": {6, 8, "curator"},
+        "repository": {6, 8, "maintainer"},
+    },
+    # A listing names what a claim or grant opens, never what org reach does.
+    "list": {
+        "S": {2, 9, 10, 11, 13, 14, 18},
+        "R": {8, 17, "keeper"},
+        "M": {12},
+        "C": {"curator"},
+        "repository": {"maintainer"},
+    },
+}
+
+
+def _targets(w: World) -> dict[str, str]:
+    return {"S": w.s, "R": w.r, "M": w.m_ns, "C": w.c, "repository": w.repo}
+
+
+def _answered(r: httpx.Response, what: str) -> bool:
+    """Whether a call was admitted (200), else refused or answered as missing."""
+    assert r.status_code in _HIDDEN, f"{what}: {r.status_code} {r.text[:300]}"
+    return r.status_code == 200
+
+
+def _gives(r: httpx.Response, value: str, what: str) -> bool:
+    """Whether a read's answer gives the row that holds `value`."""
+    return (_answered(r, what) and bool(r.json().get("found"))) or value in r.text
+
+
+def observe(w: World, who: Any) -> tuple[dict[str, set[str]], list[str]]:
+    """What principal `who` does on each target of A: op -> the targets it was admitted
+    to, and every canary of a namespace it does not read that an answer carried."""
+    token, done = w[who], {op: set() for op in (*EXPECTED, "search")}
+    leaks: list[str] = []
+    readable: set[str] = set()
+    for name, ns in _targets(w).items():
+        if name != "repository":
+            key = {"org": w.a, "namespace": ns, "agent": "a", "memory_key": KEY}
+            r = call(w.base, token, "memory.get", key)
+            if _answered(r, f"{who} read {name}") and r.json().get("found"):
+                assert r.json()["value"] == w.canary[ns], r.text[:300]
+                done["read"].add(name)
+                readable.add(ns)
+            written = {**key, "memory_key": f"rm/probe/{who}", "value": f"probe by {who}"}
+            if _answered(call(w.base, token, "memory.set", written), f"{who} write {name}"):
+                done["write"].add(name)
+        probe = {"org": w.a, "namespace": ns, "subject": f"rm-probe-{w.tag}", "role": "viewer"}
+        if _answered(call(w.base, token, "grants.create", probe), f"{who} grant {name}"):
+            done["grant"].add(name)
+    for name, ns in _targets(w).items():
+        if name in ("repository", "C"):
+            continue
+        r = _search(w, token, w.a, ns, w.canary[ns])
+        if _answered(r, f"{who} search {name}") and w.canary[ns] in r.text:
+            done["search"].add(name)
+        leaks += [f"search {name}: {ns}" for ns in w.leaked(r.text, but=frozenset(readable))]
+    r = call(w.base, token, "namespace.list_accessible", {"org": w.a})
+    if _answered(r, f"{who} list"):
+        listed = {row["namespace"] for row in r.json().get("rows", [])}
+        done["list"] = {name for name, ns in _targets(w).items() if ns in listed}
+    return done, leaks
+
+
+def _expected(who: Any) -> dict[str, set[str]]:
+    return {
+        op: {t for t, admitted in table.items() if who in admitted}
+        for op, table in EXPECTED.items()
+    }
+
+
+def _mismatches(w: World, principals: list[Any]) -> list[str]:
+    found = []
+    for who in principals:
+        done, leaks = observe(w, who)
+        want = _expected(who)
+        for op in EXPECTED:
+            if done[op] != want[op]:
+                found.append(f"{who} {op}: got {sorted(done[op])}, rule gives {sorted(want[op])}")
+        # A search finds what its principal reads. C is checked by its reads and writes
+        # alone: the positive control proves a search only where it ran.
+        if done["search"] != want["read"] - {"C"}:
+            found.append(
+                f"{who} search: got {sorted(done['search'])}, reads {sorted(want['read'])}"
+            )
+        found += [f"{who} leaked by {leak}" for leak in leaks]
+    return found
+
+
+_VOLATILE = {"request_id", "took_ms", "elapsed_ms", "latency_ms", "served_at", "as_of"}
+
+
+def _normal(text: str) -> Any:
+    """An answer without what differs between two calls of one op: request ids and times."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return text
+
+    def strip(v: Any) -> Any:
+        if isinstance(v, dict):
+            return {
+                k: strip(x) for k, x in v.items() if k not in _VOLATILE and not k.endswith("_at")
+            }
+        if isinstance(v, list):
+            return [strip(x) for x in v]
+        return v
+
+    return strip(body)
+
+
+def _alike(real: httpx.Response, made_up: httpx.Response, value: str, other: str) -> str:
+    """'' when the answer for the real `value` reads as the one for the made-up `other`."""
+    if real.status_code != made_up.status_code or real.status_code not in _HIDDEN:
+        return f"{real.status_code} {real.text[:200]} / {made_up.status_code} {made_up.text[:200]}"
+    if _normal(real.text.replace(value, other)) != _normal(made_up.text):
+        return f"{real.text[:300]} / {made_up.text[:300]}"
+    return ""
+
+
+@dataclasses.dataclass(frozen=True)
+class Probe:
+    """One path across orgs: `op` with the body `body(value)`, sent for the real value
+    and for a made-up one."""
+
+    name: str
+    op: str
+    body: Callable[[str], dict[str, Any]]
+    real: str
+    made_up: str
+
+
+def _probes(w: World, ns: str, memory_id: str) -> list[Probe]:
+    """The paths across orgs into A, aimed at namespace `ns` and the memory row
+    `memory_id`, each against a made-up name, id or org."""
+    a, nowhere, made_up_id = w.a, f"rm-none-{uuid.uuid4().hex[:8]}", str(uuid.uuid4())
+    other_org = f"it-rm-none-{uuid.uuid4().hex[:8]}"
+    key = {"agent": "a", "memory_key": KEY}
+    day = datetime.now(UTC).date()
+    since = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    until = datetime.now(UTC).isoformat()
+
+    def by_id(op: str, **extra: Any) -> Probe:
+        return Probe(op, op, lambda v: {"org": a, "memory_id": v, **extra}, memory_id, made_up_id)
+
+    def in_ns(name: str, op: str, **extra: Any) -> Probe:
+        return Probe(name, op, lambda v: {"org": a, "namespace": v, **extra}, ns, nowhere)
+
+    def in_org(op: str, **extra: Any) -> Probe:
+        return Probe(op, op, lambda v: {"org": v, **extra}, a, other_org)
+
+    return [
+        by_id("memory.get_by_id"),
+        by_id("memory.update_by_id", value="changed"),
+        by_id("memory.verify"),
+        by_id("memory.redact", version=1),
+        Probe(
+            "decision.review",
+            "decision.review",
+            lambda v: {"org": a, "namespace": ns, "memory_id": v, "action": "confirm"},
+            memory_id,
+            made_up_id,
+        ),
+        # No consent of A is at hand: a request's link makes one only for a registered bot.
+        Probe(
+            "delegation.revoke",
+            "delegation.revoke",
+            lambda v: {"org": a, "consent_id": v},
+            uuid.uuid4().hex,
+            uuid.uuid4().hex,
+        ),
+        Probe(
+            "erasure.status",
+            "erasure.status",
+            lambda v: {"erasure_id": v},
+            w.erasure_id,
+            made_up_id,
+        ),
+        Probe(
+            "blacklist.remove",
+            "blacklist.remove",
+            lambda v: {"org": a, "pattern_id": v},
+            w.pattern_id,
+            made_up_id,
+        ),
+        in_ns("search fan-out", "search.query", query=w.canary[w.s], namespace_scope="all_mine"),
+        Probe(
+            "search naming namespaces",
+            "search.query",
+            lambda v: {
+                "org": a,
+                "namespace": v,
+                "query": w.canary[w.s],
+                "namespaces": [v, w.r, w.c, w.m_ns],
+            },
+            ns,
+            nowhere,
+        ),
+        in_org("namespace.list_accessible"),
+        in_ns("memory.get", "memory.get", **key),
+        Probe(
+            "memory.get on C",
+            "memory.get",
+            lambda v: {"org": a, "namespace": v, **key},
+            w.c,
+            f"col-rm-none-{uuid.uuid4().hex[:6]}",
+        ),
+        in_ns("entity.history", "entity.history"),
+        in_ns("memory.related", "memory.related", **key),
+        Probe(
+            "code.search",
+            "code.search",
+            lambda v: {"org": a, "namespace": v, "query": "main"},
+            w.repo,
+            nowhere,
+        ),
+        in_org("code.repos"),
+        in_org("audit.list"),
+        in_org("audit.reads"),
+        in_org("cost.summary", from_date=day.isoformat(), to_date=day.isoformat()),
+        in_org("cost.budget_status"),
+        in_org("compliance.export", since=since, until=until),
+        Probe(
+            "erasure.export",
+            "erasure.export",
+            lambda v: {"org": a, "scope_type": "namespace", "scope_value": v, "requester": "rm"},
+            ns,
+            nowhere,
+        ),
+        in_org("erasure.list"),
+        in_ns("knowledge.legal_hold.list", "knowledge.legal_hold.list"),
+    ]
+
+
+def _document_paths(w: World, token: str, ns: str) -> list[str]:
+    """knowledge.download of S's document and knowledge.upload into S, each against a made-up
+    namespace: what differs between the two answers, and any canary they carry."""
+    data = b"an upload from another org"
+    found = []
+    with httpx.Client(base_url=w.base, timeout=60.0) as c:
+        c.headers["Authorization"] = f"Bearer {token}"
+
+        def download(v: str) -> httpx.Response:
+            params = {"org": w.a, "namespace": v, "source_uri": w.document}
+            return past_rate_limit_sync(lambda: c.get("/v1/knowledge.download", params=params))
+
+        def upload(v: str) -> httpx.Response:
+            params = {"org": w.a, "namespace": v, "filename": "x.md"}
+            params["sha256"] = hashlib.sha256(data).hexdigest()
+            return past_rate_limit_sync(
+                lambda: c.post("/v1/knowledge.upload", content=data, params=params)
+            )
+
+        nowhere = f"rm-none-{uuid.uuid4().hex[:8]}"
+        for path, send in (("knowledge.download", download), ("knowledge.upload", upload)):
+            real, made_up = send(ns), send(nowhere)
+            if differs := _alike(real, made_up, ns, nowhere):
+                found.append(f"{path}: {differs}")
+            found += [f"{path} leaked {n}" for n in w.leaked(real.text)]
+    return found
+
+
+def _org_writes(w: World, who: Any, ns: str) -> list[str]:
+    """The org-level writes into A, each answered with the org refusal, alike whatever it
+    names: a new namespace, joining `ns`, a new collection, and a delegation."""
+    token, a = w[who], w.a
+    found = []
+    for op, body in (
+        ("namespace.register", lambda v: {"org": a, "namespace": v, "owner_email": "rm"}),
+        ("namespace.join", lambda v: {"org": a, "namespace": v, "role": "viewer"}),
+        ("collection.create", lambda v: {"org": a, "namespace": f"col-{v}"}),
+    ):
+        real_ns = ns if op == "namespace.join" else f"rm-new-{uuid.uuid4().hex[:6]}"
+        made_up = f"rm-none-{uuid.uuid4().hex[:8]}"
+        real, other = call(w.base, token, op, body(real_ns)), call(w.base, token, op, body(made_up))
+        if real.status_code != 403:
+            found.append(f"{who} {op}: {real.status_code} {real.text[:200]}")
+        elif differs := _alike(real, other, real_ns, made_up):
+            found.append(f"{who} {op}: {differs}")
+    # delegation.grant names no org: its org is the consent link's, which only a registered
+    # bot asks for, so a made-up link's state is all a caller of another org can send.
+    r = call(w.base, token, "delegation.grant", {"state": f"rm-{uuid.uuid4().hex}"})
+    if r.status_code == 200:
+        found.append(f"{who} delegation.grant: {r.text[:200]}")
+    return found
+
+
+def _grants_naming(w: World, who: Any) -> list[tuple[str, str, str]]:
+    """The grants on A's targets that name `who` by its subject or its operator spelling:
+    (namespace, subject, role). M's own grants name the platform admin's subject too."""
+    spellings = {w.subjects[who], f"platform:{w.subjects[who]}"}
+    rows = []
+    for ns in _targets(w).values():
+        listed = ok(w.base, w[6], "grants.list", {"org": w.a, "namespace": ns})["rows"]
+        rows += [(ns, row["subject"], row["role"]) for row in listed if row["subject"] in spellings]
+    return sorted(rows)
+
+
+def _across_orgs(
+    w: World, who: Any, ns: str, memory_id: str, *, skip: frozenset[str] = frozenset()
+) -> list[str]:
+    """Every path into A for principal `who`, aimed at namespace `ns` and the memory row
+    `memory_id`: what answers otherwise than for a made-up name or id, what carries a
+    canary, and any grant in A that names `who` afterwards that did not before."""
+    before = _grants_naming(w, who)
+    found = []
+    for probe in _probes(w, ns, memory_id):
+        if probe.name in skip:
+            continue
+        real = call(w.base, w[who], probe.op, probe.body(probe.real))
+        made_up = call(w.base, w[who], probe.op, probe.body(probe.made_up))
+        if differs := _alike(real, made_up, probe.real, probe.made_up):
+            found.append(f"{who} {probe.name}: {differs}")
+        found += [f"{who} {probe.name} leaked {n}" for n in w.leaked(real.text)]
+    found += [f"{who} {f}" for f in _document_paths(w, w[who], ns)]
+    found += _org_writes(w, who, ns)
+    after = _grants_naming(w, who)
+    return found + [f"{who} now holds {row}" for row in after if row not in before]
+
+
+# The principals of the matrix, and with them O's member P. 2 and 3 are 1's token while a
+# platform grant is live and after it ended (`test_a_platform_grant_...`).
+_MATRIX: list[Any] = [1, 4, 5, *range(6, 21), "keeper", "curator", "maintainer"]
+_EVERYONE: list[Any] = [*_MATRIX, "p"]
+
+
+def _revocations_adopted() -> None:
+    """A revoked subject, and an org that is no longer active, reach every server process
+    at its next read of the revocation list and the org states, one
+    LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS apart."""
+    time.sleep(float(os.environ.get("LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS", "30")) + 2.0)
+
+
+def _platform_grant(w: World, ends: datetime) -> None:
+    """A's org admin grants the platform admin writer on S until `ends`."""
+    grant = {"org": w.a, "namespace": w.s, "subject": f"platform:{w.handle}", "role": "writer"}
+    grant |= {"expires_at": ends.isoformat(), "reason": "support ticket for the night shift"}
+    ok(w.base, w[6], "grants.create", grant)
+    acl_change_adopted()
+
+
+def _actor(w: World, reader: Any, org: str, ns: str, key: str) -> str:
+    body = {"org": org, "namespace": ns, "agent": "a", "memory_key": key}
+    return str(ok(w.base, w[reader], "memory.get", body)["actor"])
+
+
+def _platform_uses(w: World) -> list[dict[str, Any]]:
+    """The audit rows of S that record a namespace a platform grant admitted."""
+    body = {"org": w.a, "namespace": w.s, "event_type": "namespace.platform_access", "limit": 100}
+    return list(ok(w.base, w[6], "audit.list", body)["rows"])
+
+
+def test_each_role_reaches_what_its_rule_gives_on_each_kind_of_namespace(world: World) -> None:
+    """Every principal but the platform grant's two, on S, R, M's own namespace, C and the
+    repository: what it reads, writes, lists, finds and grants is what its rule gives, and
+    no answer carries a canary of a namespace it does not read. On R the org admin's own
+    token is told the way in, and a member gets the words a made-up name gets."""
+    w = world
+    assert _mismatches(w, _MATRIX) == []
+    key = {"org": w.a, "agent": "a", "memory_key": KEY}
+    org_admin = call(w.base, w[6], "memory.get", {**key, "namespace": w.r})
+    assert org_admin.status_code == 403 and "grants.create" in _message(org_admin), org_admin.text
+    made_up = f"rm-none-{w.tag}"
+    member = [call(w.base, w[12], "memory.get", {**key, "namespace": ns}) for ns in (w.r, made_up)]
+    assert [r.status_code for r in member] == [403, 403], member[0].text
+    assert _message(member[0]).replace(w.r, made_up) == _message(member[1])
+
+
+def test_a_platform_grant_admits_its_operator_to_its_namespace_alone_until_it_ends(
+    world: World,
+) -> None:
+    """With a live writer platform grant on S, the platform admin (2) reads and writes S
+    alone, as `platform:<subject>`, each use audited under that name, and every other path
+    into A answers as for a made-up name; its org-level writes are refused on S too. The
+    same person from a third-party session (4) wields nothing. Once the grant ends (3), it
+    reaches nothing in A."""
+    w = world
+    _platform_grant(w, datetime.now(UTC) + timedelta(days=7))
+    try:
+        assert _mismatches(w, [2, 4]) == []
+        assert _actor(w, 9, w.a, w.s, "rm/probe/2") == f"platform:{w.handle}"
+        assert _actor(w, 6, w.a, w.m_ns, KEY) == f"human:{w.handle}"
+        uses = wait_until(lambda: _platform_uses(w), max_wait=30, description="an audited use")
+        assert {row["actor"] for row in uses} == {f"platform:{w.handle}"}
+        # 2's listing names S, which the matrix checks.
+        listing = frozenset({"namespace.list_accessible"})
+        assert _across_orgs(w, 2, w.m_ns, w.ids[w.m_ns], skip=listing) == []
+        assert _org_writes(w, 2, w.s) == []
+        _platform_grant(w, datetime.now(UTC) + timedelta(seconds=5))
+        key = {"org": w.a, "namespace": w.s, "agent": "a", "memory_key": KEY}
+        wait_until(
+            lambda: call(w.base, w[3], "memory.get", key).status_code == 403,
+            max_wait=40,
+            description="the platform grant to end",
+        )
+        assert _mismatches(w, [3]) == []
+        assert _across_orgs(w, 3, w.s, w.ids[w.s]) == []
+    finally:
+        revoke = {"org": w.a, "namespace": w.s, "subject": f"platform:{w.handle}"}
+        call(w.base, w[6], "grants.revoke", revoke)
+        acl_change_adopted()
+
+
+def test_no_path_across_orgs_tells_an_existing_name_or_id_from_a_made_up_one(
+    world: World,
+) -> None:
+    """Every principal of another org (the platform admin as a member of O, wielded or
+    not, the operations token, B's org admin, a `*`-org writer, the installer and an org
+    admin of O) on every path into A: a missing row, an empty answer or the refusal any
+    name or id gets, and no grant in A names it afterwards."""
+    w = world
+    found = []
+    for who in (1, 4, 5, 15, 16, 19, 20):
+        found += _across_orgs(w, who, w.s, w.ids[w.s])
+    assert found == []
+
+
+def test_the_installer_and_an_org_admin_of_the_ops_org_answer_alike_there_alone(
+    world: World,
+) -> None:
+    """In O the installer (19) and an org admin with no platform role (20) read and write
+    S_O, read P's own namespace and grant on S_O, and the installer's rows name it as the
+    person it is there; the platform admin as a plain member (1) is refused. Elsewhere the
+    installer answers as 1 does (the platform ops, and none of A's identity steps), and
+    20 as B's org admin does (no platform op)."""
+    w = world
+    key = {"org": w.o, "agent": "a", "memory_key": KEY}
+    for who in (19, 20):
+        for ns in (w.s_o, w.p_ns):
+            assert (
+                ok(w.base, w[who], "memory.get", {**key, "namespace": ns})["value"] == w.canary[ns]
+            )
+        written = {**key, "namespace": w.s_o, "memory_key": f"rm/ops/{who}", "value": "x"}
+        ok(w.base, w[who], "memory.set", written)
+        grant = {"org": w.o, "namespace": w.s_o, "subject": f"rm-by-{who}-{w.tag}"}
+        ok(w.base, w[who], "grants.create", {**grant, "role": "viewer"})
+    member = [call(w.base, w[1], "memory.get", {**key, "namespace": ns}) for ns in (w.s_o, w.p_ns)]
+    written = {**key, "namespace": w.s_o, "memory_key": "rm/ops/1", "value": "x"}
+    member.append(call(w.base, w[1], "memory.set", written))
+    grant = {"org": w.o, "namespace": w.s_o, "subject": f"rm-by-1-{w.tag}", "role": "viewer"}
+    member.append(call(w.base, w[1], "grants.create", grant))
+    assert [r.status_code for r in member] == [403] * 4, [r.text[:200] for r in member]
+    assert _actor(w, 20, w.o, w.s_o, "rm/ops/19") == f"human:{w.subjects[19]}"
+    rows = ok(w.base, w[20], "grants.list", {"org": w.o, "namespace": w.s_o})["rows"]
+    granted_by = {row["subject"]: row["granted_by"] for row in rows}
+    assert granted_by[f"rm-by-19-{w.tag}"] == w.subjects[19]
+    assert granted_by[f"rm-by-20-{w.tag}"] == w.subjects[20]
+
+    for who in (19, 1, 5, 20, 15):
+        got = call(w.base, w[who], "org.get", {"name": w.a})
+        with httpx.Client(base_url=w.base, timeout=60.0) as c:
+            headers = {"Authorization": f"Bearer {w[who]}"}
+            status = c.get("/v1/admin/workers.status", headers=headers)
+        if who in (20, 15):
+            assert (got.status_code, status.status_code) == (403, 403), got.text[:200]
+        else:
+            assert status.status_code == 200, status.text[:200]
+            assert got.status_code == 200 if w.kept else _no_directory(got), got.text[:200]
+    _identity_steps_refused(w)
+
+
+def _identity_steps_refused(w: World) -> None:
+    """A holds namespaces of others and has no org admin, so it is not open to the
+    installer: its `add_org_admin` is refused, and the owner claim its reissue answers does
+    not redeem (docs/architecture/security.md, "The operator's identity steps run only in
+    an open org"). With no org directory both answer 503."""
+    if not w.kept:
+        for change in ({"add_org_admin": w.subjects[19]}, {"reissue_owner_claim": True}):
+            r = call(w.base, w[19], "org.update", {"name": w.a, "version": 1, **change})
+            assert _no_directory(r), r.text[:300]
+        return
+    at = {"name": w.a, "version": ok(w.base, w[19], "org.get", {"name": w.a})["version"]}
+    added = call(w.base, w[19], "org.update", {**at, "add_org_admin": w.subjects[19]})
+    assert added.status_code == 409, added.text[:300]
+    assert added.json()["detail"]["reason"] == "org_not_open", added.text[:300]
+    claim = ok(w.base, w[19], "org.update", {**at, "reissue_owner_claim": True})["owner_claim"]
+    form = {"org": w.a, "claim": claim, "email": "", "namespace": f"claimer-{w.tag}"}
+    form |= {"contact_email": f"claimer-{w.tag}@example.com", "password": "a long password here"}
+    redeemed = httpx.post(f"{w.base}/org/claim/redeem", data=form, timeout=60.0)
+    assert redeemed.status_code == 409, redeemed.text[:300]
+    assert "no longer opens the org" in redeemed.text
+
+
+def test_a_personal_collection_is_read_by_its_person_alone(world: World) -> None:
+    """M's personal collection: M reads it through `@me`, and no principal reads it by
+    name or grants on it, A's org admin included."""
+    from server.core.principals import personal_name
+    from tests import end_user_issuer
+
+    if not end_user_issuer.configured():
+        pytest.skip("no test end-user issuer: run `python -m tests.end_user_issuer <dir>`")
+    w = world
+    value = _canary("personal collection")
+    _write(w.base, end_user_issuer.mint(w.a, w.handle), w.a, "@me", value)
+    col = personal_name(w.a, f"user:{w.handle}")
+    key = {"org": w.a, "namespace": col, "agent": "a", "memory_key": KEY}
+    grant = {"org": w.a, "namespace": col, "subject": f"rm-probe-{w.tag}", "role": "viewer"}
+    reached = []
+    for who in _EVERYONE:
+        if _gives(call(w.base, w[who], "memory.get", key), value, f"{who} read"):
+            reached.append(f"{who} read")
+        if _answered(call(w.base, w[who], "grants.create", grant), f"{who} grant"):
+            reached.append(f"{who} grant")
+    assert reached == []
+    own = ok(w.base, end_user_issuer.mint(w.a, w.handle), "memory.get", {**key, "namespace": "@me"})
+    assert own["value"] == value
+
+
+def test_a_removed_person_is_read_by_no_one(world: World) -> None:
+    """After `person.remove` of a member of A: no principal reads their own namespace or
+    personal collection, and their sign-in token is refused, registering no namespace. The
+    member is the case's own, as no case changes what another reads."""
+    from server.core.principals import personal_name
+    from tests import end_user_issuer
+
+    w = world
+    leaver = f"lee-{uuid.uuid4().hex[:6]}"
+    token = _sign_in(leaver, w.a, ["writer"])
+    own = f"personal-{leaver}"
+    value = _canary("leaver")
+    _write(w.base, token, w.a, own, value)
+    places = [own]
+    if end_user_issuer.configured():
+        _write(w.base, end_user_issuer.mint(w.a, leaver), w.a, "@me", value)
+        places.append(personal_name(w.a, f"user:{leaver}"))
+    # Each of its two erasures runs to its receipt within the call.
+    removal = {"org": w.a, "subject": leaver, "erase_rows": True}
+    removed = ok(w.base, w[6], "person.remove", removal, timeout=300.0)
+    assert own in removed["erased_namespaces"], removed
+    _revocations_adopted()
+    still = []
+    for who in _EVERYONE:
+        for ns in places:
+            body = {"org": w.a, "namespace": ns, "agent": "a", "memory_key": KEY}
+            r = call(w.base, w[who], "memory.get", body)
+            if _gives(r, value, f"{who} read {ns}"):
+                still.append(f"{who} reads {ns}")
+    assert still == []
+    read = {"org": w.a, "namespace": own, "agent": "a", "memory_key": KEY}
+    register = {"org": w.a, "namespace": f"{leaver}-again", "owner_email": leaver}
+    for op, body in (("memory.get", read), ("namespace.register", register)):
+        r = call(w.base, token, op, body)
+        assert r.status_code == 401, f"{op}: {r.status_code} {r.text[:300]}"
+    if end_user_issuer.configured():
+        mine = {**read, "namespace": "@me"}
+        assert not ok(w.base, end_user_issuer.mint(w.a, leaver), "memory.get", mine)["found"]
+
+
+def test_a_deleted_org_is_read_by_no_one(world: World) -> None:
+    """After `org.delete` with `immediate` of an org D: no principal of another org reads
+    D's namespaces or its row by id, and D's own tokens are refused. Only a platform admin
+    or D's own org admin deletes D. Where the deployment keeps no org directory the op
+    answers 503, and D is not made."""
+    w = world
+    d, tag = unique_org("rm-d"), uuid.uuid4().hex[:6]
+    deletion = {"name": d, "immediate": True, "reason": "the role matrix deletes it"}
+    if not _directory_kept(w.base, w[5], d):
+        r = call(w.base, w[5], "org.delete", deletion)
+        assert _no_directory(r), r.text[:300]
+        return
+    admin = _person(f"dee-{tag}", d, ["org_admin"], own="*")
+    member = _sign_in(f"dan-{tag}", d, ["writer"])
+    ns, own = f"rm-d-{tag}", f"personal-dan-{tag}"
+    ok(
+        w.base,
+        admin,
+        "namespace.register",
+        {"org": d, "namespace": ns, "owner_email": f"dee-{tag}"},
+    )
+    value = _canary("deleted org")
+    memory_id = _write(w.base, admin, d, ns, value)
+    _write(w.base, member, d, own, value)
+    refused = call(w.base, w[6], "org.delete", {"name": d})
+    assert refused.status_code == 403, refused.text[:300]
+    assert ok(w.base, w[5], "org.delete", deletion)["state"] == "deleting"
+    _revocations_adopted()
+    reads = [
+        ("memory.get", {"org": d, "namespace": n, "agent": "a", "memory_key": KEY})
+        for n in (ns, own)
+    ]
+    reads.append(("memory.get_by_id", {"org": d, "memory_id": memory_id}))
+    seen = []
+    for who in _EVERYONE:
+        for op, body in reads:
+            r = call(w.base, w[who], op, body)
+            if _gives(r, value, f"{who} {op}"):
+                seen.append(f"{who} {op} {body.get('namespace', '')}")
+    for name, token in (("D's org admin", admin), ("D's member", member)):
+        for op, body in reads:
+            r = call(w.base, token, op, body)
+            if r.status_code not in (403, 404) or value in r.text:
+                seen.append(f"{name} {op}: {r.status_code} {r.text[:200]}")
+    assert seen == []
