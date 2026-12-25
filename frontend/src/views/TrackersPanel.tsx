@@ -1,17 +1,20 @@
 /**
  * The org's trackers in one place on the Repositories page — every tracker with its state
- * in plain words, the repositories it lists, its scopes and counts; when the deployment
- * serves self-service, Check for any caller of a registry tracker and, for its admin, Edit
- * mapping / Rotate / Retire, and Edit audience for an admin of one of its private
- * namespaces. Adding one starts here too, for anyone signed in (not only a
- * repository's maintainer), when the deployment serves self-service. Reads the page's one
- * `tracker.source.list`, and for an admin of a namespace a tracker feeds, those trackers'
- * stored credentials (`credentials.list`, a call per hundred trackers).
+ * in plain words, the store it reads, the repositories it lists, its scopes and counts,
+ * and a preview of one item as agents read it; when the deployment serves self-service,
+ * Check for any caller of a registry tracker and, for its admin, Store… / Retire, Edit
+ * mapping on an external database and Rotate on the one it reads or keeps for switching
+ * back, and Edit audience for an admin of one of its private namespaces. Adding one
+ * starts here too, for anyone signed in (not only a repository's maintainer), when the
+ * deployment serves self-service. Reads the page's one `tracker.source.list`, and for an
+ * admin of a namespace a tracker feeds, those trackers' stored credentials
+ * (`credentials.list`, a call per hundred trackers).
  */
 import { lazy, Suspense, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
-import { checkTrackerSource } from "../api";
+import { TextField } from "@clickhouse/click-ui/TextField";
+import { checkTrackerSource, trackerItem, type TrackerItem } from "../api";
 import { CredentialRows } from "../components/CredentialRows";
 import { fmtInt, relativeTime } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
@@ -20,7 +23,11 @@ import {
   feedUnfilled,
   freshnessOf,
   heldRole,
+  keptLine,
+  onLoom,
   operatorOwned,
+  storeLine,
+  TRACKER_PREVIEW_FIELDS,
   trackerAnchor,
   trackerStatus,
   trackerVerbs,
@@ -33,6 +40,7 @@ import {
 import { useStore } from "../lib/state";
 import { toast } from "../components/Toast";
 import { Loading, SectionHeading, TipTarget } from "../components/ui";
+import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 
 const ContractReportView = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.ContractReportView })),
@@ -48,6 +56,9 @@ const EditMappingDialog = lazy(() =>
 );
 const EditAudienceDialog = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.EditAudienceDialog })),
+);
+const EditStoreDialog = lazy(() =>
+  import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.EditStoreDialog })),
 );
 const AudienceChecks = lazy(() => import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.AudienceChecks })));
 
@@ -153,7 +164,9 @@ function TrackerRow({
   const [check, setCheck] = useState<{ busy: boolean; result?: TrackerSourceCheckResult; error?: string }>({
     busy: false,
   });
-  const [dialog, setDialog] = useState<"rotate" | "retire" | "mapping" | "audience" | null>(null);
+  const loom = onLoom(s);
+  const kept = keptLine(s);
+  const [dialog, setDialog] = useState<"rotate" | "retire" | "mapping" | "audience" | "store" | null>(null);
   const runCheck = async () => {
     setCheck({ busy: true });
     try {
@@ -175,27 +188,30 @@ function TrackerRow({
             <span className="text-xs text-text-muted">
               {operatorOwned(s) ? "set up by the operator" : "added from the dashboard"}
             </span>
-            {/* Read through a mapping of the team's own tables, or loom's views */}
+            {/* Loom's store, or how its external database is read: mapped tables or loom's views */}
             <span className="text-xs text-text-muted">
-              · {s.mode === "mapping" ? "your tables, mapped" : "Loom's views"}
+              · {storeLine(s)}
+              {kept && ` · ${kept}`}
             </span>
           </div>
-          <p className="text-xs text-text-muted mt-0.5 break-words">
-            <span className="font-mono">{s.database || "—"}</span>
-            {s.host ? (
-              <>
-                {" "}
-                on <span className="font-mono">{s.host}</span>
-              </>
-            ) : null}
-            {f && (
-              <>
-                {" "}
-                · {fmtInt(f.issues)} issues · {fmtInt(f.prs)} PRs
-                {f.last_refresh_at ? ` · refreshed ${relativeTime(f.last_refresh_at)}` : ""}
-              </>
-            )}
-          </p>
+          {!loom && (
+            <p className="text-xs text-text-muted mt-0.5 break-words">
+              <span className="font-mono">{s.database || "—"}</span>
+              {s.host ? (
+                <>
+                  {" "}
+                  on <span className="font-mono">{s.host}</span>
+                </>
+              ) : null}
+              {f && (
+                <>
+                  {" "}
+                  · {fmtInt(f.issues)} issues · {fmtInt(f.prs)} PRs
+                  {f.last_refresh_at ? ` · refreshed ${relativeTime(f.last_refresh_at)}` : ""}
+                </>
+              )}
+            </p>
+          )}
           {unfilled && <p className="text-xs text-text-muted mt-1">{UNFILLED_NOTE}</p>}
           {status.tone !== "ok" && (
             <p className={`text-xs mt-1 ${status.tone === "danger" ? "text-danger" : "text-text-muted"}`}>
@@ -232,11 +248,20 @@ function TrackerRow({
             </Button>
             {admin && (
               <>
-                <Button type="empty" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("mapping")}>
-                  Edit mapping
-                </Button>
-                <Button type="empty" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("rotate")}>
-                  Rotate credential
+                {/* A tracker on Loom's store has no tables to map; one that keeps its external
+                    database rotates the credential it keeps for switching back */}
+                {!loom && (
+                  <Button type="empty" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("mapping")}>
+                    Edit mapping
+                  </Button>
+                )}
+                {(!loom || s.host) && (
+                  <Button type="empty" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("rotate")}>
+                    Rotate credential
+                  </Button>
+                )}
+                <Button type="empty" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("store")}>
+                  Store…
                 </Button>
                 <Button type="danger" htmlType="button" disabled={!verbs.manage} onClick={() => setDialog("retire")}>
                   Retire
@@ -279,10 +304,25 @@ function TrackerRow({
                 audiences={check.result.audiences}
                 readiness={check.result.readiness}
                 ids={check.result}
+                store={check.result}
               />
             </Suspense>
           )}
         </div>
+      )}
+      <ItemPreview org={org} s={s} />
+      {dialog === "store" && (
+        <Suspense fallback={null}>
+          <EditStoreDialog
+            open
+            onOpenChange={(v) => {
+              if (!v) setDialog(null);
+            }}
+            org={org}
+            source={s}
+            onSwitched={onChanged}
+          />
+        </Suspense>
       )}
       {dialog === "rotate" && (
         <Suspense fallback={null}>
@@ -308,7 +348,13 @@ function TrackerRow({
               if (!v) setDialog(null);
             }}
             org={org}
-            source={{ name: s.name, database: s.database, mode: s.mode, mapping: s.mapping, repos }}
+            source={{
+              name: s.name,
+              database: s.database,
+              mode: s.mode === "loom" ? undefined : s.mode,
+              mapping: s.mapping,
+              repos,
+            }}
             onSaved={() => {
               toast(`${s.name}: mapping saved; reads follow within a minute`, "ok");
               onChanged();
@@ -352,5 +398,101 @@ function TrackerRow({
         </Suspense>
       )}
     </li>
+  );
+}
+
+/** One item of the tracker as `tracker.item` returns it to agents: the namespace to read it
+ *  in (the row's own, the first by default) and its number, then exactly the preview fields,
+ *  and on Loom's store the source its document was synced from. */
+function ItemPreview({ org, s }: { org: string; s: TrackerSource }) {
+  const [open, setOpen] = useState(false);
+  const [namespace, setNamespace] = useState(s.namespaces[0]?.namespace ?? "");
+  const [number, setNumber] = useState("");
+  // `asked`: the number the shown answer is for, whatever the field holds since
+  const [state, setState] = useState<{
+    busy: boolean;
+    asked?: number;
+    item?: TrackerItem | null;
+    error?: string;
+  }>({ busy: false });
+  const n = Number(number);
+  const valid = Number.isInteger(n) && n > 0;
+  const read = async () => {
+    setState({ busy: true });
+    try {
+      const out = await trackerItem({ org, namespace }, [n]);
+      setState({
+        busy: false,
+        asked: n,
+        ...(out.tracker_unavailable ? { error: "The tracker could not be read." } : { item: out.items[0] ?? null }),
+      });
+    } catch (e) {
+      setState({ busy: false, error: humanizeError(e) });
+    }
+  };
+  if (s.namespaces.length === 0) return null;
+  if (!open)
+    return (
+      <Button type="empty" htmlType="button" className="mt-2" onClick={() => setOpen(true)}>
+        Preview item
+      </Button>
+    );
+  const synced = state.item?.evidence?.synced_from?.name;
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a labelled group of one read's controls and its answer
+    <div
+      role="group"
+      aria-label={`Preview an item of ${s.name}`}
+      className="mt-3 border-t border-border pt-3 space-y-2"
+    >
+      <ChoiceGroup
+        label="Namespace"
+        inline
+        value={namespace}
+        onChange={setNamespace}
+        disabled={s.namespaces.length === 1}
+        options={s.namespaces.map((ns) => ({ value: ns.namespace, label: ns.namespace }))}
+      />
+      <div className="flex flex-wrap items-end gap-2">
+        <TextField
+          label="Number"
+          className="w-36"
+          inputMode="numeric"
+          value={number}
+          onChange={(v) => setNumber(v.replace(/\D/g, ""))}
+        />
+        <Button
+          type="secondary"
+          htmlType="button"
+          loading={state.busy}
+          disabled={!valid || state.busy}
+          onClick={() => void read()}
+        >
+          Preview
+        </Button>
+      </div>
+      {state.error && (
+        <p className="text-xs text-danger" role="alert">
+          {state.error}
+        </p>
+      )}
+      {state.item === null && <p className="text-xs text-text-muted">The tracker has no item {state.asked}.</p>}
+      {state.item && (
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-0.5 text-xs" aria-label="Item preview">
+          {TRACKER_PREVIEW_FIELDS.map((field) => (
+            <div key={field} className="contents">
+              <dt className="text-text-muted">{field}</dt>
+              <dd className="m-0 break-words font-mono">{String(state.item?.[field] ?? "")}</dd>
+            </div>
+          ))}
+          {onLoom(s) && (
+            <div className="contents">
+              <dt className="text-text-muted">synced from</dt>
+              <dd className="m-0 break-words font-mono">{synced || "—"}</dd>
+            </div>
+          )}
+        </dl>
+      )}
+    </div>
   );
 }

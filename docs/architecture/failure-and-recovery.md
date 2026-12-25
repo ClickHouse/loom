@@ -279,11 +279,11 @@ deletion or apply a write twice:
   conflicting body is still answered while only the claim store is down.
 
 These fail open, counted or logged, because refusing would take the service down for an
-availability control: traffic classification, the audit insert (except the two restores
-in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the embedding caches
-and every telemetry write. A rate limiter that raises refuses the call unless
-`ratelimit_on_error` admits it ([rate limits](#rate-limits)). The store of an idempotency
-answer fails open too, since its call has already applied
+availability control: traffic classification, the audit insert (except in the ops that
+wait for their record: [data-loss boundaries](#data-loss-boundaries)), boot calibration,
+the embedding caches and every telemetry write. A rate limiter that raises refuses the
+call unless `ratelimit_on_error` admits it ([rate limits](#rate-limits)). The store of an
+idempotency answer fails open too, since its call has already applied
 ([errors, retries and idempotency](#errors-retries-and-idempotency)). See
 [security](security.md).
 
@@ -617,8 +617,11 @@ transition until it resumes and drains, or an operator retires it.
   read batch (sent every half second), which holds the exposure and read-receipt rows a read
   leaves after its answer ([read receipts](read-receipts.md)). The events stream carries
   budget violations only. Audit and search-trace rows are inserted directly; a failed audit
-  insert is logged and fails only the two ops that depend on their record, a
-  `memory.restore` that undoes a retirement and `namespace.restore`
+  insert is logged and fails only the ops that wait for their record, among them a
+  `memory.restore` that undoes a retirement, `namespace.restore`, and under the ClickHouse
+  authority a point write such as `memory.set`, which fails with 503 (`memory.set.audit`)
+  with its row already stored. That row may have no receipt, and the process counts the
+  receipt among the audit rows it could not write
   ([audit limits](../features/observability/audit.md#limits-and-failure-modes)). Retrieval
   reads none of them.
 - **After-response projections** lost in a crash are rebuilt by the repair workers.

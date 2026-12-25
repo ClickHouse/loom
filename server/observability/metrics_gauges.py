@@ -2090,14 +2090,14 @@ def _register_health_gauges(meter: Any) -> None:
         by_event_type = audit.stats()["by_event_type"]
         return [Observation(n, attributes={"event_type": t}) for t, n in by_event_type.items()]
 
-    # A fail-open audit write that raises leaves the verifier nothing to report, so this
-    # count and its log line are the only trace of it. An upper bound on the rows missing:
-    # an insert that raised may have landed, and the projection repair writes an owed
-    # `memory.auto_supersede` record later.
+    # An audit write that raises (a fail-open one, or a `memory.set` receipt after its
+    # row) leaves the verifier nothing to report, so this count and its log line are its
+    # only trace. An upper bound on the rows missing: an insert that raised may have
+    # landed, and the projection repair writes an owed `memory.auto_supersede` record later.
     meter.create_observable_counter(
         name="loom.audit.dropped",
         callbacks=[_audit_dropped],
-        description="Rows of fail-open audit writes whose insert raised, by event type",
+        description="Audit rows this process could not write, by event type",
         unit="1",
     )
 

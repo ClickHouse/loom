@@ -606,12 +606,13 @@ def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | No
     )
 
 
-def refuse_labelled_copy(row: object, op: str, *, into: str) -> None:
+def refuse_labelled_copy(row: object, op: str, *, into: str | None) -> None:
     """Refuse `op`'s copy of `row` into `into` when the copy would be served wider than
     `row` is, or carry a removal out of its namespace (`label_scope.copy_widens`): the
     copy is stored in the destination itself, whose reads check no label set, and whose
     removal summary lists none of the row's removals, so a removal would never lapse
-    there. `derived_from_run` alone is no label: no read checks it."""
+    there. `into` None: a store with no label columns, `memory.promote`'s. `derived_from_run`
+    alone is no label: no read checks it."""
     if label_scope.copy_widens(row, into):
         raise LabelledCopyRefusedError(
             f"{op} refuses a memory written from reads of other namespaces or carrying a "

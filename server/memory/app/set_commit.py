@@ -716,6 +716,8 @@ async def _audit_set_receipt(
             **destination,
         )
     except Exception as e:  # Report the receipt failure without implying a rollback.
+        # The row is stored and nothing writes this receipt later: the count is its trace.
+        _audit_mod.count_dropped("memory.set", 1)
         log.error("memory.set: audit receipt was not acknowledged: %s", error_summary(e))
         raise BackendUnavailableError(
             "memory was written but its audit receipt was not acknowledged; "
