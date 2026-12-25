@@ -783,29 +783,35 @@ class DrainResult:
 
 async def _stage_scan(repo: Any, org: str, ns: str, head: str) -> tuple[list[str], dict[str, Any]]:
     """Publish the next page to the path queue before advancing its cursor.
-    A crash between writes can repeat paths, never skip them."""
+    A crash between writes can repeat paths, never skip them. The page is read outside
+    the claim, which cuts its block at 12 of its 30 seconds and each statement at 4.5,
+    while a read split for a ceiling runs several statements. It is published only if
+    the queue is still empty and the same lookup is still first."""
     from server.settings import settings
 
+    paths, detail = await read_pending(repo, org, ns)
+    scans: list[Scan] = detail["scans"]
+    if paths or not scans:
+        return paths, detail
+    size = max(1, min(PAGE_PATHS, settings.code_ingest_dependents_pending_max))
+    with own_write_reads():
+        pages = await scans[0].read(repo, org, ns, size)
     async with _record_claim(org, ns, PENDING_KEY):
         paths, detail = await read_pending(repo, org, ns)
-        scans: list[Scan] = detail["scans"]
-        if paths or not scans:
+        if paths or detail["scans"][:1] != scans[:1]:
             return paths, detail
-        size = max(1, min(PAGE_PATHS, settings.code_ingest_dependents_pending_max))
-        with own_write_reads():
-            page = await scans[0].read(repo, org, ns, size)
-        if page.paths:
+        scans = detail["scans"]
+        if staged := [path for page in pages for path in page.paths]:
             await write_pending(
                 repo,
                 org,
                 ns,
-                page.paths,
+                staged,
                 head=head,
                 dropped_total=int(detail.get("dropped_total") or 0),
             )
         rest = scans[1:]
-        if cursor := page.resume(set()):
-            rest.append(cursor)
+        rest.extend(cursor for page in pages if (cursor := page.resume(set())))
         await _write_scans(repo, org, ns, rest, detail["since"], detail["resume"])
         return await read_pending(repo, org, ns)
 

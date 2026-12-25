@@ -11,7 +11,12 @@ from typing import Any
 from server.code.domain.extract.py_member_reads import READ_DEPENDENCY
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.core.ch import statement_ceilings
-from server.core.ch_errors import TOO_MANY_BYTES_CODE, TOO_MANY_ROWS_CODE, error_code
+from server.core.ch_errors import (
+    MEMORY_LIMIT_EXCEEDED_CODE,
+    TOO_MANY_BYTES_CODE,
+    TOO_MANY_ROWS_CODE,
+    error_code,
+)
 
 logger = logging.getLogger("loom.code_index.dependents")
 
@@ -28,8 +33,10 @@ _EDGE_KINDS = {
     "imports": ("includes",),
     "ambiguous": ("calls",),
 }
-# A read past its row or byte ceiling, which a read of fewer targets can stay under.
-_OVER_CEILING = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE)
+# A read past its row, byte or memory ceiling, which a read of fewer targets can stay under.
+# The client answers the server or the user running short of memory as `OverloadedError`,
+# which carries no code, so a memory refusal that reaches the read is the read's own.
+_OVER_CEILING = (TOO_MANY_ROWS_CODE, TOO_MANY_BYTES_CODE, MEMORY_LIMIT_EXCEEDED_CODE)
 
 
 @dataclass(frozen=True)
@@ -38,39 +45,46 @@ class Scan:
     keys: tuple[str, ...]
     after: str = ""
 
-    async def read(self, repo: Any, org: str, ns: str, limit: int) -> Page:
-        """Look ahead one path. A full last page needs no empty follow-up read."""
+    async def read(self, repo: Any, org: str, ns: str, limit: int) -> list[Page]:
+        """Look ahead one path. A full last page needs no empty follow-up read. A target
+        whose read alone is past the row, byte or memory ceiling gets a page of its own,
+        with no paths and more to read: its lookup stays saved in `dependents_scans`, which
+        makes graph answers lower bounds, and the drain reads it again in turn."""
         if self.kind == "retry":
-            return Page(self, list(self.keys[:limit]), len(self.keys) > limit)
-        paths = await self._paths(repo, org, ns, self.keys, limit + 1)
-        return Page(self, paths[:limit], len(paths) > limit)
+            return [Page(self, list(self.keys[:limit]), len(self.keys) > limit)]
+        paths, refused = await self._paths(repo, org, ns, self.keys, limit + 1)
+        held = [Page(Scan(self.kind, (key,), self.after)) for key in refused]
+        read = tuple(key for key in self.keys if key not in refused)
+        if not read:
+            return held
+        return [Page(Scan(self.kind, read, self.after), paths[:limit], len(paths) > limit), *held]
 
     async def _paths(
         self, repo: Any, org: str, ns: str, keys: tuple[str, ...], limit: int
-    ) -> list[str]:
-        """The first `limit` paths after the cursor that reach `keys`, in path order. A read
-        past its row or byte ceiling reads each half of `keys` instead: the first `limit` of
-        the halves' paths together are the whole read's. One key whose read alone is past it
-        is left out, and logged, so a target whose edges outgrow the ceiling holds no
-        commit's dependents step."""
+    ) -> tuple[list[str], list[str]]:
+        """The first `limit` paths after the cursor that reach `keys`, in path order, and
+        the keys the ceiling kept unread. A read past its row, byte or memory ceiling reads
+        each half of `keys` instead: the first `limit` of the halves' paths together are the
+        whole read's. One key whose read alone is past it is kept unread, and logged."""
         try:
-            return await self._read(repo, org, ns, keys, limit)
+            return await self._read(repo, org, ns, keys, limit), []
         except Exception as e:  # raised again unless a size ceiling refused it
             if error_code(e) not in _OVER_CEILING:
                 raise
             if len(keys) == 1:
                 logger.warning(
-                    "code_ingest: dependents leave out %s target %s in %s: "
-                    "its read alone is past the row or byte ceiling",
+                    "code_ingest: dependents of %s target %s in %s/%s stay unread: "
+                    "its read alone is past the row, byte or memory ceiling",
                     self.kind,
                     keys[0],
+                    org,
                     ns,
                 )
-                return []
+                return [], [keys[0]]
         half = len(keys) // 2
-        first = await self._paths(repo, org, ns, keys[:half], limit)
-        second = await self._paths(repo, org, ns, keys[half:], limit)
-        return sorted({*first, *second})[:limit]
+        first, refused = await self._paths(repo, org, ns, keys[:half], limit)
+        second, more_refused = await self._paths(repo, org, ns, keys[half:], limit)
+        return sorted({*first, *second})[:limit], refused + more_refused
 
     async def _read(
         self, repo: Any, org: str, ns: str, keys: tuple[str, ...], limit: int
@@ -163,8 +177,8 @@ async def first_pages(
             ):
                 pages.append(Page(scan))
                 continue
-            page = await scan.read(repo, org, ns, remaining)
-            pages.append(page)
-            remaining -= len(page.paths)
+            for page in await scan.read(repo, org, ns, remaining):
+                pages.append(page)
+                remaining -= len(page.paths)
             reads -= 1
     return pages

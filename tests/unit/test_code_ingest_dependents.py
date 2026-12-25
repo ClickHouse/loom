@@ -201,6 +201,9 @@ class _Repo:
     async def all_state(self, org, ns):
         return self.state
 
+    async def get_states(self, org, ns, keys):
+        return {key: self.state[key]["value"] for key in keys if key in self.state}
+
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
 
@@ -580,42 +583,93 @@ def test_a_read_past_the_ceiling_reads_its_targets_in_halves_to_the_same_page(
     for after in ("", "p3.cpp"):
         for limit in range(1, 12):
             scan = Scan(kind, tuple(keys), after)
-            want = asyncio.run(scan.read(whole, "o", "n", limit))
-            got = asyncio.run(scan.read(capped, "o", "n", limit))
+            [want] = asyncio.run(scan.read(whole, "o", "n", limit))
+            [got] = asyncio.run(scan.read(capped, "o", "n", limit))
             assert (got.paths, got.more) == (want.paths, want.more), (after, limit)
     assert capped.reads[:7] == [8, 4, 2, 1, 1, 2, 1]
 
 
-def test_a_target_whose_edges_alone_pass_the_ceiling_is_left_out_and_the_step_completes(
+def test_a_target_whose_edges_alone_pass_the_ceiling_stays_owed_until_its_read_fits(
     caplog,
 ) -> None:
     """A retired target whose own edges are past the ceiling cannot be read in fewer
-    targets: it is left out and logged, and the commit's other dependents are repaired."""
+    targets: the commit's other dependents are repaired and the step completes, and the
+    target stays a saved lookup, so graph answers are lower bounds. The drain reads it
+    again in turn and repairs its callers once its read fits."""
     import logging
 
+    from server.code.app.symbol.coverage import repair_gap
+
+    hot = [f"hot{i}.cpp" for i in range(5)]
     repo = _CeilingRepo(
         4,
         edges_to={
             "cold": [_edge("a.cpp", "cold")],
-            "hot": [_edge(f"hot{i}.cpp", "hot") for i in range(5)],
+            "hot": [_edge(path, "hot") for path in hot],
         },
     )
     delta = d.CommitDelta(symbols_tombstoned={"cold", "hot"})
     with caplog.at_level(logging.WARNING, logger="loom.code_index.dependents"):
         (_, deps), seen = _run(repo, delta)
     assert [p for p, _ in seen] == ["a.cpp"]
-    assert (deps.reingested, deps.scans, deps.pending_total) == (1, 0, 0)
+    assert (deps.reingested, deps.scans, deps.pending_total) == (1, 1, 0)
     assert repo.reads == [2, 1, 1]
     assert any("retired target hot" in r.getMessage() for r in caplog.records)
+    assert json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"])["scans"] == [
+        ["retired", ["hot"], ""]
+    ]
+    assert asyncio.run(repair_gap(repo, "o", "n")) == "repair_pending"
+
+    assert not _drain(repo, 5), "still past the ceiling: read again, still saved"
+    assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "1"
+    repo.ceiling = 5
+    assert _drain(repo, 5) == hot
+    assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "0"
+    assert asyncio.run(repair_gap(repo, "o", "n")) == ""
 
 
 def test_a_reverse_read_that_fails_for_another_reason_fails_the_step() -> None:
-    """A timeout is no property of how many targets a read holds: it is raised, and the step
-    stays owed, as before."""
-    repo = _CeilingRepo(0, 159, edges_to={"gone": [_edge("a.cpp", "gone")]})
+    """A timeout is no size refusal: it is raised without a split, and the step stays
+    owed, as before."""
+    repo = _CeilingRepo(
+        0, 159, edges_to={"gone": [_edge("a.cpp", "gone")], "old": [_edge("b.cpp", "old")]}
+    )
     with pytest.raises(DatabaseError, match="Code: 159"):
-        _run(repo, d.CommitDelta(symbols_tombstoned={"gone"}))
-    assert repo.reads == [1]
+        _run(repo, d.CommitDelta(symbols_tombstoned={"gone", "old"}))
+    assert repo.reads == [2]
+
+
+def _saved_scan(repo: _Repo, kind: str, keys: list[str]) -> None:
+    detail = {"since": 1, "scans": [[kind, keys, ""]], "resume": None}
+    repo.state[d.DEPENDENTS_SCANS_KEY] = {"value": "1", "detail": json.dumps(detail)}
+
+
+def test_the_drain_reads_a_saved_lookup_past_the_ceiling_in_halves() -> None:
+    """A saved lookup whose targets' rows are past the ceiling is read by the drain in
+    halves, outside the queue's claim, and its paths are queued and repaired."""
+    keys = ["s0", "s1", "s2", "s3"]
+    repo = _CeilingRepo(5, edges_to={key: [_edge(f"{key}.cpp", key)] * 2 for key in keys})
+    _saved_scan(repo, "retired", keys)
+    assert _drain(repo, 4) == ["s0.cpp", "s1.cpp", "s2.cpp", "s3.cpp"]
+    assert repo.reads == [4, 2, 2]
+    assert repo.state[d.DEPENDENTS_SCANS_KEY]["value"] == "0"
+
+
+def test_the_drain_publishes_no_page_once_another_writer_moved_the_queue() -> None:
+    """The drain reads its page before it takes the queue's claim. A writer that queued
+    paths meanwhile keeps them, and the lookup stays saved at its cursor."""
+
+    class _Racing(_CeilingRepo):
+        async def live_edges_to_symbols(self, org, ns, ids, **kw):
+            rows = await super().live_edges_to_symbols(org, ns, ids, **kw)
+            await d.write_pending(self, org, ns, ["other.cpp"], head=SHA)
+            return rows
+
+    repo = _Racing(5, edges_to={"gone": [_edge("a.cpp", "gone")]})
+    _saved_scan(repo, "retired", ["gone"])
+    assert _drain(repo, 1) == ["other.cpp"]
+    scans = json.loads(repo.state[d.DEPENDENTS_SCANS_KEY]["detail"])["scans"]
+    assert scans == [["retired", ["gone"], ""]]
 
 
 def test_reextract_skips_missing_paths_and_counts_failures() -> None:
