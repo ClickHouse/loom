@@ -12,10 +12,11 @@ rules keep the others from being fetched (server/knowledge/app/source_gate.py).
 The projection runs right after the probe, within what is left of its bound
 (`Probe.deadline`), and starts from what the probe read: a recording source's count of
 people and the newest window of the first of them are never read again. Every further read
-draws in the caller's upstream budget scope. Past the deadline, or once the budget or the
-store refuses a read for its rate, it answers what it read, marked `cut`: the hours are
-then a floor. Any other failed read answers None, and the probe's own answer stands: the
-projection never fails the dry run or the check.
+draws in the caller's upstream budget scope. Past the deadline, once the budget or the
+store refuses a read for its rate, or when the store refuses a recording listing's page
+token, it answers what it read, marked `cut`: the hours are then a floor. Any other failed
+read answers None, and the probe's own answer stands: the projection never fails the dry
+run or the check.
 """
 
 from __future__ import annotations
@@ -99,9 +100,9 @@ async def project(
 ) -> KnowledgeSourceTranscription | None:
     """The projection of `src`, a source that transcribes (`media_sources.transcribes`),
     read with its shared `credential` from what `probe` read and within its deadline; None
-    when a read failed but for the deadline or a rate limit. A Drive source's gate is
-    `governance`, the retention controls and exclusion rules an add sets, else the stored
-    source's."""
+    when a read failed but for the deadline, a rate limit, a refused page token or a Drive
+    file the store no longer finds. A Drive source's gate is `governance`, the retention
+    controls and exclusion rules an add sets, else the stored source's."""
     rs = recording_scope.stored_or_none(src.config) if src.kind == "recording" else None
     read = _Read()
     route: Route = "unread"
