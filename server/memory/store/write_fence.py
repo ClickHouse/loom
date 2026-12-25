@@ -43,6 +43,7 @@ async def checked_write(
     rows: Sequence[Mapping[str, Any]],
     *,
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None,
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     ch: _CHClient,
     refuse_values: bool = False,
 ) -> AsyncIterator[None]:
@@ -60,12 +61,15 @@ async def checked_write(
     (`insert_memory_versions`), one insert each. It sees the sends of the client and its
     driver alone, so nothing between Loom and ClickHouse may send a request again by
     itself.
-    An expected head no row writes is a guard: fenced and checked, not written.
+    Expected heads cover every inserted key. Guard heads require a match only
+    for the keys they name. Both sets are fenced, as is every inserted key.
     """
     keys = {identity_key(r) for r in rows}
     if expected_heads is not None and not keys.issubset(expected_heads):
         raise ValueError("expected heads must include every inserted key")
-    fenced_keys = set(expected_heads) if expected_heads is not None else keys
+    checked_heads = dict(expected_heads or {})
+    checked_heads.update(guard_heads or {})
+    fenced_keys = keys.union(checked_heads)
     from server.memory.store import refusals
 
     names = {lease_name(key) for key in fenced_keys}
@@ -104,11 +108,11 @@ async def checked_write(
             protection=rules.protection,
             suite=required,
         )
-        if expected_heads is not None:
+        if checked_heads:
             # Clock skew lets independent writers choose the same head+2 version.
             if any(
                 memory_head_state(current.get(key)) != memory_head_state(head)
-                for key, head in expected_heads.items()
+                for key, head in checked_heads.items()
             ):
                 raise AdmissionContendedError("the memory changed while it was read")
         with traced("memory.write.refusals"):

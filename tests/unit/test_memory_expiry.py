@@ -123,6 +123,35 @@ async def test_a_restatement_cannot_restart_a_canceled_timer(
     insert.assert_not_awaited()
 
 
+async def test_marking_a_capture_ready_cannot_restore_a_consumed_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from server.memory.app.observe import _ready_version
+    from server.memory.store import insert_versions_over_heads, pg_memory, write_fence
+    from server.memory.store.rows import _hydrate
+    from tests.unit.bulk_stubs import StubCH
+
+    old = _row(memory_type="episodic", expires_at=None, capture_demote_days=0)
+    consumed = _hydrate(
+        build_memory_version_row(old, version=102, **X.plan(old, now=_NOW, cfg=X.ExpiryConfig()))
+    )
+    monkeypatch.setattr(
+        write_fence,
+        "memory_rows_by_identity_keys",
+        AsyncMock(return_value={identity_key(old): consumed}),
+    )
+    ch = StubCH(lookup_rows=[])
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await insert_versions_over_heads([_ready_version(old)], [old], ch=ch)
+    assert not ch.rows_for("loom.memory")
+    await insert_versions_over_heads([_ready_version(consumed)], [consumed], ch=ch)
+    (saved,) = ch.rows_for("loom.memory")
+    assert saved["capture_demote_days"] is None
+    assert saved["confidence"] == consumed.confidence
+
+
 def test_capture_timer_cannot_delete_or_override_expiry() -> None:
     from server.memory.store.rows import build_memory_version_row
 

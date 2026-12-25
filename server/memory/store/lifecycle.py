@@ -500,6 +500,14 @@ async def _insert_clickhouse_copies(
                 if exact or guard_heads
                 else None
             )
+            if expected is None:
+                # A later group of a tag or label update can copy a row it read
+                # before a clear or a sweep. Never copy the old timer over it.
+                guard_heads = {
+                    identity_key(r): h
+                    for r, h in zip(rows, read, strict=True)
+                    if r.get("capture_demote_days") is not None
+                } or None
             await insert_memory_versions(
                 rows,
                 ch=ch,
@@ -548,7 +556,8 @@ async def insert_versions_over_heads(
     head. Guard heads are checked under the same fences or commit locks without being
     rewritten. On ClickHouse, `exact` checks the rows under the same Keeper fences every
     memory insert takes, refusing a moved head with 503 `ADMISSION_CONTENDED`; without
-    it, only the insert is fenced and the source may have moved before the fence.
+    it, a copy that carries a capture timer still checks its source. Other copies
+    fence the insert but the source may have moved before the fence.
 
     `then` runs once the rows are in and its count is returned; under Postgres within the
     commit's lease, which holds the rows' deliveries from the lanes until it is done, so a

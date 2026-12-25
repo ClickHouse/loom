@@ -976,17 +976,19 @@ async def _insert_batch(
     in that order. The caller announces acknowledged rows even if an insert raises."""
     import server.memory.store as memory_repo
 
-    # A carried timer cannot outlive a concurrent clear or sweep. The
-    # insert checks the heads of the entire batch under the same fences.
-    expected = None
-    if any(row.get("capture_demote_days") is not None for row in state.memory_rows):
-        expected = {
-            identity_key(row): state.existing_rows.get(str(row["memory_key"]))
-            or state.deleted_heads.get(str(row["memory_key"]))
-            for row in state.memory_rows
-        }
+    # Only a carried timer depends on the head read here. Other entries can
+    # recreate a deleted key whose tombstone the initial lookup left out.
+    timers = {
+        identity_key(row): state.existing_rows[str(row["memory_key"])]
+        for row in state.memory_rows
+        if row.get("capture_demote_days") is not None
+    }
     await memory_repo.insert_memory_versions(
-        state.memory_rows, ch=ch, expected_heads=expected, on_send=on_send, on_inserted=on_inserted
+        state.memory_rows,
+        ch=ch,
+        guard_heads=timers or None,
+        on_send=on_send,
+        on_inserted=on_inserted,
     )
     await memory_repo.insert_embedding_rows(state.embedding_rows, ch=ch)
 

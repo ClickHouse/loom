@@ -83,6 +83,33 @@ def test_capture_keeps_the_table_window_in_both_orders(
         assert row["found"] and row["expires_at"] is None and not row["on_expire"]
 
 
+def test_a_repeated_capture_and_a_recreated_key_can_share_a_batch(
+    admin: httpx.Client, ns: str
+) -> None:
+    _set(admin, ns, "old", "Old note.")
+    removed = _post(admin, "memory.delete", _ident(ns, memory_key="old"))
+    assert removed.status_code == 200, removed.text
+    assert not _post(admin, "memory.get", _ident(ns, memory_key="old")).json()["found"]
+    saved = _post(admin, "observe.record", _ident(ns, tool_name="Read", demote_after_capture=True))
+    assert saved.status_code == 200 and saved.json()["capture_demote_days"] is not None, saved.text
+    key = saved.json()["memory_key"]
+    prior = _post(admin, "memory.get", _ident(ns, memory_key=key)).json()
+    entries = [
+        {
+            "memory_key": key,
+            "memory_type": "episodic",
+            "value": prior["value"],
+            "sensitivity": "low",
+        },
+        {"memory_key": "old", "memory_type": "episodic", "value": "Fresh note."},
+    ]
+    reply = _post(admin, "memory.bulk_set", _ident(ns, entries=entries))
+    assert reply.status_code == 200, reply.text
+    new = _post(admin, "memory.get", _ident(ns, memory_key=key)).json()
+    assert new["version"] != prior["version"]
+    assert _post(admin, "memory.get", _ident(ns, memory_key="old")).json()["value"] == "Fresh note."
+
+
 @pytest.mark.slow
 def test_a_far_future_timer_leaves_the_only_slot_for_a_due_row(
     admin: httpx.Client, ns: str
