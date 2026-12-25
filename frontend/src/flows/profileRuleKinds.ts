@@ -34,6 +34,8 @@ export interface ProfileRuleKind {
   templates?: readonly ProfileRulePreset[];
   /** The source kinds whose profile holds the key; every kind when absent. */
   kinds?: readonly string[];
+  /** The source kinds whose profile never holds the key, though every other kind's does. */
+  exceptKinds?: readonly string[];
   /** What the dialog says of a rule `name` gives no name; "A rule needs an id" when absent. */
   unnamed?: string;
 }
@@ -318,6 +320,8 @@ export const PROFILE_RULE_KINDS: readonly ProfileRuleKind[] = [
     name: byId,
     summary: boilerplateSummary,
     templates: BOILERPLATE_TEMPLATES,
+    // A worker's put stores the text it was sent, so its copies take no strip rule.
+    exceptKinds: ["mcp"],
   },
   {
     key: "backports",

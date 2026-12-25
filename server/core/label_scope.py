@@ -686,7 +686,11 @@ class LabelScope:
     `loom.label_sets`; without `admit` (the sets are not stored in ClickHouse) a term binds
     the ids the scope holds, and a capped shadow serves only those. `est_hidden` maps a
     target to the rows its `unheld` entries hold by the summary's estimate, cleared
-    entries counting none: what a read plan weighs, never what a read serves."""
+    entries counting none: what a read plan weighs, never what a read serves.
+    `shadows_unread` says the label sets, or the grant of a namespace one names, could not
+    be read, so `shadows` may lack a set the request reads: a read serves fewer rows, while
+    a caller that keeps the readable sets past the request (an erasure's plan) refuses
+    instead. The condition reads neither, so `cache_key` leaves both out."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -697,6 +701,7 @@ class LabelScope:
     org: str = ""
     admit: AdmitContext | None = None
     est_hidden: Mapping[str, int] = field(default_factory=dict)
+    shadows_unread: bool = False
 
     @property
     def narrows(self) -> bool:

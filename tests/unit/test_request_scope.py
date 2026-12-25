@@ -79,6 +79,7 @@ async def test_an_entry_of_an_erased_incarnation_is_unheld_by_a_caller_who_holds
     namespace the caller reads now."""
     _removals(monkeypatch, ERASED, STANDING)
     _reach(monkeypatch, {"r": True})
+    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert scope == LabelScope(targets=("t",), unheld={"t": (ERASED.entry,)})
 
@@ -148,6 +149,7 @@ async def test_a_failed_summary_read_hides_every_row_that_carries_an_entry(
         raise ConnectionError("the read failed")
 
     monkeypatch.setattr(namespace_labels, "_load_removals", down)
+    monkeypatch.setattr(namespace_labels, "shadow_sets", _no_shadow_sets)
     scope = await namespace_labels.request_scope(ORG, ("t",))
     assert scope == LabelScope(targets=("t",), summary_unread=True)
     assert "empty(reach_removed)" in label_scope.namespaces_sql(scope, {})

@@ -182,19 +182,6 @@ FROM loom.conversation_threads, unnest(reach_removed) AS e
 WHERE org = $1 AND namespace = ANY($2)
 LIMIT $3
 """
-# Each Postgres count, and whether its rows are head rows: a thread head is a derived row.
-_COUNTS_PG: Final = (
-    (_COUNT_MEMORY_PG, True),
-    (_COUNT_DOCUMENTS_PG, True),
-    (_COUNT_WORKING_PG, True),
-    (_COUNT_THREADS_PG, False),
-)
-_CARRIED_PG: Final = (
-    _CARRIED_MEMORY_PG,
-    _CARRIED_DOCUMENTS_PG,
-    _CARRIED_WORKING_PG,
-    _CARRIED_THREADS_PG,
-)
 _WRITE_PG: Final = f"""
 INSERT INTO loom.label_removals ({", ".join(REMOVAL_COLUMNS)})
 SELECT $1, r.target, r.ns, r.inc, r.rule, r.n, now(), r.cleared, r.actor
@@ -297,7 +284,14 @@ async def count_carriers(org: str, target: str, entries: Iterable[str]) -> dict[
     heads: Counter[str] = Counter({str(r["entry"]): int(r["heads"]) for r in rows})
     carried: Counter[str] = Counter({str(r["entry"]): int(r["carried"]) for r in rows})
     if pg.enabled():
-        for sql, head in _COUNTS_PG:
+        # Each statement is named here, so the census of labelled reads sees it; a thread
+        # head is a derived row.
+        for sql, head in (
+            (_COUNT_MEMORY_PG, True),
+            (_COUNT_DOCUMENTS_PG, True),
+            (_COUNT_WORKING_PG, True),
+            (_COUNT_THREADS_PG, False),
+        ):
             for r in await pg.fetch_rows(sql, org, names, wanted):
                 heads[str(r["entry"])] += int(r["n"]) if head else 0
                 carried[str(r["entry"])] += int(r["n"])
@@ -315,7 +309,12 @@ async def distinct_carried(org: str, target: str) -> set[str]:
     )
     out = {str(r["entry"]) for r in rows}
     if pg.enabled():
-        for sql in _CARRIED_PG:
+        for sql in (
+            _CARRIED_MEMORY_PG,
+            _CARRIED_DOCUMENTS_PG,
+            _CARRIED_WORKING_PG,
+            _CARRIED_THREADS_PG,
+        ):
             out.update(str(r["entry"]) for r in await pg.fetch_rows(sql, org, names, CARRIED_MAX))
     # Each read stops at the bound, so one that met it leaves the union at it too.
     if len(out) >= CARRIED_MAX:

@@ -2140,12 +2140,18 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="The links the last sync pass did not store because an attribute, an "
         "address or the validity was not of its type, or their asserter was outside the "
-        "writer's classes or of no known kind.",
+        "writer's classes or of no known kind. For a source assigned to a worker subject, "
+        "also the links its uploads declared that were malformed or past a bound, and "
+        "those its copies' derives held back: a target that holds a contact, a person's "
+        "while the profile's person_edges is off, or a value that names no link; 0 for one "
+        "whose copies are in a mirror.",
     )
     links_capped: int = Field(
         default=0,
         description="The links the last sync pass did not store because their item already "
-        "states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first.",
+        "states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. For a "
+        "source assigned to a worker subject, as its last turn's uploads counted them; 0 "
+        "for one whose copies are in a mirror.",
     )
     links_refused: dict[str, int] = Field(
         default_factory=dict,
@@ -2153,7 +2159,8 @@ class KnowledgeSourceSync(BaseModel):
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "derived_relation (a derived rule's name, under which no link is stored), "
         "relation_reserved (a decision relation, which only decision lineage writes), "
-        "endpoint_type or self_link. Empty when none was.",
+        "endpoint_type or self_link. Empty when none was, and for a source assigned to a "
+        "worker subject whose copies are in a mirror.",
     )
     facets_written: int = Field(
         default=0,
@@ -2164,7 +2171,9 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="The facet values the last sync pass's facet rules dropped: a value "
         "that did not parse to its type, one past a rule that keeps one value, and one past "
-        "LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX.",
+        "LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX. For a source assigned to a worker subject, also "
+        "the values its uploads declared that were malformed or past a bound, or under a "
+        "field no facet rule's id names; 0 for one whose copies are in a mirror.",
     )
     facet_rules: dict[str, dict[str, int]] = Field(
         default_factory=dict,
@@ -2440,6 +2449,40 @@ _CONTRACT = (
     "bounds, terms and credential mode, and to a namespace admin its qualification and why a "
     "word is unproven; null when its card could not be read."
 )
+_TABLE_CONTRACT = (
+    "The table contract a table or push source's reader declares, and what its last turn's "
+    "contract checks found, to a namespace admin with the failed check and its detail; "
+    "null for any other source, and until a turn on the source's current profile reports "
+    "one."
+)
+
+
+class KnowledgeSourceTableContract(BaseModel):
+    # The contract's version.
+    contract: int
+    # The reader's kind: `table` or `push`.
+    kind: str
+    # Who reads the copies: `namespace` (every reader of the namespace) or `per_document`
+    # (each copy's own access list).
+    access: str
+    # How a document goes: `column` (a row marked deleted), `snapshot` (a row no longer in
+    # the table) or `listing` (a document a complete listing no longer names).
+    deletion_mode: str
+    # With `per_document`: the seconds after a row's access list was read upstream that
+    # it is sent with it.
+    permission_lag_s: int | None = None
+    # When the turn that reported it ended, ISO 8601 UTC.
+    checked_at: str = ""
+    # Whether the turn's contract checks passed; None when they did not run.
+    kit_passed: bool | None = None
+    # The check that failed, such as `grants`: to a namespace admin alone, '' for anyone
+    # else and when every check passed.
+    kit_check: str = ""
+    # What the failed check found, naming a column, a type or a grant and never a value:
+    # to a namespace admin alone, '' for anyone else and when every check passed.
+    kit_detail: str = ""
+
+
 # `copies` on an answer that changes a source, a closed set: for a worker source `kept`
 # (the action removes no stored copy and starts no expiry), `retiring` (the stored copies
 # are being removed), `expiring` (the copies stay until two times pass, which the answer
@@ -2890,6 +2933,9 @@ class KnowledgeSourceEntry(BaseModel):
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
+    table_contract: KnowledgeSourceTableContract | None = Field(
+        default=None, description=_TABLE_CONTRACT
+    )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
@@ -3413,7 +3459,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     goes on from its stored cursor. Beside `paused`, a worker source takes only its card
     and its secret policy and allow patterns (`secret_policy`, `secret_allow_patterns`),
     and one assigned to a worker subject also `rate_budget`, `discover_org_wide`,
-    `group_evidence` and, where it is mirrored, `reads_as`. A source worker's
+    `group_evidence`, `profile`, which each copy takes when it is next written, and,
+    where it is mirrored, `reads_as`. A source worker's
     registration is paused or resumed by its owner, with writer, or by a namespace
     admin, and a source assigned to a worker subject by the subject that assigned it
     (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin and
@@ -4234,6 +4281,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
+    table_contract: KnowledgeSourceTableContract | None = Field(
+        default=None, description=_TABLE_CONTRACT
+    )
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         default=None,
         description="The source's declared upstream rate as stored, with nulls for none, "
@@ -4255,8 +4305,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="The source's stored link profile, every key of this server's profile "
         "with its defaults, in the form `profile` on knowledge.source.update takes; absent "
-        "for a worker source, and when a stored profile could not be read (`degraded` names "
-        "profile_unread).",
+        "for a source worker's own registration, and when a stored profile could not be "
+        "read (`degraded` names profile_unread).",
     )
     profile_version: int | None = Field(
         default=None,

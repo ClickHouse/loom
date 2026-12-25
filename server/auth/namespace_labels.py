@@ -893,7 +893,9 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     no statement can read the sets, so a scope holds no `admit` and a term binds the
     readable ids it holds. A person entry is held by whom the request reads as, and one its
     caller holds that its audience hides is noted as the audience's cut. Label state that
-    cannot be read serves no shadow row; the removal part of `scope` is kept."""
+    cannot be read serves no shadow row, and a namespace a set names whose grant the gate
+    could not verify holds no set naming it; either way the scope says so
+    (`shadows_unread`), and the removal part of `scope` is kept."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
@@ -910,10 +912,10 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         needs_persons = any(held.capped for held in sets.values()) or any(
             label_scope.is_person_entry(e) for e in entries
         )
-        admit = await _admission(org, named, needs_persons=needs_persons)
+        admit, unverified = await _admission(org, named, needs_persons=needs_persons)
     except Exception as e:  # noqa: BLE001 — unreadable label state serves no shadow row
         log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
-        return scope
+        return replace(scope, shadows_unread=True)
     if _audience_hides_a_person(entries, admit):
         from server.auth import reach
 
@@ -931,6 +933,7 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         allowed=scope.allowed | admit.allowed,
         org=org,
         admit=None if pg.enabled() else admit,
+        shadows_unread=unverified,
     )
 
 
@@ -954,7 +957,9 @@ def _audience_hides_a_person(entries: Iterable[str], admit: AdmitContext) -> boo
 _GATE_CHECKS_AT_ONCE: Final = 16
 
 
-async def _admission(org: str, names: set[str], *, needs_persons: bool = False) -> AdmitContext:
+async def _admission(
+    org: str, names: set[str], *, needs_persons: bool = False
+) -> tuple[AdmitContext, bool]:
     """What the request holds of `names` (the namespaces label sets name), each at its
     current incarnation: those the gate admits the request to now (`authz.row_reach`, its
     caller's own reach, its audience and the label settings, as for a namespace it names).
@@ -967,7 +972,8 @@ async def _admission(org: str, names: set[str], *, needs_persons: bool = False) 
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
     namespace (`reach_memo`), whatever scope asks. With `needs_persons` (a set may name a
     person), the context also says whom the request reads as, its bot and its audience
-    (`_person_context`)."""
+    (`_person_context`). Beside it, whether the gate could not verify one of `names`, in
+    this call or earlier in the request."""
     from server.auth import authz
     from server.auth.context import current_auth
     from server.auth.fail_closed import note_answered_unverified
@@ -995,12 +1001,13 @@ async def _admission(org: str, names: set[str], *, needs_persons: bool = False) 
         if needs_persons and auth is not None
         else ("", "", "")
     )
-    return AdmitContext(
+    admit = AdmitContext(
         frozenset(f"{n}#{incarnations[n].incarnation}" for n in held),
         reader=reader,
         bot=bot,
         audience=audience,
     )
+    return admit, any(known[(org, n, bound)] is None for n in names)
 
 
 async def _person_context(
