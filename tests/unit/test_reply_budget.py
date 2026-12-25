@@ -633,15 +633,14 @@ async def _answered(
     chars: int,
     result: Any = None,
     more: dict[str, Any] | None = None,
+    measure: Measure = HTTP_MEASURE,
 ) -> Any:
     op = OPERATIONS_BY_NAME[name]
     if more is None:
         more = {"agent": "a"} if name == "memory.list" else {"query": "plan"}
     asked = op.input_model.model_validate({"org": "acme", "namespace": "team", **more})
     with bind_budget(ReplyBudget(chars, "call")):
-        return await fit_answer(
-            op, result, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE
-        )
+        return await fit_answer(op, result, payload, input_obj=asked, auth=None, measure=measure)
 
 
 @pytest.mark.parametrize("name", list(BESIDE))
@@ -689,44 +688,84 @@ WITH_LESSONS = {
 }
 
 
-async def _with_lessons(name: str, payload: dict[str, Any], chars: int) -> Any:
-    return await _answered(name, payload, chars, more=WITH_LESSONS[name][1])
+# MCP's measure of a reply: its JSON with every non-ASCII character escaped.
+MCP_MEASURE = Measure(whole=reply_chars, ascii=True)
 
 
+async def _with_lessons(
+    name: str, payload: dict[str, Any], chars: int, measure: Measure = HTTP_MEASURE
+) -> Any:
+    return await _answered(name, payload, chars, more=WITH_LESSONS[name][1], measure=measure)
+
+
+@pytest.mark.parametrize("measure", [HTTP_MEASURE, MCP_MEASURE], ids=["http", "mcp"])
 @pytest.mark.parametrize("name", list(WITH_LESSONS))
-async def test_lessons_never_cost_a_reply_a_row_or_fail_it(name, monkeypatch):
+async def test_lessons_never_cost_a_reply_a_row_or_fail_it(name, measure, monkeypatch):
     """A code answer holds the rows it would hold with no lessons, over its budget and
     within it, is never refused for them, and of the lessons holds the first that fit,
-    adding the others to `lessons_left_out`."""
+    adding the others to `lessons_left_out`, as either transport measures its reply."""
     monkeypatch.setattr(reply_budgets, "PARKERS", {})
     own, _ = WITH_LESSONS[name]
     lessons = {"lessons": LESSONS, "lessons_left_out": 2}
     both = {**own, **lessons}
-    size = HTTP_MEASURE.whole(own)
+    size = measure.whole(own)
 
     for chars in (1_500, size - 1, size):
-        alone = await _with_lessons(name, own, chars)
-        fitted = await _with_lessons(name, both, chars)
+        alone = await _with_lessons(name, own, chars, measure)
+        fitted = await _with_lessons(name, both, chars, measure)
         assert without(fitted.payload, list(lessons)) == alone.payload, chars
         assert fitted.kept == {**alone.kept, "lessons": (0, 0, 3)}
-        assert HTTP_MEASURE.whole(fitted.payload) <= chars
+        assert measure.whole(fitted.payload) <= chars
 
     # Room for the count of every lesson and for no lesson.
     counted = {**own, "lessons_left_out": 5}
-    none = await _with_lessons(name, both, HTTP_MEASURE.whole(counted))
+    none = await _with_lessons(name, both, measure.whole(counted), measure)
     assert none.payload == counted and none.kept == {"lessons": (0, 0, 3)}
 
     # Room for one lesson and the count of the others.
-    some = await _with_lessons(name, both, size + 700)
-    assert some.payload == {**own, "lessons": LESSONS[:1], "lessons_left_out": 4}
+    one = {**own, "lessons": LESSONS[:1], "lessons_left_out": 4}
+    some = await _with_lessons(name, both, measure.whole(one), measure)
+    assert some.payload == one
     assert some.kept == {"lessons": (0, 1, 3)} and some.cut is None
 
     # An answer that counts no lesson yet counts those the reply leaves out.
-    uncounted = await _with_lessons(name, {**own, "lessons": LESSONS}, size + 700)
+    uncounted = await _with_lessons(name, {**own, "lessons": LESSONS}, measure.whole(one), measure)
     assert uncounted.payload == {**own, "lessons": LESSONS[:1], "lessons_left_out": 2}
 
-    every = await _with_lessons(name, both, HTTP_MEASURE.whole(both))
+    every = await _with_lessons(name, both, measure.whole(both), measure)
     assert every.payload == both and every.kept == {}
+
+
+async def test_a_cut_code_answer_continues_in_its_rows_with_its_lessons_on_each_page(
+    monkeypatch,
+):
+    """An op cut by the default shape names a `next` in its own rows, never in its lessons:
+    following it serves every row once, in order, with no `set_changed`, and each page
+    holds the first lessons that fit the room its rows leave and counts the others."""
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    own, call = WITH_LESSONS["code.grep"]
+    answer = {**own, "lessons": LESSONS, "lessons_left_out": 0}
+    served: list[Any] = []
+    lessons_held: list[int] = []
+    resume: dict[str, Any] = {}
+    for _ in range(len(own["matches"])):
+        page = await _answered("code.grep", answer, 2_700, more={**call, **resume})
+        assert "set_changed" not in page.payload
+        held = page.payload.get("lessons", [])
+        assert held == LESSONS[: len(held)]
+        assert page.payload["lessons_left_out"] == len(LESSONS) - len(held)
+        served += page.payload["matches"]
+        lessons_held.append(len(held))
+        if page.cut is None:
+            break
+        resume = {
+            k: v
+            for k, v in page.payload["cut"]["next"]["arguments"].items()
+            if k.startswith("reply_")
+        }
+    assert served == own["matches"]
+    # The full pages had room for no lesson; the last, with fewer rows, holds one.
+    assert lessons_held == [0, 0, 1]
 
 
 def test_every_op_that_carries_lessons_fits_them_beside_its_rows():
