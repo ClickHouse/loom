@@ -560,6 +560,14 @@ reading the bytes. A generated input needs its own map to the original source.
 The array is empty for a line without measured ranges, including inferred calls.
 An empty array gives no evidence that a line contains only one call.
 
+The C++ compiler converter checks the original UTF-8 source for an explicit
+invocation at the referenced name. It normalizes the producer's column units
+and preserves line endings. Repeated calls, nested calls and direct recursion
+keep their expression ranges. A reference to an implicit operator, an inferred
+factory construction or a call without source can still have only a line.
+An older compiler delta without ranges replaces the evidence with an empty
+array. A skipped document keeps the existing stale mark rules.
+
 The callee site count takes the largest observed multiplicity per target, file and
 line across tiers and callers. A line alone contributes one. The count can miss
 calls on a line shared by several callers. Replacing a row replaces all its ranges
