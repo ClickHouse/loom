@@ -14,7 +14,12 @@ from typing import Any
 from server.code.domain.index.prefix_twin import TWIN_COLUMNS
 from server.code.store.index.base import CodeRepoBase, _fenced
 from server.core import governance_journal
-from server.core.ch import checked_attempts, class_timeout_s, statement_timeout
+from server.core.ch import (
+    QUORUM_SETTINGS,
+    checked_attempts,
+    class_timeout_s,
+    statement_timeout,
+)
 from server.core.vectors.code_tables import code_vector_table, mapping
 from server.core.vectors.prefix import parse_prefix_label
 
@@ -161,10 +166,9 @@ class PrefixTwinMixin(CodeRepoBase):
         or None below the ratio. Raises when the label is not a configured prefix twin, and
         TimeoutError when `stop_at` passes before a statement; a copy that failed once sent
         returns only once it has reached its bound (`_Sent.outlast`)."""
-        if not is_prefix_twin(label):
-            raise ValueError(f"{label!r} is not a configured prefix twin (LOOM_CODE_VECTOR_TABLES)")
         parsed = parse_prefix_label(label)
-        assert parsed is not None  # a configured twin's label parses
+        if parsed is None or label not in mapping():
+            raise ValueError(f"{label!r} is not a configured prefix twin (LOOM_CODE_VECTOR_TABLES)")
         table, base = code_vector_table(label), parsed[1]
         params = {"org": org, "ns": ns, "label": label, "base": base, "cutoff": cutoff}
         with _until(stop_at, "read"):
@@ -179,7 +183,9 @@ class PrefixTwinMixin(CodeRepoBase):
         # on every purge.
         with _fenced(), _until(stop_at, "ddl") as sent:
             try:
-                await self._ch.execute(copy, params)
+                # A quorum insert: a majority of a replicated twin's replicas hold the copy
+                # before the delete, which each replica applies to the parts it has, is sent.
+                await self._ch.execute(copy, params, settings=QUORUM_SETTINGS)
             except Exception:
                 # A copy the client gave up on still writes until its bound, whatever error
                 # reached the purge: the step returns after it, so the pass, which erasure

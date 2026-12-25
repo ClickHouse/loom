@@ -30,7 +30,7 @@ from server.code.store.index import CodeRepo
 from server.code.store.index import prefix_twin as pt_store
 from server.code.store.index.base import write_fence
 from server.core import governance_journal
-from server.core.ch import _check_attempt, statement_timeout_var
+from server.core.ch import QUORUM_SETTINGS, _check_attempt, statement_timeout_var
 from server.core.errors import OverloadedError
 from server.core.vectors import code_tables as vt
 from server.settings import settings
@@ -218,6 +218,7 @@ class _Statements:
     def __init__(self, clock: ManualClock | None = None, takes: float = 0.0) -> None:
         self.sent: list[str] = []
         self.bounds: list[float | None] = []
+        self.settings: list[dict[str, Any] | None] = []
         self.clock, self.takes = clock, takes
 
     def _send(self, sql: str) -> None:
@@ -230,8 +231,17 @@ class _Statements:
         self._send(sql)
         return {"rows": 12, "live": 5}
 
-    async def execute(self, sql: str, params: dict[str, Any], **_: Any) -> None:
+    async def execute(self, sql: str, params: dict[str, Any], **kw: Any) -> None:
+        self.settings.append(kw.get("settings"))
         self._send(sql)
+
+
+async def test_the_copy_is_a_quorum_insert(twin_configured: None) -> None:
+    """Fails when the copy is sent without a quorum: a replica outside it could apply the
+    delete to its parts before it holds the copy."""
+    ch = _Statements()
+    await _purge(ch)
+    assert ch.settings == [QUORUM_SETTINGS, None]
 
 
 async def test_the_copy_keeps_the_keys_the_base_labels_own_table_serves(
