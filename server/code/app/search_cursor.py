@@ -248,6 +248,8 @@ def pool_entry(u: CodeUnit) -> dict[str, Any]:
     via = getattr(u, "via", "")
     if via:
         d["via"] = via
+    if u.fan_in:
+        d["fan_in"] = u.fan_in
     return d
 
 
@@ -346,6 +348,7 @@ def rebuild_units(entries: list[dict[str, Any]], rows: list[dict[str, Any]]) -> 
         if row is None:
             continue
         u = unit_from_chunk(row, score=float(e.get("score") or 0.0))
+        u.fan_in = int(e.get("fan_in") or 0)
         via = e.get("via")
         if via and "via" in CodeUnit.model_fields:
             u = u.model_copy(update={"via": via})

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from server.code.api.models_search import CodeSearchInput
 from server.code.app import search_cursor, search_memo
 from server.code.app.search import connectivity as graph
+from server.code.app.search import handler
 from server.code.app.search.state import CodeSearchResult, _SearchState
 from server.code.app.search.window import _order_window
 from server.code.domain.deadline import Budget
@@ -51,6 +53,7 @@ def _site(u: str, v: str, tier: str = "treesitter") -> dict[str, Any]:
 
 class _Repo:
     def __init__(self) -> None:
+        self.stats_calls: list[list[str]] = []
         self.sites = [_site("handler", "check"), _site("check", "writer")]
         self.calls: list[list[str]] = []
         self.rows: dict[str, dict[str, Any]] = {}
@@ -89,6 +92,14 @@ class _Repo:
     async def file_rows_for_paths(self, org, ns, paths):
         assert (org, ns) == ("org", "ns")
         return {p: dict(indexed_commit=_HEAD, index_error="", loc=10) for p in paths}
+
+    async def symbol_stats(self, org, ns, ids):
+        assert (org, ns) == ("org", "ns")
+        self.stats_calls.append(ids)
+        return {sid: {"fan_in_nontest": 11} for sid in ids}
+
+    async def chunks_by_keys(self, org, ns, model, keys):
+        return [_row(key.removeprefix("chunk-")) for _, key in keys]
 
     async def scip_stale_paths(self, org, ns, paths):
         return self.stale.intersection(paths)
@@ -135,6 +146,7 @@ async def test_exact_matches_survive_a_batched_walk_to_an_unmatched_helper(metho
     units = await _run(repo, st, method=method)
     assert [u.symbol for u in units] == ["handler", "writer", "check", "noise"]
     assert units[2].via == "connectivity"
+    assert units[2].fan_in == 11 and repo.stats_calls == [["check"]]
     units[1].score, units[3].score = 0.1, 0.9
     await _order_window(
         repo,
@@ -164,6 +176,8 @@ async def test_shared_sink_and_duplicate_sites_cannot_outvote_a_directed_bridge(
     repo.sites += [_site(f"caller{i}", "logger") for i in range(8)]
     units = await _run(repo, st)
     assert units[2].symbol == "check"
+    # Each caller is two hops from both seeds through the shared logger.
+    assert repo.stats_calls == [[*(f"caller{i}" for i in range(8)), "check", "logger"]]
     assert st.work["connectivity_compiler"] == 0
     assert st.work["connectivity_nodes"] == 12
 
@@ -262,3 +276,88 @@ def test_connectivity_bypasses_the_memo_and_binds_the_cursor(
         )
         == 4
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capped", [True, False])
+async def test_cursor_keeps_graph_gap_or_helper_fan_in(
+    monkeypatch: pytest.MonkeyPatch, capped: bool
+) -> None:
+    monkeypatch.setattr(settings, "code_search_cursor_enabled", True)
+    monkeypatch.setattr(settings, "code_trace_log_enabled", False)
+    put = Mock()
+    monkeypatch.setattr(search_cursor, "put_pool", put)
+    repo, st = _Repo(), _state()
+    if capped:
+        repo.sites.extend(_site("handler", f"target{i}") for i in range(32))
+    st.result.pool = await _run(repo, st)
+    st.result.units = st.result.pool[:1]
+    inp = CodeSearchInput(
+        query=_QUERY, top_k=1, connectivity="support", annotate=False, embedding_model="model"
+    )
+    scope = handler._scope_of(inp)
+    cursor, _ = handler._issue_search_cursor(
+        inp,
+        "org",
+        "ns",
+        st.result,
+        run_id="run",
+        embedding_model="model",
+        indexed_commit=_HEAD,
+        scope=scope,
+    )
+    assert cursor
+    row = {"indexed_commit": _HEAD, "payload": put.call_args.args[3]}
+    monkeypatch.setattr(handler, "_read_pool_settling", AsyncMock(return_value=row))
+    across = Mock(applied_after=None, after=AsyncMock(return_value={"commit": _HEAD}))
+    for expected in st.result.pool[1:]:
+        page, _, _ = await handler._serve_search_page(
+            inp.model_copy(update={"cursor": cursor}),
+            "org",
+            "ns",
+            repo,
+            0,
+            scope=scope,
+            across=across,
+        )
+        assert page and page.results[0].unit_id == expected.unit_id
+        assert page.partial == capped
+        if capped:
+            assert page.partial_reason == "connectivity: edge limit" and page.epistemic == "partial"
+        elif expected.via == "connectivity":
+            assert page.results[0].fan_in == 11
+        cursor = page.next_cursor
+    assert not cursor
+
+
+@pytest.mark.asyncio
+async def test_a_moving_head_drops_the_walk_before_rereading_edges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo, st = _Repo(), _state()
+    monkeypatch.setattr(settings, "code_map_render_attempts", 2)
+    monkeypatch.setattr(
+        repo, "get_state", AsyncMock(side_effect=[_HEAD, "c" * 40, "c" * 40, "c" * 40])
+    )
+    units = await _run(repo, st)
+    assert [u.symbol for u in units] == _ORDER
+    assert st.result.partial_reason == "connectivity: index changed"
+    assert len(repo.calls) == 4
+    assert "connectivity_support" not in st.work
+
+
+@pytest.mark.asyncio
+async def test_mixed_callers_and_callees_share_a_stable_neighbor_sample() -> None:
+    repo, st = _Repo(), _state()
+    repo.sites.extend(_site(f"a{i}", "handler") for i in range(20))
+    repo.sites.extend(_site("handler", f"b{i}") for i in range(20))
+    units = await _run(repo, st)
+    assert units[2].symbol == "check"
+    assert st.work["connectivity_support"] == 1
+    assert st.result.partial_reason == "connectivity: neighbors sampled"
+    frontier = repo.calls[2]
+    assert len(frontier) == 32 and "check" in frontier
+    repo.sites.reverse()
+    again = await _run(repo, _state())
+    assert [u.symbol for u in again] == [u.symbol for u in units]
+    assert repo.calls[6] == frontier

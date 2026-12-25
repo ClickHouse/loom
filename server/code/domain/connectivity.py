@@ -59,20 +59,56 @@ def personalized(n: Neighborhood, *, weighted: bool) -> dict[str, float]:
     return rank
 
 
-def connections(seeds: list[str], calls: dict[tuple[str, str], str]) -> Neighborhood:
-    """Deduplicate sites and use only a directed seed-to-seed route for a bridge."""
-    adjacent: dict[str, dict[str, float]] = {u: {} for u in seeds}
+def connections(seeds: list[str], calls: dict[tuple[str, str], str], *, limit: int) -> Neighborhood:
+    """Sample both directions together. Use the degree before sampling to discount hubs."""
+    neighbors: dict[str, dict[str, float]] = {u: {} for u in seeds}
     for (u, v), tier in sorted(calls.items()):
-        a, b = adjacent.setdefault(u, {}), adjacent.setdefault(v, {})
+        a, b = neighbors.setdefault(u, {}), neighbors.setdefault(v, {})
         weight = 1.0 if tier == "scip" else 0.65
         a[v] = b[u] = max(a.get(v, 0), weight)
-    bridges = {
+    degree = {u: len(v) for u, v in neighbors.items()}
+    bridges = _bridges(seeds, neighbors, calls)
+    if all(n <= limit for n in degree.values()):
+        return Neighborhood(neighbors, seeds, degree, bridges)
+
+    # Prefer edges to query matches and between them, then the stronger evidence.
+    # The same first hop must survive when the next batch extends the graph.
+    adjacent: dict[str, dict[str, float]] = {u: {} for u in seeds}
+    frontier = seeds
+    for _ in range(2):
+        following = []
+        for u in frontier:
+            weights = neighbors[u]
+            order = sorted(
+                weights, key=lambda v: (v not in seeds, v not in bridges, -weights[v], v)
+            )
+            for v in order:
+                if len(adjacent[u]) == limit:
+                    break
+                if v in adjacent[u] or len(adjacent.get(v, {})) == limit:
+                    continue
+                if v not in adjacent:
+                    adjacent[v] = {}
+                    following.append(v)
+                adjacent[u][v] = adjacent[v][u] = weights[v]
+        frontier = following
+    return Neighborhood(adjacent, seeds, degree, _bridges(seeds, adjacent, calls), partial=True)
+
+
+def _bridges(
+    seeds: list[str], adjacent: dict[str, dict[str, float]], calls: dict[tuple[str, str], str]
+) -> set[str]:
+    return {
         u
-        for u in adjacent
-        if any(a != b and (a, u) in calls and (u, b) in calls for a in seeds for b in seeds)
+        for u, neighbors in adjacent.items()
+        if any(
+            a != b and (a, u) in calls and (u, b) in calls
+            for a in seeds
+            if a in neighbors
+            for b in seeds
+            if b in neighbors
+        )
     }
-    degree = {u: len(v) for u, v in adjacent.items()}
-    return Neighborhood(adjacent, seeds, degree, bridges)
 
 
 def blend(

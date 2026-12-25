@@ -12,13 +12,14 @@ from typing import Any
 from starlette.exceptions import HTTPException
 
 from server.code.api.models_common import _safe_path
+from server.code.app import fan_in
 from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
 from server.code.app.search.priors import asks_for_tests, is_generated_file, query_names_file
 from server.code.app.search.state import _SearchState
 from server.code.app.spans import code_span
 from server.code.app.stable_head import at_stable_head
 from server.code.app.symbol.resolve import _indexed_commit
-from server.code.domain.connectivity import blend, connections, personalized, support
+from server.code.domain.connectivity import Neighborhood, blend, connections, personalized, support
 from server.code.domain.extract.tokenize import code_tokens
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
@@ -165,15 +166,13 @@ def _record(rows: list[_Row], nodes: dict[str, _Row], calls: dict[tuple[str, str
 
 async def _walk(
     repo: CodeRepo, org: str, ns: str, seeds: dict[str, CodeUnit], allowed: Callable[[str], bool]
-) -> tuple[dict[str, _Row], dict[tuple[str, str], str]]:
+) -> tuple[dict[str, _Row], dict[tuple[str, str], str], Neighborhood]:
     frontier = list(seeds)
     nodes: dict[str, _Row] = {}
     calls: dict[tuple[str, str], str] = {}
     seen = set(seeds)
     remaining = _MAX_SITES
     for _ in range(2):
-        if not frontier:
-            break
         rows = await _edges(repo, org, ns, frontier, remaining)
         remaining -= len(rows)
         seen.update(e[key] for e in rows for key in ("from_symbol_id", "to_symbol_id") if e[key])
@@ -182,8 +181,10 @@ async def _walk(
         new = sorted(seen - nodes.keys())
         nodes.update(await _definitions(repo, org, ns, new, allowed))
         _record(rows, nodes, calls)
-        reachable = {sid for pair in calls for sid in pair}
-        frontier = sorted(reachable.intersection(new) - seeds.keys())
+        graph = connections(list(seeds), calls, limit=_MAX_NEIGHBORS)
+        frontier = sorted(set(new).intersection(graph.adjacent) - seeds.keys())
+        if not frontier:
+            break
     compiler = sorted(
         {nodes[sid]["path"] for pair, tier in calls.items() if tier == "scip" for sid in pair}
     )
@@ -192,7 +193,11 @@ async def _walk(
     for sid, seed in seeds.items():
         if sid not in nodes or not _owns(nodes[sid], seed):
             raise _Gap("stale seed")
-    return nodes, calls
+    if graph.partial:
+        calls = {
+            pair: tier for pair, tier in calls.items() if pair[1] in graph.adjacent.get(pair[0], {})
+        }
+    return nodes, calls, graph
 
 
 def _owns(node: _Row, unit: CodeUnit) -> bool:
@@ -235,6 +240,18 @@ async def _candidates(
             if _owns(nodes[sid], unit) and unit.start_line == nodes[sid]["start_line"]:
                 unit.via = "connectivity"
                 known[sid] = unit
+        added = {sid: known[sid] for sid in missing if sid in known}
+        if added:
+            # Keep this read inside the walk so a failed or capped read drops the graph.
+            stats = await fan_in.stats_for(repo, org, ns, list(added))
+            await fan_in.annotate_units(
+                repo,
+                org,
+                ns,
+                list(added.values()),
+                {unit.unit_id: [sid] for sid, unit in added.items()},
+                stats=stats,
+            )
     return (
         {unit.unit_id: unit for unit in known.values()},
         {u.unit_id: scores[s] for s, u in known.items() if u.unit_id not in exact},
@@ -273,13 +290,19 @@ async def rank_connected(
     exact.update(str(row["chunk_id"]) for row in st.definition_rows)
     work["connectivity_seeds"] = len(seeds)
 
+    attempted = False
+
     async def build(head: str) -> _Order:
+        nonlocal attempted
+        # The query matches came from one search. A new head needs new matches too.
+        if attempted:
+            raise _Gap("index changed")
+        attempted = True
         if not head:
             raise _Gap("unknown index head")
-        nodes, calls = await _walk(repo, org, ns, seeds, allowed)
-        graph = connections(list(seeds), calls)
-        if max(graph.degree.values()) > _MAX_NEIGHBORS:
-            raise _Gap("neighbor limit")
+        nodes, calls, graph = await _walk(repo, org, ns, seeds, allowed)
+        if graph.partial:
+            work["connectivity_sampled"] = 1
         work.update(
             connectivity_nodes=len(graph.adjacent),
             connectivity_edges=len(calls),
@@ -347,7 +370,10 @@ async def _bounded_ranking(
         # File saturation re-sorts by fusion score. A graph-only hit has no such score.
         st.reranked = protected
         work[f"connectivity_{method}"] = 1
-        return order
+        if not work.get("connectivity_sampled"):
+            return order
+        ranked = order
+        reason = "neighbors sampled"
     except _Gap as exc:
         reason = str(exc)
     except TimeoutError:
