@@ -10,8 +10,9 @@ The cases run on the transports of `tests.unit.test_restricted_access_row_by_id`
 ops behind the real router and MCP dispatch, the real role gate, `gates.admitted` and
 `authz.row_in_scope`; `blacklist.sweep`, `skill.fork` and `grants.accept_invite` run
 there with their own handlers over stand-in stores, `namespace.join` with its own as far
-as its label check and `erasure.request` as far as its saga. The grant read, the
-classification, the label settings, the hold store and the idempotency store are
+as its label check, and `erasure.request` with its own, its saga (`begin_erasure`,
+`run_saga`), the hold rollout check and the label detail being stand-ins. The grant read,
+the classification, the label settings, the hold store and the idempotency store are
 stand-ins. The token names `n`, `sealed` and `home` of org `o`; `n`, `sealed` and
 `vault` are restricted."""
 
