@@ -34,6 +34,6 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `support` | `str` | How far the answer rests on what Loom holds: supported, unsupported, unchecked or none (no claim, such as a greeting or an abstention); default unchecked. |
 | `unknown_names` | `list[str]` | Op names the answer writes in backticks, and LOOM_* names anywhere in it, that this build neither serves nor documents: names it may have invented. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
-| `namespaces_unread_count` | `int \| None` | The requested namespaces left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
+| `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
 
 <!-- prettier-ignore-end -->

@@ -213,8 +213,10 @@ def test_an_opt_out_is_dry_run_confirmed_and_read_back_on_a_namespace_and_a_coll
 def test_a_default_answer_set_is_set_cleared_and_served_within_the_readers_reach(
     control_plane_url: str, mint_test_token: Callable[..., str]
 ) -> None:
-    """The set is stored without blanks, repeats or the subject itself, read back whole by
-    its admin, and served to a viewer who reads neither member as an empty set."""
+    """The set is stored without blank names, repeats or the subject itself, read back
+    whole by its admin, and served to a viewer only as far as the viewer reads it. A null
+    set keeps the stored one: on its own, `collection.settings_set` refuses it as no
+    setting at all."""
     url = control_plane_url
     admin, replacement, [ns, col] = _subjects(url, mint_test_token, "settings-answers")
     reader = "val@example.com"
@@ -222,7 +224,7 @@ def test_a_default_answer_set_is_set_cleared_and_served_within_the_readers_reach
     grant = {"org": col.org, "namespace": col.name, "subject": reader, "role": "viewer"}
     _post(url, admin, "grants.create", grant)
     for subject in (ns, col):
-        sent = [subject.name, f" {replacement} ", replacement, "", ns.name]
+        sent = [subject.name, f" {replacement} ", replacement, "  ", ns.name]
         r = subject.set({"assistant_default_namespaces": sent})
         assert r.status_code == 200, f"{subject.op}: {r.status_code} {r.text[:500]}"
         stored = [replacement] if subject is ns else [replacement, ns.name]
@@ -231,8 +233,13 @@ def test_a_default_answer_set_is_set_cleared_and_served_within_the_readers_reach
         # The viewer reads the namespace and the collection, and neither's replacement.
         shown = [] if subject is ns else [ns.name]
         assert subject.got(viewer)["assistant_default_namespaces"] == shown
-        # Null keeps the set.
-        assert subject.set({"assistant_default_namespaces": None}).status_code == 200
+        # Null keeps the set; sent alone to a collection, it is no setting at all.
+        kept = subject.set({"assistant_default_namespaces": None})
+        if subject is ns:
+            assert kept.status_code == 200, kept.text[:500]
+        else:
+            assert kept.status_code == 422, kept.text[:500]
+            assert "supply at least one collection setting" in kept.text
         assert subject.got()["assistant_default_namespaces"] == stored
     listed = _post(url, viewer, "collection.list", {"org": col.org})["collections"]
     [row] = [c for c in listed if c["namespace"] == col.name]

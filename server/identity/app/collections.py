@@ -445,21 +445,21 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
     administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
-    titles, counts, in_sessions, rules, lifecycles, opt_outs = await asyncio.gather(
+    # `asyncio.gather` types the results of six awaitables at most, so the three settings
+    # reads share the last slot; every read runs at once.
+    gathered = await asyncio.gather(
         _titles(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
         _page_lifecycles(input.org, authorized),
-        _page_opt_outs(input.org, administered),
+        asyncio.gather(
+            _page_opt_outs(input.org, administered),
+            _page_label_settings(input.org, authorized),
+            _page_answer_defaults(input.org, authorized, administered),
+        ),
     )
-    # Read after the gather: `asyncio.gather` types the results of six awaitables at most,
-    # and the label read takes the org's one cached label state, so running these apart
-    # adds little wait.
-    label_rules, defaults = await asyncio.gather(
-        _page_label_settings(input.org, authorized),
-        _page_answer_defaults(input.org, authorized, administered),
-    )
+    titles, counts, in_sessions, rules, lifecycles, (opt_outs, label_rules, defaults) = gathered
     entries = [
         _CollectionEntry(
             namespace=ns,

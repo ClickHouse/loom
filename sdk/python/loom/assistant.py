@@ -111,10 +111,11 @@ class AssistantAnswer:
     call, when the server could not read the run, or from an older server. `steps_cut`: the
     run held more than 200 ledger rows, so `steps` lists its first ones.
 
-    `namespaces_read`: the namespaces it read, its own first, then each named one its
-    caller (and its `audience`) may read; `namespaces_unread_count`: how many named ones it
-    left out, never which; `audience`: the audience it was written for, as sent, or ''.
-    Each is empty from an older server."""
+    `namespaces_read`: the namespaces it read, its own first, then each one of its set
+    (those named, or its namespace's default answer set) its caller (and its `audience`)
+    may read; `namespaces_unread_count`: how many of the set it left out, never which;
+    `audience`: the audience it was written for, as sent, or ''. Each is empty from an
+    older server."""
 
     text: str
     run_id: str
