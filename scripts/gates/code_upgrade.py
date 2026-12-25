@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from threading import Barrier
 from typing import Any
@@ -145,9 +145,17 @@ def contention(server: CodeServer, samples: int) -> None:
                     timings.append(elapsed)
         return timings
 
+    quiet: list[float] = []
+    busy: list[float] = []
     with ThreadPoolExecutor(max_workers=4) as pool:
-        quiet, *busy = pool.map(reads, range(4))
-    for label, values in (("one reader", quiet), ("three readers", sum(busy, []))):
+        readers = {pool.submit(reads, i): busy if i else quiet for i in range(4)}
+        try:
+            for reader in as_completed(readers):
+                readers[reader].extend(reader.result())
+        finally:
+            # Release waiting peers before the pool joins them on a reader failure.
+            start.abort()
+    for label, values in (("one reader", quiet), ("three readers", busy)):
         values.sort()
         stats = {
             f"p{p}": round(values[math.ceil(p * len(values) / 100) - 1], 1) for p in (50, 95, 99)

@@ -45,3 +45,33 @@ def test_a_refusal_that_leaks_the_path_or_a_failed_service_fails_the_gate(
     monkeypatch.setattr(gate, "post", lambda *args: refused)
     with pytest.raises(AssertionError):
         gate.revoke(Mock(), Mock())
+
+
+@pytest.mark.parametrize("failure_at", [0, 1])
+def test_a_failed_busy_reader_releases_the_others_and_keeps_its_error(monkeypatch, failure_at):
+    import httpx
+
+    barrier = Mock(wraps=gate.Barrier(4, timeout=2))
+    monkeypatch.setattr(gate, "Barrier", lambda *args, **kwargs: barrier)
+    monkeypatch.setattr(gate, "mint", lambda *args, subject: subject)
+    attempts = 0
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        reader = request.headers["authorization"]
+        if reader == "Bearer sa:reader-2":
+            if attempts == failure_at:
+                raise httpx.ReadError("reader 2 failed")
+            attempts += 1
+        name = "neighbor" if reader.endswith("-0") else "run"
+        edge = {"path": "src/probe.py", "from_symbol": f"probe::{name}"}
+        return httpx.Response(200, json={"edges": [edge]})
+
+    client = httpx.Client
+    transport = httpx.MockTransport(serve)
+    monkeypatch.setattr(
+        gate.httpx, "Client", lambda **kwargs: client(transport=transport, **kwargs)
+    )
+    with pytest.raises(httpx.ReadError, match="reader 2 failed"):
+        gate.contention(Mock(url="http://test"), 2)
+    barrier.abort.assert_called_once()
