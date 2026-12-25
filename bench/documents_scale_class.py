@@ -99,8 +99,9 @@ row that does not count says `applies: false`: it runs at another class, has not
 measure in this build, or compares with no bar.
 
 Exit 0 when every row that counts passes, 1 on a failed or unresolved row, 2 when the
-server, a token or the store refuses the setup, 3 for a refused admission or a withheld
-run. A row that does not count leaves the exit status alone.
+server, a token or the store refuses the setup, 3 for a refused admission, a withheld
+run or a run in which no row counts. A row that does not count leaves the exit status
+alone.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \\
         --corpus <listed> --corpus-dir <dir> --dim <width> --spend-cap-usd 1500 \\
@@ -314,7 +315,7 @@ NO_HOOK: Final = "no restart hook"
 HOT_SHARE: Final = 0.8  # the most searched namespaces taking this share are the hot ones
 # The worker whose passes build graphs and warm them again after a restart, and the
 # workers.status states of a worker some process passes.
-INDEX_WORKER: Final = "knowledge_vector_index"
+INDEX_WORKER: Final = DOCUMENT_INDEX.worker
 RUNNING: Final = ("healthy", "degraded")
 # The load mix's own back-fill stream, at its design rate.
 MIX_BACKFILL_DOCS_PER_S: Final = 100_000 / 3600
@@ -3479,9 +3480,9 @@ MIXED: Final = frozenset(
 
 def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
     """Each leg in order, each row kept as it is measured: the worst verdict of the rows
-    that count. A leg the server lacks is withheld naming what is missing; a leg that
-    fails on an error fails its row and the run goes on. At the spend cap the leg in
-    progress and every later one are withheld."""
+    that count, `withheld` when none counts. A leg the server lacks is withheld naming
+    what is missing; a leg that fails on an error fails its row and the run goes on. At
+    the spend cap the leg in progress and every later one are withheld."""
     verdicts: list[str] = []
     capped = False
 
@@ -3510,7 +3511,7 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
             put("leg", row("withheld", f"not built: {e}"))
         except Exception as e:  # noqa: BLE001 — one leg's error fails its row, not the others
             put("leg", row("fail", f"{type(e).__name__}: {str(e)[:300]}"))
-    return worst(verdicts)
+    return worst(verdicts) if verdicts else "withheld"
 
 
 def roll_up(legs: Mapping[str, Mapping[str, Row]], admitted: bool) -> dict[str, Any]:

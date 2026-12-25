@@ -183,7 +183,7 @@ def test_a_missed_bar_exits_non_zero(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     monkeypatch.setattr(ds, "bench_tokens", lambda base_url: ds.Tokens())
     monkeypatch.setattr(ds, "serves_loaded_store", lambda base_url, headers=None: None)
     monkeypatch.setattr(ds, "allow_rate", lambda base_url, rate, headers=None: None)
-    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: {})
     monkeypatch.setattr(ds, "run_case", lambda run, case, workers, keep: next(results))
     argv = ["--size", "full", "--base-url", "http://x", "--env", str(tmp_path / "none")]
     out = ["--out", str(tmp_path / "r.json")]
@@ -335,7 +335,7 @@ def test_a_leg_whose_field_is_ignored_reports_not_built(
 
     # the whole leg, against a server that answers the probe with the field ignored
     _serve(monkeypatch, {"results": [], "ignored_args": ["order"]})
-    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: {})
     result: dict[str, Any] = {"legs": {}}
     assert ds.run_legs(_run(), ["recent"], str(tmp_path / "r.json"), result) == 0
     assert "recent: not built (the build ignores order)" in capsys.readouterr().out
@@ -352,7 +352,7 @@ def test_a_run_cut_short_keeps_the_rates_it_measured(
         return _measured(rate=rate)
 
     _serve(monkeypatch, {"results": []})
-    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: {})
     monkeypatch.setattr(ds, "measure_case", measure)
     out = tmp_path / "r.json"
     with pytest.raises(RuntimeError):
@@ -421,7 +421,7 @@ def test_a_run_without_auth_reports_the_permissioned_leg_not_built(
     monkeypatch.setattr(ds.httpx, "post", lambda url, json, timeout: next(answers))
     assert ds.bench_tokens("http://x") == ds.Tokens()
     assert ds.auth_on("http://x")
-    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: {})
     result: dict[str, Any] = {"legs": {}}
     assert ds.run_legs(_run(), ["permissioned"], str(tmp_path / "r.json"), result) == 0
     assert "permissioned: not built (mirror reads need auth on)" in capsys.readouterr().out
@@ -448,7 +448,7 @@ def test_the_analyst_leg_needs_both_computes_and_a_separate_one(
 ) -> None:
     from bench import documents_scale_analyst as analyst
 
-    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: {})
     result: dict[str, Any] = {"legs": {}}
     assert ds.run_legs(_run(), ["analyst-isolation"], str(tmp_path / "r.json"), result) == 0
     assert "needs --serving-ch-url and --analyst-ch-url" in capsys.readouterr().out

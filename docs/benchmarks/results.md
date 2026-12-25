@@ -2823,7 +2823,8 @@ not count carries `applies: false`: `ivf-vs-scan`'s row at `10m`, where it does 
 its comparison without the tenant prefix, which has no bar, and the `copy` row of a
 build with nothing to upgrade. Such a row leaves the run's exit status alone too. Any
 other withheld row counts, so a run that could not measure a row does not admit its
-class, and exits 3.
+class, and exits 3. A run in which no row counts, such as `ivf-vs-scan` alone at `10m`,
+measured nothing: it is withheld and exits 3 as well.
 
 **The restart hook.** The cold leg runs `--restart-command` once for each name of
 `--replicas`, with `{replica}` replaced by that name, split as a shell splits it and run

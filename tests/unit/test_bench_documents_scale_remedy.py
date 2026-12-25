@@ -291,7 +291,7 @@ def test_a_planted_row_returned_to_another_reader_fails_the_leg(
     monkeypatch.setattr(rm, "index_row", lambda run, workers: {"misses": []})
     monkeypatch.setattr(rm.cf, "stage", lambda ch, spec: 0)
     monkeypatch.setattr(rm.cf, "require_rows", lambda *a: None)
-    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: set())
+    monkeypatch.setattr(ds, "registered_workers", lambda base_url, headers=None: {})
     run = _run(b.run.ch)
     run.tokens = ds.Tokens(ops={"Authorization": "Bearer t"})
     run.permissioned = ds.Permissioned(access=("grouped",), mirror_rows=ROWS)

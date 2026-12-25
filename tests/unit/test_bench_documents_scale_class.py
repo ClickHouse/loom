@@ -217,6 +217,7 @@ def test_a_row_that_does_not_count_leaves_the_exit_status_alone(
     assert verdict == "pass"
     assert dsc.exit_status(verdict) == 0
     assert dsc.exit_status(dsc.run_legs(_run(), ["ivf"], admitted=True)) == 3
+    assert dsc.exit_status(dsc.run_legs(_run(cls="10m"), ["ivf-vs-scan"], admitted=True)) == 3
 
 
 def test_every_leg_has_a_runner() -> None:
