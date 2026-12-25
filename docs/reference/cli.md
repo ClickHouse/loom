@@ -922,6 +922,7 @@ python scripts/codegen/docs_reference.py
 | `loom ontology verbs` | verbs facts store that the vocabulary does not hold | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--limit` |
 | `loom ontology closure` | what one transitive relation reaches from an entity, with the facts behind each | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<RELATION>`, `--from`, `--direction`, `--max-hops`, `--max-nodes`, `--as-of` |
 | `loom ontology try` | what agents are told for a prompt, then a file read | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `<PROMPT>`, `--file`, `--repo` |
+| `loom ontology export` | the vocabulary as a loom-ontology/1 file | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `--format`, `--with-meta`, `--output` |
 | `loom facts` | Read a namespace's entity graph under its registered relation names: facts, an entity's neighbours, a walk and a path (`loom facts --help`). |  |
 | `loom facts list` | print the facts that match, under the namespace's relation names | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `facts.list` |
 | `loom facts related` | print an entity's neighbours, strongest first | `--namespace`, `--json`, `--org`, `--server`, `--profile`, `name=value` [fields](#operation-fields) of `facts.related` |

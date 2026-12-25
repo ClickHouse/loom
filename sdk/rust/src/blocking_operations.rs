@@ -5521,6 +5521,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceOntologyVerbsOutput>, crate::CallFailure> {
         self.call("namespace.ontology_verbs", &request, options)
     }
+    /// Call `namespace.export_ontology`.
+    pub fn namespace_export_ontology(
+        &self,
+        request: crate::NamespaceExportOntologyInput,
+    ) -> Result<crate::NamespaceExportOntologyOutput, crate::Error> {
+        self.namespace_export_ontology_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.export_ontology` with per-request options and metadata.
+    pub fn namespace_export_ontology_with_options(
+        &self,
+        request: crate::NamespaceExportOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceExportOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.export_ontology", &request, options)
+    }
     /// Call `mentor.brief`.
     pub fn mentor_brief(
         &self,

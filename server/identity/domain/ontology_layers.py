@@ -36,12 +36,13 @@ seed's base (`derive`); a namespace with no row gets the base's own snapshot.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple
 
-from server.identity.domain import relation_map, relations, type_tree
+from server.identity.domain import ontology_hash, relation_map, relations, type_tree
 from server.identity.domain.relation_map import RelationMap
 from server.identity.domain.relation_seed import SEED
 from server.identity.domain.relations import RelationDef, RelationIndex
@@ -439,6 +440,29 @@ def follows_seed(candidate: RelationDef) -> RelationDef:
         return candidate
     same = all(getattr(candidate, f) == getattr(seed, f) for f in _CLEARED)
     return cleared(candidate) if same else candidate
+
+
+def inherited_fields(kind: str, name: str) -> dict[str, Any] | None:
+    """The shared fields, as they are now, of the term a namespace inherits under the key:
+    a seed relation's description and relation fields, each at its default left out, as
+    a document holds them (`ontology_doc`); None for a key that names no inherited term."""
+    seed = SEED_BY_NAME.get(name) if kind == "relation_verb" else None
+    if seed is None:
+        return None
+    return ontology_hash.form(
+        {
+            "aliases": list(seed.aliases),
+            "description": seed.description,
+            "cardinality": seed.cardinality,
+            "transitive": seed.transitive,
+            "inverse": seed.inverse,
+            "direction": relations.direction_text(seed.direction),
+            "authority_class": seed.authority_class,
+            "from_types": list(seed.from_types),
+            "to_types": list(seed.to_types),
+            "attributes": json.loads(relations.attributes_json(seed.attributes)),
+        }
+    )
 
 
 def layer_effect(term: Term | None) -> Literal["follows", "copies"] | None:

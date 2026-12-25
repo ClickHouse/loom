@@ -22577,6 +22577,33 @@ export interface NamespaceDeleteOutput {
   sources_retired?: string[];
 }
 
+export interface NamespaceExportOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
+  org: string;
+  namespace: string;
+  format?: "yaml" | "json";
+  with_meta?: boolean;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface ExportPartial {
+  code_refs_hidden?: number;
+  unreadable?: string[];
+}
+
+export interface NamespaceExportOntologyOutput {
+  audience?: string | null;
+  document: string;
+  format: "yaml" | "json";
+  terms: number;
+  partial: ExportPartial;
+}
+
 export interface NamespaceFindingsHistoryInput {
   reply_chars?: number | null;
   reply_offset?: number | null;
@@ -29366,6 +29393,7 @@ export type OpName =
   | "namespace.cancel_request"
   | "namespace.confirm_ontology"
   | "namespace.delete"
+  | "namespace.export_ontology"
   | "namespace.findings_history"
   | "namespace.get"
   | "namespace.guide_get"
@@ -29977,6 +30005,7 @@ export interface OpMap {
   "namespace.cancel_request": { input: NamespaceCancelRequestInput; output: NamespaceCancelRequestOutput };
   "namespace.confirm_ontology": { input: NamespaceConfirmOntologyInput; output: NamespaceConfirmOntologyOutput };
   "namespace.delete": { input: NamespaceDeleteInput; output: NamespaceDeleteOutput };
+  "namespace.export_ontology": { input: NamespaceExportOntologyInput; output: NamespaceExportOntologyOutput };
   "namespace.findings_history": { input: NamespaceFindingsHistoryInput; output: NamespaceFindingsHistoryOutput };
   "namespace.get": { input: NamespaceGetInput; output: NamespaceGetOutput };
   "namespace.guide_get": { input: NamespaceGuideGetInput; output: NamespaceGuideGetOutput };
@@ -30588,6 +30617,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.cancel_request", group: "namespace", method: "cancelRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.confirm_ontology", group: "namespace", method: "confirmOntology", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "namespace.delete", group: "namespace", method: "delete", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 60, audit: true, readOnly: false },
+  { name: "namespace.export_ontology", group: "namespace", method: "exportOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.findings_history", group: "namespace", method: "findingsHistory", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "namespace.get", group: "namespace", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.guide_get", group: "namespace", method: "guideGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -31102,6 +31132,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_namespace_browse": "namespace.browse",
   "loom_namespace_cancel_request": "namespace.cancel_request",
   "loom_namespace_delete": "namespace.delete",
+  "loom_namespace_export_ontology": "namespace.export_ontology",
   "loom_namespace_findings_history": "namespace.findings_history",
   "loom_namespace_get": "namespace.get",
   "loom_namespace_guide_get": "namespace.guide_get",

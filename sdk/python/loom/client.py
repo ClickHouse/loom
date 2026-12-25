@@ -4042,6 +4042,15 @@ class NamespaceOps:
             await self._agent.call("namespace.delete", body, **options),
         )
 
+    async def export_ontology(
+        self, body: _ops.NamespaceExportOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceExportOntologyOutput:
+        """`namespace.export_ontology`."""
+        return cast(
+            "_ops.NamespaceExportOntologyOutput",
+            await self._agent.call("namespace.export_ontology", body, **options),
+        )
+
     async def findings_history(
         self, body: _ops.NamespaceFindingsHistoryBody | None = None, /, **options: Any
     ) -> _ops.NamespaceFindingsHistoryOutput:

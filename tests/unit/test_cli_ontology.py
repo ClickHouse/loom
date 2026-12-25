@@ -2,7 +2,8 @@
 by kind and by the order of the rules, `set` as a field diff before `--apply` and the body
 it sends, `retire` and `restore` by the term's history, a possibly stale term's changes and
 its confirm line in `show`, `stale` and `set`, `confirm` with its refusals and its one
-retry, `--json` per subcommand, and the exit codes."""
+retry, `export` to a file or standard output with what it left out, `--json` per
+subcommand, and the exit codes."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ MINE = "namespace.list_mine"
 TRY = "namespace.try_ontology"
 SET_INHERITED = "namespace.set_inherited_ontology"
 VERBS = "namespace.ontology_verbs"
+EXPORT = "namespace.export_ontology"
 BILLING = "aaaaaaaaaa"
 SHOWN = {BILLING: "acme/billing"}
 
@@ -96,6 +98,7 @@ class Server:
         )
         self.folds: list[str] = []
         self.verbs: tuple[int, dict[str, Any]] = (404, {"detail": "Not Found"})
+        self.exported: tuple[int, dict[str, Any]] = (404, {"detail": "Not Found"})
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         op = request.url.path.removeprefix("/v1/")
@@ -112,6 +115,8 @@ class Server:
             return httpx.Response(status, json=answer)
         if op == VERBS:
             return httpx.Response(self.verbs[0], json=self.verbs[1])
+        if op == EXPORT:
+            return httpx.Response(self.exported[0], json=self.exported[1])
         if op == SET_INHERITED:
             if self.refusal is not None:
                 return httpx.Response(self.refusal[0], json=self.refusal[1])
@@ -2133,3 +2138,80 @@ def test_a_try_a_server_a_release_behind_refuses_for_the_parent_type_is_asked_wi
     code, out, err = _run(capsys, "set", "worker", "--parent", "s" * 201)
     assert (code, len(server.bodies(TRY)) - asked) == (1, 1)
     assert long in err and "cannot try a parent type" not in out + err
+
+
+DOCUMENT = "format: loom-ontology/1\nscope: {org: acme, namespace: billing}\nterms: []\n"
+
+
+def _exported(document: str = DOCUMENT, terms: int = 40, **partial: Any) -> dict[str, Any]:
+    return {
+        "document": document,
+        "format": "yaml",
+        "terms": terms,
+        "partial": {"code_refs_hidden": 0, "unreadable": [], **partial},
+    }
+
+
+def test_export_writes_the_file_to_standard_output_and_what_it_left_out_to_standard_error(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired()
+    server.exported = (200, _exported(code_refs_hidden=3))
+    code, out, err = _run(capsys, "export")
+    assert (code, out) == (0, DOCUMENT)
+    assert err == (
+        "Exported 40 terms. 3 code refs in repositories you cannot read were left out; an "
+        "apply keeps them.\n"
+    )
+    assert _sent(server.bodies(EXPORT)[-1]) == {"format": "yaml", "with_meta": False}
+
+
+def test_export_to_a_file_names_one_hidden_ref_and_the_terms_left_out(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    server = wired()
+    document = '{\n  "format": "loom-ontology/1"\n}\n'
+    unreadable = ["relation_verb/owns", "attribute/region"]
+    server.exported = (200, _exported(document, 1, code_refs_hidden=1, unreadable=unreadable))
+    path = tmp_path / "ontology.json"
+    code, out, err = _run(capsys, "export", "--format", "json", "--with-meta", "-o", str(path))
+    assert (code, out, path.read_text(encoding="utf-8")) == (0, "", document)
+    assert err.splitlines() == [
+        "Exported 1 term. 1 code ref in a repository you cannot read was left out; an apply "
+        "keeps it.",
+        "Left out 2 terms this server cannot read, which an apply keeps: relation_verb/owns, "
+        "attribute/region.",
+    ]
+    assert _sent(server.bodies(EXPORT)[-1]) == {"format": "json", "with_meta": True}
+
+
+def test_export_warns_of_a_file_larger_than_an_apply_reads(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    server = wired()
+    limit = cli_ontology.APPLY_MAX_BYTES
+    server.exported = (200, _exported("x" * int(limit * 1.2)))
+    path = tmp_path / "ontology.yaml"
+    err = _run(capsys, "export", "-o", str(path))[2]
+    assert err.splitlines()[-1] == (
+        "ontology.yaml is 2.4 MiB, past the 2 MiB an apply takes; split it by kind"
+    )
+    server.exported = (200, _exported("x" * limit))
+    assert _run(capsys, "export")[2] == "Exported 40 terms.\n"
+
+
+def test_export_json_prints_the_answer_and_an_older_server_is_named(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired()
+    server.exported = (200, _exported())
+    code, out, _ = _run(capsys, "export", "--json")
+    assert (code, json.loads(out)) == (0, _exported())
+    server.exported = (404, {"detail": {"code": "UNKNOWN_OP", "message": "unknown operation"}})
+    code, out, err = _run(capsys, "export")
+    assert (code, out, err) == (
+        1,
+        "",
+        "loom ontology export: this server does not support ontology files yet; try again "
+        "after the upgrade\n",
+    )
