@@ -20372,24 +20372,6 @@ in ClickHouse as before.
      N-1's `webhook.list` cannot list it. `tests/unit/test_push_registration.py` checks
      the gates and `tests/unit/test_card_columns.py` that every card write carries the
      columns; the mixed-version gate does not check this rule.
-843. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
-     migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
-     gains `pending`). N answers the write of a new key that `set_after_answer` takes once
-     its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges
-     and indexes the row after the answer; N-1 does all of that before it answers. N-1
-     ignores `wait_for_verdict`, names it in `ignored_args` and answers the verdict, as N
-     does when it is set, and as N does for every call over MCP that does not send it. While
-     both serve, a near duplicate or a close write against a pinned row is stored and
-     flagged when it reaches N over HTTP, and answered or refused when it reaches N-1. A
-     keyed call that sends no `wait_for_verdict`, over HTTP or MCP, has the same request
-     hash on both builds, so a resend to the other build gets the stored answer; one that
-     sends it true is another request to N-1 than to N, and its resend to the other build
-     answers `IDEMPOTENT_CONFLICT`. A row N answered whose step had not run when N stopped
-     is embedded by either build's embedding worker, with no verdict of its own, and a
-     rollback needs no step. `conflict_verdict` is a string in every SDK, so an older client
-     reads `pending` as it is. `tests/unit/test_memory_set_after_answer.py` and
-     `tests/unit/test_mcp_defaults.py` check N's side; the mixed-version gate does not check
-     this rule.
 
 843. **The version of the head a privacy removal read** (`419_document_removal_version.sql`,
      the column `removed_version` of `loom.document_removals` with a default of 0):
@@ -20475,6 +20457,25 @@ in ClickHouse as before.
      `tests/unit/test_live_cards.py`, `tests/unit/test_catalog_section.py`,
      `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_handler.py` check
      N's side; the mixed-version gate does not check this rule.
+
+847. **A new key's `memory.set` answers before its verdict under ClickHouse alone** (no
+     migration; wire change: `memory.set` gains `wait_for_verdict`, and `conflict_verdict`
+     gains `pending`). N answers the write of a new key that `set_after_answer` takes once
+     its `loom.memory` row is stored, with `conflict_verdict` `pending`, and embeds, judges
+     and indexes the row after the answer; N-1 does all of that before it answers. N-1
+     ignores `wait_for_verdict`, names it in `ignored_args` and answers the verdict, as N
+     does when it is set, and as N does for every call over MCP that does not send it. While
+     both serve, a near duplicate or a close write against a pinned row is stored and
+     flagged when it reaches N over HTTP, and answered or refused when it reaches N-1. A
+     keyed call that sends no `wait_for_verdict`, over HTTP or MCP, has the same request
+     hash on both builds, so a resend to the other build gets the stored answer; one that
+     sends it true is another request to N-1 than to N, and its resend to the other build
+     answers `IDEMPOTENT_CONFLICT`. A row N answered whose step had not run when N stopped
+     is embedded by either build's embedding worker, with no verdict of its own, and a
+     rollback needs no step. `conflict_verdict` is a string in every SDK, so an older client
+     reads `pending` as it is. `tests/unit/test_memory_set_after_answer.py` and
+     `tests/unit/test_mcp_defaults.py` check N's side; the mixed-version gate does not check
+     this rule.
 
 ## What checks them
 
