@@ -270,32 +270,31 @@ def refusal(op: Any, block: dict[str, Any]) -> dict[str, Any] | None:
             ),
             "ignored_args": block["ignored_args"],
         }
-    if "pinned" in (block.get("ignored_args") or ()) and op.name in (
+    pin = "pinned" in (block.get("ignored_args") or ()) and op.name in (
         "memory.update",
         "memory.update_by_id",
-    ):
-        return {
-            "code": "UNKNOWN_ARGUMENT",
-            "message": (
-                f"{op.name} cannot change 'pinned'. Nothing was written. "
-                "Use memory.pin with the current value, fields to keep "
-                "and if_match_sha256 to pin a memory. "
-                "An admin can remove the pin with memory.unpin."
-            ),
-            "ignored_args": block["ignored_args"],
-        }
+    )
     guesses = block.get("did_you_mean") or {}
-    if not guesses:
+    if not guesses and not pin:
         return None
-    pairs = ", ".join(f"{quoted_name(k)} → {v!r}" for k, v in sorted(guesses.items()))
+    names = sorted(set(guesses) | ({"pinned"} if pin else set()))
+    message = f"{op.name} has no argument {', '.join(quoted_name(k) for k in names)}"
+    if guesses:
+        pairs = ", ".join(f"{quoted_name(k)} → {v!r}" for k, v in sorted(guesses.items()))
+        message += f"; did you mean {pairs}?"
+    else:
+        message += "."
+    message += " Nothing was written."
+    if pin:
+        message += (
+            " Use memory.pin with the row identity, value, fields to keep and "
+            "content_sha256 as if_match_sha256. An admin can remove the pin with memory.unpin."
+        )
     return {
         "code": "UNKNOWN_ARGUMENT",
-        "message": (
-            f"{op.name} has no argument {', '.join(quoted_name(k) for k in sorted(guesses))}; "
-            f"did you mean {pairs}? Nothing was written."
-        ),
+        "message": message,
         "ignored_args": block["ignored_args"],
-        "did_you_mean": guesses,
+        **({"did_you_mean": guesses} if guesses else {}),
     }
 
 

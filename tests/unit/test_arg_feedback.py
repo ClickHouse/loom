@@ -102,19 +102,28 @@ def test_containment_needs_a_single_candidate() -> None:
 
 @pytest.mark.parametrize("name", ["memory.update", "memory.update_by_id"])
 @pytest.mark.parametrize("pinned", [True, False])
+@pytest.mark.parametrize("typo", [True, False])
 def test_an_update_cannot_silently_drop_a_pin_change(
-    monkeypatch: pytest.MonkeyPatch, name: str, pinned: bool
+    monkeypatch: pytest.MonkeyPatch, name: str, pinned: bool, typo: bool
 ) -> None:
     op = dataclasses.replace(OPERATIONS_BY_NAME[name], handler=_never_run)
     transports = wire(monkeypatch, [op])
     address = {"memory_key": "test"} if name == "memory.update" else {"memory_id": "a"}
     args = {**IDENT, **address, "value": "changed", "pinned": pinned}
-    http = transports.post(op, args)
+    if typo:
+        args["tag"] = ["billing"]
+    http = transports.post(op, args, key="pin-http")
     assert http.status_code == 422, http.text
     detail = http.json()["detail"]
-    assert detail["code"] == "UNKNOWN_ARGUMENT" and detail["ignored_args"] == ["pinned"]
+    assert detail["code"] == "UNKNOWN_ARGUMENT"
+    assert detail["ignored_args"] == (["pinned", "tag"] if typo else ["pinned"])
+    if typo:
+        assert detail["did_you_mean"] == {"tag": "tags"}
+        assert "'tag' → 'tags'" in detail["message"]
+    else:
+        assert "did_you_mean" not in detail
     assert "memory.pin" in detail["message"] and "memory.unpin" in detail["message"]
-    mcp = transports.call(op, args)
+    mcp = transports.call(op, args, key="pin-mcp")
     assert mcp["isError"] is True
     assert mcp["structuredContent"] == {**detail, "op": name}
     assert not transports.hashed
