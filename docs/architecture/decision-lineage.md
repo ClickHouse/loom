@@ -1064,13 +1064,18 @@ the field rows with `FINAL` through their `value_string` bloom index, never a re
 JSON. Each record of the extractor's identity among them is read again under its
 decision's review lease, never waited for, and rewritten by `restamp_records` without
 `scrub`, with an empty maker and no maker basis or ref: an insert at a higher version, so
-no mutation is queued. A record another writer wrote is left as it is, and so is a field
-row an older build's erasure stamped. A key whose lease another review holds is left, and
-so is every key from one a store refused for overload or that the share's time reached:
-the page's cursor stops before the first key left, and the next pass reads it again. The
-record-time history keeps the earlier rows, which the record reads serve with an empty
-maker as well. The decision's memory row is not written, since its statement names no
-maker. A round that has passed every org starts again a day later, for an org that was
+no mutation is queued. A decision record names no memory row, so the lease is the one of
+the live row the extractor holds at the record's key, read for the whole page at once; a
+deleted decision has no live row and takes no lease. A record whose JSON no longer names
+the extractor while its maker field row still does (a rewrite whose field rows did not
+land) is rewritten as it stands, which writes its field rows again from the JSON. A record
+another writer wrote is left as it is, and so is a field row an older build's erasure
+stamped. A key whose lease another review holds is left, and so is every key from one a
+store refused for overload or that the share's time reached: the page's cursor stops
+before the first key left, and the next pass reads it again. The record-time history
+keeps the earlier rows, which the record reads serve with an empty maker as well. The
+decision's memory row is not written, since its statement names no maker. A round that
+has passed every org starts again a day later, for an org that was
 suspended during it or a record an older build wrote during a rollback; a cell gate shut
 during a pass keeps the cursor on the org it reached. The pass's outcome counts
 `makers_emptied`.

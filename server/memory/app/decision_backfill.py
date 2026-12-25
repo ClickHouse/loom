@@ -9,11 +9,15 @@ round that passed the last org starts again a day later, for an org whose work w
 while it was suspended, or a record an older build wrote during a rollback.
 
 A record is found by its maker field row (`records.records_with_maker`), never by its
-JSON, read again under its decision's review lease, never waited for, and rewritten
-through `records.restamp_records` without `scrub`: an insert at a higher version, so no
-mutation is queued and the record-time history keeps the earlier rows, which every read
-serves as no one too. The decision's memory row is not written: its statement names no
-maker."""
+JSON, and read again under its decision's review lease, never waited for. A decision
+record names no memory row, so the lease is the one of the live row the extractor holds at
+the record's key, as every review takes it; a deleted decision has none and takes no
+lease. The record is rewritten through `records.restamp_records` without `scrub`: an
+insert at a higher version, so no mutation is queued and the record-time history keeps
+the earlier rows, which every read serves as no one too. A record whose JSON no longer
+names the extractor while its maker field row still does (a rewrite whose field rows did
+not land) is rewritten as it stands, which writes every field row again from its JSON.
+The decision's memory row is not written: its statement names no maker."""
 
 from __future__ import annotations
 
@@ -36,8 +40,8 @@ from server.memory.app import records as record_writes
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import MINING_PROCESS, without_extractor
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.store import ZERO_UUID, records
+from server.memory.domain.lineage import EXTRACTOR_WRITER
+from server.memory.store import ZERO_UUID, memory_rows_by_identity_keys, records
 from server.workers import pass_context
 
 log = logging.getLogger(__name__)
@@ -46,8 +50,6 @@ MAKER_PAGE: Final = 500  # not a setting: the records one turn selects
 RECHECK_S: Final = 86_400  # not a setting: a round starts again a day after the last
 # Before every (namespace, record id): where an org's first page starts.
 START: Final = ("", ZERO_UUID)
-# The identity the extractor writes its decisions under.
-_EXTRACTOR: Final = (EXTRACTOR_AGENT, "-", "-")
 
 Cursor = tuple[str, str]  # (namespace, record id) of the last record a page read
 
@@ -71,20 +73,25 @@ async def maker_backfill_turn(
     before the first key left, so the next turn reads it again. A key this build refuses
     to write is logged and passed."""
     page, found = await records.records_with_maker(org, MINING_PROCESS, after=cursor, limit=limit)
-    keys: dict[tuple[str, str, str], list[str]] = {}
+    keys: dict[tuple[str, str], list[str]] = {}
     for r in found:
-        if r.writer == _EXTRACTOR:
-            keys.setdefault((r.namespace, r.memory_key, r.memory_id), []).append(r.record_id)
+        if r.writer == EXTRACTOR_WRITER:
+            keys.setdefault((r.namespace, r.memory_key), []).append(r.record_id)
+    # The ids of the decisions' live rows, which name their review leases.
+    heads = await memory_rows_by_identity_keys(
+        [(org, ns, *EXTRACTOR_WRITER, key) for ns, key in keys], sequential=True
+    )
+    row_ids = {(h.namespace, h.memory_key): str(h.memory_id) for h in heads.values()}
     at = {pair: i for i, pair in enumerate(page)}
     # first_left: the page index of the first key left's first record; len(page) for none.
     rewritten, first_left = 0, len(page)
-    for (namespace, key, memory_id), ids in keys.items():
+    for (namespace, key), ids in keys.items():
         pass_context.check_stop()
         if time.monotonic() >= stop_at:
             first_left = min(first_left, at[(namespace, ids[0])])
             break
         try:
-            rewritten += await _rewrite(org, namespace, key, memory_id, ids)
+            rewritten += await _rewrite(org, namespace, key, row_ids.get((namespace, key), ""), ids)
         except OverloadedError as e:
             first_left = min(first_left, at[(namespace, ids[0])])
             if not isinstance(e.__cause__, leases.LeaseBusy):
@@ -105,19 +112,28 @@ async def _rewrite(
     org: str, namespace: str, key: str, memory_id: str, record_ids: Sequence[str]
 ) -> int:
     """The records `record_ids` of the key that still name the extractor as their maker,
-    read again and rewritten under the decision's review lease, never waited for (one
-    held or unavailable raises OverloadedError); a record that names no memory row has no
-    review to wait for. Answers the records rewritten."""
+    read again and rewritten under the review lease of the decision's live row
+    `memory_id`, never waited for (one held or unavailable raises OverloadedError); with
+    no live row ('', a deleted decision) there is no review to wait for. Answers the
+    records rewritten."""
     lease: AbstractAsyncContextManager[None] = (
         decision_review.review_lease(org, memory_id, wait_s=0) if memory_id else nullcontext()
     )
     async with lease:
         changes = {
             r.record_id: record_writes.RecordChange(new, read_version=r.version)
-            for r in await records.key_records(org, namespace, key, record_ids)
-            if (new := without_extractor(parse_record_json(r.record_json))) is not None
+            for r in await records.key_records(org, namespace, key, MINING_PROCESS, record_ids)
+            if (new := _emptied(r)) is not None
         }
         return await record_writes.restamp_records(org, namespace, SCHEMA_NAME, key, changes)
+
+
+def _emptied(held: records.KeyRecord) -> dict[str, Any] | None:
+    """The record `held` with no extractor as its maker: its JSON with the maker emptied,
+    or as it stands when only its maker field row still names the extractor, since the
+    rewrite writes every field row again from the JSON. None when neither names it."""
+    record = parse_record_json(held.record_json)
+    return without_extractor(record) or (record if held.field_holds else None)
 
 
 async def maker_leg(

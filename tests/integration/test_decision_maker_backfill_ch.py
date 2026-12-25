@@ -5,7 +5,8 @@ maker. Once the backfill's turns have passed over the org, no record or field ro
 FINAL names the extractor and the turns queued no mutation. The record-time history keeps
 the stored value, and `memory.record.query` at a record time before the backfill, like
 `memory.record.history`, serves it as an empty maker. A decision an agent wrote keeps its
-maker and reads `self`.
+maker and reads `self`. A decision record names no memory row: while a review holds the
+lease of the decision's live row, the turn leaves its key and keeps its cursor.
 
 Handlers run in-process; skips without LOOM_CH_HOST. The turns run on this test's org
 alone: the pass's org walk and its fleet gate are unit tests
@@ -28,10 +29,12 @@ from server.memory.api.models_records import (
     MemoryRecordQueryOutput,
 )
 from server.memory.app import decision_backfill as backfill
+from server.memory.app import decision_review
 from server.memory.app import records as record_app
 from server.memory.domain.decision_people import MINING_PROCESS
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.lineage import EXTRACTOR_AGENT, EXTRACTOR_WRITER
+from server.memory.store import memory_rows_by_identity_keys
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -67,11 +70,12 @@ async def _recorded(org: str, agent: str, scenario: str) -> str:
 
 
 async def _records(org: str) -> dict[str, dict[str, Any]]:
-    """Each decision key's record as it stands (FINAL): its id, version and JSON."""
+    """Each decision key's record as it stands (FINAL): its id, version, JSON and memory id
+    ('' for none)."""
     rows = await get_client().query_all(
-        "SELECT memory_key, toString(record_id) AS rid, version, record_json"
-        " FROM loom.memory_records FINAL WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND schema_name = {schema:String}",
+        "SELECT memory_key, toString(record_id) AS rid, version, record_json,"
+        " ifNull(toString(memory_id), '') AS mid FROM loom.memory_records FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND schema_name = {schema:String}",
         {"org": org, "ns": NS, "schema": SCHEMA_NAME},
     )
     return {
@@ -79,6 +83,7 @@ async def _records(org: str) -> dict[str, dict[str, Any]]:
             "rid": str(r["rid"]),
             "version": int(r["version"]),
             "record": json.loads(r["record_json"]),
+            "mid": str(r["mid"]),
         }
         for r in rows
     }
@@ -211,3 +216,22 @@ async def test_the_backfill_empties_the_extractor_as_maker_and_nothing_else(org:
     assert version.people.decision_maker is not None
     assert version.people.decision_maker.name == AGENT
     assert version.people.decision_maker_basis == "self"
+
+
+async def test_a_review_holding_the_decision_leaves_its_key_to_the_next_turn(org: str) -> None:
+    """Fails when the turn rewrites a decision's records while a review holds the lease of
+    the decision's live row: a decision record names no memory row, so the turn finds the
+    row by the extractor's identity and the key."""
+    key = await _mined(org, "Release train")
+    held = (await _records(org))[key]
+    assert held["mid"] == ""
+    ident = (org, NS, *EXTRACTOR_WRITER, key)
+    head = (await memory_rows_by_identity_keys([ident], sequential=True))[ident]
+
+    async with decision_review.review_lease(org, str(head.memory_id)):
+        turn = await backfill.maker_backfill_turn(org)
+    assert turn == backfill.Turn(backfill.START, 0, True)
+    assert (await _records(org))[key] == held
+
+    assert await backfill.maker_backfill_turn(org) == backfill.Turn(None, 1, False)
+    assert (await _records(org))[key]["record"]["decision_maker"] == ""

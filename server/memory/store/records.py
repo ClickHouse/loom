@@ -1364,12 +1364,11 @@ WHERE org = {org:String}
 ORDER BY namespace, record_id
 LIMIT {lim:UInt32}"""
 
-# Those records' keys, memory ids and writers, each fixed when the record is first written,
-# so any version tells them: no FINAL, one row a record. The PREWHERE names sort-key columns
-# only, so the other columns are read in the granules holding a match.
+# Those records' keys and writers, each fixed when the record is first written, so any
+# version tells them: no FINAL, one row a record. The PREWHERE names sort-key columns only,
+# so the other columns are read in the granules holding a match.
 _MAKER_KEYS = """
-SELECT namespace, toString(record_id) AS rid, memory_key, toString(memory_id) AS mid,
-  identity_agent, user_id, session_id
+SELECT namespace, toString(record_id) AS rid, memory_key, identity_agent, user_id, session_id
 FROM loom.memory_records
 PREWHERE org = {org:String}
   AND namespace IN {nss:Array(String)}
@@ -1379,9 +1378,20 @@ LIMIT 1 BY namespace, record_id
 LIMIT {lim:UInt32}"""
 
 # A key's records by id as they stand, of any status but for a row an older build's erasure
-# stamped: what a rewrite of them is built from.
+# stamped, each with whether its maker field row still holds {value} as the selection reads
+# it: what a rewrite of them is built from.
 _KEY_RECORDS = f"""
-SELECT toString(record_id) AS rid, version, record_json
+SELECT toString(record_id) AS rid, version, record_json,
+  record_id IN (
+    SELECT record_id
+    FROM loom.memory_record_fields FINAL
+    WHERE org = {{org:String}}
+      AND namespace = {{ns:String}}
+      AND schema_name = {{schema:String}}
+      AND field_name = 'decision_maker'
+      AND record_id IN {{ids:Array(UUID)}}
+      AND value_string = {{value:String}}
+      AND tombstoned_at IS NULL) AS field_holds
 FROM loom.memory_records FINAL
 WHERE org = {{org:String}}
   AND namespace = {{ns:String}}
@@ -1399,16 +1409,17 @@ class MakerRecord(NamedTuple):
     namespace: str
     record_id: str
     memory_key: str
-    memory_id: str  # '' for a record that names no memory row
     writer: tuple[str, str, str]  # (agent, user_id, session_id)
 
 
 class KeyRecord(NamedTuple):
-    """A record as it stands: the version a rewrite of it names (`RecordChange`)."""
+    """A record as it stands: the version a rewrite of it names (`RecordChange`), and
+    whether its maker field row still holds the value asked."""
 
     record_id: str
     version: int
     record_json: str
+    field_holds: bool
 
 
 async def next_maker_org(
@@ -1446,7 +1457,6 @@ async def records_with_maker(
             str(r["namespace"]),
             str(r["rid"]),
             str(r["memory_key"]),
-            str(r["mid"] or ""),
             (str(r["identity_agent"]), str(r["user_id"]), str(r["session_id"])),
         )
         for r in keyed
@@ -1458,11 +1468,13 @@ async def key_records(
     org: str,
     namespace: str,
     memory_key: str,
+    value: str,
     record_ids: Collection[str],
     *,
     ch: _CHClient | None = None,
 ) -> list[KeyRecord]:
-    """The decision records `record_ids` of a key as they stand, read sequentially."""
+    """The decision records `record_ids` of a key as they stand, each with whether its
+    maker field row holds `value`, read sequentially."""
     ids = sorted(set(record_ids))
     rows = await (ch or _default_client()).query_all(
         _KEY_RECORDS,
@@ -1471,8 +1483,12 @@ async def key_records(
             "ns": namespace,
             "schema": SCHEMA_NAME,
             "key": memory_key,
+            "value": value,
             "ids": ids,
             "lim": len(ids),
         },
     )
-    return [KeyRecord(str(r["rid"]), int(r["version"]), str(r["record_json"])) for r in rows]
+    return [
+        KeyRecord(str(r["rid"]), int(r["version"]), str(r["record_json"]), bool(r["field_holds"]))
+        for r in rows
+    ]

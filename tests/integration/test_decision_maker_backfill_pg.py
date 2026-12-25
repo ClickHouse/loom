@@ -81,7 +81,7 @@ async def _seeded(org: str) -> str:
         "schema_id": str(schema["schema_id"]),
         "schema_name": SCHEMA_NAME,
         "memory_key": KEY,
-        "memory_id": str(uuid4()),
+        "memory_id": None,  # a decision record names no memory row
         "identity_agent": EXTRACTOR_AGENT,
         "user_id": "-",
         "session_id": "-",

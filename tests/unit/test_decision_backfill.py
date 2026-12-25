@@ -1,10 +1,10 @@
 """The decision maker backfill (`server.memory.app.decision_backfill`): the records an older
 build mined with the extractor as their decision maker, found by their maker field rows a
-page at a time, rewritten under each decision's review lease with an empty maker and no
-basis; and its share of the lineage pass, org after org once the fleet mark holds. Fakes of
-the records store, the record rewrite, the lease and the clock; the statements themselves
-run on clickhouse-local at the end. The record the rewrite stores is
-`decision_people.without_extractor`'s (tests/unit/test_decision_people.py)."""
+page at a time, rewritten under the review lease of each decision's live row with an empty
+maker and no basis; and its share of the lineage pass, org after org once the fleet mark
+holds. Fakes of the records store, the decisions' rows, the record rewrite, the lease and
+the clock; the statements themselves run on clickhouse-local at the end. The record the
+rewrite stores is `decision_people.without_extractor`'s (tests/unit/test_decision_people.py)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -30,6 +31,7 @@ from server.memory.domain.decision_people import MINING_PROCESS
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.store import records
 from server.memory.store.records import KeyRecord, MakerRecord
+from server.memory.store.rows import IdentityKey
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.clock_fake import ManualClock
 
@@ -55,14 +57,18 @@ def _record(maker: str = MINING_PROCESS, **over: Any) -> dict[str, Any]:
 
 
 class _World:
-    """Records by (namespace, record id) in ClickHouse's order, each with its key, memory
-    id, writer and stored JSON; the rewrites asked, the decisions whose lease another
-    review holds, and those whose lease store does not answer."""
+    """Records by (namespace, record id) in ClickHouse's order, each with its key, writer,
+    stored JSON and maker field row's value, and no memory id, as a decision record is
+    written; the decisions' live rows by identity key, the rewrites asked, the decisions
+    whose lease another review holds, and those whose lease store does not answer."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.rows: list[MakerRecord] = []
         self.stored: dict[str, dict[str, Any]] = {}
+        self.fields: dict[str, str] = {}  # record id -> its maker field row's value
         self.versions: dict[str, int] = {}
+        self.heads: dict[IdentityKey, str] = {}  # identity key -> its live row's id
+        self.head_reads: list[list[IdentityKey]] = []
         self.reads: list[tuple[str, tuple[str, str], int]] = []  # (org, after, limit)
         self.rewrites: list[tuple[str, str, dict[str, record_writes.RecordChange]]] = []
         self.busy: set[str] = set()
@@ -85,12 +91,26 @@ class _World:
             found = mine[start : start + limit]
             return [(r.namespace, r.record_id) for r in found], found
 
-        async def key_records(org: str, ns: str, key: str, ids: Any, **kw: Any) -> Any:
+        async def key_records(org: str, ns: str, key: str, value: str, ids: Any, **kw: Any) -> Any:
             return [
-                KeyRecord(rid, self.versions.get(rid, 1), json.dumps(self.stored[rid]))
+                KeyRecord(
+                    rid,
+                    self.versions.get(rid, 1),
+                    json.dumps(self.stored[rid]),
+                    self.fields.get(rid) == value,
+                )
                 for rid in ids
                 if rid in self.stored
             ]
+
+        async def memory_rows_by_identity_keys(keys: Any, *, sequential: bool = False) -> Any:
+            assert sequential
+            self.head_reads.append(list(keys))
+            return {
+                k: SimpleNamespace(namespace=k[1], memory_key=k[5], memory_id=self.heads[k])
+                for k in keys
+                if k in self.heads
+            }
 
         async def restamp_records(
             org: str, ns: str, schema: str, key: str, changes: Any, *, scrub: bool = False
@@ -120,6 +140,7 @@ class _World:
 
         monkeypatch.setattr(records, "records_with_maker", records_with_maker)
         monkeypatch.setattr(records, "key_records", key_records)
+        monkeypatch.setattr(backfill, "memory_rows_by_identity_keys", memory_rows_by_identity_keys)
         monkeypatch.setattr(records, "next_maker_org", next_maker_org)
         monkeypatch.setattr(record_writes, "restamp_records", restamp_records)
         monkeypatch.setattr(decision_review, "review_lease", review_lease)
@@ -138,11 +159,18 @@ class _World:
         ns: str = "ns",
         writer: tuple[str, str, str] = EXTRACTOR,
         record: dict[str, Any] | None = None,
+        live: bool = True,
     ) -> str:
+        """A record whose maker field row names the extractor, and with `live` its
+        writer's live row at the key, whose id is `mid-<key>`."""
         rid = _rid(n)
-        self.rows.append(MakerRecord(ns, rid, key, f"mid-{key}", writer))
+        row = MakerRecord(ns, rid, key, writer)
+        self.rows.append(row)
         self.stored[rid] = record if record is not None else _record()
+        self.fields[rid] = MINING_PROCESS
         self.orgs.setdefault("acme", ["ns"])
+        if live:
+            self.heads[(self._org(row), ns, *writer, key)] = f"mid-{key}"
         return rid
 
 
@@ -179,6 +207,10 @@ async def test_each_key_is_rewritten_under_its_review_lease_with_the_version_rea
     b = world.add(3, "decision:b")
     world.versions[a2] = 7
     await backfill.maker_backfill_turn("acme")
+    # One read of the page's decisions' live rows, by the extractor's identity and key.
+    assert world.head_reads == [
+        [("acme", "ns", *EXTRACTOR, "decision:a"), ("acme", "ns", *EXTRACTOR, "decision:b")]
+    ]
     assert world.leases == ["mid-decision:a", "mid-decision:b"]
     assert [(key, sorted(changes)) for _, key, changes in world.rewrites] == [
         ("decision:a", sorted([a1, a2])),
@@ -196,6 +228,17 @@ async def test_another_writers_records_are_left_as_they_are(world: _World) -> No
     assert turn == backfill.Turn(None, 1, False)
     assert [list(changes) for _, _, changes in world.rewrites] == [[mined]]
     assert world.leases == ["mid-decision:mined"]
+    assert world.head_reads == [[("acme", "ns", *EXTRACTOR, "decision:mined")]]
+
+
+async def test_a_deleted_decisions_records_are_rewritten_with_no_lease(world: _World) -> None:
+    """Fails when a decision with no live row, which no review can hold, keeps the extractor
+    as its maker, or when one with a live row is rewritten without its lease."""
+    gone = world.add(1, "decision:deleted", live=False)
+    held = world.add(2, "decision:live")
+    assert await backfill.maker_backfill_turn("acme") == backfill.Turn(None, 2, False)
+    assert [list(changes) for _, _, changes in world.rewrites] == [[gone], [held]]
+    assert world.leases == ["mid-decision:live"]
 
 
 async def test_a_record_that_no_longer_names_the_extractor_is_not_rewritten(
@@ -203,9 +246,21 @@ async def test_a_record_that_no_longer_names_the_extractor_is_not_rewritten(
 ) -> None:
     gone = world.add(1, "decision:k")
     kept = world.add(2, "decision:k")
-    world.stored[gone] = _record(maker="")  # a writer emptied it since the page read
+    # A writer emptied it since the page read: its JSON and its field rows.
+    world.stored[gone], world.fields[gone] = _record(maker=""), ""
     await backfill.maker_backfill_turn("acme")
     assert [list(changes) for _, _, changes in world.rewrites] == [[kept]]
+
+
+async def test_a_field_row_still_naming_the_extractor_is_written_again_from_the_json(
+    world: _World,
+) -> None:
+    """Fails when a record whose JSON a rewrite emptied, while its field rows did not land,
+    is left with a field row that names the extractor, which every later page selects."""
+    rid = world.add(1, "decision:k", record=_record(maker="", decision_maker_basis=None))
+    assert await backfill.maker_backfill_turn("acme") == backfill.Turn(None, 1, False)
+    ((_, _, changes),) = world.rewrites
+    assert dict(changes[rid].record_json) == world.stored[rid]
 
 
 async def test_a_held_lease_leaves_its_key_to_the_next_turn(world: _World) -> None:
@@ -435,13 +490,13 @@ def _field(ch: KeptCH, rid: str, value: str, **over: Any) -> None:
 
 
 def _stored(ch: KeptCH, rid: str, key: str, *, ns: str = "ns", **over: Any) -> None:
+    """A decision record, with no memory id as a decision record is written."""
     row = {
         "org": "acme",
         "namespace": ns,
         "schema_name": SCHEMA_NAME,
         "record_id": rid,
         "memory_key": key,
-        "memory_id": str(uuid.UUID(int=1000 + int(rid[-4:], 16))),
         "identity_agent": EXTRACTOR[0],
         "record_json": json.dumps(_record()),
         "created_at": T,
@@ -473,7 +528,6 @@ def test_the_statements_select_the_records_still_naming_the_extractor(tmp_path: 
         (_rid(1), "decision:k1", EXTRACTOR),
         (_rid(4), "decision:k4", EXTRACTOR),
     ]
-    assert found[0].memory_id == str(uuid.UUID(int=1001))
     page, found = asyncio.run(
         records.records_with_maker("acme", MINING_PROCESS, after=page[-1], limit=2, ch=ch)
     )
@@ -487,8 +541,14 @@ def test_the_statements_select_the_records_still_naming_the_extractor(tmp_path: 
         is None
     )
 
+    def held(key: str, rid: str) -> list[tuple[str, int, bool]]:
+        found = asyncio.run(records.key_records("acme", "ns", key, MINING_PROCESS, [rid], ch=ch))
+        return [(r.record_id, r.version, r.field_holds) for r in found]
+
+    # The field row of k2 no longer names the extractor, and k3's an erasure stamped.
+    assert held("decision:k2", _rid(2)) == [(_rid(2), 1, False)]
+    assert held("decision:k3", _rid(3)) == [(_rid(3), 1, False)]
     _stored(ch, _rid(1), "decision:k1", version=3, status="tombstoned", tombstoned_at=T)
     _stored(ch, _rid(4), "decision:k4", version=3, tombstoned_at=T)  # an erasure stamped it
-    held = asyncio.run(records.key_records("acme", "ns", "decision:k1", [_rid(1)], ch=ch))
-    assert [(r.record_id, r.version) for r in held] == [(_rid(1), 3)]
-    assert asyncio.run(records.key_records("acme", "ns", "decision:k4", [_rid(4)], ch=ch)) == []
+    assert held("decision:k1", _rid(1)) == [(_rid(1), 3, True)]
+    assert held("decision:k4", _rid(4)) == []
