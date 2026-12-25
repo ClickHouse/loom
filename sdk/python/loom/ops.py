@@ -3036,6 +3036,7 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=300,
+        replays=False,
     ),
     "erasure.list": OpSpec(
         "erasure.list",
@@ -8866,7 +8867,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
+        "entries[].derived_from_complete": "labels_applied",
+        "entries[].derived_from_run": "labels_applied",
         "entries[].expected_revision": "outcomes",
+        "entries[].labels": "labels_applied",
         "entries[].replaces": "replaces_linked",
         "audience": "audience",
     },
@@ -8991,7 +8995,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
     "memory.get": {"include_embedding_models": "", "reply_offset": "", "audience": "audience"},
-    "memory.import": {"entries[].valid_to": "valid_to_written"},
+    "memory.import": {
+        "entries[].derived_from": "labels_applied",
+        "entries[].derived_from_complete": "labels_applied",
+        "entries[].derived_from_run": "labels_applied",
+        "entries[].labels": "labels_applied",
+        "entries[].valid_to": "valid_to_written",
+    },
     "memory.search": {
         "exclude_tags": "",
         "since": "",
@@ -9025,6 +9035,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "only_for": "",
         "private": "",
         "stage": "",
+        "audience": "audience",
+    },
+    "memory.bulk_set": {
+        "entries[].derived_from": "labels_applied",
+        "entries[].derived_from_complete": "labels_applied",
+        "entries[].derived_from_run": "labels_applied",
+        "entries[].labels": "labels_applied",
         "audience": "audience",
     },
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
@@ -9080,6 +9097,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "task.counts": {"question_namespaces": "", "reply_offset": ""},
     "task.history": {"since_seq": "", "reply_offset": "", "audience": "audience"},
     "task.list": {"for_me": "", "reply_offset": "", "audience": "audience"},
+    "tracker.source.set_mapping": {
+        "allow_address_ids": "store",
+        "store": "store",
+        "store_spec": "store",
+    },
     "working_memory.append": {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
@@ -9252,7 +9274,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.backlinks": {"reply_offset": "", "audience": "audience"},
     "memory.brief": {"audience": "audience"},
     "memory.bulk_get": {"reply_offset": "", "audience": "audience"},
-    "memory.bulk_set": {"audience": "audience"},
     "memory.chain": {"audience": "audience"},
     "memory.change_requests": {"reply_offset": "", "audience": "audience"},
     "memory.changes": {"reply_offset": "", "audience": "audience"},
@@ -9976,7 +9997,10 @@ TOOLSET_MAX_CHARS = 64
 # with `require_write_labels` sends one only once the server reports labels enforced.
 STORES_CONTENT: frozenset[str] = frozenset(
     {
+        "knowledge.bulk_add",
         "knowledge.upsert",
+        "memory.bulk_set",
+        "memory.import",
         "memory.pin",
         "memory.set",
         "working_memory.append",
@@ -16504,6 +16528,7 @@ class ConflictRow(TypedDict, total=False):
     memory_type: Required[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     version: Required[int]
+    version_text: NotRequired[str]
     pinned: Required[bool]
     created_at: Required[str]  # date-time as ISO-8601 text
     conflict_with: Required[list[str]]
@@ -16609,6 +16634,7 @@ class ConflictsResolveOutput(TypedDict, total=False):
     resolved: Required[bool]
     decision: Required[Literal["revise", "contract", "allow", "confirm"]]
     affected_memory_ids: Required[list[str]]
+    affected_versions: NotRequired[dict[str, str]]
     resolved_at: NotRequired[Optional[str]]
     total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
@@ -19752,45 +19778,76 @@ class EntitySuggestionsOutput(TypedDict, total=False):
 class ErasureExportInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: Required[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     include_tombstoned: NotRequired[bool]
     section_limit: NotRequired[int]
+    cursor: NotRequired[str]
+    last_cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ErasureExportBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     org: NotRequired[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     include_tombstoned: NotRequired[bool]
     section_limit: NotRequired[int]
+    cursor: NotRequired[str]
+    last_cursor: NotRequired[str]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
 class ErasureExportOutput(TypedDict, total=False):
+    "One page of an export."
+
     audience: NotRequired[Optional[str]]
     exported_at: Required[str]  # date-time as ISO-8601 text
+    as_of: Required[str]  # date-time as ISO-8601 text
     org: Required[str]
-    scope_type: Required[Literal["user_id", "namespace", "namespace_list"]]
+    scope_type: Required[Literal["user_id", "namespace", "namespace_list", "speaker"]]
     scope_value: Required[str]
     requester: Required[str]
     counts: Required[dict[str, int]]
-    memory: Required["ErasureExportSection"]
-    knowledge: Required["ErasureExportSection"]
-    conversations: Required["ErasureExportSection"]
-    conversation_threads: Required["ErasureExportSection"]
-    agent_events: Required["ErasureExportSection"]
-    audit_log: Required["ErasureExportSection"]
+    memory: NotRequired[Optional["ErasureExportSection"]]
+    knowledge: NotRequired[Optional["ErasureExportSection"]]
+    conversations: NotRequired[Optional["ErasureExportSection"]]
+    conversation_threads: NotRequired[Optional["ErasureExportSection"]]
+    agent_events: NotRequired[Optional["ErasureExportSection"]]
+    audit_log: NotRequired[Optional["ErasureExportSection"]]
+    read_receipts: NotRequired[Optional["ErasureExportSection"]]
+    items: NotRequired[Optional["ErasureExportSection"]]
+    derived_rows: NotRequired[Optional["ErasureExportSection"]]
+    decisions: NotRequired[Optional["ErasureExportSection"]]
+    added_rows: NotRequired[Optional["ErasureExportSection"]]
+    matched_ids: NotRequired[Optional[list["ExportMatchedId"]]]
+    unchecked: NotRequired[Optional[list[str]]]
+    scope: NotRequired[Optional["ExportPersonScope"]]
+    scope_sentence: NotRequired[Optional[str]]
+    user_erasure_sentence: NotRequired[Optional[str]]
 
 
 class ErasureExportSection(TypedDict, total=False):
     rows: Required[list[dict[str, Any]]]
     count: Required[int]
     truncated: NotRequired[bool]
+    next: NotRequired[Optional["NextCall"]]
+
+
+class ExportMatchedId(TypedDict, total=False):
+    "One of the person's upstream ids the preview matched, as its hash: never in clear."
+
+    kind: Required[str]
+    id_sha256: Required[str]
+    step: Required[str]
+
+
+class ExportPersonScope(TypedDict, total=False):
+    namespaces: Required[list[str]]
+    user_ids: NotRequired[list[str]]
 
 
 class ErasureListInput(TypedDict, total=False):
@@ -22090,6 +22147,9 @@ class KnowledgeBulkAddInput(TypedDict, total=False):
 
 
 class KnowledgeBulkEntry(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     content: Required[str]
     source_uri: Required[str]
     title: NotRequired[str]
@@ -22143,6 +22203,7 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
     outcomes: NotRequired[Optional[list["KnowledgeBulkEntryOutcome"]]]
     sources_linked: NotRequired[Optional[int]]
     replaces_linked: NotRequired[Optional[int]]
+    labels_applied: NotRequired[Optional[int]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -22168,6 +22229,9 @@ class DocumentChecksHeld(TypedDict, total=False):
 
 
 class KnowledgeBulkEntryOutcome(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     source_uri: Required[str]
     outcome: Required[Literal["published", "unchanged", "conflict", "refused", "draft"]]
     revision: Required[int]
@@ -22189,6 +22253,7 @@ class KnowledgeEntryRefusal(TypedDict, total=False):
     reason: NotRequired[str]
     refused_action: NotRequired[str]
     declared: NotRequired[str]
+    message: NotRequired[str]
 
 
 class KnowledgeBulkDeleteInput(TypedDict, total=False):
@@ -29955,6 +30020,8 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
     access: NotRequired[Optional["AccessListIn"]]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_run: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -29979,6 +30046,8 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
     access: NotRequired[Optional["AccessListIn"]]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_run: NotRequired[str]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -32255,6 +32324,7 @@ class MemoryAggregateOutput(TypedDict, total=False):
 class AggregateRow(TypedDict, total=False):
     group: NotRequired[dict[str, str]]
     metric: Required[float]
+    source_class: NotRequired[str]
 
 
 class MemoryAmendInput(TypedDict, total=False):
@@ -32355,10 +32425,14 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     unchecked: NotRequired[int]
     retyped: NotRequired[list[str]]
     identity_duplicates: NotRequired[dict[str, str]]
+    labels_applied: NotRequired[int]
     stage_ms: NotRequired[dict[str, float]]
 
 
 class BulkSetResult(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     memory_key: Required[str]
     version: Required[int]
     memory_id: NotRequired[str]
@@ -32752,6 +32826,7 @@ class MemoryAskBody(TypedDict, total=False):
 class MemoryAskOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     answer: NotRequired[str]
+    source_class: NotRequired[str]
     coverage: NotRequired[Optional["Coverage"]]
     source: NotRequired[
         Literal["synthesized", "retrieval_only", "abstained", "record", "precedent"]
@@ -33137,6 +33212,7 @@ class MemoryBriefOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     query: NotRequired[str]
     answer: NotRequired[str]
+    source_class: NotRequired[str]
     abstained: NotRequired[bool]
     grounding: NotRequired[str]
     evidence: NotRequired[list["BriefEvidence"]]
@@ -33453,6 +33529,9 @@ class MemoryBulkSetInput(TypedDict, total=False):
 
 
 class BulkSetEntry(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     memory_key: Required[str]
     memory_type: NotRequired[str]
     value: Required[Union[dict[str, Any], list[Any], str, int, float, bool]]
@@ -33480,6 +33559,7 @@ class BulkSetEntry(TypedDict, total=False):
     evidence: NotRequired[str]
     grounding: NotRequired[str]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
+    derived_from: NotRequired[Optional[list[str]]]
 
 
 class MemoryBulkSetBody(TypedDict, total=False):
@@ -33908,6 +33988,7 @@ class MemoryConsolidateOutput(TypedDict, total=False):
 class MemoryConsolidateResult(TypedDict, total=False):
     canonical_key: Required[str]
     canonical_value: Required[str]
+    source_class: NotRequired[str]
     merged_keys: Required[list[str]]
     cluster_size: Required[int]
     cluster_hash: NotRequired[str]
@@ -33922,6 +34003,7 @@ class ConsolidateMember(TypedDict, total=False):
     content_sha256: Required[str]
     value: Required[str]
     value_truncated: NotRequired[bool]
+    source_class: NotRequired[str]
 
 
 class MemoryConsolidateApplyInput(TypedDict, total=False):
@@ -35666,6 +35748,9 @@ class MemoryImportInput(TypedDict, total=False):
 
 
 class MemoryImportEntry(TypedDict, total=False):
+    derived_from_run: NotRequired[str]
+    labels: NotRequired[Optional[list[str]]]
+    derived_from_complete: NotRequired[bool]
     value: Required[str]
     tags: NotRequired[list[str]]
     valid_at: NotRequired[Optional[str]]
@@ -35673,6 +35758,7 @@ class MemoryImportEntry(TypedDict, total=False):
     source_trace: NotRequired[str]
     category: NotRequired[str]
     sensitivity: NotRequired[Literal["", "low", "medium", "high"]]
+    derived_from: NotRequired[Optional[list[str]]]
 
 
 class MemoryImportBody(TypedDict, total=False):
@@ -35694,6 +35780,7 @@ class MemoryImportOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     valid_to_written: NotRequired[Optional[int]]
     skipped_protected: NotRequired[list[str]]
+    labels_applied: NotRequired[int]
 
 
 class MemoryImportTotals(TypedDict, total=False):
@@ -35704,6 +35791,9 @@ class MemoryImportTotals(TypedDict, total=False):
 
 
 class MemoryImportResult(TypedDict, total=False):
+    label_checked: NotRequired[Optional[bool]]
+    label_unchecked_reason: NotRequired[str]
+    input_namespaces: NotRequired[list[str]]
     index: Required[int]
     key: Required[str]
     outcome: Required[Literal["written", "held", "skipped", "refused"]]
@@ -35733,10 +35823,21 @@ class MemoryImportResult(TypedDict, total=False):
             "duplicate",
             "conflicted",
             "refines",
+            "derivation_required",
+            "derivation_unknown",
+            "derived_from_mirror",
+            "label_too_wide",
+            "label_shadow",
+            "label_person",
+            "label_alias",
+            "declares_derivation_required",
+            "person_entry_user",
+            "write_refused",
         ]
     ]
     held_by: NotRequired[str]
     content_sha256: NotRequired[str]
+    message: NotRequired[str]
     note: NotRequired[
         Literal[
             "",
@@ -48086,7 +48187,7 @@ class TrackerSourceRemoveOutput(TypedDict, total=False):
 
 
 class TrackerSourceRotateInput(TypedDict, total=False):
-    "Replace a registered source's credential. An admin of every one"
+    "Replace a registered source's credential; on a binding over Loom's store, that of"
 
     org: Required[str]
     name: Required[str]
@@ -48095,7 +48196,7 @@ class TrackerSourceRotateInput(TypedDict, total=False):
 
 
 class TrackerSourceRotateBody(TypedDict, total=False):
-    "Replace a registered source's credential. An admin of every one"
+    "Replace a registered source's credential; on a binding over Loom's store, that of"
 
     org: NotRequired[str]
     name: Required[str]
@@ -48139,7 +48240,7 @@ class TrackerSourceSetAudienceOutput(TypedDict, total=False):
 
 
 class TrackerSourceSetMappingInput(TypedDict, total=False):
-    "Change a registered tracker's mapping, with the same"
+    "Change a registered tracker's mapping, or switch the store it reads. A mapping change"
 
     org: Required[str]
     name: Required[str]
@@ -48147,10 +48248,11 @@ class TrackerSourceSetMappingInput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     store: NotRequired[Optional[Literal["external", "loom"]]]
     store_spec: NotRequired[Optional["StoreSpec"]]
+    allow_address_ids: NotRequired[bool]
 
 
 class TrackerSourceSetMappingBody(TypedDict, total=False):
-    "Change a registered tracker's mapping, with the same"
+    "Change a registered tracker's mapping, or switch the store it reads. A mapping change"
 
     org: NotRequired[str]
     name: Required[str]
@@ -48158,6 +48260,7 @@ class TrackerSourceSetMappingBody(TypedDict, total=False):
     dry_run: NotRequired[bool]
     store: NotRequired[Optional[Literal["external", "loom"]]]
     store_spec: NotRequired[Optional["StoreSpec"]]
+    allow_address_ids: NotRequired[bool]
 
 
 class TrackerSourceSetMappingOutput(TypedDict, total=False):
@@ -48165,6 +48268,9 @@ class TrackerSourceSetMappingOutput(TypedDict, total=False):
     contract: NotRequired[dict[str, Any]]
     dry_run: NotRequired[bool]
     written: NotRequired[bool]
+    store: NotRequired[Literal["external", "loom"]]
+    store_spec: NotRequired[Optional["StoreSpec"]]
+    ids_follow_addresses: NotRequired[Optional[int]]
 
 
 class TrackerTestSignalInput(TypedDict, total=False):

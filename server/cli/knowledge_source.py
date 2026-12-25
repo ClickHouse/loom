@@ -2683,9 +2683,9 @@ def _transcription_lines(t: object) -> list[str]:
     does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
     warning when the quota does not cover a window; in place of them one warning when no
     transcriber, or no price, would take the media. "At least" in place of "about" for a
-    floor (`cut`, `estimated`), else "at most" for a recording source that keeps the
-    store's own meeting transcripts (`meeting_transcripts`), with a line saying why. []
-    for none."""
+    floor (`cut`), "about" for an estimate (`estimated`), else "at most" for a recording
+    source that keeps the store's own meeting transcripts (`meeting_transcripts`), with a
+    line saying why. [] for none."""
     if not isinstance(t, dict):
         return []
     recording = t.get("backfill_days") is not None
@@ -2701,10 +2701,10 @@ def _transcription_lines(t: object) -> list[str]:
             "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
             "nothing is transcribed: each job ends stt_unpriced. A platform admin sets the price."
         ]
-    if t.get("cut") or t.get("estimated"):
+    if t.get("cut"):
         about = "at least"
     else:
-        about = "at most" if t.get("meeting_transcripts") else "about"
+        about = "at most" if t.get("meeting_transcripts") and not t.get("estimated") else "about"
     window = _days(t.get("window_days"))
     quota = f"this namespace transcribes up to {_hours(t.get('daily_quota_hours'))} a day."
     if t.get("audio_hours_per_window") is None:

@@ -112,8 +112,8 @@ export interface TransportOptions {
    */
   declareSessionProtection?: boolean;
   /**
-   * Send an op that stores content (`OpSpec.storesContent`: `memory.set`, `memory.pin`,
-   * `knowledge.upsert`) only once `ops.capabilities` reads `write_labels: "enforced"`. Until
+   * Send an op that stores content (`OpSpec.storesContent`, the writes that compute a
+   * label) only once `ops.capabilities` reads `write_labels: "enforced"`. Until
    * then such a call throws `NotAppliedError` (`fields` `["write_labels"]`, `stored` false)
    * and sends nothing. `enforced` is kept for the transport's life, `pending` for 30 s.
    */

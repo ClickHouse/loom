@@ -848,6 +848,9 @@ seconds, a second before the 30 seconds its challenge lives. Both may be retried
 are. `unavailable`, answered only once the caller check passes, means the deployment has
 no routes file or Postgres authority, the collection does not approve the profile, the
 worker has no enrollment key, or the worker failed to answer.
+The dashboard's **Worker accounts** dialog calls it for the signed-in member with the
+row's worker and profile and the two values the member types. It checks their shape and
+nothing else.
 
 The experimental
 [`knowledge.source.worker_accounts`](../reference/operations/knowledge.md#knowledgesourceworker_accounts)
@@ -1245,6 +1248,11 @@ link that changed meanwhile answers `overloaded`, which may be retried. It answe
 none of those links is active, whether or not this call removed it, even while team reads
 are off, and `denied` for a caller who may not unlink that reader, a name no worker source
 holds, or an erasure that may still reach the collection.
+
+The dashboard calls `knowledge.source.worker_link` and `knowledge.source.worker_unlink` for
+the signed-in member, and the unlink that names a reader for a collection administrator,
+from a team source's row menu. It adds no check of its own: it offers the items on an entry
+that states `current_team_access` and shows the server's answer.
 
 A team reader's reads stop at the next check when any of these happens: the reader unlinks
 or is unlinked, loses the viewer role, is deactivated, or has a token revoked; the operator

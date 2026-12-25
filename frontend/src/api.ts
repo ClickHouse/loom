@@ -1268,6 +1268,7 @@ export interface ConflictRow {
   memory_type: string;
   value: unknown;
   version: number;
+  version_text?: string;
   pinned: boolean;
   created_at: string;
   conflict_with: string[];

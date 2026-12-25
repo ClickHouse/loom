@@ -340,13 +340,16 @@ def _lower_cases(kind: str) -> bool:
     return found is not None and found.numbered is not None and found.numbered.lower_cased
 
 
+def lower_cases(spec: StoreSpec | None) -> bool:
+    """Whether `spec`'s addresses spell containers lower-cased: every family's kind does."""
+    families = (spec.kinds or {}).values() if spec is not None else ()
+    return bool(families) and all(_lower_cases(fs.kind) for fs in families)
+
+
 def spelled(spec: StoreSpec | None, text: str) -> str:
     """`text`, a container or a ref (`container#number`), as `spec`'s addresses spell it:
-    lower-cased when every family's kind lower-cases containers, else as given."""
-    families = (spec.kinds or {}).values() if spec is not None else ()
-    if families and all(_lower_cases(fs.kind) for fs in families):
-        return text.lower()
-    return text
+    lower-cased when its kinds lower-case containers (`lower_cases`), else as given."""
+    return text.lower() if lower_cases(spec) else text
 
 
 def address_prefixes(template: str, containers: Sequence[str]) -> tuple[str, ...]:
@@ -996,6 +999,7 @@ __all__ = [
     "filled",
     "items_sql",
     "located_sql",
+    "lower_cases",
     "parse_spec",
     "projections",
     "read_params",

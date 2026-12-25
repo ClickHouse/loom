@@ -274,6 +274,17 @@ def test_a_section_that_prints_a_copied_line_is_fenced_and_one_that_prints_none_
     assert f"<<data {name} " not in rendered
 
 
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+def test_another_claim_of_no_class_loom_knows_fences_the_memories_section(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when another claim whose row stores no class, or a class Loom does not
+    know, prints in a section the pack does not fence."""
+    meta, rendered = _other_claim(monkeypatch, stored)
+    assert meta.get("copied") is True
+    assert _fenced(rendered, "memories"), rendered
+
+
 # The sections whose lines share the section's budget, each cut to leave its fence the
 # room it takes, so the cut that fits the section to its budget takes no line.
 SHARED = ["startup recall", "memory search", "other namespaces' pins", "taken-up rows", "knowledge"]

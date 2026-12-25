@@ -207,13 +207,15 @@ async def handle_conflicts_list(
             proposals=proposals,
             backlog=None if backlog is None else ConflictBacklog.model_validate(backlog),
         )
-    rows = await conflicts_repo.list_conflicted(
-        input.org,
-        input.namespace,
-        before_version=input.before_version,
-        limit=input.limit + 1,
-        scope=scope,
-    )
+    # A decision can settle peers on a page the reviewer has yet to read.
+    with sequential_reads() if input.fresh else nullcontext():
+        rows = await conflicts_repo.list_conflicted(
+            input.org,
+            input.namespace,
+            before_version=input.before_version,
+            limit=input.limit + 1,
+            scope=scope,
+        )
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]
@@ -229,6 +231,7 @@ async def handle_conflicts_list(
             memory_type=r["memory_type"],
             value=parse_memory_value(r["value"]),
             version=int(r["version"]),
+            version_text=str(r["version"]),
             pinned=bool(r["pinned"]),
             created_at=r["created_at"],
             conflict_with=[str(p) for p in r["conflict_with"]],
@@ -357,8 +360,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "The memories share a key, so this one, when it is the newer, usually "
-                    "replaces the others."
+                    "At least one other memory shares this key. Compare their sources and "
+                    "dates. Keep this memory only if it replaces the other claims."
                 ),
             )
         )
@@ -369,8 +372,8 @@ async def handle_conflicts_propose_revision(
                 target_local_id=target_mem.local_id,
                 peer_local_ids=peer_local_ids,
                 rationale=(
-                    "The memories have different keys and may both hold: allow both if they "
-                    "can stand together."
+                    "Different keys can still describe the same fact. Check the project, team "
+                    "and dates. Allow these claims together only if they can all be true."
                 ),
             )
         )
@@ -409,7 +412,7 @@ def _awaits_decision(head: Any) -> bool:
     return str(getattr(head, "status", "") or "") == "conflicted" and not pending_review(head)
 
 
-def _judge(head: Any, *, losing: frozenset[str]) -> bool:
+def _judge(head: Any, *, losing: frozenset[str], affected_versions: dict[str, str]) -> bool:
     """`settle`'s `skip`, on the heads the write reads: a row that no longer awaits a
     decision leaves the write unmade, and a lock on a row it would retire refuses it
     (423), as it refuses `memory.delete`. An agent settles its own namespace with a
@@ -420,6 +423,8 @@ def _judge(head: Any, *, losing: frozenset[str]) -> bool:
         return True
     if str(head.memory_id) in losing:
         lock.assert_unlocked(head, "delete", op="conflicts.resolve")
+    # The write can read a later head than the one that identified the pair.
+    affected_versions[str(head.memory_id)] = str(head.version)
     return False
 
 
@@ -557,6 +562,8 @@ async def _resolve_conflict(
                 "cannot be recorded; nothing was written"
             )
 
+    affected_versions: dict[str, str] = {}
+
     def skip(head: Any) -> bool:
         if expected_sha256 is not None:
             if head.pinned or str(head.sensitivity or "") == "high":
@@ -567,7 +574,7 @@ async def _resolve_conflict(
                 if write_fence_locked is not None:
                     write_fence_locked.add(str(head.memory_id))
                 return True
-        return _judge(head, losing=frozenset(losing))
+        return _judge(head, losing=frozenset(losing), affected_versions=affected_versions)
 
     retired = await conflicts_repo.settle(
         input.org,
@@ -591,8 +598,6 @@ async def _resolve_conflict(
             for row in retired
         ]
     )
-    affected = [*losing, *kept]
-
     # The badge's cached counts are stale now.
     forget_review_counts(input.org, input.namespace)
     if input.decision == "allow":
@@ -602,20 +607,21 @@ async def _resolve_conflict(
         # hides the conflict from every later write. When this insert fails the rows are
         # active with no pair, and the next write that conflicts flags them again.
         await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
-    if expected_sha256 is not None:
-        # A bulk item: the bulk caller reads no per-item count.
-        return ConflictsResolveOutput(
-            resolved=True, decision=input.decision, affected_memory_ids=affected, resolved_at=now
-        )
-    total, open_conflicts = await _counts_after_resolve(conflicts_repo, input)
+    # A bulk decision needs only one count for the whole batch.
+    total, open_conflicts = (
+        (None, None)
+        if expected_sha256 is not None
+        else await _counts_after_resolve(conflicts_repo, input)
+    )
     return ConflictsResolveOutput(
         resolved=True,
         decision=input.decision,
-        affected_memory_ids=affected,
+        affected_memory_ids=[*losing, *kept],
+        affected_versions=affected_versions,
         resolved_at=now,
         total=total,
         open_conflicts=open_conflicts,
-        ignored_args=definition_allow.unused_args(input),
+        ignored_args=definition_allow.unused_args(input) if expected_sha256 is None else [],
     )
 
 

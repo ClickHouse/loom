@@ -61,9 +61,14 @@ _CAMEL_RE = re.compile(r"\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b")
 # A transcript or chat line's speaker ("Ana Ruiz: ..."), and a capitalised word.
 _SPEAKER_RE = re.compile(r"^([A-Z][a-z]+(?: [A-Z][a-z]+)?): ")
 _CAPITALISED_RE = re.compile(r"\b[A-Z][a-z]+\b")
-# server.memory.app.consolidate's merge prompt, and one entry line of its user text.
+# server.memory.app.consolidate's merge prompt, and one entry of its user text: the key
+# line, then the value inside its memory fence.
 _MERGE_ANCHOR = "You merge several memories about the same subject"
-_MERGE_ENTRY_RE = re.compile(r"^\s*\[\d+\] key=(?P<key>.+?), value=(?P<value>.+)$", re.M)
+_MERGE_ENTRY_RE = re.compile(
+    r"^\s*\[\d+\] key=(?P<key>.+?), value:\n<<memory \S+ (?P<nonce>[0-9a-f]+)>>\n"
+    r"(?P<value>.*?)\n<</memory (?P=nonce)>>$",
+    re.M | re.S,
+)
 
 
 def _merged(user: str) -> dict[str, str]:
@@ -74,12 +79,12 @@ def _merged(user: str) -> dict[str, str]:
     values: list[str] = []
     for m in _MERGE_ENTRY_RE.finditer(user):
         try:
-            key, value = ast.literal_eval(m["key"]), ast.literal_eval(m["value"])
+            key = ast.literal_eval(m["key"])
         except (ValueError, SyntaxError):
             continue  # not an entry line
         keys.append(str(key))
-        if str(value) not in values:
-            values.append(str(value))
+        if m["value"] not in values:
+            values.append(m["value"])
     if not keys:
         return {}
     return {"canonical_key": "merged_" + keys[0], "canonical_value": " ".join(values)}

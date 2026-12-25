@@ -1,9 +1,11 @@
-"""The restore horizon: how long the Postgres authority's journal keeps a revision after its
-commit, or after its delivery when that came more than `pg_memory.LATE_DELIVERY_S` later, so
-a restore from any ClickHouse backup a restore may use finds it again
-(docs/operations/backup-and-recovery.md, "The Postgres journal and a ClickHouse restore").
-The journal's partition worker drops the partitions past it and reports how far past it the
-oldest partition's hour ended."""
+"""The restore horizon: how long the Postgres authority keeps what a reconcile after a
+ClickHouse restore publishes again, so a restore from any ClickHouse backup a restore may use
+finds it (docs/operations/backup-and-recovery.md, "The Postgres journal and a ClickHouse
+restore"). The memory journal keeps a revision that long after its commit, or after its
+delivery when that came more than `pg_memory.LATE_DELIVERY_S` later, and
+`loom.knowledge_published` keeps a document version's text that long after its publication.
+Their partition workers drop the partitions past it, and the journal's reports how far past
+it its oldest partition's hour ended."""
 
 from __future__ import annotations
 

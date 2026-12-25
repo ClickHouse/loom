@@ -8,7 +8,9 @@ one agent's memory, in batches of at most 200 that a stopped run continues.
 Each line of the file is one JSON object: an item the other system distilled. A row
 takes `value`, the item's text, and optionally `tags`, `valid_at` (when the source first
 knew it), `valid_to` (when it stops being true), `source_trace` (its id or path there),
-`category` and `sensitivity`: the fields of an entry of memory.import, under its bounds.
+`category`, `sensitivity`, and the label fields `labels`, `derived_from`,
+`derived_from_run` and `derived_from_complete`: the fields of an entry of memory.import,
+under its bounds.
 Both times are ISO 8601 between 1970 and 2106, a time with no zone is read as UTC, and
 `valid_to` is after `valid_at` to the second, as the server stores them. Blank lines are
 skipped.
@@ -37,9 +39,9 @@ the batch in flight is sent again under its key, which the server answers as bef
 once its first send is done, so no row is stored twice. An import of a file the
 checkpoint says was imported to the same server and identity prints that import's
 counts and sends nothing; with the checkpoint deleted, the file is imported again and
-stores nothing new. When a row carries `valid_to`, the first batch that does is sent as a
-dry run before anything is written: a server that would store the rows with no end stops
-the command there.
+stores nothing new. When a row carries `valid_to` or a label field, the first batch that
+does is sent as a dry run before anything is written: a server that would store the rows
+without it stops the command there.
 
 Progress and refusals go to standard error. The summary goes to standard output: the
 counts, then the next step, a preview of merges of near-duplicates. `--json` prints one
@@ -61,6 +63,7 @@ import codecs
 import dataclasses
 import hashlib
 import json
+import re
 import secrets
 import sys
 import time
@@ -102,6 +105,15 @@ TAGS_MAX: Final = 64
 TAG_CHARS: Final = 256
 TRACE_MAX: Final = 512
 CATEGORY_MAX: Final = 256
+# The bounds of an entry's label fields: the namespaces `labels` names, the items
+# `derived_from` cites, and the run `derived_from_run` names.
+LABELS_MAX: Final = 64
+LABEL_CHARS: Final = 128
+DERIVED_FROM_MAX: Final = 50
+REF_CHARS: Final = 1024
+RUN_CHARS: Final = 128
+# An item `derived_from` cites: memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>.
+DERIVED_REF: Final = re.compile(r"(memory|knowledge):[^/\s]{1,128}/\S.*")
 SENSITIVITIES: Final = ("", "low", "medium", "high")
 # The times a record's DateTime columns hold, in UTC: from the epoch to 2^32 seconds after.
 TIME_MIN: Final = datetime(1970, 1, 1, tzinfo=UTC)
@@ -115,8 +127,15 @@ ROW_DEFAULTS: Final[Mapping[str, Any]] = {
     "source_trace": "",
     "category": "",
     "sensitivity": "",
+    "labels": None,
+    "derived_from": None,
+    "derived_from_run": "",
+    "derived_from_complete": False,
 }
 ROW_KEYS: Final = ("value", *ROW_DEFAULTS)
+# The fields of an entry a server a release behind drops without naming them: the first
+# batch that sends one goes as a dry run first.
+PROVED: Final = ("valid_to", "labels", "derived_from", "derived_from_run", "derived_from_complete")
 # The source traces the op refuses (server/memory/domain/delete_marks.py): the prefixes
 # Loom's own writes stamp, and the marker of a moved row's lineage.
 RESERVED_TRACES: Final = (
@@ -219,10 +238,14 @@ class ImportPlan:
     def entries(self, i: int) -> list[dict[str, Any]]:
         return [row.entry for row in self.batches[i]]
 
-    def first_ending(self) -> int | None:
-        """The first batch a row of which carries `valid_to`, None when none does."""
-        ending = (i for i, b in enumerate(self.batches) if any("valid_to" in r.entry for r in b))
-        return next(ending, None)
+    def first_proved(self) -> int | None:
+        """The first batch a row of which carries a field of `PROVED`, None when none does."""
+        proved = (
+            i
+            for i, b in enumerate(self.batches)
+            if any(field in r.entry for r in b for field in PROVED)
+        )
+        return next(proved, None)
 
     def batch_sha256(self, i: int) -> str:
         """The SHA-256 of the canonical JSON of batch `i`'s entries."""
@@ -247,6 +270,26 @@ def _check_texts(entry: Mapping[str, Any], key: str, most: int, chars: int) -> N
         raise ValueError(f"{key} holds {len(given)} items; the most is {most}")
     if any(len(t) > chars for t in given):
         raise ValueError(f"each of {key} is at most {chars} characters")
+
+
+def _check_labels(entry: Mapping[str, Any]) -> None:
+    """The label fields of `entry`, when given, under the op's bounds; raises ValueError
+    otherwise. A null `labels` or `derived_from` is the op's default."""
+    for key, most, chars in (
+        ("labels", LABELS_MAX, LABEL_CHARS),
+        ("derived_from", DERIVED_FROM_MAX, REF_CHARS),
+    ):
+        if entry.get(key) is not None:
+            _check_texts(entry, key, most, chars)
+    if any(not name for name in entry.get("labels") or ()):
+        raise ValueError("each of labels names a namespace")
+    if any(not DERIVED_REF.fullmatch(ref) for ref in entry.get("derived_from") or ()):
+        raise ValueError(
+            "each of derived_from is memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>"
+        )
+    _check_text(entry, "derived_from_run", RUN_CHARS)
+    if not isinstance(entry.get("derived_from_complete", False), bool):
+        raise ValueError("derived_from_complete must be true or false")
 
 
 def _check_text(entry: Mapping[str, Any], key: str, chars: int) -> None:
@@ -310,6 +353,7 @@ def _entry(line: str) -> dict[str, Any]:
     _check_text(entry, "category", CATEGORY_MAX)
     if entry.get("sensitivity", "") not in SENSITIVITIES:
         raise ValueError(f"sensitivity is one of {', '.join(repr(s) for s in SENSITIVITIES)}")
+    _check_labels(entry)
     start, end = _instant(entry, "valid_at"), _instant(entry, "valid_to")
     if start is not None and end is not None and end <= start:
         raise ValueError("valid_to must be after valid_at")
@@ -886,9 +930,10 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
         finish(args, p, tally, lines, complete=True, checkpoint=path)
         return 0
     if cp.next_batch == 0:
-        # A server a release behind drops each entry's `valid_to` and stores the row with no
-        # end: a dry run of the first batch that sends one stops it before any write.
-        first = p.first_ending()
+        # A server a release behind drops each entry's `valid_to` and label fields and
+        # stores the row without them: a dry run of the first batch that sends one stops it
+        # before any write.
+        first = p.first_proved()
         if first is not None:
             answered = await send(agent, args, p, first, dry_run=True)
             if answered is None or not answered[1]:
