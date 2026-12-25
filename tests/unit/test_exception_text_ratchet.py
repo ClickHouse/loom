@@ -163,6 +163,10 @@ BASELINE = {
     "server/knowledge/app/query.py": 1,
     "server/knowledge/app/readable.py": 2,
     "server/knowledge/app/source_probes.py": 11,
+    # DeliveryRefused, WebhookRefused and HintStoreUnavailable texts: Loom-written check
+    # names, logged or kept in a refusal the route answers without its text, never a
+    # header, the body or a secret.
+    "server/knowledge/app/source_push.py": 3,
     # A rule's BAD_CONFIG, Loom-written and quoting the caller's own value, named by its index.
     "server/knowledge/app/source_set_rules.py": 1,
     "server/knowledge/app/source_sync.py": 5,

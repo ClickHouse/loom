@@ -236,7 +236,7 @@ async def test_the_namespaces_searched_most_are_copied_first_and_read_from_their
     )
     ch = get_client()
 
-    async def routed() -> frozenset[str]:
+    async def routed() -> dict[str, tuple[str, ...]]:
         index_state.forget(DOCUMENT_INDEX, org)
         return (await vector_index_read.plan(q, ch)).routed()
 
@@ -288,8 +288,8 @@ async def test_the_namespaces_searched_most_are_copied_first_and_read_from_their
 
     index_state.forget(DOCUMENT_INDEX, org)
     plan = await vector_index_read.plan(q, ch)
-    exact = "large" in plan.exact
-    assert "large" in (*plan.copy, *plan.exact), plan
+    exact = "large" in plan.copied(exact=True)
+    assert "large" in (*plan.copied(exact=False), *plan.copied(exact=True)), plan
     read_tag = f"test.copy_read {org}"
     with query_tag(read_tag):
         copied = await vector_index_read.copy_page(q, ("large",), ch, exact=exact)

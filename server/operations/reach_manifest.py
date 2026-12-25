@@ -1155,6 +1155,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.synthesize": ("sdk_method",),
     "knowledge.update_metadata": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.upsert": (

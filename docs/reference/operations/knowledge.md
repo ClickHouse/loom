@@ -791,6 +791,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `hidden_note` | `str` | The sentence saying so; '' when nothing was left out. |
 | `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
 | `bidi_controls` | `int` | The bidirectional control characters `content` holds, kept as written: they can make text read in another order than it is stored. |
+| `unfurled` | `Unfurled \| None` | The pages its source's write quoted after the item's text from links to the hosts its admin listed, and the links it did not quote; absent when the write neither quoted nor skipped a link, and `sections` empty when it skipped every one. |
 | `machine_omitted` | `int` | With machine_authored `exclude`: the turns bots or agents wrote left out of `content`, or 1 when one of them wrote the whole document. |
 | `discussion` | `DiscussionDocument \| None` | The document's meeting or chat fields: kind, topic, participants, links, time precision and, with include_turns, a page of turns; null for any other document, on a read at a past time, and when its turn map could not be read on a read… |
 | `truncated` | `bool` | True when the reply holds part of the span asked for: `cut` says where it stopped. |
@@ -1760,7 +1761,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `formats` | `list[str]` | *(computed)* | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or '' for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types` | `list[str]` | *(computed)* | Only chunks of these block types (`sql_statement`, `toml_table`, `toml_key`, `heading`, `paragraph`, `code`, `mixed`, ...). |
 | `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:&lt;model>]", "builtin:cohere[:&lt;model>]", "builtin:local[:&lt;alias>]" or an endpoint name in… |
-| `brute_force` | `bool` | `False` | Rank this request by brute force even where a namespace's index is on: slower, highest recall. |
+| `brute_force` | `bool` | `False` | Rank this request by the exact scan of every namespace, whatever its method: slower, highest recall; coverage names it `requested`. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: search the passages `namespace` served at that instant, ranked with today's model, with a `coverage` block. |
 | `glossary` | `bool` | `False` | Experimental: also return, after the hits, passages that hold another name of a governed definition the query names (docs/features/knowledge.md). |
 | `glossary_namespaces` | `list[str]` | *(computed)* | With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the caller's personal collection), each one the caller may read, else the call is refused (403). |
@@ -1799,8 +1800,8 @@ Options this op takes and [`search.query`](search.md#searchquery) does not:
 | `embedding_model` | `str` | Embedding model the query was embedded with; only chunks of this model are searched. |
 | `namespaces_skipped` | `list[str]` | Namespaces of the caller an all_mine search, or the collections inside a collection a "this" search, did not read because it stops at `knowledge_search_max_namespaces`; address one by name to search it. |
 | `stale_dropped` | `int` | Candidates left out as not served: under the Postgres authority an older version being retired, a deleted document or a write not committed; under the ClickHouse authority the older version of a document being replaced. |
-| `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a namespace's vector index, approximate), `ivf` (a namespace's clusters, approximate), or more than one; empty when no vector leg ran. |
-| `vector_index_skipped` | `list[VectorIndexSkip]` | Each searched namespace ranked by brute force in place of its `hnsw` index, `ivf` clusters or complete copy, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`, `page_size`, `requested`, `unverified` or `failed`. |
+| `vector_methods` | `list[str]` | The methods that ranked the vector leg: `brute_force` (a scan, exact or codes first), `hnsw` (a namespace's graph, approximate), `ivf` (its clusters, approximate), or more than one; empty for none. |
+| `vector_index_skipped` | `list[VectorIndexSkip]` | Each namespace ranked otherwise than by its method, as `{namespace, reason}`: `building`, `merging`, `filtered`, `permission`, `page_size`, `version_resolved`, `requested`, `unverified` or `failed`. |
 | `lexical_methods` | `list[str]` | What ranked the lexical leg: `postings` (a namespace's stored term counts), `text` (its chunks' text) or both, when the search read namespaces in both states; empty when no lexical leg ranked (`semantic` mode, `order: "recent"`). |
 | `tie_shortlisted_legs` | `list[str]` | The legs (`lexical`, `keys`) whose chunks of one score at the end of the page outnumbered the rows the ranking read, so the vector read's short list chose which of them the page holds; empty when there is none. |
 | `next_cursor` | `str \| None` | With `order: "recent"`: the `cursor` that reads the next page, or null when no document follows this page. |
@@ -2111,6 +2112,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its done, total and unprocessed counts; null for a worker source, before every live… |
 | `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); absent when it takes the deployment's. |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
+| `unfurl` | `UnfurlView \| None` | The source's unfurl option, for a source that takes one: the hosts whose pages its items quote and the limits in force; absent when none is stored. |
 
 ## `knowledge.source.list`
 
@@ -2234,6 +2236,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `namespace` | `str` | required | The source's namespace. |
 | `name` | `str` | required | The registered source name. |
 | `enabled` | `bool` | `True` | Enable a fresh setup; false disables push. |
+| `scheme` | `Literal['provider', 'standard_webhooks']` | `'provider'` | How deliveries are signed: `provider`, the provider's own scheme (gdrive, linear, notion), or `standard_webhooks` (github, linear, recording, slack); default provider. |
 | `agent` | `str` | `'-'` | The configuring agent, default '-'. |
 | `user_id` | `str` | `'-'` | The configuring user, default '-'. |
 | `session_id` | `str` | `'-'` | The configuring session, default '-'. |
@@ -2243,6 +2246,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `enabled` | `bool` |  |
 | `status` | `str` |  |
 | `provider` | `str` |  |
+| `scheme` | `str` | How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. |
 | `generation` | `str` |  |
 | `callback_url` | `str` |  |
 | `provider_id` | `str` |  |
@@ -2251,6 +2255,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
 | `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
+| `hint_share` | `float \| None` | Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes wrote, 0 to 1. |
 
 ## `knowledge.source.push_confirm`
 
@@ -2265,13 +2270,14 @@ Activate the exact pending setup.
 | `name` | `str` | required | The registered source name. |
 | `generation` | `str` | required | The pending setup generation. |
 | `challenge_fingerprint` | `str` | `''` | The inspected Notion challenge's SHA-256 fingerprint; empty for Linear. |
-| `signing_secret` | `str` | `''` | The Linear webhook signing secret; empty for Notion. |
+| `signing_secret` | `str` | `''` | The Linear webhook signing secret, or the `whsec_` secret of a Standard Webhooks setup; empty for Notion. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `enabled` | `bool` |  |
 | `status` | `str` |  |
 | `provider` | `str` |  |
+| `scheme` | `str` | How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. |
 | `generation` | `str` |  |
 | `callback_url` | `str` |  |
 | `provider_id` | `str` |  |
@@ -2280,6 +2286,7 @@ Activate the exact pending setup.
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
 | `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
+| `hint_share` | `float \| None` | Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes wrote, 0 to 1. |
 
 ## `knowledge.source.push_status`
 
@@ -2299,6 +2306,7 @@ Read push setup as a namespace admin.
 | `enabled` | `bool` |  |
 | `status` | `str` |  |
 | `provider` | `str` |  |
+| `scheme` | `str` | How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. |
 | `generation` | `str` |  |
 | `callback_url` | `str` |  |
 | `provider_id` | `str` |  |
@@ -2307,6 +2315,7 @@ Read push setup as a namespace admin.
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
 | `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
+| `hint_share` | `float \| None` | Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes wrote, 0 to 1. |
 
 ## `knowledge.source.remove`
 
@@ -2510,6 +2519,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `derivation` | `Literal['cancel', 'resume'] \| None` | `None` | Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. |
 | `tier` | `Literal['', 'production', 'staging', 'development'] \| None` | `None` | Namespace admins only, sent with no other change: the source's environment tier, '' to take the deployment's; null leaves it as stored. |
 | `tier_override_reason` | `str \| None` | `None` | Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used only when the tiers differ. |
+| `unfurl` | `UnfurlInput \| None` | `None` | Namespace admins only, sent with no other change, on a source Loom syncs into its namespace or one assigned to a worker: quote the pages that links in the source's items point to, from the listed hosts only, after each item's text, as… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |

@@ -21113,21 +21113,64 @@ in ClickHouse as before.
      needs no step. `tests/unit/test_older_notes.py` checks N's side; the mixed-version gate
      does not check this rule.
 
-870. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
+870. **A Standard Webhooks push setup is written once every process verifies its
+     deliveries** (migration `431_standard_webhooks_gate.sql`, which holds no
+     statement): `knowledge.source.push_configure` with `scheme: standard_webhooks`
+     refuses with `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s: 30`)
+     and writes nothing until every live process runs migration 431
+     (`machines.require_fleet`, `STANDARD_WEBHOOKS_MIGRATION`): N-1 knows no
+     `standard_webhooks` provider and refuses every delivery to such a setup with 403,
+     so a sender's events would be dropped by whichever replica took them. The setup
+     schemes N-1 knows are configured as before. A call with `scheme` that N-1 serves
+     sets up a linear source's provider scheme and names `scheme` in `ignored_args`,
+     which the CLI, the dashboard and every SDK report as not applied
+     (`APPLIED_FIELDS`). The 401 that N answers an unproven Standard Webhooks delivery
+     needs no gate: no sender signs for a setup before it exists. N writes
+     `hint_requested_at` and `hints` in a source's sync state, and N-1 copies keys it
+     does not know when it rewrites a state. `hint_requested_at` holds the stamp of the
+     request a delivery recorded, and N reads a turn as a notification's only while the
+     request it serves has that stamp, so the key a turn N-1 ran leaves behind names no
+     later request. N-1's turns add nothing to `hints`, so while both builds run the
+     hint share counts the turns N runs. A rollback leaves both keys, which nothing
+     reads, and a setup N-1 refuses deliveries to until an admin disables it.
+     `tests/unit/test_source_push.py` checks the gate; the mixed-version gate does not
+     check this rule, since its processes run with source push off and no public HTTPS
+     origin, which every setup and delivery needs.
+
+871. **A document source's unfurl option is stored once every process runs the migration
+     that adds it** (`432_unfurl.sql`; `unfurl.UNFURL_MIGRATION`). The migration adds
+     `unfurl_json` to `loom.documents` and to `loom.knowledge_source_controls`. N's
+     `knowledge.source.update` takes `unfurl`, and its source writes quote the pages an
+     item's links point to and record the sections in the document row. N-1's controls
+     write drops the column, so N answers every update that sends `unfurl` with 503
+     `OVERLOADED` (`reason: "rollout_incomplete"`) and writes nothing until
+     `machines.fleet_at` says every live process runs migration 432: no source unfurls, and
+     no row holds a section or an external chunk, while an N-1 process runs. N-1 serves
+     `unfurl` as a field it does not know and names it in `ignored_args`. `loom.documents`
+     carries the column through N-1's rewrites (`rmt_carry`): a metadata edit keeps it, and
+     a text write leaves a value over other text, which N's readers ignore because its
+     `content_sha256` is not that of the row's text, and a worker's unchanged check ignores
+     because its `row_sha256` is not the row's. Rolled back to N-1 with options stored: N-1
+     quotes nothing, and its next write of a source's controls (a retention change, a
+     secret policy) resets the option to off; once N is back a namespace admin sets it
+     again. `scripts/gates/mixed_version.py` checks the gate (`unfurl_option_across`) and
+     the carry of the sections (`unfurl_sections_across`).
+
+872. **Deployment moves and absorbs** (`loom.deployment_moves`, `loom.move_partitions` and
      the columns `source` and `sealed` on `loom.instance_transfers`, migration
-     `431_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
+     `433_deployment_moves.sql`; under the Postgres authority `loom.absorb_copies`,
      Postgres migration `171_absorb_copies.sql`; the transfer kind `absorb`; the op
      `deployment.status`): N-1 neither reads nor writes the three tables, and its ledger
      rows name their columns, so the two new columns take their empty defaults. N-1's
      `instance.transfer.get` and `instance.transfer.list` validate a row's kind against a
      `Literal` without `absorb` and would answer 500 on one (rule 3). So while any live
-     replica, in every deployment sharing the database, has a schema version below 431, or
+     replica, in every deployment sharing the database, has a schema version below 433, or
      no heartbeat has been read, `instance.absorb` answers 503 (`absorb_ready`), and no
      absorb row exists while N-1 serves. N-1 answers `deployment.status` as an op it does
      not serve. `loom deployment move` and `loom instance absorb` are N's commands: each
      refuses stores whose migration ledgers differ from its own, a move copies with the
      source stopped, and an absorb runs its last pass so. `loom instance absorb`'s last
-     pass refuses while a replica runs below 431 or no heartbeat is read, and is run again
+     pass refuses while a replica runs below 433 or no heartbeat is read, and is run again
      after the rollout: it lands the orgs' bots with their flags (rule 598), which a build
      before them leaves out of a bot's tokens. A `--live` pass runs while N-1 serves, and
      N-1's `org.create`, sign-up and import worker do not read an absorb's claim of the

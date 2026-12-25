@@ -669,6 +669,7 @@ class World:
                 turn_ids=m.turn_ids,
                 participants=m.participants,
                 retitle_at=retitle_at,
+                unfurled=d.unfurled,
             )
             revision = d.row.revision + 1
             row = d.row.model_copy(

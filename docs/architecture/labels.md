@@ -442,24 +442,42 @@ kind `label_removals`). Where entries of those namespaces lapsed, it reads their
 state and the grants to everyone once for every target together, and asks the gate once
 per removed namespace. A read that fails, or one that finds more than `label_removals_max`
 entries, fails closed: the condition becomes `empty(reach_removed)`, hiding every row that
-carries any entry. It also leaves rows of every namespace out, so a document search scans
-every vector index namespace of that org, for every reader, until the entries can be read
-again. A failed read is logged once until a read succeeds, and tried again a watermark
-poll interval later rather than on every request. A request with no caller (a worker, auth
-off) has no reader to hide a row from and reads the plain filter; so does a process with
-no loader, such as the CLI. A serving replica reports not ready until the loader is
-installed.
+carries any entry. It then leaves rows of every namespace out, and with no entry to count a
+document search still reads each graph, asking for its usual candidates, with the condition
+on the keyed read: a page it leaves short is read once more at the candidate ceiling, then
+ranked by the namespace's scan and named `permission` (`filtered` under a request filter),
+and a namespace read through its clusters is scanned, named `filtered`, until the entries
+can be read again. A failed read is logged once until a read succeeds, and tried again a
+watermark poll interval later rather than on every request. A request with no caller (a
+worker, auth off) has no reader to hide a row from and reads the plain filter; so does a
+process with no loader, such as the CLI. A serving replica reports not ready until the
+loader is installed.
 
 The condition applies after version resolution: in the `WHERE` of a `FINAL` read, beside the
 fact leg's head test (`fact_sql.head_test_sql`), at the outer level of an `argMax` read, or
 on the rows a keyed read returns. `chunks` is append-only and filtered on its liveness
 predicate, so its condition goes in the `WHERE`. `chunk_terms` and `chunk_vectors` hold no
 label columns. When the condition leaves rows of the request's namespaces out, the postings
-ranking takes it through a key set of `chunks` before it ranks, and a vector index namespace
-whose rows it leaves out is scanned rather than read through its graph. The search reports
-that namespace under the `filtered` reason a withheld copy takes, so a reader cannot tell
-hidden rows from one. Every other candidate is re-read on `chunks` under the condition, and
-so is each chunk a page of a search parked: one hidden since the first call counts as
+ranking takes it through a key set of `chunks` before it ranks. A namespace whose graph may
+serve the request counts the rows of `chunks` the removals it does not hold leave
+(`vector_index_read.plan`), and weighs them as a filter ([a search through the
+index](clickhouse.md#a-search-through-the-index)): under
+`vector_filter_postfilter_min_share` of the rows the graph counted, or when the count
+fails, the namespace is ranked by its scan and named `permission`; otherwise its graph is
+read with the condition on the keyed read, a short page is read once more at the candidate
+ceiling, and a page still short falls back to the scan as `permission`. `permission`
+tells the reader that rows of a namespace it reads are hidden from it, and so that they
+are a large share of the namespace or of the rows nearest its query; it never says which
+rows or how many. A graph read the removals alone widen asks for as many candidates as a
+filtered one, but `applied` never names its cut at the ceiling, where it names a filtered
+read's: a cut that appears only when a row is hidden would tell a reader of one namespace
+that at least one of its rows is hidden from it, which is finer than `permission`. The
+server's debug log keeps the cut. A namespace read through its clusters is scanned
+whenever the condition leaves its rows out, since the probed clusters are the query's
+nearest whatever the reader may see in them, and is named `filtered`, the reason a
+withheld copy takes. The status of an index plans without the reader's removals
+and names neither. Every other candidate is re-read on `chunks` under the condition, and so
+is each chunk a page of a search parked: one hidden since the first call counts as
 `changed_since_page`. A keyed read of a document head applies `admits` to the row it
 returns, and a read of heads without text (`documents.revision_heads`, `admitted_heads`,
 `document_reads.document_heads`) leaves out a head the condition hides, so a hidden document

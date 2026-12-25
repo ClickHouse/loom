@@ -55287,7 +55287,7 @@
             "update": {
              "prog": "loom knowledge source update",
              "usage": null,
-             "description": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; or cancel and resume the backfill an apply starts (knowledge.source.update).",
+             "description": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; cancel and resume the backfill an apply starts; or set the hosts whose pages its items' links are quoted from (knowledge.source.update).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -55357,7 +55357,14 @@
                 "json",
                 "derivation",
                 "tier",
-                "tier_override_reason"
+                "tier_override_reason",
+                "unfurl_host",
+                "unfurl_per_item",
+                "unfurl_timeout_s",
+                "unfurl_max_chars",
+                "unfurl_key_pattern",
+                "no_unfurl_key_patterns",
+                "no_unfurl"
                ]
               }
              ],
@@ -56194,6 +56201,111 @@
                "required": false,
                "help": "A namespace admin's reason the source runs on a deployment of another tier, recorded with who gave it and when; used only when the tiers differ",
                "metavar": "TEXT"
+              },
+              {
+               "option_strings": [
+                "--unfurl-host"
+               ],
+               "dest": "unfurl_host",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A host whose pages the links in the source's items are quoted from, after each item's text; under outbound_hosts_mode=enforce, one on the outbound host allowlist. Repeatable: the flags name the whole list. The unfurl options go alone, a namespace admin's; an update keeps what it does not name",
+               "metavar": "HOST"
+              },
+              {
+               "option_strings": [
+                "--unfurl-per-item"
+               ],
+               "dest": "unfurl_per_item",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_unfurl_limit",
+               "required": false,
+               "help": "Links quoted per item, at most the deployment's limit; setting takes that limit",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--unfurl-timeout-s"
+               ],
+               "dest": "unfurl_timeout_s",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_unfurl_limit",
+               "required": false,
+               "help": "Seconds one item's fetches may take together, at most the deployment's limit; setting takes that limit",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--unfurl-max-chars"
+               ],
+               "dest": "unfurl_max_chars",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_unfurl_limit",
+               "required": false,
+               "help": "Characters kept per quoted page, at most the deployment's limit; setting takes that limit",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--unfurl-key-pattern"
+               ],
+               "dest": "unfurl_key_pattern",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "An RE2 pattern: a link one matches may carry a key and is never requested. Repeatable: the flags name the whole list",
+               "metavar": "RE"
+              },
+              {
+               "option_strings": [
+                "--no-unfurl-key-patterns"
+               ],
+               "dest": "no_unfurl_key_patterns",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Clear the source's unfurl key patterns",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-unfurl"
+               ],
+               "dest": "no_unfurl",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Turn unfurl off: no link of the source's items is quoted from its next change",
+               "metavar": null
               }
              ]
             },
@@ -57506,7 +57618,7 @@
                 "status": {
                  "prog": "loom knowledge source push status",
                  "usage": null,
-                 "description": "Print a source's notification setup: its status, its callback address, its generation, its channels' expiry and the last notification that started a sync (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
+                 "description": "Print a source's notification setup: its status, its signing scheme, its callback address, its generation, its channels' expiry, the last notification that started a sync and the share of written documents the notifications' syncs wrote (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
                  "epilog": null,
                  "formatter_class": "argparse:HelpFormatter",
                  "add_help": true,
@@ -57680,7 +57792,7 @@
                 "enable": {
                  "prog": "loom knowledge source push enable",
                  "usage": null,
-                 "description": "Start a new notification setup for a gdrive, notion or linear source and print its status, the address to give the provider and the next step (knowledge.source.push_configure). A source that has a setup gets a new one: its address changes, and a notion or linear source is confirmed again.",
+                 "description": "Start a new notification setup and print its status, the address to give the sender and the next step (knowledge.source.push_configure): signed by the provider's own scheme (source kinds gdrive, linear, notion), or with --scheme standard_webhooks (source kinds github, linear, recording, slack). A source that has a setup gets a new one: its address changes, and a setup other than gdrive's is confirmed again.",
                  "epilog": null,
                  "formatter_class": "argparse:HelpFormatter",
                  "add_help": true,
@@ -57706,7 +57818,8 @@
                     "token",
                     "profile",
                     "name",
-                    "json"
+                    "json",
+                    "scheme"
                    ]
                   }
                  ],
@@ -57833,13 +57946,31 @@
                    "required": false,
                    "help": "Print the answer as JSON",
                    "metavar": null
+                  },
+                  {
+                   "option_strings": [
+                    "--scheme"
+                   ],
+                   "dest": "scheme",
+                   "action": "_StoreAction",
+                   "default": "provider",
+                   "const": null,
+                   "choices": [
+                    "provider",
+                    "standard_webhooks"
+                   ],
+                   "nargs": null,
+                   "type": null,
+                   "required": false,
+                   "help": "How the sender signs each notification: the provider's own scheme (default) or Standard Webhooks",
+                   "metavar": null
                   }
                  ]
                 },
                 "confirm": {
                  "prog": "loom knowledge source push confirm",
                  "usage": null,
-                 "description": "Activate the pending setup of a notion or linear source (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint and a linear one --signing-secret-file: the secret itself is never an argument.",
+                 "description": "Activate the pending setup of a notion or linear source, or a Standard Webhooks setup (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint; a linear or Standard Webhooks one --signing-secret-file, whose file holds the signing secret (a whsec_ value for Standard Webhooks): the secret itself is never an argument.",
                  "epilog": null,
                  "formatter_class": "argparse:HelpFormatter",
                  "add_help": true,
@@ -58045,7 +58176,7 @@
                    "nargs": null,
                    "type": null,
                    "required": false,
-                   "help": "linear: the file holding the webhook's signing secret; - reads it from stdin",
+                   "help": "linear or Standard Webhooks: the file holding the signing secret; - reads it from stdin",
                    "metavar": "FILE"
                   }
                  ]
@@ -58219,17 +58350,17 @@
                "choices_help": [
                 {
                  "dest": "status",
-                 "help": "Print a source's notification setup: its status, its callback address, its generation, its channels' expiry and the last notification that started a sync (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
+                 "help": "Print a source's notification setup: its status, its signing scheme, its callback address, its generation, its channels' expiry, the last notification that started a sync and the share of written documents the notifications' syncs wrote (knowledge.source.push_status). A pending Notion verification token is printed only with --reveal-challenge.",
                  "metavar": "status"
                 },
                 {
                  "dest": "enable",
-                 "help": "Start a new notification setup for a gdrive, notion or linear source and print its status, the address to give the provider and the next step (knowledge.source.push_configure). A source that has a setup gets a new one: its address changes, and a notion or linear source is confirmed again.",
+                 "help": "Start a new notification setup and print its status, the address to give the sender and the next step (knowledge.source.push_configure): signed by the provider's own scheme (source kinds gdrive, linear, notion), or with --scheme standard_webhooks (source kinds github, linear, recording, slack). A source that has a setup gets a new one: its address changes, and a setup other than gdrive's is confirmed again.",
                  "metavar": "enable"
                 },
                 {
                  "dest": "confirm",
-                 "help": "Activate the pending setup of a notion or linear source (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint and a linear one --signing-secret-file: the secret itself is never an argument.",
+                 "help": "Activate the pending setup of a notion or linear source, or a Standard Webhooks setup (knowledge.source.push_confirm). Give the pending setup's --generation as `push status` prints it. A notion setup takes --challenge-fingerprint; a linear or Standard Webhooks one --signing-secret-file, whose file holds the signing secret (a whsec_ value for Standard Webhooks): the secret itself is never an argument.",
                  "metavar": "confirm"
                 },
                 {
@@ -61382,7 +61513,7 @@
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; or cancel and resume the backfill an apply starts (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a source's sync; set a source's card; declare its upstream rate; set the age past which its copies are rechecked live; preview and apply a change of its link profile; cancel and resume the backfill an apply starts; or set the hosts whose pages its items' links are quoted from (knowledge.source.update).",
              "metavar": "update"
             },
             {

@@ -10817,6 +10817,28 @@ export interface HiddenPassageOut {
   excluded: boolean;
 }
 
+export interface Unfurled {
+  sections?: UnfurledSection[];
+  /** The links not quoted, by outcome: capability_url (it may carry a key), not_allowlisted, over_limit and failed. */
+  skipped?: Record<string, number>;
+}
+
+export interface UnfurledSection {
+  /** The link the page was read from. */
+  url: string;
+  /** When Loom read the page, UTC. */
+  fetched_at: string; // date-time
+  /** The section's place in the whole served text, as the hidden passages count it, even when the call pages the text. */
+  range: UnfurledRange;
+  /** The section's text is the page's, not the item's: its chunks are external text, and links in it are leads. */
+  source_class?: "external";
+}
+
+export interface UnfurledRange {
+  start: number;
+  end: number;
+}
+
 export interface DiscussionDocument {
   /** meeting for a transcript; chat for a Slack thread or channel-day, an issue with its comments, or an email thread. */
   kind: "meeting" | "chat";
@@ -10944,6 +10966,7 @@ export interface FetchItemOut {
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
   bidi_controls?: number;
+  unfurled?: Unfurled | null;
   machine_omitted?: number;
   discussion?: DiscussionDocument | null;
   truncated?: boolean;
@@ -11085,6 +11108,7 @@ export interface KnowledgeGetOutput {
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
   bidi_controls?: number;
+  unfurled?: Unfurled | null;
   machine_omitted?: number;
   discussion?: DiscussionDocument | null;
   truncated?: boolean;
@@ -13963,6 +13987,10 @@ export interface KnowledgeSourceSync {
   last_full_at?: string;
   /** When the source's first complete listing ended, ISO UTC: set once and never changed; empty until then. */
   first_full_at?: string;
+  /** When a change notification (set up with `knowledge.source.push_configure`) last recorded a sync request for the source, ISO UTC. Answered to a namespace admin a */
+  last_hint_at?: string;
+  /** Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes w */
+  hint_share?: number | null;
   /** Only for a source assigned to a worker subject: how many copies its last full listing no longer named and did not retire, because they were more than the share  */
   absent_held?: number;
   /** With `absent_held` above 0: the copies the source held when that listing was measured. 0 otherwise. */
@@ -14098,6 +14126,8 @@ export interface KnowledgeSourceSync {
   facet_rules?: Record<string, Record<string, number>>;
   /** The last 20 machine blocks the last sync pass's derives ignored, oldest first. Empty when none was, and for a source whose copies are in a mirror. */
   block_issues?: KnowledgeSourceBlockIssue[];
+  /** The links in the items the last sync pass wrote, by outcome: fetched (quoted after the item's text), capability_url (it may carry a key: never requested), not_a */
+  unfurl?: Record<string, number> | null;
   skipped?: number;
   error?: string;
   /** The files whose write a required regression suite holds, by address, at most 20: each with the suite, its revision, the state and counts of the file's text unde */
@@ -14542,6 +14572,43 @@ export interface KnowledgeSourceDerivation {
   finished_at?: string;
 }
 
+export interface UnfurlView {
+  /** The hosts whose pages the source's items quote. */
+  hosts: string[];
+  /** Links quoted per item, as in force (the lower of the source's and the setting); 0 when `active` is false. */
+  per_item: number;
+  /** Seconds one item's fetches may take, as in force. */
+  timeout_s: number;
+  /** Characters kept per quoted page, as in force. */
+  max_chars: number;
+  /** How many key patterns the source holds; their text is a namespace admin's. */
+  key_pattern_count: number;
+  limits: UnfurlLimitsView;
+  /** False when the stored option cannot be read: nothing is unfurled until an admin saves it again. */
+  readable?: boolean;
+  /** False when the per-item limit in force is 0 (the source's or the setting's), so nothing is unfurled although hosts are set. */
+  active?: boolean;
+  /** The option as stored, nulls taking their setting; namespace admins only, null for anyone else and for an unreadable option. */
+  stored?: UnfurlStoredView | null;
+}
+
+export interface UnfurlLimitsView {
+  /** LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX. */
+  per_item: number;
+  /** LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S. */
+  timeout_s: number;
+  /** LOOM_KNOWLEDGE_UNFURL_MAX_CHARS. */
+  max_chars: number;
+}
+
+export interface UnfurlStoredView {
+  hosts: string[];
+  per_item?: number | null;
+  timeout_s?: number | null;
+  max_chars?: number | null;
+  key_patterns?: string[];
+}
+
 export interface KnowledgeSourceInspectOutput {
   audience?: string | null;
   name: string;
@@ -14678,6 +14745,8 @@ export interface KnowledgeSourceInspectOutput {
   tier?: string | null;
   /** The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for thi */
   tier_check?: TierCheckView | null;
+  /** The source's unfurl option, for a source that takes one: the hosts whose pages its items quote and the limits in force; absent when none is stored. */
+  unfurl?: UnfurlView | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -15050,6 +15119,8 @@ export interface KnowledgeSourcePushConfigureInput {
   name: string;
   /** Enable a fresh setup; false disables push. */
   enabled?: boolean;
+  /** How deliveries are signed: `provider`, the provider's own scheme (gdrive, linear, notion), or `standard_webhooks` (github, linear, recording, slack); default pr */
+  scheme?: "provider" | "standard_webhooks";
   /** The configuring agent, default '-'. */
   agent?: string;
   /** The configuring user, default '-'. */
@@ -15062,6 +15133,8 @@ export interface PushStatusOutput {
   enabled?: boolean;
   status?: string;
   provider?: string;
+  /** How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. */
+  scheme?: string;
   generation?: string;
   callback_url?: string;
   provider_id?: string;
@@ -15071,6 +15144,8 @@ export interface PushStatusOutput {
   expires_at?: number;
   /** When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty  */
   last_delivery_at?: string;
+  /** Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes w */
+  hint_share?: number | null;
 }
 
 export interface KnowledgeSourcePushConfirmInput {
@@ -15084,7 +15159,7 @@ export interface KnowledgeSourcePushConfirmInput {
   generation: string;
   /** The inspected Notion challenge's SHA-256 fingerprint; empty for Linear. */
   challenge_fingerprint?: string;
-  /** The Linear webhook signing secret; empty for Notion. */
+  /** The Linear webhook signing secret, or the `whsec_` secret of a Standard Webhooks setup; empty for Notion. */
   signing_secret?: string;
 }
 
@@ -15397,6 +15472,19 @@ export interface KnowledgeSourceGroupEvidence {
   authoritative_directory?: boolean;
 }
 
+export interface UnfurlInput {
+  /** The hosts whose pages a link in this source's items is quoted from: exact host names or IP literals, with no scheme, port, path or wildcard; under outbound_host */
+  hosts: string[];
+  /** Links quoted per item; null takes LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX, and a value above it is refused. */
+  per_item?: number | null;
+  /** Seconds the fetches of one item may take together; null takes LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S, and a value above it is refused. */
+  timeout_s?: number | null;
+  /** Characters kept per quoted page; null takes LOOM_KNOWLEDGE_UNFURL_MAX_CHARS, and a value above it is refused. */
+  max_chars?: number | null;
+  /** RE2 patterns: a link one matches may carry a key, and is never requested. */
+  key_patterns?: string[];
+}
+
 export interface KnowledgeSourceUpdateInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -15498,6 +15586,8 @@ export interface KnowledgeSourceUpdateInput {
   tier?: "" | "production" | "staging" | "development" | null;
   /** Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used on */
   tier_override_reason?: string | null;
+  /** Namespace admins only, sent with no other change, on a source Loom syncs into its namespace or one assigned to a worker: quote the pages that links in the sourc */
+  unfurl?: UnfurlInput | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -15912,7 +16002,7 @@ export interface KnowledgeSourceWorkerTableContract {
   kind?: "table" | "push";
   /** Who reads the copies: every reader of the namespace, or each copy's own access list. */
   access: "namespace" | "per_document";
-  /** How a document goes: a row marked deleted, a row no longer in the table, or a document a complete listing no longer names. */
+  /** How a document goes: a row marked deleted, or private under a profile without allow_private; a row no longer in the table; or a document a complete listing no l */
   deletion_mode: "column" | "snapshot" | "listing";
   /** With per_document access: the seconds after a row's access list was read upstream that it is sent with it. */
   permission_lag_s?: number | null;
@@ -31249,7 +31339,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.list_org", group: "knowledge", method: "sourceListOrg", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false, appliedFields: {"kinds": "", "states": ""} },
   { name: "knowledge.source.live", group: "knowledge", method: "sourceLive", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "knowledge.source.parse_links", group: "knowledge", method: "sourceParseLinks", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false },
+  { name: "knowledge.source.push_configure", group: "knowledge", method: "sourcePushConfigure", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, replays: false, appliedFields: {"scheme": ""} },
   { name: "knowledge.source.push_confirm", group: "knowledge", method: "sourcePushConfirm", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, replays: false },
   { name: "knowledge.source.push_status", group: "knowledge", method: "sourcePushStatus", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.remove", group: "knowledge", method: "sourceRemove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },

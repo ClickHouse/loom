@@ -3030,9 +3030,14 @@ A head keeps every `loom.documents` column but the text columns
 (`document_heads.TEXT_FIELDS`: the text, the description, the hidden spans and the passages
 read or shown of them, the change note) and the text's size (`content_bytes`): keys, names,
 hashes, permissions (`access_json`), metadata, the writer's kind and liveness, so a commit,
-a lock, a permission check and every read of heads alone are served from it. The text has
-one read path, `document_text.text_at` (`server/knowledge/store/document_text.py`), which
-reads a source's text at exactly the version its head names:
+a lock, a permission check and every read of heads alone are served from it. The pages a
+source's write quoted after the text (`unfurl_json`: each page's URL, time and range,
+[quoted pages](document-sources.md#quoted-pages)) are metadata, as the title is: a
+worker's unchanged check binds them to the row's hash without reading the text, a restore
+writes them back, and a deleted document's head and its held tombstone keep them until the
+head is purged. The text has one read path, `document_text.text_at`
+(`server/knowledge/store/document_text.py`), which reads a source's text at exactly the
+version its head names:
 
 - a head read as owed is read from its commit's delivery, in one Postgres statement for
   every such head;

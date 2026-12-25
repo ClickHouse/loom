@@ -1885,8 +1885,8 @@ async def test_the_export_refuses_before_it_writes(
     async def no_writers(*_: Any) -> Any:
         return set()
 
-    async def no_users(*_: Any) -> Any:
-        return set(), set()
+    async def no_memories(*_: Any) -> Any:  # no user, no actor, no shadow row left out
+        return set(), set(), []
 
     async def nothing(*_: Any) -> Any:
         return []
@@ -1897,7 +1897,7 @@ async def test_the_export_refuses_before_it_writes(
 
     for name, fake in (
         ("_identity_sections", no_writers),
-        ("_memories", no_users),
+        ("_memories", no_memories),
         ("_documents", nothing),
         ("_deletion_refusals", nothing),
         ("revocations", nothing),
@@ -2046,6 +2046,8 @@ def _shadow_export(
         ddl("documents"),
         ddl("knowledge_sources"),
         ddl("memory_refusals"),
+        # Where the export reads which of a shadow's label sets carry no items.
+        ddl("label_sets"),
         # What the refusal of a deletion a legal hold kept back, or of a copy a person
         # erasure left unjudged, reads.
         *(ddl(t) for t in ("document_removals", "erasure_hold_waits", "speaker_outside_rows")),

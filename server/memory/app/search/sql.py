@@ -114,7 +114,9 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
     returns the rows its codes kept: of rows that hold one value any number can be missing,
     wherever they rank, as on every codes-first read."""
     codes = codes_first_applies(table="loom.memory_embeddings")
-    settings_sql = vector_search_settings(limit=limit, quantized=codes)
+    settings_sql = vector_search_settings(
+        limit=limit, quantized=codes, table="loom.memory_embeddings"
+    )
     if not codes:
         return f"""
                 SELECT e.memory_key AS memory_key,

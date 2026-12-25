@@ -737,8 +737,9 @@ class KnowledgeSourceWorkerTableContract(BaseModel):
     )
     deletion_mode: Literal["column", "snapshot", "listing"] = Field(
         ...,
-        description="How a document goes: a row marked deleted, a row no longer in the "
-        "table, or a document a complete listing no longer names.",
+        description="How a document goes: a row marked deleted, or private under a profile "
+        "without allow_private; a row no longer in the table; or a document a complete "
+        "listing no longer names.",
     )
     permission_lag_s: int | None = Field(
         None,
