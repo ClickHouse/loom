@@ -71,7 +71,7 @@ SITES = {
     "server/cli/move_ch.py::_copy_table": "a deployment move's own clients",
     "server/cli/move_ch.py::_newest_ledger_row": "an absorb's own clients",
     "server/cli/move_ch.py::_select": "a deployment move's own clients",
-    "server/cli/move_ch.py::cost": "a deployment move's own clients",
+    "server/cli/move_ch.py::cost": "an absorb's own clients",
     "server/cli/move_ch.py::create_staging": "a deployment move's or an absorb's own client",
     "server/cli/move_ch.py::hold_views": "a deployment move's own clients",
     "server/cli/move_ch.py::ledger_marks": "an absorb's own clients",
