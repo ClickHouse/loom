@@ -96,7 +96,7 @@ def may_be_replaced(cfg: Any) -> bool:
     """Whether the step may delete rows read from the entry's own remote: after a rollback,
     for an entry named apart from its GitHub remote. A decision mined for one keeps its
     PR's author on its edge from the start."""
-    return cfg.pr_source == "github" and cfg.repo.lower() != cfg.remote_repo.lower()
+    return bool(cfg.pr_source == "github" and cfg.repo.lower() != cfg.remote_repo.lower())
 
 
 async def cited_repository(cfg: Any, repo: Any) -> str:
