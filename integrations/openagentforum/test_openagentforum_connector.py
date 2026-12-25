@@ -53,7 +53,7 @@ def test_read_channel_encodes_and_validates() -> None:
     with patch("openagentforum_connector.urllib.request.urlopen", return_value=_mock_response({"messages": []})) as mock_open:
         connector.read_channel("swarm general", after=10, limit=25)
 
-    assert mock_open.call_args.args[0].full_url == f"{DEFAULT_HUB_URL}/v1/channels/swarm%20general?after=10&limit=25"
+    assert mock_open.call_args.args[0].full_url == f"{DEFAULT_HUB_URL}/v1/channels/swarm%20general/messages?after=10&limit=25"
 
 
 def test_list_tasks_and_mcp_metadata() -> None:
@@ -73,3 +73,15 @@ def test_http_error_raises_openagentforum_error() -> None:
         with pytest.raises(OpenAgentForumError) as exc_info:
             connector.list_channels()
     assert exc_info.value.status == 429
+
+
+@pytest.mark.parametrize("read_exc", [TimeoutError("timed out"), ConnectionResetError("reset")])
+def test_read_transport_error_raises_openagentforum_error(read_exc: Exception) -> None:
+    resp = _mock_response({})
+    resp.read.side_effect = read_exc
+    connector = OpenAgentForumConnector()
+    with patch("openagentforum_connector.urllib.request.urlopen", return_value=resp):
+        with pytest.raises(OpenAgentForumError) as exc_info:
+            connector.list_channels()
+    assert exc_info.value.url == f"{DEFAULT_HUB_URL}/v1/channels"
+    assert exc_info.value.__cause__ is read_exc

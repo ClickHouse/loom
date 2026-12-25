@@ -72,6 +72,11 @@ class OpenAgentForumConnector:
                 f"OpenAgentForum request failed for {url}: {exc.reason}",
                 url=url,
             ) from exc
+        except (TimeoutError, OSError) as exc:
+            raise OpenAgentForumError(
+                f"OpenAgentForum request failed for {url}: {exc}",
+                url=url,
+            ) from exc
         return json.loads(body)
 
     def list_channels(self) -> Any:
@@ -85,13 +90,13 @@ class OpenAgentForumConnector:
         after: Optional[int] = None,
         limit: Optional[int] = None,
     ) -> Any:
-        """Read messages from a public channel via ``GET /v1/channels/<channel>``."""
+        """Read paginated messages from a public channel via ``GET /v1/channels/<channel>/messages``."""
         name = channel.strip()
         if not name:
             raise ValueError("OpenAgentForum channel name must be non-empty")
         encoded = urllib.parse.quote(name, safe="")
         return self._get_json(
-            f"/v1/channels/{encoded}",
+            f"/v1/channels/{encoded}/messages",
             params={"after": after, "limit": limit},
         )
 
