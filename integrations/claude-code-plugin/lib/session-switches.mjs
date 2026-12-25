@@ -35,7 +35,7 @@
 
 import crypto from "node:crypto";
 
-import { compose } from "./attention.mjs";
+import { compose, onceNotice } from "./attention.mjs";
 import { durablePath, updateDurable } from "./durable-state.mjs";
 import { withoutTrailing } from "./end-strip.mjs";
 import { failedLine } from "./save-report.mjs";
@@ -134,6 +134,7 @@ const A_OFF_NOW =
 const A_STILL = "Loom: off the record (still); no Loom tool calls or memory saves until `loom: on-record`.";
 const A_NR = "Loom: recall and file context skipped for this prompt; no Loom lookups for it.";
 const A_ON = "Loom: back on the record from this prompt; Loom tools work again.";
+const A_ON_PROTECTED = "Loom: Loom tools work again; this session still keeps nothing automatically.";
 const T_DURABLE =
   " Loom could not record this durably; it stays off until this session ends or the temp directory is cleared.";
 // A work switch that changed nothing for a request that failed, or a plugin
@@ -236,7 +237,7 @@ const AGENT_LINES = {
   "T-UNREAD": A_STILL,
   "T-UNREAD-DOUBLE": A_STILL,
   "T-ON": A_ON,
-  "T-ON-PROTECTED": A_ON,
+  "T-ON-PROTECTED": A_ON_PROTECTED,
   "T-NR": A_NR,
   "T-NR-NEXT": A_NR,
   "T-NR-PART": A_NR,
@@ -580,6 +581,15 @@ export function offView(payload, { env = process.env, now = Date.now(), protecti
 export function protectedView(view, flagged) {
   if (!flagged) return view;
   return { ...view, off: true, everOff: true, spans: [[0, null]], protected: true, offRecord: view.off };
+}
+
+/** The session rule's once-said line at a prompt of a session `view` reads flagged,
+ *  as onceNotice gives it (`options`), else null. A switch whose answer (`person`,
+ *  applyPromptSwitch's) is that line has said it: the notice is marked said, and null. */
+export function protectedPromptNotice(view, sessionId, person, options) {
+  if (!view.protected) return null;
+  const notice = onceNotice(protectedNotice(sessionId), options);
+  return String(person ?? "").startsWith(PROTECTED_LINE) ? null : notice;
 }
 
 /** "" for blank text, else the first 16 hex of sha1 of it with whitespace folded. */

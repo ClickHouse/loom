@@ -1685,6 +1685,43 @@ def test_session_state_names_a_record_the_hooks_cannot_parse(tmp_path: Path) -> 
         )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the plugins keep no session state on Windows")
+def test_session_state_names_an_entry_of_the_wrong_type_to_delete(tmp_path: Path) -> None:
+    """Fails when an entry the hooks read as damaged for its type passes, or its line gives
+    the mode fix, which cannot repair it, instead of what to delete: the entry, or for a
+    root's `state` or `root.json`, the root."""
+    state = tmp_path / ".loom" / "session-protection" / "v1"
+    aliases = state / "aliases"
+    root = state / "0b0e5f4e-1c2d-4e3f-8a9b-0c1d2e3f4a5b"
+    root.mkdir(parents=True)
+    aliases.mkdir()
+    for directory in (tmp_path / ".loom" / "session-protection", state, aliases, root):
+        directory.chmod(0o700)
+    (root / "root.json").write_text(json.dumps({"version": 1, "id": root.name}))
+    (root / "root.json").chmod(0o600)
+    (root / "state").mkdir(mode=0o700)
+
+    def fix() -> str:
+        _name, grade, detail = dc.session_state_check(tmp_path)
+        assert grade == "FAIL" and "chmod" not in detail
+        return detail
+
+    assert fix().startswith(f"{dc.tilde(root / 'state')} is not a regular file: ")
+    assert fix().endswith(f"Fix: once the sessions it serves are over, delete {dc.tilde(root)}.")
+    (root / "state").rmdir()
+    (root / "state").write_text("0\n")
+    (root / "state").chmod(0o600)
+    alias = aliases / f"{'a' * 64}.json"
+    alias.symlink_to(root / "root.json")
+    assert fix().startswith(f"{dc.tilde(alias)} is not a regular file: ")
+    assert fix().endswith(f"delete {dc.tilde(alias)}.")
+    alias.unlink()
+    aliases.rmdir()
+    aliases.write_text("")
+    assert fix().startswith(f"{dc.tilde(aliases)} is not a directory: ")
+    assert fix().endswith(f"delete {dc.tilde(aliases)}.")
+
+
 @pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,
     reason="no session state on Windows; root writes in any directory",

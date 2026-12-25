@@ -426,7 +426,11 @@ headers helper, which Claude Code runs, and SessionStart's detached
   is flagged at its next start. A hook whose host's environment names, in
   `LOOM_SESSION_PROTECTION_ROOT`, a root that is flagged or cannot be read
   flags its own session, so a session resumed from a flagged session's shell
-  (`claude -p --resume`), which keeps its own root, is flagged too. SessionStart
+  (`claude -p --resume`), which keeps its own root, is flagged too. The other
+  way, what that session answers lands in the transcript of the session whose
+  shell started it: a hook of a session that is flagged or reads flagged flags
+  the root its host's environment named as well (`flagRoot`), which the
+  processes it starts get in `LOOM_SESSION_PROTECTION_SHELL_ROOT`. SessionStart
   puts the root in its own environment and, under Claude Code, writes
   `LOOM_SESSION_PROTECTION_ROOT` to `CLAUDE_ENV_FILE`, so a `claude -p` started from the session's shell shares
   its root; state that could not be kept is named `unkept`, which reads
@@ -456,7 +460,8 @@ headers helper, which Claude Code runs, and SessionStart's detached
   (`unkeptNotice`), after the off-the-record line where the person switched
   the session off. The doctor checks that directory, the modes and records of
   every root and alias in it, and, before it is made, the directory it is made
-  in (`client:session-state`), and names the entry to fix. The stale sweep
+  in (`client:session-state`), and names the entry to fix. Each start of a
+  held session dates its hold again, as it does an alias, and the stale sweep
   removes a hold as it does an offhold file.
 - **What the person sees.** A flagged session starts, and its next prompt
   answers, with one line, once: "Loom keeps nothing from this session

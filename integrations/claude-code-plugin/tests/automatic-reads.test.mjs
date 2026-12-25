@@ -27,11 +27,13 @@ import { OFF_GOAL, offAllows } from "../lib/off-record-gate.mjs";
 import {
   PROTECTED_LINE,
   PROTECTION_ENV,
+  SHELL_ROOT_ENV,
   UNKEPT_ROOT,
   bindProtectionAlias,
   createProtectionRoot,
   protectSession,
   protectionKept,
+  sessionIsProtected,
   sessionProtection,
   unkeptNotice,
 } from "../lib/session-protection.mjs";
@@ -334,6 +336,68 @@ test("a hook whose host's environment names a flagged or unreadable root flags i
   process.env[PROTECTION_ENV] = UNKEPT_ROOT;
   attributeHook(other);
   assert.equal(sessionProtection("claude-code", other.session_id).protected, true);
+});
+
+const CLIENT = new URL("../lib/loom-client.mjs", import.meta.url).href;
+
+/** Run a hook of `payload`'s session in a process of its own, whose environment holds
+ *  `roots` alone of the session rule's variables: attributeHook, then, where `answer`
+ *  is given, an automatic read answered with it. Resolves to what the processes it
+ *  starts get in SHELL_ROOT_ENV. */
+function hookProcess(payload, roots, answer = null) {
+  const env = { ...process.env };
+  for (const name of [PROTECTION_ENV, SHELL_ROOT_ENV, "LOOM_GATE_OFF"]) delete env[name];
+  const script = `
+    import { attributeHook, requestJson } from ${JSON.stringify(CLIENT)};
+    const [payload, answer] = JSON.parse(process.argv[1]);
+    attributeHook(payload);
+    const fetchImpl = async () => ({ status: 200, json: async () => answer });
+    if (answer) await requestJson("http://h/v1/context.pack", { body: {}, fetchImpl });
+    process.stdout.write(process.env.${SHELL_ROOT_ENV} ?? "");
+  `;
+  const argv = ["--input-type=module", "-e", script, JSON.stringify([payload, answer])];
+  return new Promise((resolve, reject) =>
+    execFile(process.execPath, argv, { env: { ...env, ...roots }, timeout: 20000 }, (e, out) =>
+      e ? reject(e) : resolve(out),
+    ),
+  );
+}
+
+test("a session resumed from another session's shell flags that session whenever it is flagged", POSIX, async () => {
+  /** A session with a root of its own, resumed from the shell of a session whose root is `shell`. */
+  const resumed = (extra = {}) => {
+    const payload = hookPayload(extra);
+    const own = createProtectionRoot({ base: base() });
+    bindProtectionAlias(own, "claude-code", payload.session_id);
+    return { payload, own, shell: createProtectionRoot({ base: base() }) };
+  };
+  // Unflagged, it leaves the shell's session alone, and hands the shell's root on.
+  const clean = resumed();
+  assert.equal(await hookProcess(clean.payload, { [PROTECTION_ENV]: clean.shell.id }), clean.shell.id);
+  assert.equal(sessionIsProtected(clean.shell), false);
+  // Flagged in an earlier life.
+  const earlier = resumed();
+  protectSession(earlier.own);
+  await hookProcess(earlier.payload, { [PROTECTION_ENV]: earlier.shell.id });
+  assert.equal(sessionIsProtected(earlier.shell), true);
+  // A Loom tool's answer that carries the flag.
+  const tool = resumed({
+    hook_event_name: "PostToolUse",
+    tool_name: "mcp__loom__loom_search",
+    tool_response: '{"mirrored": true, "items": []}',
+  });
+  await hookProcess(tool.payload, { [PROTECTION_ENV]: tool.shell.id });
+  assert.deepEqual([sessionIsProtected(tool.own), sessionIsProtected(tool.shell)], [true, true]);
+  // An automatic read's answer that carries the flag, in the hook's process and in one it
+  // started, which names the session's own root and the shell's.
+  for (const named of [
+    (r) => ({ [PROTECTION_ENV]: r.shell.id }),
+    (r) => ({ [PROTECTION_ENV]: r.own.id, [SHELL_ROOT_ENV]: r.shell.id }),
+  ]) {
+    const read = resumed();
+    await hookProcess(read.payload, named(read), { mirrored: true, sections: [] });
+    assert.deepEqual([sessionIsProtected(read.own), sessionIsProtected(read.shell)], [true, true]);
+  }
 });
 
 /** A root bound to `payload`'s session, as its start binds one, named in the environment. */

@@ -2037,17 +2037,20 @@ def _session_state_entries(state: Path) -> Iterator[tuple[Path, bool, int]]:
 
 def _session_state_fault(path: Path, *, directory: bool, access: int) -> tuple[str, Path | None]:
     """Why the hooks read `path` as damaged state, as `privateDirectory`, `privateText`
-    and `readPrivateFile` check it, with the root to delete once the sessions it serves
-    are over where a root's `state` or `root.json` is not there, as a start stopped
-    between making the root and its files leaves it: no mode or owner brings it back.
-    ('', None) when they read it."""
+    and `readPrivateFile` check it, with what to delete once the sessions it serves are
+    over where no mode or owner brings it back: an entry of the wrong type (a symbolic
+    link, or a file where a directory belongs), or the root of a `state` or `root.json`
+    that is of the wrong type or not there, as a start stopped between making the root
+    and its files leaves it. ('', None) when they read it."""
+    # What a delete fixes: the entry, or for a root's `state` or `root.json`, the root.
+    owner = path.parent if _SESSION_ROOT.fullmatch(path.parent.name) else path
     try:
         st = path.lstat()
     except OSError as e:
-        unfinished = isinstance(e, FileNotFoundError) and _SESSION_ROOT.fullmatch(path.parent.name)
-        return f"{tilde(path)} cannot be read ({e.strerror})", path.parent if unfinished else None
+        unfinished = isinstance(e, FileNotFoundError) and owner != path
+        return f"{tilde(path)} cannot be read ({e.strerror})", owner if unfinished else None
     if not (stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)):
-        return f"{tilde(path)} is not a {'directory' if directory else 'regular file'}", None
+        return f"{tilde(path)} is not a {'directory' if directory else 'regular file'}", owner
     if st.st_uid != os.getuid():
         return f"{tilde(path)} belongs to another user", None
     if st.st_mode & 0o077:

@@ -14,6 +14,7 @@ import {
   createProtectionRoot,
   envProtected,
   findProtectionAlias,
+  flagRoot,
   flagSession,
   protectionHoldPath,
   protectionName,
@@ -25,6 +26,7 @@ import {
   sweepProtection,
   unkeptNotice,
 } from "../lib/session-protection.mjs";
+import { sweepStaleStateFiles } from "../lib/tmp-state.mjs";
 
 const owned = new Set();
 function directory() {
@@ -386,6 +388,29 @@ if (process.platform === "win32") {
     assert.equal(sessionProtection("claude-code", "s", { base, env: {} }).root.id, resumed.root.id);
   });
 
+  test("each start of a held session dates its hold again, which the stale sweep counts from", () => {
+    const file = path.join(directory(), "file");
+    fs.writeFileSync(file, "");
+    // No state can be kept under a file: the session's hold alone keeps it flagged.
+    const unkept = { base: path.join(file, "v1"), env: {} };
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    assert.equal(startProtection("claude-code", "held-long", { ...unkept, now }).protected, true);
+    const hold = protectionHoldPath("held-long");
+    const written = new Date(now - 80 * day);
+    fs.utimesSync(hold, written, written);
+    startProtection("claude-code", "held-long", { ...unkept, now });
+    assert.ok(Math.abs(fs.statSync(hold).mtimeMs - now) < 1000);
+    // 160 days after it was written, 80 after the session's last start.
+    sweepStaleStateFiles({ now: now + 80 * day });
+    assert.equal(fs.existsSync(hold), true);
+    // Its resume, once the state can be kept, binds a flagged root.
+    assert.equal(
+      sessionIsProtected(startProtection("claude-code", "held-long", { base: directory(), env: {} }).root),
+      true,
+    );
+  });
+
   test("a flagged binding holds the session and flags its root before the alias names it", UNWRITABLE, () => {
     const base = directory();
     const shell = startProtection("claude-code", "shell", { base, env: {} }).root;
@@ -414,6 +439,18 @@ if (process.platform === "win32") {
     fs.writeFileSync(file, "");
     assert.equal(flagSession("claude-code", "Lost", { base: path.join(file, "v1"), env: {} }), null);
     assert.equal(sessionProtection("claude-code", "lost", { base: directory(), env: {} }).protected, true);
+  });
+
+  test("a root PROTECTION_ENV names is flagged by its name, false where the flag cannot be kept", UNWRITABLE, () => {
+    const { base, root, dir } = fixture();
+    assert.equal(flagRoot(root.id, { base }), true);
+    assert.equal(sessionIsProtected(root), true);
+    // A name that is no root reads flagged already.
+    assert.equal(flagRoot(UNKEPT_ROOT, { base }), true);
+    const other = createProtectionRoot({ base });
+    fs.chmodSync(path.join(base, other.id, "state"), 0o400);
+    assert.equal(flagRoot(other.id, { base }), false);
+    assert.equal(fs.readFileSync(path.join(dir, "state"), "utf8"), "0\n1\n");
   });
 
   test("a session with no state is flagged through a root bound to it then", () => {
