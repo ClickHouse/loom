@@ -24,6 +24,7 @@ from server.auth import routes as auth_routes
 from server.auth.jwt import mint_token
 from server.insights.app import admin_routes as admin
 from server.insights.app import provider_routes
+from server.operations.base import Role
 from server.settings import settings
 
 ORG_SCOPED = {"/v1/admin/requests.alerts", "/v1/admin/token.mint", "/v1/admin/namespace.adopt"}
@@ -196,24 +197,36 @@ def test_whoami_lists_platform_admin_as_wielded_for_the_callers_the_gate_admits(
     assert ("PLATFORM_ADMIN" in body["wielded_roles"]) == (caller in WIELDS_PLATFORM_ADMIN)
 
 
-@pytest.mark.parametrize("caller", ["platform-admin", "platform-admin-session", "org-admin"])
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"roles": ["viewer"]},
+        {"roles": ["writer"]},
+        CALLERS["org-admin"],
+        CALLERS["platform-admin"],
+        CALLERS["platform-admin-session"],
+    ],
+    ids=["viewer", "writer", "org-admin", "platform-admin", "platform-admin-session"],
+)
 @pytest.mark.parametrize("gate", [admin.require_admin, admin.require_org_admin])
 @pytest.mark.asyncio
 async def test_a_call_acting_for_a_subject_passes_no_admin_gate(
-    monkeypatch: pytest.MonkeyPatch, caller: str, gate: Any
+    monkeypatch: pytest.MonkeyPatch, claims: dict[str, Any], gate: Any
 ) -> None:
     """Fails when the gate judges the bearer rather than the identity the op transports
     run the call as (`gateway.effective_auth`): acting for a subject, a trusted caller's
-    call counts as writer at every admin gate, whatever its own token holds."""
+    call passes no admin gate, whatever its own token holds. Dropping the header is the
+    fix, so the refusal names the header and no role."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
-    monkeypatch.setattr(settings, "trusted_callers", f"{caller}@x")
-    headers = {"Authorization": f"Bearer {_token(caller)}", "X-Loom-On-Behalf-Of": "alice"}
+    monkeypatch.setattr(settings, "trusted_callers", "gateway@x")
+    token = mint_token(subject="gateway@x", org="acme", namespaces=["n"], ttl_seconds=60, **claims)
+    headers = {"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "alice"}
     with pytest.raises(HTTPException) as err:
         await gate(_request(headers))
     assert err.value.status_code == 403
     message = err.value.detail["message"]
-    assert "acting for another subject counts as WRITER" in message, message
-    # Dropping the header is the fix, so the refusal says nothing about the token.
+    assert "without X-Loom-On-Behalf-Of" in message, message
+    assert [r.name for r in Role if r.name in message] == [], message
     assert authz.UNWIELDED_NOTE not in message, message
 
 

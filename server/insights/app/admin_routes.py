@@ -125,10 +125,11 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes. The gate
     judges the identity the op transports run the call as
-    (`gateway.effective_auth`), and a call acting for another subject counts as
-    writer here, so it never passes either: an admin route acts and records under
-    the caller's own name. A verified caller refused a setting change is told the
-    setting it named is a platform setting."""
+    (`gateway.effective_auth`), and a call acting for another subject never passes
+    either, whatever its token holds: an admin route acts and records under the
+    caller's own name, so the refusal asks for the call without the header and names
+    no role. A verified caller refused a setting change is told the setting it named
+    is a platform setting."""
     from server.auth.bearer import missing_bearer, refused_acting_for, verify_request_bearer
     from server.auth.gateway import effective_auth
 
@@ -147,8 +148,8 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"this admin endpoint requires the {needed.name} role, and a call"
-                " acting for another subject counts as WRITER here",
+                "message": "this admin endpoint acts under the caller's own name:"
+                " send the call without X-Loom-On-Behalf-Of",
             },
         )
     if info.has_ns_roles() or not info.has_role(needed):
