@@ -99,8 +99,8 @@ class MemoryExportEvidenceOutput(AudienceEcho):
     # of a row you do not read is left out.
     digests: list[EvidenceDigest] = Field(default_factory=list)
     # `kind: edges`: live typed links, ordered by `(from_key, to_key, relation)`, less
-    # those that name a row you do not read, or a session (`summary:<session>`) whose latest
-    # digest is not proved from rows you read.
+    # those that name a row you do not read, or a session (`summary:<session>`, a key no row
+    # holds) whose latest digest is not proved from rows you read.
     edges: list[EvidenceEdge] = Field(default_factory=list)
     # True when more rows exist past this page.
     has_more: bool = False

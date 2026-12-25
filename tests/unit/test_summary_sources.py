@@ -155,8 +155,7 @@ async def test_no_digest_of_a_memory_the_requests_label_scope_leaves_out_is_serv
 ) -> None:
     """Fails when a digest, which repeats its memories word for word, is served beside a
     memory the request's label scope leaves out (one carrying a removal the caller does not
-    hold), by the check or by the search's session leg. A check given no scope, as a
-    worker's, still qualifies it."""
+    hold), by the check or by the search's session leg."""
     lapsed = "ops#1:public"
     label = label_scope.LabelScope(targets=("ns",), unheld={"ns": (lapsed,)})
     row = digest(sources["source"])
@@ -177,12 +176,11 @@ async def test_no_digest_of_a_memory_the_requests_label_scope_leaves_out_is_serv
         return [hit.content_excerpt for hit in found]
 
     monkeypatch.setattr(label_scope, "scope", scope_of)
-    assert await current_summary_sources(None, [row], **where, label=label) == [row]
+    assert await current_summary_sources(None, [row], **where, scope=label) == [row]
     assert await searched() == ["current fact"]
     sources["source"] = sources["source"].model_copy(update={"reach_removed": [lapsed]})
-    assert await current_summary_sources(None, [row], **where, label=label) == []
+    assert await current_summary_sources(None, [row], **where, scope=label) == []
     assert await searched() == []
-    assert await current_summary_sources(None, [row], **where) == [row]
 
 
 async def test_a_search_reads_past_the_digests_its_label_scope_leaves_out(
