@@ -859,7 +859,7 @@ A turn, in order:
    client wait, a resend or a split can still outlast the claim. The turn then ends
    `lost`, and the next turn finds in `stored` what was written. When the uploads reach
    the bound while a batch holds some of them, the batch is sent and the bound read
-   again, so a mirrored refresh answered `unchanged` spends none of it. The page that
+   again, so a mirrored refresh spends none of it, as by `put`. The page that
    was cut is not committed, so the next turn lists it again, and the turn ends with
    `listing: partial`. A reader that stops at its own bound leaves `more` true on its
    last page. That page is committed, and the turn ends with `listing: partial` too, so
@@ -948,7 +948,7 @@ entry answered the same way, or answered `failed` with that refusal's code:
 | `put` answers `access_missing`                                                                                 | `access_missing` counts it and the turn goes on                                                                                                                                                           |
 | A fetch fails with `access_missing` or `acl_stale`                                                             | The code counts the document, no `put` is sent, and the turn goes on                                                                                                                                      |
 | A fetched document carries an access list and the claim answer does not list `access_lists`                    | `withheld_n1` counts it and no `put` is sent                                                                                                                                                              |
-| `put_batch` is refused whole with 413 or 422, or an entry with entries after it is answered `BATCH_SPLIT`      | The batch, or what the answer left of it, is sent again in halves until the entry at fault goes alone and is counted as its `put` would be; `BATCH_SPLIT` for one entry ends the turn with `internal`     |
+| `put_batch` is refused whole with 413 or 422, or an entry of a call of several is answered `BATCH_SPLIT`       | The batch, or what the answer left of it, is sent again in halves until the entry at fault goes alone and is counted as its `put` would be; `BATCH_SPLIT` for a lone entry ends the turn with `internal`  |
 | A `put_batch` entry is answered `failed` with `retry_after_s`                                                  | The engine waits once a flush and sends that entry and the rest under the next key; a second wait, one over 60 seconds or one that ends after the turn stops reading ends the turn as `RATE_LIMITED` does |
 | `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                                                                                                                                    |
 | `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                                                                                                                             |
@@ -1006,7 +1006,8 @@ A mirrored source's copy is trusted only while its list is younger than the turn
 list was read more than half the bound ago, by the `wall` clock, or that `stored`
 answers with no `access_checked_at`, is not skipped at the listed revision: the
 document is fetched and sent again, and the server writes the new list to the copy
-alone and answers `unchanged`. On a mirrored turn such an answer spends none of
+alone and answers `unchanged`, or, in a batch, writes the copy whole with the vectors it
+holds and answers `stored`. On a mirrored turn neither answer spends any of
 `documents_per_turn`, so refreshing the lists of a large source is bounded by the turn's
 time and not by its upload count. A namespace turn skips a copy at the listed revision
 whatever its list's age, and so does a turn of a reader whose listed revision names when

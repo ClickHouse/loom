@@ -335,6 +335,26 @@ async def test_a_split_answered_for_one_entry_ends_the_turn() -> None:
     assert len(server.sent("put_batch")) == 1
 
 
+async def test_a_split_answered_for_the_last_entry_of_a_call_sends_it_alone() -> None:
+    """The texts of a call's entries pass the call's bound at its last entry. Fails when
+    that entry's `BATCH_SPLIT` ends the turn: every turn would send the same batch, and
+    its source would never get past it."""
+    upstream = _ids(4)
+    server = _held(_batching(), upstream)
+
+    def texts_bound(entry: dict[str, Any], batch: list[dict[str, Any]]) -> Any:
+        last = len(batch) > 1 and entry is batch[-1]
+        return {"status": "failed", "error_code": "BATCH_SPLIT"} if last else None
+
+    server.entry_result = texts_bound
+
+    report = await _turn(server, upstream)
+
+    assert (report.outcome, report.error) == ("done", "")
+    assert report.counts == {**_NO_COUNTS, "listed": 4, "uploaded": 4}
+    assert _batches(server) == [["doc-00", "doc-01", "doc-02", "doc-03"], ["doc-03"]]
+
+
 @pytest.mark.parametrize("features", [None, ["budget_reservations", "put_dates"]])
 async def test_falls_back_to_put_without_feature(features: list[str] | None) -> None:
     """Fails when a turn of a server whose claim lists no `put_batch` sends one."""
@@ -475,7 +495,7 @@ async def _both_lanes(
 
 def _lists_due() -> tuple[_Server, _Upstream]:
     """Five copies at the listed revision whose lists hold no time they were read, so
-    each is sent again and answered `unchanged`, and three documents with no copy."""
+    each is sent again, and three documents with no copy."""
     upstream = _Upstream({key: "text " + key for key in "abcdefgh"}, page_size=8)
     upstream.access = dict.fromkeys("abcdefgh", _LIST)
     server = _Server()
@@ -487,22 +507,18 @@ def _lists_due() -> tuple[_Server, _Upstream]:
 
 async def test_a_mirrored_turns_refreshes_spend_no_upload_in_a_batch() -> None:
     """A turn that may send two uploads reads five lists again and stores two of three
-    new documents. Fails when a batching turn counts the refreshes it holds against the
-    bound before the server answered them `unchanged` and stops sooner than a turn of
-    puts: the lists would be read again only turns later, past what readers trust."""
+    new documents. A put writes each list to its copy alone and answers `unchanged`, a
+    batch writes the copy whole and answers `stored`. Fails when a batching turn counts
+    the refreshes against the bound, before or after the server answered them, and stops
+    sooner than a turn of puts: the lists would be read again only turns later, past
+    what readers trust."""
     (by_put, put_server, _), (by_batch, batch_server, _) = await _both_lanes(
         _lists_due, SyncLimits(documents_per_turn=2)
     )
 
     assert by_put.counts == {**_NO_COUNTS, "listed": 8, "unchanged": 5, "uploaded": 2}
-    assert (
-        (by_batch.counts, by_batch.listing)
-        == (by_put.counts, by_put.listing)
-        == (
-            by_put.counts,
-            "partial",
-        )
-    )
+    assert by_batch.counts == {**_NO_COUNTS, "listed": 8, "uploaded": 7}
+    assert by_batch.listing == by_put.listing == "partial"
     assert batch_server.uploaded() == put_server.uploaded() == list("abcdefg")
     assert batch_server.checkpoint == put_server.checkpoint == ""
 

@@ -195,7 +195,7 @@ class _Fleet:
                         if self.batching:
                             for n in range(sync.SyncLimits().batch_entries):
                                 entry = {"document_id": f"doc-{seq}-{n}"}
-                                await turn._queue(sync._Upload(entry, 1, ""))
+                                await turn._queue(sync._Upload(entry, 1, "", False))
                         else:
                             await turn._exchange(loom.put, {**scope, "document_id": f"doc-{seq}"})
                         await turn._exchange(loom.commit, {**scope, "seq": seq}, answers=True)

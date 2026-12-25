@@ -23,8 +23,9 @@ each put carries the document's list, and one without a list is answered
 `access_missing`; a namespace source's puts carry none, as its namespace admin chose
 every reader of the namespace. A mirrored turn sends a document again when the list its
 copy holds was read more than half the turn's `permission_lag_bound_s` ago, so the list
-is read again before readers stop trusting it, and a put answered `unchanged` spends
-none of the turn's uploads. A reader whose listed revision names when the list was read
+is read again before readers stop trusting it, and such a refresh spends none of the
+turn's uploads: a put answers it `unchanged`, and a batch, which writes the copy whole,
+`stored`. A reader whose listed revision names when the list was read
 (`sync_types.RevisionCarriesAccess`) is not asked again: a list read again upstream is a
 new revision, so a copy at the listed revision holds the newest list there is. A reader
 that finds no list it can read for a document, or one read upstream too long ago, sends
@@ -51,7 +52,7 @@ whose answer says whether the namespace is over its budget, and with its first p
 room the claim names for new copies, whose answer says whether the source is at its cap,
 before the turn fetches more such documents. When the uploads reach the turn's bound
 while the batch holds some of them, it is sent and the bound read again, so a mirrored
-refresh answered `unchanged` spends none of it. Such a turn stops listing and fetching
+refresh spends none of it, as by put. Such a turn stops listing and fetching
 earlier, by the op's own bound (BATCH_TIMEOUT_S) or half its reading time, so the batch
 its deadline cuts, answered at its first try, lands before the last commit's reserve; a
 wait an entry asks that would end past that deadline ends the turn as a rate limit does.
@@ -270,8 +271,9 @@ _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
 # counts once it is sent alone: the request is over a cap, or the op's input refuses a
 # field of the entry.
 _BATCH_REFUSED = {_PUT_TOO_LARGE: "too_large", "VALIDATION_FAILED": "failed"}
-# The entry of a batch's answer that says the embedder refused a window of what is left,
-# without naming it: the server answers it for an entry with others after it.
+# The entry of a batch's answer that a smaller call would take: the embedder refused a
+# window of what is left without naming it, or the texts up to the entry pass the call's
+# bound. The server answers it for an entry with others before or after it in the call.
 _BATCH_SPLIT = "BATCH_SPLIT"
 # A claim answer's `turn_kind` for a turn that reads a source's users and groups.
 IDENTITIES = "identities"
@@ -464,12 +466,14 @@ class _LiveOperation:
 
 class _Upload(NamedTuple):
     """One upload of the turn: the put's arguments less the turn's own, the length of
-    the put's JSON, and the listed id of a document the upstream moved, whose copy is
-    retired once the source holds the document at its new id ('' for none)."""
+    the put's JSON, the listed id of a document the upstream moved, whose copy is
+    retired once the source holds the document at its new id ('' for none), and whether
+    it sends a searchable copy at its revision again for its list."""
 
     entry: dict[str, Any]
     size: int
     retires: str
+    refresh: bool
 
 
 class _Copy(NamedTuple):
@@ -1382,8 +1386,8 @@ class _Turn(_Paced):
                 self._unlocated.append((item.id, unsent))
             return "", ""
         if self._puts >= self._limits.documents_per_turn and self._pending:
-            # The bound counts what the server answered: a mirrored refresh answered
-            # `unchanged` spends none of it, as when it went by put.
+            # The bound counts what the server answered: a mirrored refresh spends none
+            # of it, as when it went by put.
             await self._flush()
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent
@@ -1466,7 +1470,8 @@ class _Turn(_Paced):
         if not await self._backend.still_bound(self._binding):
             raise ReaderError("reconnect_required")
         self._puts += 1
-        one = _Upload(entry, size, retires)
+        refresh = bool(held and held.searchable and held.revision == document.revision)
+        one = _Upload(entry, size, retires, refresh)
         if not self._batching:
             await self._put_one(one)
             return
@@ -1494,7 +1499,7 @@ class _Turn(_Paced):
             else:
                 raise
             return
-        self._settle(answer.get("status"), one.retires)
+        self._settle(answer.get("status"), one)
 
     async def _queue(self, one: _Upload) -> None:
         """Hold `one` for the next batch. The batch is sent first when `one` would pass
@@ -1567,7 +1572,7 @@ class _Turn(_Paced):
                 self._counts["failed"] += 1
                 del pending[0]
                 take = len(pending)
-            elif error.code == _BATCH_SPLIT and len(batch) - done > 1:
+            elif error.code == _BATCH_SPLIT and len(batch) > 1:
                 take = (len(batch) - done + 1) // 2
             elif type(error) is LoomError and type(wait) is int and wait > 0:
                 # A dependency of the write cannot answer now. A wait that ends past the
@@ -1590,13 +1595,13 @@ class _Turn(_Paced):
             status = result.get("status") if isinstance(result, dict) else None
             if status in ("failed", "not_attempted"):
                 break
-            self._settle(status, one.retires)
+            self._settle(status, one)
             done += 1
         return done
 
-    def _settle(self, status: Any, retires: str) -> None:
-        """Count `status`, what the server answered for one upload, put alone or in a
-        batch, and settle the copy at `retires` (`_moved`)."""
+    def _settle(self, status: Any, one: _Upload) -> None:
+        """Count `status`, what the server answered for `one`, put alone or in a batch,
+        and settle the copy it retires (`_moved`)."""
         counts = self._counts
         if status == "stored":
             counts["uploaded"] += 1
@@ -1606,11 +1611,13 @@ class _Turn(_Paced):
             self._over_budget = self._over_budget or status == "over_budget"
         else:
             raise LoomError("UNREADABLE")
-        if status == "unchanged" and self._mirrored:
+        if self._mirrored and (status == "unchanged" or (one.refresh and status == "stored")):
             # A mirrored turn sends each document whose list is due: the turn's deadline
-            # bounds those, and its uploads count only what changed.
+            # bounds those, and its uploads count only what changed. A put writes such a
+            # list to the copy alone and answers `unchanged`; a batch writes the copy
+            # whole and answers `stored`.
             self._puts -= 1
-        self._moved(retires, status)
+        self._moved(one.retires, status)
 
     def _moved(self, retires: str, status: str) -> None:
         """Settle the copy at `retires`, the listed id of a document the upstream moved,

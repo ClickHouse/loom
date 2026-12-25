@@ -1192,7 +1192,7 @@ at its cap, or one that reaches it in the turn, stop those fetches after one; an
 embedding refusal that starts partway through a turn can still cost up to a
 batch of fetches more. A batch is sent too when the turn's uploads, the queued
 ones included, reach `documents_per_turn`, so a mirrored list read again and
-answered unchanged counts against none of them. A turn that sends batches stops
+counts against none of them, as by put. A turn that sends batches stops
 listing and fetching 180 seconds before a turn of puts would, or halfway through
 its reading time in a turn too short for that, so the batch its deadline cuts
 lands before the 30 seconds kept for the last commit when it is answered at its

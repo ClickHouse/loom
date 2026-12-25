@@ -324,7 +324,9 @@ class _Server:
         ]
         return _ok({"items": items, "next": page[-1][0] if len(rest) > len(page) else ""})
 
-    def _put(self, arguments: dict[str, Any]) -> ToolResult:
+    def _put(self, arguments: dict[str, Any], *, whole: bool = False) -> ToolResult:
+        """A put's answer. With `whole`, a batch entry's: a batch never rewrites a copy's
+        row alone, so a list read again at the copy's revision writes it whole."""
         if self._lost(arguments):
             return _refused("CLAIM_LOST")
         text = arguments["payload"]
@@ -344,7 +346,9 @@ class _Server:
         if listed is None and self.access == "mirrored":
             return _ok({"status": "access_missing", "reason": "absent"})
         checked_at = listed["checked_at"] if listed is not None else ""
-        if key in self.excluded or (held is not None and held["searchable"] and same):
+        if key in self.excluded or (
+            held is not None and held["searchable"] and same and not (whole and listed is not None)
+        ):
             if held is not None and listed is not None:
                 held["checked_at"] = checked_at  # the list is written to the copy alone
             return _ok({"status": "unchanged", "source_uri": "source://" + key})
@@ -380,7 +384,7 @@ class _Server:
                 continue
             result = self.entry_result(entry, entries) if self.entry_result else None
             if result is None:
-                put = self._put({**scope, **entry})
+                put = self._put({**scope, **entry}, whole=True)
                 code = put.structured.get("code")
                 result = (
                     {"status": "failed", "error_code": code} if put.is_error else put.structured

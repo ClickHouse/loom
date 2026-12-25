@@ -1081,7 +1081,7 @@ the turn's first upload to an id with no copy and with its first past the claim'
 such documents as early as when each went by `put`; an embedding refusal that starts
 partway through a turn can still cost up to a batch of fetches more. When the queued
 uploads reach the turn's upload bound, the queue is sent and the bound read again, so a
-mirrored refresh answered `unchanged` spends none of it. A turn that sends batches stops
+mirrored refresh spends none of it, as by `put`. A turn that sends batches stops
 listing and fetching sooner than a turn of puts, by the 180 s a batch may take or by
 half its reading time when that is less, so the batch its deadline cuts lands before the
 last commit's 30 s when it is answered at its first try; the absence check after a
