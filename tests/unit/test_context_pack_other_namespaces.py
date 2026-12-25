@@ -50,6 +50,7 @@ def _row(namespace: str, key: str, text: str, *, day: int = 1, **fields: Any) ->
         transcript=False,
         outside_scope=False,
         actor="human:lee",
+        source_class="asserted",
         version=1,
         tags=[],
     )
