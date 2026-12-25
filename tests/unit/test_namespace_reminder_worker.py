@@ -367,11 +367,15 @@ async def test_an_unloaded_revocation_list_holds_the_pass(land: Field) -> None:
     assert land.log == [] and land.tasks() == [] and land.fleet_reads == 0
 
 
-async def test_a_revocation_list_past_the_stale_bound_holds_the_pass(land: Field) -> None:
+async def test_a_revocation_list_past_the_stale_bound_holds_the_pass(
+    land: Field, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when a pass derives who can act from a revocation list this process last
     read longer ago than the bound a token check trusts, when it reads the fleet before
-    it holds, or when a list at the bound holds it."""
+    it holds, when a list at the bound holds it, or when the bound is another than the
+    setting's."""
     await land.add("team")
+    monkeypatch.setattr(app.settings, "jwt_revocation_max_stale_seconds", 900.0)
     bound = float(app.settings.jwt_revocation_max_stale_seconds)
     land.revocations_age_s = bound + 1
     assert await land.run() == (_outcome(), "")
@@ -379,6 +383,24 @@ async def test_a_revocation_list_past_the_stale_bound_holds_the_pass(land: Field
     assert land.log == [] and land.tasks() == []
     land.revocations_age_s = bound
     assert (await land.run())[0] == _outcome(namespaces=1, posted=1)
+    assert land.fleet_reads == 1
+
+
+async def test_a_list_that_passes_the_bound_during_a_pass_does_not_cut_it(
+    land: Field, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass judges the revocation list again after it started: the list is
+    judged once, where a pass starts, and a pass that started runs to its end."""
+    await land.add("a")
+    await land.add("b")
+    bound = float(app.settings.jwt_revocation_max_stale_seconds)
+
+    async def derive(org: str, namespace: str, now: datetime) -> Attention:
+        land.revocations_age_s = bound + 1
+        return await land.derive(org, namespace, now)
+
+    monkeypatch.setattr(app.stewardship, "attention", derive)
+    assert (await land.run())[0] == _outcome(namespaces=2, posted=2)
     assert land.fleet_reads == 1
 
 

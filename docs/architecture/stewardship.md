@@ -477,7 +477,9 @@ own process, and logs each read that fails; a serving process with sign-in requi
 also reports its own list on [`/v1/health`](../operations/monitoring.md#v1health) once
 it stopped refreshing, as `revocation_stale` and past the bound as
 `revocation_too_stale`. A pass the list holds posts and cancels nothing, and the next
-pass, an hour later, tries again. A namespace is read only when the
+pass, an hour later, tries again. The list is judged once, where a pass starts; a pass
+that started runs to its end: it starts no namespace later than 600 seconds and its
+deadline is 900 seconds. A namespace is read only when the
 deployment's workers may read it: one whose classification cannot be read is skipped,
 and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. A restricted
 namespace that is served is read only after the pass has written its

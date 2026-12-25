@@ -202,8 +202,10 @@ async def _trailing(org: str, namespace: str, unread: Sequence[HeadKey]) -> list
 class _Standing:
     """Whether each named steward of `org` can still act: its direct grant on the
     namespace, the revocation list (the org's own SCIM's too), and the org's groups that
-    have a member. The list is this process's, at whatever age it has: who calls judges
-    the age, a request by its token check and the reminder pass before its first read."""
+    have a member. The list is this process's, at whatever age it has, and no age is
+    judged here: the reminder pass holds before its first read, a request with a token
+    was checked against the same list, and a call with no token (sign-in not required)
+    and the curator's finding counts read it at any age."""
 
     org: str
     roles: dict[str, Role | None]

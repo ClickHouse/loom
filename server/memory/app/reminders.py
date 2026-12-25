@@ -5,15 +5,15 @@ nothing does.
 Naming the inbox is the opt-in, so the pass runs whatever the curator's switch and a
 namespace's curator mode are: it reads the two only to tell whether the namespace's
 finding counts are meant to be stored. It calls no model. It holds, reading nothing,
-until every live replica has the migration that adds the setting, and while this
-process's revocation list is unread or older than `jwt_revocation_max_stale_seconds`,
-the age past which a token is refused; the next pass tries again. The namespaces are
-read in key order from the cursor the worker supervisor stores, so a pass that was cut
-continues where it stopped and no replica keeps state. One namespace's turn runs under
-its lease: the two reads of the worker's own reminder tasks come first, and the
-namespace's content is read only when one of them leaves something to decide, only when
-the deployment's workers may read it, and for a restricted namespace only after the
-worker-access audit row is written.
+until every live replica has the migration that adds the setting and, where it starts,
+while this process's revocation list is unread or older than
+`jwt_revocation_max_stale_seconds`, the age past which a token is refused; the next
+pass tries again. The namespaces are read in key order from the cursor the worker
+supervisor stores, so a pass that was cut continues where it stopped and no replica
+keeps state. One namespace's turn runs under its lease: the two reads of the worker's
+own reminder tasks come first, and the namespace's content is read only when one of them
+leaves something to decide, only when the deployment's workers may read it, and for a
+restricted namespace only after the worker-access audit row is written.
 
 What waits is the stewardship attention of the namespace (`stewardship.attention`) and
 the counts of `waiting`: the pending proposals with the days the oldest has waited, the
