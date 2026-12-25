@@ -75,8 +75,9 @@ compliance = ["cryptography>=42"]
 langchain = ["langchain-core>=1.0,<2"]
 # LlamaIndex moves its memory API between minor versions.
 llamaindex = ["llama-index-core>=0.14,<0.15"]
-# The OpenAI Agents SDK is pre-1.0: each minor version may change its tool API.
-openai-agents = ["openai-agents>=0.24,<0.25"]
+# The OpenAI Agents SDK is pre-1.0: a minor version may change its tool API, so the range
+# ends at the newest minor the adapter tests have run against.
+openai-agents = ["openai-agents>=0.24,<0.31"]
 # CrewAI moves its memory API between minor versions.
 crewai = ["crewai>=1.15,<1.16"]
 # AutoGen is pre-1.0: each minor version may change its memory protocol.
