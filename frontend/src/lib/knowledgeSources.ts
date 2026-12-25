@@ -2086,6 +2086,26 @@ export function syncBadge(
   }
 }
 
+/** A sync block no turn has written: what `statusBadge` fills in around a status. */
+export const BLANK_SYNC: KnowledgeSourceSync = {
+  requested_at: "",
+  last_synced_at: "",
+  status: "",
+  documents_seen: 0,
+  changed: 0,
+  removed: 0,
+  unconverted: 0,
+  unconverted_reasons: {},
+  skipped: 0,
+  error: "",
+};
+
+/** `syncBadge` for a caller that holds a status and a few of the block's fields, not a
+ *  whole sync block. */
+export function statusBadge(status: string, extra: Partial<KnowledgeSourceSync> = {}): SyncBadge {
+  return syncBadge({ ...BLANK_SYNC, ...extra, status });
+}
+
 /** "40 documents listed · 3 written · 1 retired · 2 not converted · 1 skipped · 2 held by a
  *  suite"; "" before a first turn. The source's details list the held files. */
 export function syncCounts(sync: KnowledgeSourceSync): string {

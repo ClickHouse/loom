@@ -34,7 +34,7 @@ import dataclasses
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator, Container, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Container, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -3663,15 +3663,32 @@ async def request_full_sync(src: KnowledgeSource) -> None:
 
 
 async def save_sync_detail(src: KnowledgeSource, changes: dict[str, Any]) -> bool:
-    """Merge `changes` into the source's sync state now, re-read under the sources lease
-    as every write of it, keeping its stamp and every other key. False, writing nothing,
-    when the source is gone, replaced or a worker source; a failed write raises."""
+    """Merge `changes` into the source's sync state now (`edit_sync_detail`). False,
+    writing nothing, when the source is gone, replaced or a worker source; a failed write
+    raises."""
+
+    def merge(detail: dict[str, Any]) -> bool:
+        detail.update(changes)
+        return True
+
+    return await edit_sync_detail(src, merge)
+
+
+async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]], bool]) -> bool:
+    """Apply `edit` to the source's sync state detail, re-read under the sources lease as
+    every write of it, keeping its stamp and every other key, and write it when `edit`
+    returns True. False when nothing was written: the source is gone, replaced or a
+    worker source, or `edit` declined. A failed write raises."""
     async with sources_lease(src.org, src.namespace):
         with sequential_reads():
             fresh = await current_native_source(src)
         if fresh is None:
             return False
-        await _update_state(fresh, await _read_state(fresh), changes)
+        state = await _read_state(fresh)
+        detail = domain.json_object(state.get("detail", ""))
+        if not edit(detail):
+            return False
+        await _write_detail(fresh, state, detail)
     return True
 
 
@@ -3739,6 +3756,14 @@ async def _update_state(
     stamp."""
     detail = domain.json_object(state.get("detail", ""))
     detail.update(changes)
+    await _write_detail(src, state, detail)
+
+
+async def _write_detail(
+    src: KnowledgeSource, state: dict[str, str], detail: dict[str, Any]
+) -> None:
+    """Write `detail`, decoded from the sync state `state` read under the lease and
+    changed, back over that state, keeping its stamp."""
     await store.write_state(
         src.org,
         src.namespace,

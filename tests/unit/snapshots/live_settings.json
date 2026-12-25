@@ -553,6 +553,7 @@
  "session_brief_llm",
  "session_brief_max_windows",
  "session_brief_window_chars",
+ "source_probe_interval_seconds",
  "storage_frontend_assets_retry_max_s",
  "storage_frontend_assets_retry_s",
  "structured_profile_backoff_base_seconds",
