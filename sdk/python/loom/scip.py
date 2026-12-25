@@ -87,6 +87,7 @@ def _read(delta: str | Path, producer: str, commit: str) -> tuple[bytes, str, st
     try:
         fields = json.loads(data)
         named, base = str(fields["commit"]), str(fields.get("base", ""))
+        version = int(fields.get("delta_version", 1))
         symbols = (
             s.get("scip_symbol") for f in fields.get("files", ()) for s in f.get("symbols", ())
         )
@@ -103,8 +104,10 @@ def _read(delta: str | Path, producer: str, commit: str) -> tuple[bytes, str, st
     ):  # it would move the wrong watermark
         raise ValueError(f"{delta} holds {scheme} symbols, not {producer}'s")
     known = runpy.run_path(_converter())
-    if any((scheme, known["JVM_MANAGER"]) in heads for scheme in known["JVM_SCHEMES"]):
-        raise ValueError(f"{delta} holds JVM symbols, not {producer}'s")
+    if version == known["JVM_DELTA_VERSION"] or any(  # one of deletions alone has no symbol
+        (scheme, known["JVM_MANAGER"]) in heads for scheme in known["JVM_SCHEMES"]
+    ):
+        raise ValueError(f"{delta} is a JVM delta, not {producer}'s")
     return data, named, base
 
 

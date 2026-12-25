@@ -272,6 +272,23 @@ def test_jvm_symbols_are_not_sent_under_another_producer(
     assert server.parts == []
 
 
+def test_a_jvm_delta_of_deletions_alone_is_not_sent_under_another_producer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """It holds no symbol: its version is what tells it from another tier's deletions."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    (tmp_path / "index.scip").write_bytes(b"")
+    (tmp_path / "gone.txt").write_bytes(b"Greeter.java\0")
+    argv = [sys.executable, str(HARNESS / "scip_to_delta.py"), "--commit", SHA]
+    argv += ["--index", str(tmp_path / "index.scip"), "--deleted-files", str(tmp_path / "gone.txt")]
+    delta = tmp_path / "delta.json"
+    for producer, code in (("scip-jvm", 2), ("scip-python", 0)):
+        subprocess.run([*argv, "--producer", producer, "--dry-run", str(delta)], check=True)
+        assert json.loads(delta.read_bytes())["deleted_files"] == ["Greeter.java"]
+        assert _run("--delta", delta, producer="scip-python") == code
+        assert len(server.parts) == (code == 0)
+
+
 @pytest.mark.parametrize("namespace", ["", " \t"])
 def test_a_blank_namespace_is_refused_before_the_first_part(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, namespace: str
