@@ -60,7 +60,7 @@ tests:
               kind: answer
             exp_annotations:
               summary: The oldest answer in flight has run 3.0 times its budget
-              description: loom_inflight_oldest_age_s_seconds{kind="answer"} by instance names the process. When the work reached twice its budget, that process logged one warning "work in flight at N times its budget" naming the kind, the operation and the request id; the ledger row the work writes when it ends names it too.
+              description: loom_inflight_oldest_budget_ratio{kind="answer"} by instance names the process. When the work reached twice its budget, that process logged one warning "work in flight at N times its budget" naming the kind, the operation and the request id; the ledger row the work writes when it ends names it too.
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomstuckwork
   - name: work that ends within ten minutes at twice its budget, and work under it
     interval: 1m

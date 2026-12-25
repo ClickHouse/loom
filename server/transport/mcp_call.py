@@ -1224,6 +1224,7 @@ async def _bind_caller_identity(
     from server.observability.traffic_class import bind_claimed_class
 
     bind_current_consumer(arguments, auth)
+    inflight.resolve_budget()  # the consumer's budget, not a batch's earlier entry's
     bind_claimed_class(auth)
 
     request_id = str(uuid.uuid4())

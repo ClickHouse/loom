@@ -546,17 +546,17 @@ budget, for `stuckWorkFor` (10 minutes). The alert's `kind` label names which:
   `LOOM_ASSISTANT_ANSWER_TTL_S`;
 - a `live_leg` is one leg of a live read, against the deadline of the read that runs it.
 
-Each process exports the `loom.inflight.*` gauges for its own work, so this query names the
-process and the transport:
+Each process exports the `loom.inflight.*` gauges for its own work, so this query, with the
+alert's `kind`, names the process and the transport whose ratio fired:
 
 ```promql
-max by (instance, loom_transport) (loom_inflight_oldest_age_s_seconds{kind="request"})
+max by (instance, loom_transport) (loom_inflight_oldest_budget_ratio{kind="request"})
 ```
 
 The work is still running, so no ledger row names it yet. When an entry first reaches
 twice its budget, the process logs one warning, `work in flight at N times its budget`,
 with `kind`, `op` (`-` for an answer or a leg), `request` (the request id), `age_s` and
-`budget_s`, and no tenant, argument or content. At the chart's defaults the alert fires
+`budget_s` (in seconds), and no tenant, argument or content. At the chart's defaults the alert fires
 about ten minutes after that line.
 
 First step, by kind:

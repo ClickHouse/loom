@@ -509,9 +509,7 @@ def hold_long_poll(op: Any, payload: Any) -> None:
     from server.core import tenant_slots
     from server.observability import inflight
 
-    tenant_slots.hold_long_poll(op, payload)
-    if "wait_seconds" in op.input_model.model_fields:
-        inflight.extend(float(getattr(payload, "wait_seconds", 0) or 0))
+    inflight.extend(tenant_slots.hold_long_poll(op, payload))
 
 
 def begin_call() -> None:

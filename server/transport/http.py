@@ -1191,6 +1191,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
 
             # The token is verified: its `consumer` claim, else the body's field, else its class.
             bind_current_consumer(raw_body, auth)
+            inflight.resolve_budget()  # the consumer's budget
             # The audience the call reads for, bound from the gate to the response.
             bound, delegation = await _audience(op, request, call, payload)
             slots.enter_context(reach.bound(bound, delegation=delegation))

@@ -29,5 +29,5 @@ groups:
           job: __JOB__
         annotations:
           summary: 'The oldest {{ $labels.kind }} in flight has run {{ printf "%.1f" $value }} times its budget'
-          description: 'loom_inflight_oldest_age_s_seconds{kind="{{ $labels.kind }}"} by instance names the process. When the work reached twice its budget, that process logged one warning "work in flight at N times its budget" naming the kind, the operation and the request id; the ledger row the work writes when it ends names it too.'
+          description: 'loom_inflight_oldest_budget_ratio{kind="{{ $labels.kind }}"} by instance names the process. When the work reached twice its budget, that process logged one warning "work in flight at N times its budget" naming the kind, the operation and the request id; the ledger row the work writes when it ends names it too.'
           runbook_url: __RUNBOOK_URL__#loomstuckwork

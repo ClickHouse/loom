@@ -307,12 +307,18 @@ def to_request() -> None:
         slot.move(slot.request_counts)
 
 
-def hold_long_poll(op: Any, payload: Any) -> None:
+def hold_long_poll(op: Any, payload: Any) -> float:
     """Move a validated long-poll (an op whose input waits `wait_seconds` above 0) to the
     held pools (`to_held`); when they are full it waits as a request. Called once the
-    request holds its org's slot, so the move counts it against the held cap."""
-    if "wait_seconds" in op.input_model.model_fields and getattr(payload, "wait_seconds", 0) > 0:
-        to_held()
+    request holds its org's slot, so the move counts it against the held cap. Returns the
+    seconds it may wait, 0 for a call that is no long-poll."""
+    if "wait_seconds" not in op.input_model.model_fields:
+        return 0.0
+    wait = float(getattr(payload, "wait_seconds", 0))
+    if wait <= 0:
+        return 0.0
+    to_held()
+    return wait
 
 
 @contextmanager

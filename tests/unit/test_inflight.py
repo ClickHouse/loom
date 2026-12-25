@@ -4,6 +4,7 @@ gauges read from them, and the one warning an entry logs at twice its budget."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import logging
 from collections.abc import Iterator
@@ -24,10 +25,12 @@ from server.core.diagnostics import private_work
 from server.core.logging_config import request_id_var
 from server.core.request_work import RequestWork
 from server.observability import budgets, inflight, invocation
+from server.observability.budget_shape import note_budget_shape
+from server.observability.consumer import set_current_consumer
 from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from server.settings.catalog import OP_BUDGETS_P99_MS
+from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
 from server.transport import _common, gates, mcp_call
 from tests.unit._mcp_request import handle_request
 from tests.unit.clock_fake import ManualClock
@@ -106,38 +109,67 @@ def test_an_entry_without_a_budget_adds_no_ratio(clock: ManualClock) -> None:
     assert inflight.snapshot()[("answer", "mcp")] == inflight.Reading(2, 5.0, 0.0)
 
 
-def test_a_long_polls_wait_extends_its_budget() -> None:
+def test_a_requests_budget_follows_its_consumer_and_its_noted_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
+    monkeypatch.setattr(settings, "latency_budget_overrides_by_consumer", '{"bench": {"*": "10x"}}')
+    base_s = OP_BUDGETS_P99_MS["memory.delete"] / 1000
+    kinds_s = OP_SHAPE_BUDGETS_P99_MS["memory.delete"]["kinds"] / 1000
+
+    def request() -> None:  # in a context of its own: the consumer and shape stay in it
+        set_current_consumer("")
+        note_budget_shape("")  # no request in flight: nothing to resolve
+        with inflight.track("request", "http") as entry:
+            assert entry is not None
+            inflight.set_budget("memory.delete")
+            assert entry.budget_s == pytest.approx(base_s)
+            set_current_consumer("bench")
+            inflight.resolve_budget()  # as a transport does once it binds the consumer
+            assert entry.budget_s == pytest.approx(base_s * 10)
+            note_budget_shape("kinds")
+            assert entry.budget_s == pytest.approx(kinds_s * 10)
+
+    contextvars.copy_context().run(request)
+
+
+def test_a_long_polls_wait_extends_its_budget(clock: ManualClock) -> None:
     inflight.extend(20)  # no request in flight: nothing to extend
     with inflight.track("request", "http") as entry:
         assert entry is not None
         inflight.extend(20)
-        assert entry.budget_s is None  # no budget yet, so none to extend
+        assert entry.limit_s() is None  # no budget, so no ratio, whatever the wait
         inflight.set_budget("memory.search")
         budget = entry.budget_s
         assert budget is not None
-        inflight.extend(20)
         inflight.extend(0)
-        assert entry.budget_s == pytest.approx(budget + 20)
+        assert entry.limit_s() == pytest.approx(budget + 20)
+        inflight.resolve_budget()  # a budget resolved again keeps the wait
+        assert entry.limit_s() == pytest.approx(budget + 20)
+        clock.advance(budget + 20)
+        assert inflight.snapshot()[("request", "http")].max_ratio == pytest.approx(1.0)
 
 
 def test_a_long_poll_held_by_its_transport_extends_the_budget_by_its_wait(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    held: list[Any] = []
-    monkeypatch.setattr(tenant_slots, "hold_long_poll", lambda op, p: held.append(p))
+    held: list[bool] = []
+
+    def to_held() -> bool:
+        held.append(True)
+        return True
+
+    monkeypatch.setattr(tenant_slots, "to_held", to_held)
     pull = OPERATIONS_BY_NAME["task.pull"]
     payload = pull.input_model.model_construct(wait_seconds=25)
     other = OPERATIONS_BY_NAME["memory.search"]
     with inflight.track("request", "http") as entry:
         assert entry is not None
-        inflight.set_budget(pull.name)
-        budget = entry.budget_s
-        assert budget is not None
         _common.hold_long_poll(pull, payload)
-        assert entry.budget_s == pytest.approx(budget + 25)
+        assert entry.extended_s == pytest.approx(25)
         _common.hold_long_poll(other, payload)  # its input has no wait
-        assert entry.budget_s == pytest.approx(budget + 25)
-    assert held == [payload, payload]
+        assert entry.extended_s == pytest.approx(25)
+    assert held == [True]
 
 
 def test_private_work_opens_no_entry_and_a_marked_request_is_left_out(
@@ -153,6 +185,26 @@ def test_private_work_opens_no_entry_and_a_marked_request_is_left_out(
         clock.advance(10)
         assert _counts("request") == {"http": 0, "mcp": 0, "other": 0}
         assert entry in registry
+
+
+def test_a_later_entry_of_a_marked_batch_is_left_out_with_its_answer(
+    clock: ManualClock, caplog: pytest.LogCaptureFixture, registry: set[inflight.Entry]
+) -> None:
+    caplog.set_level(logging.WARNING, logger=inflight.__name__)
+    with request_work.http_owner({}):
+        with inflight.track("request", "mcp"):
+            inflight.attach_work(request_work.begin())
+            assert request_work.mark_mirrored()
+        with inflight.track("request", "mcp") as later:
+            inflight.attach_work(request_work.begin())  # each entry's bag is fresh
+            inflight.set_budget("memory.search")
+            answer = inflight.open_entry("answer", transport="mcp", budget_s=1)
+            clock.advance(1000)
+            assert registry == {later, answer}
+            assert _counts("request") == _counts("answer") == {"http": 0, "mcp": 0, "other": 0}
+            assert caplog.messages == []
+    assert answer is not None
+    answer.close()
 
 
 def test_a_mirrored_answer_opens_no_entry(
@@ -296,17 +348,22 @@ def op_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, lis
 
 
 @pytest.mark.parametrize("key", ["k", "fails"])
-def test_an_http_op_is_in_flight_under_its_op_budget_until_it_answers(
-    op_client: tuple[TestClient, list[Any]], registry: set[inflight.Entry], key: str
+def test_an_http_op_is_in_flight_under_its_consumers_budget_until_it_answers(
+    op_client: tuple[TestClient, list[Any]],
+    registry: set[inflight.Entry],
+    monkeypatch: pytest.MonkeyPatch,
+    key: str,
 ) -> None:
     http, seen = op_client
+    # alice's token falls back to its subject class.
+    monkeypatch.setattr(settings, "latency_budget_overrides_by_consumer", '{"user": {"*": "3x"}}')
     body = {"org": "o", "namespace": "n", "agent": "a", "memory_key": key, "reason": "t"}
     headers = {"Authorization": "Bearer t", "X-Request-Id": "req-7"}
     r = http.post("/v1/memory.unlock", json=body, headers=headers)
     assert r.status_code == (200 if key == "k" else 500)
     ((entry, bag_attached),) = seen
     op = OPERATIONS_BY_NAME["memory.unlock"]
-    budget_s = budgets.effective_budget_ms(op.name, op.budget_p99_ms, consumer="") / 1000
+    budget_s = op.budget_p99_ms * 3 * settings.latency_budget_multiplier / 1000
     assert (entry.kind, entry.transport, entry.op) == ("request", "http", "memory.unlock")
     assert entry.budget_s == pytest.approx(budget_s)
     assert entry.request_id == "req-7" and bag_attached
@@ -321,16 +378,18 @@ class _ProbeOut(BaseModel):
     text: str = ""
 
 
-def test_an_mcp_tool_call_is_in_flight_under_its_op_budget_with_its_request_id(
+def test_an_mcp_tool_call_is_in_flight_under_its_budget_with_its_request_id(
     monkeypatch: pytest.MonkeyPatch, registry: set[inflight.Entry]
 ) -> None:
     seen: list[tuple[Any, ...]] = []
 
     async def handler(inp: _ProbeIn) -> _ProbeOut:
         (entry,) = registry
+        by_consumer = entry.budget_s
+        note_budget_shape("deep")
         rid = request_id_var.get()
-        seen.append((entry.kind, entry.transport, entry.op, entry.budget_s, entry.request_id, rid))
-        seen.append((entry.work is request_work.current(),))
+        seen.append((entry.kind, entry.transport, entry.op, entry.request_id, rid))
+        seen.append((by_consumer, entry.budget_s, entry.work is request_work.current()))
         return _ProbeOut(text=inp.text)
 
     async def no_defaults(*_: Any, **__: Any) -> None:
@@ -345,6 +404,11 @@ def test_an_mcp_tool_call_is_in_flight_under_its_op_budget_with_its_request_id(
         required_role=Role.VIEWER,
     )
     monkeypatch.setitem(OP_BUDGETS_P99_MS, op.name, 1500)
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS, op.name, {"deep": 6000})
+    # A call with no token is the anonymous class's.
+    monkeypatch.setattr(
+        settings, "latency_budget_overrides_by_consumer", '{"anonymous": {"*": "3x"}}'
+    )
     monkeypatch.setitem(OPERATIONS_BY_NAME, op.name, op)
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_test_inflight_probe", op)
     monkeypatch.setattr(mcp_call, "_caller_defaults", no_defaults)
@@ -352,9 +416,11 @@ def test_an_mcp_tool_call_is_in_flight_under_its_op_budget_with_its_request_id(
     call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
     answer = asyncio.run(handle_request(call))
     assert answer is not None and answer["result"]["isError"] is False
-    (kind, transport, op_name, budget_s, entry_rid, bound_rid), (bag_attached,) = seen
+    (kind, transport, op_name, entry_rid, bound_rid), (by_consumer, by_shape, bag_attached) = seen
     assert (kind, transport, op_name) == ("request", "mcp", op.name)
-    assert budget_s == pytest.approx(1.5 * settings.latency_budget_multiplier)
+    multiplier = settings.latency_budget_multiplier
+    assert by_consumer == pytest.approx(1.5 * 3 * multiplier)
+    assert by_shape == pytest.approx(6 * 3 * multiplier)
     assert entry_rid == bound_rid and entry_rid and bag_attached
     assert registry == set()
 
@@ -397,18 +463,19 @@ def test_the_gauges_read_each_series_and_survive_a_corrupt_entry(clock: ManualCl
 
 
 def test_an_entry_logs_one_stuck_line_when_it_first_reaches_twice_its_budget(
-    clock: ManualClock, caplog: pytest.LogCaptureFixture
+    clock: ManualClock, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     caplog.set_level(logging.WARNING, logger=inflight.__name__)
-    budgets.get_overrides().set("memory.search", 1000)
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
+    budgets.get_overrides().set("memory.search", 200)
     try:
         with inflight.track("request", "http"):
             inflight.set_budget("memory.search")
             inflight.note_request("r-1")
-            clock.advance(1.9)
+            clock.advance(0.3)
             inflight.snapshot()
             assert caplog.messages == []
-            clock.advance(0.1)
+            clock.advance(0.2)
             inflight.snapshot()
             clock.advance(1)
             for _ in range(3):
@@ -416,13 +483,14 @@ def test_an_entry_logs_one_stuck_line_when_it_first_reaches_twice_its_budget(
     finally:
         budgets.get_overrides().clear("memory.search")
     assert caplog.messages == [
-        "work in flight at 2.0 times its budget: kind=request op=memory.search request=r-1 "
-        "age_s=2 budget_s=1"
+        "work in flight at 2.5 times its budget: kind=request op=memory.search request=r-1 "
+        "age_s=0.500 budget_s=0.200"
     ]
     caplog.clear()
     inflight.open_entry("answer", transport="http", budget_s=10)
     clock.advance(20)
     inflight.snapshot()
     assert caplog.messages == [
-        "work in flight at 2.0 times its budget: kind=answer op=- request=- age_s=20 budget_s=10"
+        "work in flight at 2.0 times its budget: kind=answer op=- request=- age_s=20.000 "
+        "budget_s=10.000"
     ]
