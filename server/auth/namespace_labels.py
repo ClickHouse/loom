@@ -1256,10 +1256,12 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
     target, and whether the list was cut at `LAPSE_PREVIEW_TARGETS_MAX`. A target is
     listed only when it holds rows, or entries no count has estimated yet, and the caller
     reads it: one the gate refuses or cannot verify leaves no trace, its name, its count
-    or its absence. The gate is asked about `_GATE_CHECKS_AT_ONCE` targets at a time, in
-    order, until more than the bound are listed, and keeps none of its checks for a repeat
-    of the call: they decide what the reply lists, not a namespace the call acts on."""
+    or its absence, and one it cannot verify marks the request the server's. The gate is
+    asked about `_GATE_CHECKS_AT_ONCE` targets at a time, in order, until more than the
+    bound are listed, and keeps none of its checks for a repeat of the call: they decide
+    what the reply lists, not a namespace the call acts on."""
     from server.auth import authz
+    from server.auth.fail_closed import note_answered_unverified
     from server.operations.base import Role
 
     newly = await newly_lapsing(org, change)
@@ -1272,6 +1274,9 @@ async def lapse_preview(org: str, change: GrantChange) -> tuple[list[Withheld], 
             verdicts = await gather_or_cancel(
                 *(authz.row_reach(org, t, Role.VIEWER) for t in chunk)
             )
+            if None in verdicts:
+                # A target hidden because its grant could not be read is the server's answer.
+                note_answered_unverified()
             out.extend(
                 Withheld(t, sum(r.est_rows for r in live[t]), all(r.est_rows for r in live[t]))
                 for t, verdict in zip(chunk, verdicts, strict=True)

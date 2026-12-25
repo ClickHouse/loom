@@ -22,7 +22,7 @@ import pytest
 from server.auth import authz, directory, namespace_labels, sharing
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.code.app import repo_audience
-from server.core import grant_cache
+from server.core import grant_cache, request_work
 from server.core.errors import AuthInsufficientError, PreconditionFailedError
 from server.core.grant_cache import GrantMap
 from server.core.label_scope import GrantChange, Primitives, Removal, Withheld
@@ -127,11 +127,19 @@ async def test_a_target_the_caller_does_not_read_leaves_no_trace(world: Any) -> 
     assert replies[0] == replies[1] == ([("t1", 4, True)], False)
 
 
-async def test_an_unverified_reach_drops_the_target(world: Any) -> None:
+async def test_an_unverified_reach_drops_the_target_and_marks_the_request(world: Any) -> None:
+    """Fails when a target whose grant could not be read is listed, or leaves the request
+    unmarked, so an outage counts as a whole answer; a target the caller does not read
+    marks nothing."""
     summary, reach = world
     summary.entries = [Removal("t1", "n", 0, "everyone", est_rows=4)]
+    bag = request_work.begin()
+    reach["t1"] = False
+    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([], False)
+    assert not bag.answered_unverified
     reach["t1"] = None
     assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([], False)
+    assert bag.answered_unverified
 
 
 async def test_a_descendant_with_its_own_grant_is_not_listed(world: Any) -> None:

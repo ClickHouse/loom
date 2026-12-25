@@ -759,8 +759,9 @@ shadow rows the caller cannot read; an entry no count has estimated yet adds not
 its target is listed as not counted (`counted: false`), its rows a lower bound. A target
 is listed only when it holds rows, or entries not yet counted, and the caller reads it
 (`authz.row_reach` answers yes): a target the caller does not read, or whose reach cannot
-be verified, leaves no name, count or absence in the reply. The gate is asked about 16
-targets at a time, in order, and none of its checks is kept for a repeat of the call. The
+be verified, leaves no name, count or absence in the reply, and one whose reach cannot be
+verified marks the answer as the server's. The gate is asked about 16 targets at a time,
+in order, and none of its checks is kept for a repeat of the call. The
 list is cut at `LAPSE_PREVIEW_TARGETS_MAX` (200) after that filter, and the gate is asked
 about no batch past the one that lists the 201st target. The default label's dry run
 applies both settings it changes, the default label and `working_for`, before it counts.
