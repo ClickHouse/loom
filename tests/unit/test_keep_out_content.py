@@ -315,10 +315,10 @@ async def test_a_held_version_names_the_erasure_on_a_deferral_already_waiting(
     address again would cancel, is left as it is rather than written again as the
     erasure's, which no listing cancels."""
 
-    async def waiting(org: str, ns: str, *, source_name: str) -> set[str]:
-        return {URI}
+    async def waiting(org: str, ns: str, uris: Any, *, source_name: str) -> set[str]:
+        return set(uris)
 
-    monkeypatch.setattr(document_removals, "deferred_uris", waiting)
+    monkeypatch.setattr(document_removals, "waiting_on_hold", waiting)
     sync.held = HeldSet({}, {URI: (7,)})
     assert await _write(URI, "Questions go to ana@acme.com") is False
     [deferred] = sync.records

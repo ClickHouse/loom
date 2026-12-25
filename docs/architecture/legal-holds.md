@@ -154,6 +154,7 @@ The Holds and erasures page, `loom holds show` and `would_run` count these recor
 | The privacy purge of a removed document, and its repair of a live head     | the removal's privacy cause                                   | Deleted for good once an evaluator for the cause is registered; until then it waits.  |
 | A complete listing's retirement of a mirrored source's copy, in the mirror | `store_retired`                                               | Retired, unless the store lists it again first.                                       |
 | A repository document whose file left the tree or the selection            | `store_retired` under `repo:<id>`, change `retirement_queue`  | Cancelled: the repository's next ingest pass retires the document.                    |
+| A revalidation pass's retirement of a copy its upstream answered gone      | `store_retired`                                               | Retired.                                                                              |
 
 A sync turn reads the holds once and checks each document before it asks the store
 whether the document is gone, and a document already recorded is not asked about again,

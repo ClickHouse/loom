@@ -40,12 +40,10 @@ import uuid
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
 from itertools import groupby
 from typing import Any, Literal
 
 from server.core.ch import sequential_reads
-from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.errors import HoldsUnreadableError, LegalHoldError, OverloadedError
 from server.core.logging_config import log_value
 from server.core.pg_lease import PublicationPending
@@ -59,6 +57,7 @@ from server.knowledge.domain.removals import (
     RETIREMENT_QUEUE,
     Removal,
     decision_subject,
+    deferred_ns,
 )
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.store import document_removals as removals_store
@@ -512,14 +511,6 @@ async def _cancel(
     result.cancelled += len(written)
 
 
-def _deferred_ns(r: Removal) -> int:
-    """The first nanosecond of the millisecond the record was deferred in: a head written
-    in that millisecond counts as newer."""
-    if r.changed_at is None:
-        return 0
-    return (as_aware_utc(r.changed_at) - UNIX_EPOCH) // timedelta(milliseconds=1) * 1_000_000
-
-
 def _sync_owned(r: Removal, head: documents.DocumentRow | None) -> bool:
     """Whether the head is still the sync worker's unchanged write: live, written by the
     sync worker with the record's source tag, and older than the deferral."""
@@ -529,7 +520,7 @@ def _sync_owned(r: Removal, head: documents.DocumentRow | None) -> bool:
         and head.actor == SYNC_WORKER_ACTOR
         and source_tag(r.source_name) in head.tags
         and r.changed_at is not None
-        and head.version < _deferred_ns(r)
+        and head.version < deferred_ns(r)
     )
 
 

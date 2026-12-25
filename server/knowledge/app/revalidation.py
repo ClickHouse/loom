@@ -15,8 +15,8 @@ changed child record as a new version through its kind's write path. Once it has
 through every copy, the pass retires each one it reported gone and the address each one
 it reported moved left (`_apply`). A pass it stopped early applies neither: its report
 may follow a failure it misread, so the cursor stays before the first copy it reported,
-and the next pass reads that copy again. A pass the turn's bounds stopped hands fewer
-copies next time (`domain.revalidation.next_take`), so a later one completes.
+and the next pass reads that copy again. A stopped pass hands fewer copies next time
+(`domain.revalidation.next_take`), so a later one completes.
 
 Where the rotation stands is kept in the source's sync state under `revalidate`
 (`server/knowledge/domain/revalidation.py`), over the entry the turn read, so a key a
@@ -59,6 +59,8 @@ log = logging.getLogger("loom.knowledge.revalidation")
 
 # Appended to the turn's `log_comment`, so the pass's statements group under the turn.
 QUERY_TAG = "knowledge.revalidation"
+
+_Report = Literal["gone", "moved"]  # what the revalidator reported of a copy
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,7 +223,7 @@ async def run_phase(
     else:
         r = advance(r, scan.scanned_to, ended=scan.ended, now=now)
     if picked:  # a pass that handed nothing says nothing of how many copies fit
-        r = replace(r, take=next_take(take, limit, stopped=stopped, reached=reached))
+        r = replace(r, take=next_take(take, limit, stopped=stopped, reached=reached, done=done))
     partial = bool(stopped) or scan.cut
     outcome = "partial" if partial else "complete"
     _record(turn, stored, r, outcome, result, applied)
@@ -315,17 +317,19 @@ def _processed(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> 
     return max(0, min(len(picked), got))
 
 
-def _reports(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> dict[int, bool]:
-    """The copies of `picked` the revalidator reported, by their place in it, in order:
-    True for one it named gone, False for one it named moved. A move to the copy's own
-    address leaves no address behind and is no report."""
+def _reports(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> dict[int, _Report]:
+    """The copies of `picked` the revalidator reported, by their place in it, in order,
+    each with what it reported. A move to the copy's own address leaves no address behind
+    and is no report."""
     gone = set(result.gone) - {""}
     moved = {m.file_id: m.new_uri for m in result.moved if m.file_id}
-    return {
-        i: copy.file_id in gone
-        for i, copy in enumerate(picked)
-        if copy.file_id in gone or moved.get(copy.file_id, copy.source_uri) != copy.source_uri
-    }
+    reports: dict[int, _Report] = {}
+    for i, copy in enumerate(picked):
+        if copy.file_id in gone:
+            reports[i] = "gone"
+        elif moved.get(copy.file_id, copy.source_uri) != copy.source_uri:
+            reports[i] = "moved"
+    return reports
 
 
 def _checked_prefix(picked: Sequence[RevalidationCopy], result: RevalidateResult) -> int:
@@ -371,12 +375,12 @@ async def _apply(
         turn,
         out_of_time=lambda: bool(run.cut_by()),
     )
-    kinds = [gone for i, gone in reports.items() if picked[i].source_uri in applied]
+    kinds = [kind for i, kind in reports.items() if picked[i].source_uri in applied]
     places = list(reports)
     return _Applied(
         places[done] if done < len(places) else len(picked),
-        retired=kinds.count(True),
-        relocated=kinds.count(False),
+        retired=kinds.count("gone"),
+        relocated=kinds.count("moved"),
     )
 
 

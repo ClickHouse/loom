@@ -17,8 +17,10 @@ import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final, Literal, Protocol, get_args
+
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 
 KINDS: Final = ("privacy", "restorable")
 STATES: Final = ("candidate", "deferred", "removed", "purged", "cancelled")
@@ -223,6 +225,15 @@ class Removal:
     listing_count: int = 0
     listing_digest: str = ""
     profile_digest: str = ""
+
+
+def deferred_ns(r: Removal) -> int:
+    """The first nanosecond of the millisecond the record was deferred in: a head written
+    in that millisecond counts as newer. The release leg runs a deferral only while the
+    address's head is older than this."""
+    if r.changed_at is None:
+        return 0
+    return (as_aware_utc(r.changed_at) - UNIX_EPOCH) // timedelta(milliseconds=1) * 1_000_000
 
 
 def _newest(

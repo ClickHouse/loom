@@ -600,6 +600,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await R.deferred_uris(ORG, NS, source_name="drive", ch=ch)
+    await R.deferred_of(ORG, NS, [h], source_name="drive", ch=ch)
     await R.deferred_namespaces(ch=ch)
     held = held_params(ORG, [NS], owners={})
     await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)

@@ -138,22 +138,29 @@ def test_advance_moves_the_cursor_and_an_ended_rotation_becomes_the_previous_one
 
 
 @pytest.mark.parametrize(
-    ("take", "stopped", "reached", "after"),
+    ("take", "stopped", "reached", "done", "after"),
     [
-        (1000, "", 1000, 0),  # complete at the setting's count: stays there
-        (120, "", 120, 240),  # complete: doubles
-        (600, "", 600, 0),  # twice is past the setting: its count again
-        (10, "", 10, TAKE_MIN),  # doubled to the least at the least
-        (1000, "deadline", 120, 120),  # cut: what it reached
-        (1000, "deadline", 3, TAKE_MIN),  # cut early: the least
-        (120, "rate_limited", 30, 120),  # the rate says nothing of time
-        (1000, "rate_limited", 30, 0),
+        (1000, "", 1000, 1000, 0),  # complete at the setting's count: stays there
+        (120, "", 120, 120, 240),  # complete: doubles
+        (600, "", 600, 600, 0),  # twice is past the setting: its count again
+        (10, "", 10, 10, TAKE_MIN),  # doubled to the least at the least
+        (1000, "deadline", 120, 120, 120),  # cut: what it reached
+        (1000, "deadline", 3, 3, TAKE_MIN),  # cut early: the least
+        (1000, "deadline", 0, 0, TAKE_MIN),  # cut before the first copy: the least
+        (1000, "rate_limited", 120, 40, 120),  # a stop of either kind: what it reached
+        (120, "rate_limited", 30, 30, TAKE_MIN),
+        (1000, "rate_limited", 0, 0, TAKE_MIN),
+        # Stopped behind a copy it reported first: exactly what it reached, so the next
+        # pass, which starts on that copy, fits.
+        (1000, "rate_limited", 10, 0, 10),
+        (1000, "deadline", 3, 0, 3),
+        (1000, "rate_limited", 120, 0, 120),
     ],
 )
-def test_the_next_take_shrinks_after_a_cut_and_grows_back_after_a_complete_pass(
-    take: int, stopped: str, reached: int, after: int
+def test_the_next_take_shrinks_after_a_stop_and_grows_back_after_a_complete_pass(
+    take: int, stopped: str, reached: int, done: int, after: int
 ) -> None:
-    assert next_take(take, 1000, stopped=stopped, reached=reached) == after
+    assert next_take(take, 1000, stopped=stopped, reached=reached, done=done) == after
 
 
 def test_a_pass_takes_the_rotations_take_within_the_setting() -> None:

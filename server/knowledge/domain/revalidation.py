@@ -12,10 +12,10 @@ visits the addresses in the order the previous one did, so that bound grows alon
 first copy whose bound is within the age ends the pass, since every later copy was
 checked later still.
 
-A pass the turn's bounds stopped hands fewer copies next time (`next_take`), down to
-`TAKE_MIN` or as many as it got through, and each pass that completes doubles that back
-toward the setting: a pass stopped every turn would otherwise never complete, and only a
-complete pass retires a copy.
+A stopped pass, by the turn's bounds or by the upstream's rate or budget, hands fewer
+copies next time (`next_take`), as many as it got through, and each pass that completes
+doubles that back toward the setting: a pass stopped every turn would otherwise never
+complete, and only a complete pass retires a copy.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from typing import Any, Final, Literal, get_args
 MARKS_MAX = 24  # not a setting: marks a rotation keeps, halved when over, the last kept
 PAGE = 500  # not a setting: copies one page read returns
 SCAN_PAGES = 40  # not a setting: pages one pass reads, so it scans 20,000 copies at most
-TAKE_MIN = 50  # not a setting: the fewest copies a pass hands after the turn's bounds stopped one
+TAKE_MIN = 50  # not a setting: the fewest copies a pass hands after a stopped one (`next_take`)
 
 STATE_KEY = "revalidate"  # the sync state's key of the rotation
 # How the last pass ended, as its `last` entry says; '' before the first.
@@ -185,19 +185,22 @@ def taken(r: Rotation, limit: int) -> int:
     return min(limit, r.take or limit)
 
 
-def next_take(take: int, limit: int, *, stopped: str, reached: int) -> int:
+def next_take(take: int, limit: int, *, stopped: str, reached: int, done: int) -> int:
     """The `take` the next pass starts from, after a pass that handed at most `take` of
     the setting's `limit`, was stopped by the turn's bounds (`deadline`), the upstream's
-    rate (`rate_limited`) or nothing (''), and got through `reached` copies. A pass the
-    bounds stopped shrinks it to what it reached, `TAKE_MIN` at the least; one the rate
-    stopped says nothing of time and keeps it; a complete one doubles it. 0 once it
-    reaches `limit`, so a raised setting applies at once."""
-    if stopped == "rate_limited":
-        n = take
-    elif stopped:
-        n = max(TAKE_MIN, reached)
-    else:
+    rate or budget (`rate_limited`) or nothing (''), got through `reached` copies and is
+    done with the first `done`. A stopped pass applies nothing, and one stopped the same
+    way every turn would never complete, so a stop of either kind shrinks it to what the
+    pass reached, `TAKE_MIN` at the least. A pass done with none of the copies it reached
+    stopped behind a copy it reported, which the next pass starts on: that pass hands
+    exactly what this one reached, so it fits and applies the report. A complete pass
+    doubles it. 0 once it reaches `limit`, so a raised setting applies at once."""
+    if not stopped:
         n = max(TAKE_MIN, take * 2)
+    elif reached and not done:
+        n = reached
+    else:
+        n = max(TAKE_MIN, reached)
     return 0 if n >= limit else n
 
 

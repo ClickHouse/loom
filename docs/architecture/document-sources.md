@@ -410,12 +410,14 @@ runs none.
   address. Each retirement is decided by `lookup`, as a sync's own move check decides the
   retirement of the address an item left: a copy that is no longer the source's is left
   alone, and a copy a legal hold covers gets a deferred `store_retired` record instead,
-  which the hold's release retires, unless its retirement already waits on a hold, so a
-  held copy read again in a later rotation writes no second record. The held copies are
-  deferred and the others retired a page at a time, the turn's bounds asked before each
-  page and each retirement. The source is read again before the first retirement, so one
-  removed during the re-reads retires nothing. A copy is retired only by that per-item
-  answer, never for being absent from a listing.
+  which the hold's release retires. A copy whose retirement already waits on a hold gets
+  no second record, so a held copy read again in a later rotation writes none; a deferral
+  older than the address's head waits on nothing, since the release cancels it, so that
+  copy gets a new one. Only the records of the held addresses are read to tell. The held
+  copies are deferred and the others retired a page at a time, the turn's bounds asked
+  before each page and each retirement. The source is read again before the first
+  retirement, so one removed during the re-reads retires nothing. A copy is retired only
+  by that per-item answer, never for being absent from a listing.
 - **What a partial pass keeps.** A pass the revalidator ended early applies no `gone` and
   no `moved`, not even for the copies before the stop: a stop often follows an auth or
   rate failure the revalidator may have misread. Its cursor moves only over the copies it
@@ -425,12 +427,15 @@ runs none.
   it as above; one that picked none moves the cursor over every page it read. A pass whose
   retirements the turn's bounds stop keeps its cursor before the first copy it did not
   retire. Each is recorded `partial`.
-- **Fewer copies after a cut.** The pass hands at most the rotation's `take`, the
-  setting's count when it holds none. A pass the turn's bounds stopped sets `take` to the
-  copies it got through, 50 at the least, and each complete pass doubles it until it
-  reaches the setting's count again. A pass the turn's bounds stop every turn would
-  otherwise never complete, and so never retire a copy. A pass the upstream's rate
-  stopped leaves `take` as it was.
+- **Fewer copies after a stop.** The pass hands at most the rotation's `take`, the
+  setting's count when it holds none. A pass that stopped, on the turn's bounds or on the
+  upstream's rate or budget, sets `take` to the copies it got through, 50 at the least,
+  and each complete pass doubles it until it reaches the setting's count again. A pass
+  stopped the same way every turn would otherwise never complete, and so never retire a
+  copy. A pass that stopped behind a copy it reported first, with none of its copies done,
+  sets `take` to exactly the copies it got through, below 50 too: the next pass starts on
+  that copy and hands no more than this one got through, so it completes and applies the
+  report even when the budget lets a pass read fewer than 50 copies.
 - **Failures.** A failure that is not one copy's, such as a store failure, is logged with
   the source's id and the error's type, counted as `error`, and leaves the rotation as
   stored; the turn's status stands, and the next turn tries again.
@@ -438,15 +443,16 @@ runs none.
   `rotation_started_at`, `marks`, the previous rotation's start, end and marks, `take`,
   and `last`, the last pass's outcome (`complete`, `partial` or `error`) with its counts:
   the revalidator's, and `retired` and `relocated`, the gone copies and the moved copies'
-  old addresses the pass retired. It holds addresses and times, never text; a key it does
-  not know is kept as stored. `knowledge.source.list` and `knowledge.source.inspect` show
-  it as `sync.revalidated`: when the rotation in progress started, when the previous one
-  ended, the last pass's outcome, the copies it read again (`last_checked`), and those it
-  retired as gone (`last_retired`) or moved (`last_moved`), each retirement it deferred
-  under a legal hold included; null before the first pass and for a mirrored source. The
-  dashboard's source details show it as one Recheck line. One `info` line per pass gives
-  the counts and no address, and `loom.knowledge.revalidation` counts the outcomes by
-  kind ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
+  old addresses the pass retired or deferred under a legal hold. It holds addresses and
+  times, never text; a key it does not know is kept as stored. `knowledge.source.list`
+  and `knowledge.source.inspect` show it as `sync.revalidated`: when the rotation in
+  progress started, when the previous one ended, the last pass's outcome, the copies it
+  read again (`last_checked`), and those it retired as gone (`last_retired`) or moved
+  (`last_moved`), each retirement it deferred under a legal hold included; null before
+  the first pass and for a mirrored source. The dashboard's source details show it as one
+  Recheck line. One `info` line per pass gives the counts and no address, and
+  `loom.knowledge.revalidation` counts the outcomes by kind
+  ([telemetry](../features/observability/telemetry.md#backlogs-and-process-state)).
   Each statement of the pass, the revalidator's writes included, carries the turn's
   `log_comment` with ` knowledge.revalidation` appended as its third word, so
   `splitByChar(' ', log_comment)[3] = 'knowledge.revalidation'` finds them in
@@ -4725,16 +4731,33 @@ Each implementing pull request lists its own; these pin the model:
   and `tests/unit/test_revalidation_turn.py`: of 2,500 copies, a pass hands at most the
   setting, oldest-checked first, and stops at the first copy checked within the age; a
   young copy waits and an unselected one is never handed; a refused, held or invalid
-  write is skipped and the cursor passes it; a gone or moved copy is kept; a pass the
-  revalidator or the budget stops resumes at the first copy it did not reach; a failure,
-  a budget store outage during the pass included, leaves the rotation as stored and the
-  turn `ok`; a key a later build adds stays; no pass runs after a failed turn, for a
-  mirror, for a kind with no revalidator or with the setting at 0; a page of retired
-  addresses ends nothing; a whole turn runs the pass on its budget.
+  write is skipped and the cursor passes it; a pass the revalidator or the budget stops
+  resumes at the first copy it did not reach; a failure, a budget store outage during the
+  pass included, leaves the rotation as stored and the turn `ok`; a key a later build adds
+  stays; no pass runs after a failed turn, for a mirror, for a kind with no revalidator or
+  with the setting at 0; a page of retired addresses ends nothing; a whole turn runs the
+  pass on its budget; `take` shrinks after a stop of either kind, to exactly what the pass
+  reached when it stopped behind its first copy, and doubles back after a complete pass.
+- Unit: `tests/unit/test_revalidation_pass.py`: a complete pass retires a gone copy and
+  a moved copy's old address, and a move to the copy's own address retires nothing; a
+  partial pass, stopped on the rate or the budget, applies nothing and keeps its cursor
+  before the first copy it reported, and the next pass applies both; a budget that stops
+  each pass on a reported copy still has it retired within three passes; `take` shrinks
+  after a deadline and grows back; the turn's bounds stop the retirements before the next
+  report; a copy no longer the source's is left and not counted; a held copy is deferred
+  once and kept; a source removed during the re-reads retires nothing; the status block
+  shows the rotation and the counts. `tests/unit/test_revalidation_child_records.py`: an
+  open item's changed child record is written through its kind's write path, a closed
+  item is never handed, and an unchanged one is counted and not written.
+  `tests/unit/test_hold_deferral.py`: held addresses are deferred a page at a time, one
+  whose retirement waits on the hold gets no second record, and one written again since
+  its deferral gets a new one.
 - Integration: `tests/integration/test_revalidation_ch.py`: a page reads only the
   source's own live copies, in order, past a retired one, with the condition cache off and
   near its own range with 200,000 more of the source's copies after it; a whole sync turn
-  writes a changed record as a new version and retires nothing.
+  writes a changed record as a new version and retires nothing, and one whose complete
+  pass has a copy reported gone and one reported moved retires the gone copy and the moved
+  copy's old address and keeps the rest.
 
 ## Related
 

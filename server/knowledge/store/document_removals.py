@@ -257,6 +257,26 @@ async def removals_where(
     return [removal(r) for r in rows]
 
 
+async def deferred_of(
+    org: str,
+    namespace: str,
+    hashes: Sequence[str],
+    *,
+    source_name: str,
+    ch: _CHClient | None = None,
+) -> list[Removal]:
+    """Each of these addresses' newest record of the source a legal hold deferred."""
+    return await _by_hashes(
+        org,
+        namespace,
+        hashes,
+        "state = 'deferred' AND source_name = {name:String}",
+        "ORDER BY address_sha256, changed_at DESC LIMIT 1 BY address_sha256",
+        {"name": source_name},
+        ch,
+    )
+
+
 async def deferred_uris(
     org: str, namespace: str, *, source_name: str, ch: _CHClient | None = None
 ) -> set[str]:

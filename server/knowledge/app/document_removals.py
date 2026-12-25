@@ -43,6 +43,7 @@ from server.knowledge.domain.removals import (
     Mechanism,
     Removal,
     deferral_id,
+    deferred_ns,
     listing_digest,
     record_doc_id,
     removal_id_for,
@@ -71,6 +72,7 @@ __all__ = [
     "set_state",
     "settle_retiring",
     "tombstone_again",
+    "waiting_on_hold",
 ]
 
 log = logging.getLogger(__name__)
@@ -505,6 +507,26 @@ async def removals_where(
 async def deferred_uris(org: str, namespace: str, *, source_name: str) -> set[str]:
     """The addresses of the source a legal hold deferred."""
     return await store.deferred_uris(org, namespace, source_name=source_name)
+
+
+async def waiting_on_hold(
+    org: str, namespace: str, uris: Sequence[str], *, source_name: str
+) -> set[str]:
+    """The ones of `uris` whose retirement already waits on a legal hold: the source's
+    newest deferred record of the address is newer than the address's head, so the hold's
+    release still runs it. One older than the head waits on nothing, since the release
+    cancels it (`hold_release`): the address was written again since it was deferred."""
+    records = await store.deferred_of(
+        org, namespace, [address_sha256(uri) for uri in uris], source_name=source_name
+    )
+    if not records:
+        return set()
+    heads = await document_state.head_facts(org, namespace, [r.source_uri for r in records])
+    return {
+        r.source_uri
+        for r in records
+        if (head := heads.get(r.source_uri)) is not None and head.version < deferred_ns(r)
+    }
 
 
 async def deferred_namespaces() -> dict[tuple[str, str], int]:

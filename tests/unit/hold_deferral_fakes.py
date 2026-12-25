@@ -70,6 +70,7 @@ class Records:
     deferrals: list[dict[str, Any]] = field(default_factory=list)  # defer_restorable calls
     where_reads: list[dict[str, Any]] = field(default_factory=list)
     uri_reads: int = 0
+    waiting_reads: list[list[str]] = field(default_factory=list)  # waiting_on_hold calls
 
     def add(
         self,
@@ -107,6 +108,15 @@ class Records:
             r.source_uri
             for r in self.rows
             if r.state == "deferred" and r.source_name == source_name
+        }
+
+    async def waiting_on_hold(self, org: str, ns: str, uris: Any, *, source_name: str) -> set[str]:
+        """The deferred ones of `uris`: every head older than its record."""
+        self.waiting_reads.append(list(uris))
+        return {
+            r.source_uri
+            for r in self.rows
+            if r.state == "deferred" and r.source_name == source_name and r.source_uri in uris
         }
 
     async def removals_where(self, org: str, ns: str, **kw: Any) -> list[Removal]:
@@ -157,7 +167,13 @@ class Records:
 @pytest.fixture
 def records(monkeypatch: pytest.MonkeyPatch) -> Records:
     r = Records()
-    for name in ("deferred_uris", "removals_where", "set_state", "defer_restorable"):
+    for name in (
+        "deferred_uris",
+        "waiting_on_hold",
+        "removals_where",
+        "set_state",
+        "defer_restorable",
+    ):
         monkeypatch.setattr(document_removals, name, getattr(r, name))
     return r
 

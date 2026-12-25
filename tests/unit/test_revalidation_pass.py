@@ -2,8 +2,9 @@
 setting's count of copies checked longer ago than the age, oldest first, within the
 upstream budget; a copy the upstream answered gone retired and the address a moved copy
 left retired, by a pass that went through every copy alone; the cursor of a partial pass
-kept before the first copy it reported; fewer copies after a pass the turn's bounds
-stopped; a legal hold deferring the retirement; and the status a source shows of it.
+kept before the first copy it reported; fewer copies after a stopped pass, so that a pass
+the budget stops on a reported copy every turn still completes; a legal hold deferring the
+retirement; and the status a source shows of it.
 
 Run over the fake page reader and test-kind revalidator of
 `tests/unit/test_revalidation_core.py`, with `source_sync.retire_confirmed` recording the
@@ -13,9 +14,10 @@ delete.
 A defect these fail on: a pass that hands more than the setting allows or a copy checked
 within the age; a removal or move applied from a pass the revalidator or the budget
 stopped, or not applied by a complete one; a cursor moved past a reported copy a pass did
-not apply; a take that does not shrink after a cut or grow back after a complete pass; a
-held copy deleted, or deferred again by each rotation; a retirement after the source was
-removed; a status block that counts what the pass did not retire."""
+not apply; a take that does not shrink after a stop or grow back after a complete pass,
+so a reported copy holds the rotation for good; a held copy deleted, or deferred again by
+each rotation; a retirement after the source was removed; a status block that counts what
+the pass did not retire."""
 
 from __future__ import annotations
 
@@ -31,7 +33,7 @@ from server.knowledge.app import revalidation, source_sync
 from server.knowledge.app.revalidation import Moved
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.removals import Decided
-from server.knowledge.domain.revalidation import iso
+from server.knowledge.domain.revalidation import TAKE_MIN, iso
 from server.settings import settings
 from tests.unit.hold_deferral_fakes import Deletes, Records, held_on
 from tests.unit.hold_deferral_fakes import records as records  # the fixture
@@ -39,6 +41,7 @@ from tests.unit.hold_deferral_fakes import sync as sync  # the fixture
 from tests.unit.test_revalidation_core import (
     KIND,
     NOW,
+    RATE,
     _entry,
     _handed,
     _pass,
@@ -50,9 +53,11 @@ from tests.unit.test_revalidation_core import (
     _World,
 )
 from tests.unit.test_revalidation_core import world as world  # the fixture
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 _RETIRE_CONFIRMED = source_sync.retire_confirmed  # before the fixture records it instead
 OLD = NOW - timedelta(days=30)
+BURST_S = RATE.burst / RATE.rps  # the test kind's budget fills its burst again in this time
 
 
 def _copies(world: _World, n: int) -> None:
@@ -163,7 +168,7 @@ async def test_a_partial_pass_applies_nothing_and_its_cursor_waits_before_the_fi
     assert (entry["last"]["retired"], entry["last"]["relocated"]) == (0, 0)
     assert world.retired == [] and turn.removed == 0
     assert entry["after"] == _uri(2)  # before the copy reported gone
-    assert entry["take"] == 0  # the rate says nothing of time
+    assert entry["take"] == TAKE_MIN  # a stop of either kind: what it reached, at the least
     # The next pass reads them again first, completes and applies both.
     rv.draws, rv.stop_after = False, None
     world.at(NOW + timedelta(minutes=15))
@@ -171,6 +176,35 @@ async def test_a_partial_pass_applies_nothing_and_its_cursor_waits_before_the_fi
     assert _handed(rv)[0] == _uri(3)
     assert world.retired == [_uri(3), _uri(5)]
     assert _entry(state)["last"]["pass"] == "complete"
+
+
+async def test_a_budget_that_stops_each_pass_on_a_reported_copy_still_retires_it(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """The budget lets each pass through 10 copies, fewer than the least take, and copy 3
+    is gone. Fails when the take stays past what a pass gets through: every pass then
+    stops on that copy, which no pass applies, and no copy after it is read again."""
+    _copies(world, 40)
+    rv = _registered(world, outcomes={"item-3": "gone"}, draws=True)
+    _, state = await _phase()
+    assert (_entry(state)["after"], _entry(state)["take"]) == (_uri(2), TAKE_MIN)
+    # The burst again, and a pass that starts on the reported copy stops on it as well.
+    upstream_budgets.advance(BURST_S)
+    world.at(NOW + timedelta(minutes=15))
+    _, state = await _phase(state)
+    assert _handed(rv) == [_uri(i) for i in range(3, 40)] and world.retired == []
+    assert (_entry(state)["after"], _entry(state)["take"]) == (_uri(2), 10)
+    # It handed no more than that pass got through: it completes and retires the copy.
+    upstream_budgets.advance(BURST_S)
+    world.at(NOW + timedelta(minutes=30))
+    _, state = await _phase(state)
+    assert _handed(rv) == [_uri(i) for i in range(3, 13)] and world.retired == [_uri(3)]
+    entry = _entry(state)
+    assert (entry["last"]["pass"], entry["after"], entry["take"]) == (
+        "complete",
+        _uri(12),
+        TAKE_MIN,
+    )
 
 
 async def test_a_pass_the_deadline_stops_hands_what_it_reached_and_grows_back(
