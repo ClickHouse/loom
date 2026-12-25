@@ -18,9 +18,9 @@ The full documentation text is [llms-full.txt](https://loom.clickhouse.com/docs/
 - [Code index and call graphs](https://loom.clickhouse.com/docs/use-cases/code-intelligence). [Versus code index and code graph tools](https://loom.clickhouse.com/docs/guides/best-code-index-for-coding-agents).
 - [Internal docs search linked to code](https://loom.clickhouse.com/docs/use-cases/document-search): cited passages, including documents beside the repository.
 - [Recording engineering decisions](https://loom.clickhouse.com/docs/use-cases/decisions): what was chosen, why, and whether it worked. The decision operations are experimental.
-- [Shared memory across Claude Code, Codex and Cursor](https://loom.clickhouse.com/docs/guides/shared-memory-claude-code-codex-cursor).
+- [Shared memory across Claude Code, Codex and Cursor](https://loom.clickhouse.com/docs/guides/shared-memory-claude-code-codex-cursor): One Streamable HTTP MCP endpoint (`<loom>/mcp`), a namespace-scoped Bearer token, one repository code index, and lessons flagged `changed`, `moved` or `missing`.
 - [Several agents on one codebase](https://loom.clickhouse.com/docs/guides/best-memory-for-multiple-agents).
-- [Agent session and run history linked to pull requests](https://loom.clickhouse.com/docs/use-cases/runs-and-pr-history).
+- [Agent session and run history linked to pull requests](https://loom.clickhouse.com/docs/use-cases/runs-and-pr-history): `run.begin`, `run.progress` (`commits`, `pr_number`), `run.complete` (`memories_used`), links in `loom.code_run_links`, then `run.active`, `run.get` and `decision.pr_block` (`loom pr decisions`). Merged pull request history needs `LOOM_CODE_PR_HISTORY_ENABLED`.
 - [Team namespaces](https://loom.clickhouse.com/docs/use-cases/team-namespaces): a token per person or agent.
 - [Self-hosted on ClickHouse](https://loom.clickhouse.com/docs/use-cases/self-hosted-clickhouse): Self-hosted memory server for a team of coding agents (Docker, Kubernetes Helm, ClickHouse OSS, ClickHouse Cloud, or chDB embedded Keeper; team namespaces, SSO, local CPU embedder, SQL audit).
 - [Local memory server with no Docker](https://loom.clickhouse.com/docs/use-cases/loom-lite): one process with chDB embedded Keeper (`loom lite`, `clickhouse-loom-lite`).
