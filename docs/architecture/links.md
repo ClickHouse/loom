@@ -1939,9 +1939,15 @@ are owned by `code:closing/<change address>`, an address no document holds: wher
 its record, a retraction and a purge of that document act on the document's address and
 never meet these rows, and the record's source name `code.closing` is no source's key,
 so removing a source retracts none of them. The record holds the ledger row's version as
-its revision and `closing=<rule digest>` as its digest; the worker's catch-up derives
-every change whose record does not hold both, after the rows, so a failure between them
-leaves the change behind for the next pass, whose write states nothing new.
+its revision and `closing=<rule digest>` as its digest, written after the rows, so a
+failure between them leaves the change behind for the next pass, whose write states
+nothing new. The worker's catch-up derives every change whose record does not hold the
+row's version, and, where it can read the change's description again, the current
+digest; where it cannot, a change derived at its version keeps its links, since its
+stored excerpt may be cut. It first compares the ledger's row count and sum of versions
+with the count and sum of revisions of the records under the entry's owner prefix
+(`item_links_read.derivation_totals`): when they agree, every row is recorded at its
+version, and no row or record is read one by one.
 
 The readers take the code plane's own rows through `owned_ends`, at their stored
 authority and of the closing asserter class only, since the extractors' audit governs

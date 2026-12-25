@@ -8937,6 +8937,109 @@ def test_code_catch_up_into_namespace_a_reads_nothing(
     assert kept == 0
 
 
+def test_code_history_counts_a_sources_closing_link_only_for_its_readers(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token, ch_client
+) -> None:
+    """A document of knowledge namespace K states a strong `fixes` link from a merged
+    change of the repository, whose ledger row closes nothing itself, to an issue. A
+    reader of the code namespace and K is told by `code.history` that the change closes
+    the issue (the positive control). A reader of the code namespace alone gets no change
+    for the issue and no issue on the change's own row. A member who cannot read the code
+    namespace is answered as for a code namespace Loom does not know."""
+    from server.code.domain import pr_links
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import pr_history_row
+    from server.core.datetimes import naive_utc_now_ms
+    from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAssertion
+    from server.knowledge.domain.item_links import Writer as LinkWriter
+    from server.knowledge.store.item_links import link_row
+
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    k, owner = f"eng-{tag}", f"docs/closes-{tag}.md"
+    change, issue = 900_000 + int(tag, 16) % 50_000, 960_000 + int(tag, 16) % 30_000
+    admin = mint_test_token(
+        org=r.org,
+        namespaces=["*"],
+        roles=["org_admin", "admin", "writer"],
+        subject=f"admin-{tag}@example.com",
+        is_service_account=False,
+    )
+    added = _post(
+        base,
+        admin,
+        "knowledge.add",
+        {
+            "org": r.org,
+            "namespace": k,
+            "source_uri": owner,
+            "title": "Triage",
+            "content": "The triage notes name the change that closes the export issue.",
+        },
+    )
+    assert added.status_code == 200, added.text[:300]
+    row = pr_history_row(
+        org=r.org,
+        namespace=r.code_ns,
+        pr_number=change,
+        title=f"Retry the export {tag}",
+        body_excerpt="Retries the export.",
+        author="dana",
+        files=["src/export.py"],
+        merged_at=datetime(2026, 11, 3, 10, tzinfo=UTC),
+    )
+    link = link_row(
+        ItemRef(r.org, k, owner, 1),
+        LinkAssertion(
+            "fixes",
+            pr_links.change_address(r.name, change),
+            pr_links.issue_address(r.name, issue),
+            Basis.STATED,
+            Authority.STRONG,
+            "field:closes",
+        ),
+        LinkWriter(actor="worker:sync", source_class="derived"),
+        asserted_at=naive_utc_now_ms(),
+        version=1,
+    )
+
+    async def ledger(rows: list[dict[str, Any]]) -> None:
+        await CodeRepo().insert_rows("code_pr_history", rows)
+
+    _in_process.run(lambda: ledger([row]))
+    ch_client.insert("loom.item_links", [list(link.values())], column_names=list(link))
+
+    def reader(subject: str, namespaces: list[str]) -> str:
+        return mint_test_token(
+            org=r.org, namespaces=namespaces, roles=["viewer"], subject=f"{subject}-{tag}"
+        )
+
+    def history(token: str, numbers: list[int], ns: str = r.code_ns) -> httpx.Response:
+        body = {"org": r.org, "namespace": ns, "numbers": numbers, "limit": 5}
+        return _post(base, token, "code.history", body)
+
+    def prs(token: str, numbers: list[int]) -> dict[int, dict[str, Any]]:
+        got = history(token, numbers)
+        assert got.status_code == 200, got.text[:300]
+        return {int(p["pr_number"]): p for p in got.json()["prs"]}
+
+    try:
+        both = reader("both", [r.code_ns, k])
+        assert prs(both, [issue])[change]["role"] == f"fixes #{issue}"
+        assert prs(both, [change])[change]["linked_issues"] == [issue]
+        code_only = reader("code", [r.code_ns])
+        assert change not in prs(code_only, [issue])
+        assert "linked_issues" not in prs(code_only, [change])[change]
+        member = reader("member", [k])
+        unknown = history(member, [issue], f"code-none-{tag}")
+        hidden = history(member, [issue])
+        assert hidden.status_code == unknown.status_code, hidden.text[:300]
+        assert str(change) not in hidden.text and r.name not in hidden.text
+    finally:
+        # The anchored repository is the module's: a newer version tombstones the row.
+        _in_process.run(lambda: ledger([CodeRepo.tombstone_of("code_pr_history", row)]))
+
+
 # The lookups each assertion repeats, so that more than one web process answers. They
 # say nothing of a process that answered none: `file_row` waits the override bound out.
 _FILE_LOOKUPS = 6

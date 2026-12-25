@@ -125,7 +125,7 @@ async def _history_route_units(
                 st.history_section = history_section = numbered.section
                 st.result.history_tracker = numbered.tracker
             else:
-                st.history_section = history_section = await code_history.history_for_phrase(
+                phrased = await code_history.history_for_phrase(
                     repo,
                     org,
                     ns,
@@ -133,6 +133,9 @@ async def _history_route_units(
                     max_prs=max_prs,
                     before=pr_leg_before,
                 )
+                # the PRs' closed issues hold a source's links the caller's reach read
+                st.result.history_as_caller = phrased.as_caller
+                st.history_section = history_section = phrased.section
             # number intents anchor; phrase intents never do (-26 pp recall@5)
             anchor_on = intent.kind == "number"
             units: list[CodeUnit] = []

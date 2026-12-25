@@ -855,6 +855,18 @@ async def derivations(org: str, namespace: str, prefix: str) -> dict[str, Deriva
         return await store.derivations_by_prefix(org, namespace, prefix)
 
 
+DerivationTotals = store.DerivationTotals
+
+
+async def derivation_totals(org: str, namespace: str, prefix: str, digest: str) -> DerivationTotals:
+    """`derivations`, counted: how many records the owners under `prefix` hold and the sum
+    of their revisions, all of them and those under `digest`. A writer that knows how
+    many owners it should hold, at which revisions, tells from it whether any is behind
+    without reading each record."""
+    with query_step_tag("knowledge.links.derivations"):
+        return await store.derivation_totals(org, namespace, prefix, digest)
+
+
 # --- The paged end read ------------------------------------------------------------------
 
 

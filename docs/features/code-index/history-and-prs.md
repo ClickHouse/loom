@@ -121,15 +121,25 @@ states for its pull requests
 namespaces the caller reads; a link whose pull request the caller cannot read is left out
 and counted nowhere. A PR counts only when the namespace's ledger holds it.
 
+A PR whose author an entry keeps out is stored without its text, and its links are read
+from that: it closes nothing.
+
 Each pass of the worker also derives the PRs whose links are missing or were derived under
-another version of the rule, at most 500 per entry: rows an earlier release wrote, rows a
-backfill rewrote, and a removed PR, whose links it retracts. The ledger keeps the first
-2,000 characters of a description; when that excerpt was cut, the pass reads the full
-description again from the forge with the entry's token, at most 50 per entry, and the rest
-wait for the next pass. An entry read from its mirror's history, or one without a token,
-derives from the stored text. Until an entry's catch-up completes, an older PR may be
-missing from closure. The ledger's `linked_issues` column keeps the same numbers, which an
-earlier release reads during an upgrade.
+another version of the rule, newest first, at most 500 per entry: rows an earlier release
+wrote, rows a backfill or an erasure rewrote, and a removed PR, whose links it retracts.
+The ledger keeps the first 2,000 characters of a description; when that excerpt was cut,
+the pass reads the full description again, at most 50 per entry and within the pass's
+time, and the rest wait for the next pass: from the forge with the entry's token, or for an
+entry read from its mirror's history, from the merge commit's message in the mirror on the
+host that runs the pass. An entry Loom cannot read a description from again (a forge entry
+without a token, or a mirror on another host) derives a PR it holds no links for from the
+stored text, and keeps the links of one it already derived when only the rule changed,
+since its stored text may be cut. Until an entry's catch-up completes, an older PR may be
+missing from closure. A pass after which the ledger is unchanged costs one aggregate read
+of it, and one whose new rows the sync already derived costs a second, over the PRs'
+derivation records; otherwise the pass reads every PR's version and record. The ledger's
+`linked_issues` column keeps the same numbers, which an earlier release reads during an
+upgrade.
 
 ### History stays inside the indexed head
 
@@ -1456,7 +1466,7 @@ Candidates come from Loom's own ledgers through four legs, with no GitHub call:
 | open PRs        | every open PR in `code_gh_items`: its title and the files its `refs/pull/N/head` touches (no body)                       |
 | closed unmerged | PRs closed without merging in the last `LOOM_CODE_PR_CHECK_CLOSED_DAYS` (180): "someone tried this"; capped at `related` |
 | merged, by path | merged PRs that touched the draft's `paths`                                                                              |
-| merged, by text | merged PRs whose text scores against the draft's title and symbols, and merged PRs closing the same `issues`             |
+| merged, by text | merged PRs whose text scores against the draft's title and symbols, and merged PRs closing the first 16 issues it names  |
 
 Each candidate is scored by one fixed rule: the share of the draft's title and symbol
 tokens it carries (weighted by rarity), a small body term for merged PRs, path overlap

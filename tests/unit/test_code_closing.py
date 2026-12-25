@@ -4,6 +4,7 @@ batch writes after its rows, and the readers that give closure from links."""
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
@@ -20,12 +21,21 @@ from server.code.domain.pr_lexemes import BODY_EXCERPT_CHARS
 from server.code.store.index.pr_history import PrVersion
 from server.core.hashing import sha256_text
 from server.knowledge.app import item_links_read, item_links_write
-from server.knowledge.app.item_links_read import Derivation, OwnedEnd
+from server.knowledge.app.item_links_read import (
+    EVERY_EXTRACTOR,
+    Derivation,
+    DerivationTotals,
+    LinkScope,
+    OwnedEnd,
+    StrongOnly,
+    authority_terms,
+)
 from server.knowledge.app.item_links_write import Asserted
 from server.knowledge.domain.item_links import Authority, ItemRef
 from server.knowledge.domain.source_profile import digest_text
 from server.observability import degradations
 from server.operations.base import Role
+from server.workers import pass_context
 from tests.unit.test_item_links_write import Store
 from tests.unit.test_item_links_write import links as links  # the fixture
 
@@ -65,6 +75,23 @@ async def _closed() -> bool:
     return False
 
 
+def _totals(records: Mapping[str, Derivation], digest: str) -> DerivationTotals:
+    """`derivation_totals` over `records`: every one, and those under `digest`."""
+    every = [d.revision for d in records.values()]
+    at = [d.revision for d in records.values() if d.digest == digest]
+    return DerivationTotals((len(every), sum(every)), (len(at), sum(at)))
+
+
+def _reader() -> AuthInfo:
+    return AuthInfo(
+        subject="ada",
+        org=ORG,
+        namespaces=(NS,),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+
+
 class World:
     """The ledger reads and state `catch_up` makes, and the link writer as far as it
     keeps each owner's record: a batch records every owner it wrote unless `fail`."""
@@ -100,7 +127,15 @@ class World:
 
     async def derivations(self, org: str, ns: str, prefix: str) -> dict[str, Derivation]:
         assert prefix == pr_links.change_prefix(REPO)
+        self.reads.append("records")
         return {k: d for k, d in self.records.items() if k.startswith(prefix)}
+
+    async def derivation_totals(
+        self, org: str, ns: str, prefix: str, digest: str
+    ) -> DerivationTotals:
+        assert prefix == pr_links.change_prefix(REPO)
+        self.reads.append("totals")
+        return _totals(self.records, digest)
 
     async def assert_batch(
         self,
@@ -130,6 +165,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(item_links_write, "links_open", _opened)
     monkeypatch.setattr(item_links_write, "assert_batch", w.assert_batch)
     monkeypatch.setattr(item_links_read, "derivations", w.derivations)
+    monkeypatch.setattr(item_links_read, "derivation_totals", w.derivation_totals)
     return w
 
 
@@ -156,6 +192,15 @@ async def test_record_asserts_the_rows_from_their_full_descriptions_in_one_batch
     assert call["writer"] == pr_links.CLOSING_WRITER
     assert call["asserters"] == pr_links.ASSERTER_CLASS
     assert call["record_digests"] == {"closing": pr_links.rules_digest()}
+
+
+async def test_record_derives_nothing_from_a_row_kept_without_its_text(world: World) -> None:
+    """A row whose author an entry keeps out is written with its text emptied: its links
+    come from that, as the catch-up and a speaker erasure derive them, never from the
+    description the sync fetched."""
+    await closing.record(CFG, [_row(7, "")], {7: "Closes #12"})
+    ((seven,),) = world.batches
+    assert seven.assertions == [] and seven.content_sha256 == sha256_text("")
 
 
 async def test_record_never_fails_the_ledger_write(
@@ -194,8 +239,8 @@ async def test_catch_up_derives_the_rows_with_no_record_then_reads_one_aggregate
     the ledger's generation is kept, and an unchanged ledger costs one aggregate read."""
     world.rows = {n: _row(n, f"Fixes #{n + 10}") for n in (1, 2)}
     assert await closing.catch_up(CFG, world) == 2
-    assert world.derived() == [[1, 2]]
-    assert [_closes(o) for o in world.batches[0]] == [[_issue(11)], [_issue(12)]]
+    assert world.derived() == [[2, 1]]
+    assert [_closes(o) for o in world.batches[0]] == [[_issue(12)], [_issue(11)]]
     world.reads.clear()
     assert await closing.catch_up(CFG, world) == 0
     assert world.reads == ["generation"] and len(world.batches) == 1
@@ -205,7 +250,27 @@ async def test_catch_up_derives_the_rows_with_no_record_then_reads_one_aggregate
     assert world.derived()[-1] == [2] and _closes(world.batches[-1][0]) == [_issue(20)]
 
 
-async def test_catch_up_takes_the_stale_rows_in_number_order_a_pass_at_a_time(
+async def test_rows_a_sync_recorded_cost_two_aggregates_and_no_record_read(
+    world: World,
+) -> None:
+    """A sync's `record` derives the rows it writes: the generation moves, but the records
+    hold every row at its version under this rules digest, so the catch-up keeps the new
+    generation without reading a version or a record."""
+    world.rows = {1: _row(1, "Fixes #11")}
+    await closing.catch_up(CFG, world)
+    world.rows[2] = _row(2, "Fixes #12")
+    await closing.record(CFG, [world.rows[2]], {})
+    world.reads.clear()
+    assert await closing.catch_up(CFG, world) == 0
+    assert world.reads == ["generation", "totals"] and closing.STATE_KEY in world.state
+    world.reads.clear()
+    assert await closing.catch_up(CFG, world) == 0 and world.reads == ["generation"]
+    # a row written with no record is behind: the counts differ, and it is read and derived
+    world.rows[3] = _row(3, "Fixes #13")
+    assert await closing.catch_up(CFG, world) == 1 and world.derived()[-1] == [3]
+
+
+async def test_catch_up_takes_the_stale_rows_newest_first_a_pass_at_a_time(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(closing, "CATCH_UP_ROWS", 2)
@@ -213,7 +278,39 @@ async def test_catch_up_takes_the_stale_rows_in_number_order_a_pass_at_a_time(
     for _ in range(3):
         await closing.catch_up(CFG, world)
         assert (closing.STATE_KEY in world.state) == (len(world.records) == 5)
-    assert world.derived() == [[1, 2], [3, 4], [5]]
+    assert world.derived() == [[5, 4], [3, 2], [1]]
+
+
+async def test_catch_up_logs_only_a_pass_that_derived_or_waits(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A record of a change the ledger no longer holds keeps the counts apart: that pass
+    reads every row, finds none behind and keeps the generation, and says nothing."""
+    world.rows = {1: _row(1, "Fixes #11")}
+    with caplog.at_level(logging.INFO, logger="loom.workers.code_pr_history"):
+        await closing.catch_up(CFG, world)
+        assert "1 changes derived" in caplog.text
+        caplog.clear()
+        world.records[_owner(9)] = Derivation(109, "", "current")
+        world.state.clear()
+        assert await closing.catch_up(CFG, world) == 0
+    assert world.reads[-2:] == ["versions", "records"] and closing.STATE_KEY in world.state
+    assert "closing links" not in caplog.text
+
+
+def _rereads(answers: Mapping[int, Any], fetched: list[int] | None = None) -> closing.Refetch:
+    """A refetch that answers each change's full description from `answers` by number
+    (an exception is raised), noting each read in `fetched`."""
+
+    async def refetch(row: Mapping[str, Any]) -> str | None:
+        n = int(row["pr_number"])
+        if fetched is not None:
+            fetched.append(n)
+        if isinstance(answer := answers.get(n), Exception):
+            raise answer
+        return answer
+
+    return refetch
 
 
 async def test_a_cut_excerpt_is_read_again_and_the_rest_wait(
@@ -222,17 +319,13 @@ async def test_a_cut_excerpt_is_read_again_and_the_rest_wait(
     monkeypatch.setattr(closing, "REFETCH_PER_PASS", 1)
     world.rows = {n: _row(n, CUT) for n in (1, 2)} | {3: _row(3, "Fixes #30")}
     fetched: list[int] = []
-
-    async def refetch(n: int) -> Any:
-        fetched.append(n)
-        return SimpleNamespace(body=f"{CUT}\nFixes #{n + 10}")
-
+    refetch = _rereads({n: f"{CUT}\nFixes #{n + 10}" for n in (1, 2)}, fetched)
     assert await closing.catch_up(CFG, world, refetch) == 2
-    assert fetched == [1] and world.derived() == [[1, 3]]
-    assert _closes(world.batches[0][0]) == [_issue(11)]
+    assert fetched == [2] and world.derived() == [[3, 2]]
+    assert _closes(world.batches[0][1]) == [_issue(12)]
     assert closing.STATE_KEY not in world.state  # one waits for a full description
     assert await closing.catch_up(CFG, world, refetch) == 1
-    assert fetched == [1, 2] and world.derived()[-1] == [2]
+    assert fetched == [2, 1] and world.derived()[-1] == [1]
     assert closing.STATE_KEY in world.state
 
 
@@ -240,15 +333,24 @@ async def test_a_forge_error_stops_the_reads_and_a_change_no_longer_merged_keeps
     world: World,
 ) -> None:
     world.rows = {n: _row(n, CUT) for n in (1, 2, 3)}
-    answers: dict[int, Any] = {1: None, 2: GitHubError("rate limited")}
-
-    async def refetch(n: int) -> Any:
-        if isinstance(answers.get(n), Exception):
-            raise answers[n]
-        return answers.get(n)
-
+    refetch = _rereads({2: GitHubError("rate limited"), 3: None})
     assert await closing.catch_up(CFG, world, refetch) == 1
-    assert world.derived() == [[1]] and closing.STATE_KEY not in world.state
+    assert world.derived() == [[3]] and closing.STATE_KEY not in world.state
+
+
+async def test_a_spent_pass_reads_no_description_again_and_a_stopped_one_writes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.rows = {n: _row(n, CUT) for n in (1, 2)}
+    fetched: list[int] = []
+    refetch = _rereads({1: f"{CUT}\nFixes #11", 2: f"{CUT}\nFixes #12"}, fetched)
+    spent = iter([False, True])
+    assert await closing.catch_up(CFG, world, refetch, stop=lambda: next(spent)) == 1
+    assert fetched == [2] and world.derived() == [[2]]
+    monkeypatch.setattr(pass_context, "stop_requested", lambda: True)
+    with pytest.raises(pass_context.PassStopped):
+        await closing.catch_up(CFG, world, refetch)
+    assert fetched == [2, 1] and len(world.batches) == 1
 
 
 async def test_an_entry_with_no_forge_reads_its_excerpts(world: World) -> None:
@@ -259,22 +361,46 @@ async def test_an_entry_with_no_forge_reads_its_excerpts(world: World) -> None:
 
 async def test_a_tombstoned_row_retracts_its_links_without_a_read(world: World) -> None:
     world.rows = {1: _row(1, f"Fixes #5\n{CUT}", tombstoned=True)}
-
-    async def refetch(n: int) -> Any:
-        raise AssertionError("a tombstoned change is not read again")
-
+    refetch = _rereads({1: AssertionError("a tombstoned change is not read again")})
     assert await closing.catch_up(CFG, world, refetch) == 1
     assert world.batches[0][0].assertions == []
 
 
-async def test_a_new_rules_digest_derives_every_row_again(
+async def test_a_new_rules_digest_derives_every_row_read_again(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.rows = {n: _row(n, "") for n in (1, 2)}
-    await closing.catch_up(CFG, world)
+    """A rules change makes every record behind; where a description can be read again,
+    the catch-up derives each change again, the cut ones from their full text."""
+    world.rows = {1: _row(1, "Fixes #11"), 2: _row(2, CUT)}
+    full = _rereads({2: f"{CUT}\nFixes #12"})
+    await closing.catch_up(CFG, world, full)
     monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
-    assert await closing.catch_up(CFG, world) == 2
-    assert world.derived() == [[1, 2], [1, 2]]
+    assert await closing.catch_up(CFG, world, full) == 2
+    assert world.derived() == [[2, 1], [2, 1]]
+    assert _closes(world.batches[-1][0]) == [_issue(12)]
+
+
+async def test_with_no_second_read_a_rules_change_keeps_the_links_derived(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no way to read a description again, a change derived at its row's version
+    keeps its links after a rules change: its excerpt may be cut, and deriving from it
+    would retract the link `record` found past the cut. The records then count every row,
+    and the new generation is kept with no read of them."""
+    world.rows = {1: _row(1, CUT)}
+    await closing.record(CFG, [world.rows[1]], {1: f"{CUT}\nFixes #12"})
+    monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
+    world.reads.clear()
+    assert await closing.catch_up(CFG, world) == 0
+    assert world.reads == ["generation", "totals"] and closing.STATE_KEY in world.state
+    assert _closes(world.batches[0][0]) == [_issue(12)] and len(world.batches) == 1
+    # once the description can be read again, the change is behind the new rules
+    assert await closing.catch_up(CFG, world, _rereads({1: f"{CUT}\nFixes #14"})) == 1
+    assert _closes(world.batches[-1][0]) == [_issue(14)]
+    # a row rewritten since is derived from what the ledger holds
+    world.rows[1] = _row(1, "Fixes #13", version=900)
+    assert await closing.catch_up(CFG, world) == 1
+    assert _closes(world.batches[-1][0]) == [_issue(13)]
 
 
 async def test_an_entry_with_no_repository_name_is_skipped(world: World) -> None:
@@ -335,7 +461,11 @@ async def test_a_failed_record_leaves_the_owner_for_the_next_catch_up(
             if r["source_uri"].startswith(prefix)
         }
 
+    async def totals(org: str, ns: str, prefix: str, digest: str) -> DerivationTotals:
+        return _totals(await derivations(org, ns, prefix), digest)
+
     monkeypatch.setattr(item_links_read, "derivations", derivations)
+    monkeypatch.setattr(item_links_read, "derivation_totals", totals)
     ledger = World(_row(7, "Closes #12"))
     links.fail = {"records": 1}
     with pytest.raises(ConnectionError):
@@ -366,8 +496,8 @@ def ends(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         seen["owned"].append((at, kw))
         return {a: seen["own"].get(a, []) for a in at}
 
-    async def readable(org: str, ns: str, at: Sequence[str], pairs: Any) -> dict[str, Any]:
-        seen["readable"].append((list(at), pairs))
+    async def readable(org: str, ns: str, at: Sequence[str], direction: str) -> dict[str, Any]:
+        seen["readable"].append((list(at), direction))
         return {a: seen["theirs"][a] for a in at if a in seen["theirs"]}
 
     monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
@@ -393,7 +523,7 @@ async def test_closing_changes_unions_the_own_and_a_sources_strong_links(ends: d
         "asserters": pr_links.ASSERTER_CLASS,
         "authority": Authority.STRONG,
     }
-    assert ends["readable"] == [([_issue(12), _issue(13)], (("fixes", "in"),))]
+    assert ends["readable"] == [([_issue(12), _issue(13)], "in")]
 
 
 async def test_closed_issues_reads_the_changes_outward(ends: dict) -> None:
@@ -402,7 +532,7 @@ async def test_closed_issues_reads_the_changes_outward(ends: dict) -> None:
     assert await closing.closed_issues(ORG, NS, [7]) == {7: [12]}
     ((at, kw),) = ends["owned"]
     assert at == [change] and kw["direction"] == "out"
-    assert ends["readable"] == [([change], (("fixes", "out"),))]
+    assert ends["readable"] == [([change], "out")]
 
 
 async def test_a_namespace_with_no_repository_reads_nothing(
@@ -432,9 +562,22 @@ async def test_attach_sets_each_rows_issues_and_a_failed_read_sets_none(
     assert any("closure_dropped" in n for n in notes)
 
 
+async def test_attach_says_whether_a_callers_reach_read_the_closure(ends: dict) -> None:
+    """A caller's closure adds the links a source states where the caller reads them: an
+    answer that holds it is that caller's, and a worker's or an empty one is anyone's."""
+    rows = [{"pr_number": 7}]
+    assert await closing.attach(ORG, NS, rows) is False
+    set_current_auth(_reader())
+    try:
+        assert await closing.attach(ORG, NS, rows) is True
+        assert await closing.attach(ORG, NS, []) is False
+    finally:
+        set_current_auth(None)
+
+
 async def test_a_worker_reads_no_sources_links() -> None:
     """With no caller there is no reach to read a source's links by."""
-    assert await closing._readable(ORG, NS, [_issue(12)], (("fixes", "in"),)) == {}
+    assert await closing._readable(ORG, NS, [_issue(12)], "in") == {}
 
 
 async def test_a_callers_read_of_a_sources_links_fails_open(
@@ -448,19 +591,78 @@ async def test_a_callers_read_of_a_sources_links_fails_open(
 
     monkeypatch.setattr(closing, "fleet_at_cached", gate)
     monkeypatch.setattr(item_links_read, "scope_for", broken)
-    set_current_auth(
-        AuthInfo(
-            subject="ada",
-            org=ORG,
-            namespaces=(NS,),
-            roles=(Role.VIEWER,),
-            is_service_account=False,
-        )
-    )
+    set_current_auth(_reader())
     try:
         with degradations.scoped():
-            got = await closing._readable(ORG, NS, [_issue(12)], (("fixes", "in"),))
+            got = await closing._readable(ORG, NS, [_issue(12)], "in")
             notes = degradations.current()
     finally:
         set_current_auth(None)
     assert got == {} and any("closing_links_dropped" in n for n in notes)
+
+
+@pytest.mark.parametrize("downgraded", [StrongOnly(frozenset()), EVERY_EXTRACTOR])
+async def test_the_audit_index_serves_a_sources_extractor_as_a_lead_and_the_own_rows_stand(
+    downgraded: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a code namespace that lists no extractor version as strong (no knowledge source
+    there, or a serving index the reader cannot read), the code plane's own rows still
+    close the issue: `owned_ends` reads them at their stored authority. A source
+    extractor's strong `fixes` row is read only under the one authority rule of the
+    reader's scope, which serves it as a lead, so the strong read leaves it out, while a
+    field's strong row counts. The read runs its seeds in batches of the traverse cap."""
+    scope = LinkScope(ORG, (NS,), 0, None, (), None, downgraded)  # type: ignore[arg-type]
+    calls: list[tuple[list[Any], Any, Any]] = []
+    stored = {  # asserter -> the change whose strong `fixes` row it states
+        "extractor:repos/closing_references@1": 9,
+        "field:closes": 11,
+    }
+
+    async def gate(migration: int) -> bool:
+        return True
+
+    async def scope_for(org: str, ns: str) -> LinkScope:
+        return scope
+
+    async def relations(org: str, ns: str) -> Any:
+        return SimpleNamespace(derived_names=())
+
+    async def with_keys(org: str, refs: Sequence[Any]) -> list[Any]:
+        return [dataclasses.replace(r, keys=(i + 1,)) for i, r in enumerate(refs)]
+
+    async def node_links(
+        scope: LinkScope, seeds: Sequence[Any], pairs: Any, terms: Any, want: int, **kw: Any
+    ) -> dict[Any, Any]:
+        calls.append((list(seeds), pairs, terms))
+        # the stored rule: an extractor's row is a lead unless the scope lists its version
+        strong = {pair[1] for pair in getattr(scope.downgraded, "pairs", ()) if pair[0] == NS}
+        served = [
+            SimpleNamespace(other_address=pr_links.change_address(REPO, n))
+            for asserter, n in stored.items()
+            if not asserter.startswith("extractor:") or asserter in strong
+        ]
+        return {s: SimpleNamespace(links=served if s.address == _issue(12) else []) for s in seeds}
+
+    async def owned_ends(org: str, ns: str, at: list[str], **kw: Any) -> dict[str, Any]:
+        assert "scope" not in kw and kw["authority"] is Authority.STRONG
+        return {a: [_end(pr_links.change_address(REPO, 7))] if a == _issue(12) else [] for a in at}
+
+    monkeypatch.setattr(closing, "fleet_at_cached", gate)
+    monkeypatch.setattr(closing, "repo_for_namespace", lambda org, ns: SimpleNamespace(repo=REPO))
+    monkeypatch.setattr(closing, "load_relations", relations)
+    monkeypatch.setattr(item_links_read, "scope_for", scope_for)
+    monkeypatch.setattr(item_links_read, "with_keys", with_keys)
+    monkeypatch.setattr(item_links_read, "node_links", node_links)
+    monkeypatch.setattr(item_links_read, "owned_ends", owned_ends)
+    monkeypatch.setattr(closing.settings, "knowledge_links_traverse_max_seeds", 2)
+    set_current_auth(_reader())
+    try:
+        got = await closing.closing_changes(ORG, NS, [12, 13, 14])
+    finally:
+        set_current_auth(None)
+    assert got == {12: [7, 11], 13: [], 14: []}
+    assert [len(seeds) for seeds, _, _ in calls] == [2, 1]
+    for _, pairs, terms in calls:
+        assert pairs == (("fixes", "in"),)
+        assert terms == authority_terms(scope, "strong")
+        assert "startsWith(asserter, 'extractor:')" in terms.where

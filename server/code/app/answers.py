@@ -312,7 +312,8 @@ async def _grounded_answer(
         not result.partial
         and result.coverage != "none"
         # a history of numbered items is read under this caller's grant on the tracker,
-        # records or none, and the cache is served to every reader of the code namespace
+        # records or none, and a history's closure under its reach; the cache is served to
+        # every reader of the code namespace
         and not retrieval.history_as_caller
         and await _memory_context_cacheable(org, memory)
     )

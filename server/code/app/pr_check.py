@@ -32,6 +32,8 @@ _GH_POOL = 400
 _TEXT_POOL = 40
 _PATHS_POOL = 60
 _ISSUE_POOL = 16
+# not a setting: the draft's issues whose closing changes are read, in the order it names them
+_ISSUES_READ = 16
 
 
 def thresholds() -> dict[str, float]:
@@ -139,9 +141,9 @@ async def _merged_candidates(
 async def _closing_prs(
     repo: CodeRepo, org: str, ns: str, issues: list[int]
 ) -> list[dict[str, Any]]:
-    """The merged PRs with a strong `fixes` link to one of `issues`, newest first, from the
-    whole ledger."""
-    closers = await closing.closing_changes(org, ns, issues)
+    """The merged PRs with a strong `fixes` link to one of the first `_ISSUES_READ` of
+    `issues`, newest first, from the whole ledger."""
+    closers = await closing.closing_changes(org, ns, issues[:_ISSUES_READ])
     among = sorted({c for changes in closers.values() for c in changes})
     if not among:
         return []

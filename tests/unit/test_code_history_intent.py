@@ -295,7 +295,7 @@ def test_number_section_respects_max_prs_and_unknown_numbers() -> None:
 
 def test_phrase_section_scores_with_the_history_leg_statement_and_pool_n() -> None:
     repo = _Repo()
-    section = asyncio.run(
+    section, as_caller = asyncio.run(
         ch.history_for_phrase(
             repo,
             "o",
@@ -308,7 +308,7 @@ def test_phrase_section_scores_with_the_history_leg_statement_and_pool_n() -> No
     assert repo.calls == ["pr_corpus_stats", "pr_history_search"]
     assert repo.kw["search"]["pool"] == 3 and repo.kw["search"]["before"] == "2026-04-01"
     assert section["prs"][0]["pr_number"] == 9 and section["prs"][0]["score"] == 3.5
-    assert section["prs"][0]["role"] == "matched"
+    assert section["prs"][0]["role"] == "matched" and as_caller is False
 
 
 def test_section_tokens_and_anchor_paths_are_bounded() -> None:

@@ -156,6 +156,14 @@ class NumberedHistory(NamedTuple):
     tracker: str
 
 
+class PhraseHistory(NamedTuple):
+    """The section for a history phrasing, and whether its PRs' closed issues were read
+    for the caller, whose reach adds a source's links (`closing.attach`)."""
+
+    section: dict[str, Any]
+    as_caller: bool
+
+
 async def history_for_numbers(
     repo: Any,
     org: str,
@@ -265,12 +273,12 @@ async def history_for_phrase(
     max_prs: int = 3,
     before: Any = None,
     min_prs: int = 0,
-) -> dict[str, Any]:
+) -> PhraseHistory:
     """The section for a history phrasing: the top merged PRs by the history leg's
-    lexical score over the change text (the history leg's statement, pool = max_prs).
-    Two reads."""
+    lexical score over the change text (the history leg's statement, pool = max_prs),
+    each with the issues it closes. Two reads, then the closure of the rows served."""
     if not tokens:
-        return {}
+        return PhraseHistory({}, False)
     dfs, n_prs = await repo.pr_corpus_stats(
         org,
         ns,
@@ -278,7 +286,8 @@ async def history_for_phrase(
         before=before,
     )
     if n_prs <= 0 or n_prs < min_prs:
-        return {"intent": "phrase", "items": [], "prs": [], "skipped": "sparse", "n_prs": n_prs}
+        sparse = {"intent": "phrase", "items": [], "prs": [], "skipped": "sparse", "n_prs": n_prs}
+        return PhraseHistory(sparse, False)
     idfs = [bm25.idf(df, n_prs) for df in dfs]
     rows = await repo.pr_history_search(
         org,
@@ -288,12 +297,10 @@ async def history_for_phrase(
         pool=max(max_prs, 1),
         before=before,
     )
-    await closing.attach(org, ns, rows[: max(max_prs, 1)])
-    return {
-        "intent": "phrase",
-        "items": [],
-        "prs": [_pr_row(r, role="matched") for r in rows[: max(max_prs, 1)]],
-    }
+    served = rows[: max(max_prs, 1)]
+    as_caller = await closing.attach(org, ns, served)
+    section = {"intent": "phrase", "items": [], "prs": [_pr_row(r, role="matched") for r in served]}
+    return PhraseHistory(section, as_caller)
 
 
 def section_tokens(section: dict[str, Any]) -> int:

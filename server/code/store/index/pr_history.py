@@ -446,20 +446,23 @@ class PrHistoryMixin(CodeRepoBase):
     async def bodies_for(
         self, org: str, ns: str, numbers: Sequence[int]
     ) -> dict[int, dict[str, Any]]:
-        """The stored description excerpt, author, version and tombstone of each change of
-        `numbers` the ledger holds, by number."""
+        """The stored description excerpt, author, version, merge commit (hex) and
+        tombstone of each change of `numbers` the ledger holds, by number."""
         out: dict[int, dict[str, Any]] = {}
         for part in ch_params.chunks(sorted({int(n) for n in numbers})):
             rows = await self._ch.query_all(
                 """
-                SELECT pr_number, version, body_excerpt, author, tombstoned_at
+                SELECT pr_number, version, body_excerpt, author, merge_commit_sha, tombstoned_at
                 FROM loom.code_pr_history FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND pr_number IN {nums:Array(UInt32)}
                 """,
                 {"org": org, "ns": ns, "nums": part},
             )
-            out |= {int(r["pr_number"]): r for r in rows}
+            out |= {
+                int(r["pr_number"]): {**r, "merge_commit_sha": _hex(r.get("merge_commit_sha"))}
+                for r in rows
+            }
         return out
 
     async def pr_history_for(

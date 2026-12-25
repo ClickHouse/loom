@@ -42,8 +42,9 @@ CODE_SOURCE_KEY: Final = "code.closing"
 OWNER_PREFIX: Final = "code:closing/"
 # The class a change's derivation record digests the closing rule under.
 CLOSING_CLASS: Final = "closing"
-# The trust entry that makes a reference into the change's own repository strong.
-TRUST_ID: Final = "same_repository"
+# The trust entry that makes a reference into the change's own repository strong, named
+# apart from any source profile's trust entry (a rule id holds no ':').
+TRUST_ID: Final = "code_closing_same_repository"
 CLOSING_WRITER: Final = Writer(
     actor="worker:code-pr-closing", source_class=source_class_for(default="derived")
 )

@@ -1431,6 +1431,45 @@ async def test_a_code_search_that_looked_up_no_number_is_stored_and_replayed(
     assert str(replayed.result["route"]).endswith("+memo") and code_search.rows == []
 
 
+async def test_a_phrase_search_whose_closure_a_callers_reach_read_is_not_replayed(
+    code_search, monkeypatch
+) -> None:
+    """A phrase's section lists merged pull requests with the issues they close, read for
+    the caller: a source's `fixes` link counts where that caller reads it. The search is
+    not stored, and another caller gets the closure their own reach reads."""
+    from server.auth.context import current_auth
+    from server.code.app import closing
+
+    monkeypatch.setattr(settings, "code_search_history_route", "on")  # phrases too
+
+    async def matched(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "pr_number": 11,
+                "title": "Retry the upload",
+                "author": "dana",
+                "merged_at": "2026-11-02 10:00:00",
+                "files": ["src/upload.py"],
+                "pr_score": 2.0,
+            }
+        ]
+
+    async def closed(org: str, ns: str, prs: list[int]) -> dict[int, list[int]]:
+        # the link a source states in a namespace alice reads and bob does not
+        auth = current_auth()
+        return {p: [12] if auth is not None and auth.subject == "alice" else [] for p in prs}
+
+    monkeypatch.setattr(_CodeIndex, "pr_history_search", matched)
+    monkeypatch.setattr(closing, "closed_issues", closed)
+    query = "which change touched the upload retry"
+    first = await code_search.call("alice", query)
+    [pr] = first.result["history"]["prs"]
+    assert pr["linked_issues"] == [12] and _CodeIndex.memo == {}
+    second = await code_search.call("bob", query)
+    [pr] = second.result["history"]["prs"]
+    assert "linked_issues" not in pr and "memo_hit" not in second.result["retrieval_work"]
+
+
 async def test_a_search_memo_row_of_the_previous_version_is_not_served(
     code_search, monkeypatch
 ) -> None:

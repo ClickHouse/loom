@@ -720,6 +720,38 @@ async def derivations_by_prefix(
     }
 
 
+class DerivationTotals(NamedTuple):
+    """(records, sum of their revisions) of a writer's owners under a prefix: every
+    record, and those whose `profile_digest` is one digest."""
+
+    every: tuple[int, int]
+    at_digest: tuple[int, int]
+
+
+async def derivation_totals(
+    org: str, namespace: str, prefix: str, digest: str, *, ch: _CHClient | None = None
+) -> DerivationTotals:
+    """`derivations_by_prefix` as two counts and two sums of revisions: the records of
+    every owner of `namespace` under `prefix`, and those under `digest`. One aggregate
+    over the same key range."""
+    if not prefix:
+        raise ValueError("a derivation prefix reads one writer's owners; '' reads every one")
+    row = await (ch or _default_client()).query_one(
+        "SELECT count() AS n, sum(toUInt128(revision)) AS total, "
+        "countIf(profile_digest = {digest:String}) AS n_at, "
+        "sumIf(toUInt128(revision), profile_digest = {digest:String}) AS total_at "
+        f"FROM {DERIVATION_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String})",
+        params={"org": org, "ns": namespace, "prefix": prefix, "digest": digest},
+    )
+    if not row:
+        return DerivationTotals((0, 0), (0, 0))
+    return DerivationTotals(
+        (int(row["n"]), int(row["total"])), (int(row["n_at"]), int(row["total_at"]))
+    )
+
+
 # The items a removal of a source retracts: those whose record the source wrote and that
 # are not retracted yet.
 _OF_SOURCE: Final = (

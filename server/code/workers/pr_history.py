@@ -22,7 +22,7 @@ import contextlib
 import functools
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from types import ModuleType
@@ -177,7 +177,7 @@ async def _run(result: CodePrHistoryResult) -> None:
                     await _fill_pr_heads(cfg, repo, result)
                 # After the ledger and the PR heads are current; the trunk entry's alone.
                 await run_links.resolve_pending(cfg, repo, result)
-                await closing.catch_up(cfg, repo, _refetch(cfg))
+                await closing.catch_up(cfg, repo, await _refetch(cfg), stop=budget.exhausted)
         except EntryLockHeld:
             logger.info("code_pr_history: %s runs in another process; skipped", cfg.label)
         except Exception as e:
@@ -485,13 +485,50 @@ async def merged_pr(cfg: Any, number: int) -> MergedPR | None:
     return pr
 
 
-def _refetch(cfg: Any) -> closing.Refetch | None:
+async def _refetch(cfg: Any) -> closing.Refetch | None:
     """How the closing links' catch-up reads a change's full description again: from the
-    entry's forge with its token; none for an entry read from its mirror's history, or
-    one with no token, whose anonymous requests belong to the sync."""
-    if cfg.pr_source not in ("github", "forgejo") or not cfg.github_token:
+    mirror for an entry read from its history, while this host holds it, and from the
+    entry's forge with its token; none for an entry with no token, whose anonymous
+    requests belong to the sync."""
+    from server.code.app.index import mirrors
+
+    if cfg.pr_source == "git":
+        git_dir = await mirrors.dir_on_disk(cfg)
+        return functools.partial(_git_description, git_dir) if git_dir else None
+    if cfg.pr_source in ("github", "forgejo") and cfg.github_token:
+        return functools.partial(_forge_description, cfg)
+    return None
+
+
+async def _forge_description(cfg: Any, row: Mapping[str, Any]) -> str | None:
+    """The description of the merged PR a ledger row records, from the entry's forge."""
+    pr = await merged_pr(cfg, int(row["pr_number"]))
+    return pr.body if pr is not None else None
+
+
+async def _git_description(git_dir: str, row: Mapping[str, Any]) -> str | None:
+    """The description of the change a ledger row's merge commit lands, from the mirror
+    `git_dir`, as `git_changes` reads it; None when the mirror holds no such commit or it
+    names no change. Raises `GitError`."""
+    from server.code.app.index import gitrepo
+
+    sha = str(row.get("merge_commit_sha") or "")
+    if not sha:
         return None
-    return functools.partial(merged_pr, cfg)
+    listing = await gitrepo.run(
+        git_dir,
+        "log",
+        "--no-walk",
+        "-z",
+        "--ignore-missing",
+        f"--format={git_history.LIST_FORMAT}",
+        "--end-of-options",
+        sha,
+    )
+    for c in git_history.parse_list(listing):
+        change = git_history.merged_change(c.subject, c.body)
+        return change.body if change is not None else None
+    return None
 
 
 def no_source_note(cfg: Any) -> str:

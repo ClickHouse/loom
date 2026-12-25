@@ -368,6 +368,23 @@ async def test_handler_finds_the_open_and_merged_duplicates_and_caps_closed_and_
 
 
 @pytest.mark.asyncio
+async def test_the_merged_issue_leg_reads_the_first_sixteen_issues(stub, monkeypatch) -> None:
+    """A description may mention thousands of numbers: the closure of the first sixteen
+    the draft names is read, as the ledger's issue read was bounded before it."""
+    asked: list[list[int]] = []
+    changes = closing.closing_changes
+
+    async def recorded(org: str, ns: str, issues: list[int]) -> dict[int, list[int]]:
+        asked.append(list(issues))
+        return await changes(org, ns, issues)
+
+    monkeypatch.setattr(closing, "closing_changes", recorded)
+    body = "Fixes #120\n\n" + " ".join(f"#{n}" for n in range(1000, 1040))
+    out = await h.handle_code_pr_check(_input(body=body))
+    assert asked == [[120, *range(1000, 1015)]] and out.legs["merged_issues"] == 1
+
+
+@pytest.mark.asyncio
 async def test_handler_reads_issue_urls_in_the_namespaces_repository(stub, monkeypatch) -> None:
     entries = {(ORG, NS): SimpleNamespace(repo="acme/widgets")}
     monkeypatch.setattr(h, "repo_for_namespace", lambda org, ns: entries.get((org, ns)))
