@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -43,6 +43,7 @@ _FUNCTIONS = {
 class Facts:
     lines: dict[int, str] = field(default_factory=dict)
     calls: set[tuple[int, str]] = field(default_factory=set)
+    repeated: dict[tuple[int, str], list[tuple[int, int]]] = field(default_factory=dict)
     boundaries: list[Row] = field(default_factory=list)
     parsed: bool = False
 
@@ -127,7 +128,7 @@ def inspect_body(row: Row, text: str) -> Facts:
     facts.parsed = True
     lang = "typescript" if parsed.grammar == "tsx" else parsed.grammar
     call_node = _CALL_NODE_BY_LANG.get(lang)
-    calls: Counter[tuple[int, str]] = Counter()
+    calls: dict[tuple[int, str], list[tuple[int, int]]] = defaultdict(list)
     mentioned: Counter[tuple[int, str]] = Counter()
     pending = [body]
     while pending:
@@ -153,11 +154,44 @@ def inspect_body(row: Row, text: str) -> Facts:
                 )
             )
         elif name:
-            calls[line, name] += 1
-    # The edge projection has no column. A second mention on the same line
-    # could be the compiler reference the row actually describes.
-    facts.calls = {key for key, count in calls.items() if count == mentioned[key] == 1}
+            calls[line, name].append((node.start_byte, node.end_byte))
+    for site, spans in calls.items():
+        if len(spans) == mentioned[site] == 1:
+            facts.calls.add(site)
+        elif 1 < len(spans) == mentioned[site] <= 32:
+            facts.repeated[site] = sorted(spans)
+    if facts.repeated:
+        # A second owner on this line could have supplied a same-named reference.
+        all_names = Counter(
+            (start + n.start_point[0], n.text.decode())
+            for n in named_descendants(parsed.root)
+            if n.type.endswith("identifier") and not n.named_child_count
+        )
+        facts.repeated = {k: v for k, v in facts.repeated.items() if all_names[k] == len(v)}
     return facts
+
+
+def call_groups(
+    facts: Facts | None, key: tuple[int, str], rows: list[Row]
+) -> list[tuple[list[Row], bool]]:
+    """A body slice lacks a file offset. Match every range under one translation."""
+    if not facts or key not in facts.repeated:
+        return [(rows, bool(facts and key in facts.calls))]
+    expected = facts.repeated[key]
+    by_span: dict[tuple[int, int], list[int]] = defaultdict(list)
+    for index, row in enumerate(rows):
+        ranges = row.get("site_ranges")
+        if not ranges:
+            return [(rows, False)]
+        for a, b in ranges:
+            by_span[a, b].append(index)
+    actual = sorted(by_span)
+    offset = actual[0][0] - expected[0][0]
+    if actual != [(a + offset, b + offset) for a, b in expected]:
+        return [(rows, False)]
+    # Repeated calls can select the same binding. Visit that target only once.
+    groups = dict.fromkeys(tuple(by_span[span]) for span in actual)
+    return [([rows[i] for i in indices], True) for indices in groups]
 
 
 @dataclass
