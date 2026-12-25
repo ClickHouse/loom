@@ -4,11 +4,18 @@ part of a key."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
 
-from server.memory.app.ask.supersession import mask_stale_sentences, split_pool_by_state
+from server.memory.app.ask.supersession import (
+    mask_stale_sentences,
+    resolve_templated_conflicts,
+    split_pool_by_state,
+    superseded_rows_for_pool,
+)
 from server.memory.app.chunk_projection import _conversation_text
 from server.memory.app.key_supersession import strip_variant_suffix
 from server.memory.domain.passage_trim import trim_chunk_excerpt
@@ -321,6 +328,26 @@ def _masked(old, new, text, source="chunk"):
     return out[0].content_excerpt, n
 
 
+def _masked_from_store(monkeypatch, rows, current, text):
+    """`_masked` with the fact `current` of key `k` in the pool, and its retired rows read
+    from the store: each a key, a value, and the key and value of its direct successor."""
+    names = ("memory_key", "value", "successor_key", "successor_value")
+    stored = [
+        dict(zip(names, (key, json.dumps(old), by, json.dumps(new)), strict=True))
+        for key, old, by, new in rows
+    ]
+
+    async def query_all(sql, params):
+        assert all(f" AS {name}" in sql for name in names)
+        return stored
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: SimpleNamespace(query_all=query_all))
+    hits = [_hit("k", current), _hit("hit", text, source="chunk", status="")]
+    retired = asyncio.run(superseded_rows_for_pool(SimpleNamespace(org="o", namespace="n"), hits))
+    out, n = mask_stale_sentences(hits, retired)
+    return out[1].content_excerpt, n
+
+
 def _turns(*said, at=""):
     return _conversation_text([{"role": r, "content": c, "timestamp": at} for r, c in said])
 
@@ -362,6 +389,39 @@ def test_a_sentence_that_also_states_the_new_value_stays() -> None:
     why = "The default server port moved from 7777 to 8123 because 7777 clashed with the proxy."
     assert _masked(*PORT, why) == (why, 0)
     assert _masked(*PORT, f"{PORT[0]} {why}") == (why, 1)
+
+
+@pytest.mark.parametrize("first_key", ["k", "an_older_key"])
+def test_the_current_value_is_that_of_the_row_that_stands(monkeypatch, first_key) -> None:
+    port = "The default server port is {}.".format
+    # Replaced twice: the first row's successor is not current either.
+    rows = [(first_key, port(7777), "k", port(8123)), ("k", port(8123), "k", port(9000))]
+    moved = "The default server port moved from 7777 to 9000."
+    text = f"{port(7777)} {port(8123)} {moved}"
+    assert _masked_from_store(monkeypatch, rows, port(9000), text) == (moved, 2)
+    # Set back: the value of the first row is current again.
+    rows[1] = ("k", port(8123), "k", port(7777))
+    text = f"{port(8123)} {port(7777)}"
+    assert _masked_from_store(monkeypatch, rows, port(7777), text) == (port(7777), 1)
+
+
+@pytest.mark.parametrize(
+    ("cities", "current"),
+    [
+        (("Paris", "Harare", "Taipei"), "The capital of France moved from Paris to Taipei."),
+        (("Paris", "Harare", "Paris"), "The capital of France is Paris."),
+    ],
+    ids=["replaced-twice", "set-back"],
+)
+def test_a_statement_is_retired_by_one_that_stands(cities, current) -> None:
+    facts = [_hit(f"k{i}", f"The capital of France is {city}.") for i, city in enumerate(cities)]
+    for day, fact in enumerate(facts, start=1):
+        fact.created_at = f"2026-09-0{day}"
+    chunk = _hit("c", f"The capital of France is Harare. {current}", source="chunk", status="")
+    kept, retired = resolve_templated_conflicts([*facts, chunk])
+    assert {r.successor_text for r in retired} == {facts[-1].content_excerpt}
+    out, n = mask_stale_sentences(kept, retired)
+    assert (out[-1].content_excerpt, n) == (current, 1)
 
 
 def test_the_time_of_a_turn_is_not_part_of_what_it_says() -> None:
@@ -413,6 +473,18 @@ def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
             "测试通过了。默认服务器端口是7777。默认服务器端口从7777改为8123。",
             "测试通过了。默认服务器端口从7777改为8123。",
         ),
+        (
+            "André habite à Orléans",
+            "André habite à Lyon",
+            "André habite à Orléans. Il aime le café.",
+            "Il aime le café.",
+        ),
+        (
+            "Jörg wohnt seit Mai in Köln",
+            "Jörg wohnt seit Mai in Zürich",
+            "Jörg wohnt seit Mai in Köln. Jörg zog im Mai von Köln nach Zürich, wo er wohnt.",
+            "Jörg zog im Mai von Köln nach Zürich, wo er wohnt.",
+        ),
         # Another place that starts with the character of the retired one.
         (
             "张伟住在北京",
@@ -427,12 +499,32 @@ def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
             "सर्वर का डिफ़ॉल्ट पोर्ट 7777 है। पासवर्ड हर महीने बदलता है।",
             "पासवर्ड हर महीने बदलता है।",
         ),
+        # They do not make a word of one letter count: a shop in the city is not a home.
+        (
+            "राम शर्मा दिल्ली में रहता है",
+            "राम शर्मा मुंबई में रहता है",
+            "राम शर्मा की दिल्ली में दुकान है। राम शर्मा दिल्ली में रहता है।",
+            "राम शर्मा की दिल्ली में दुकान है।",
+        ),
         # A trip to the city shares many pairs of characters with living there.
         (
             "ユーザーは東京に住んでいます",
             "ユーザーは大阪に住んでいます",
             "ユーザーは東京に行きました。ユーザーは東京に住んでいます。",
             "ユーザーは東京に行きました。",
+        ),
+        # What closes a sentence goes with it.
+        (
+            "ユーザーは東京に住んでいます",
+            "ユーザーは大阪に住んでいます",
+            "「ユーザーは東京に住んでいます。」と言った。テストは通りました。",
+            "テストは通りました。",
+        ),
+        (
+            "ユーザーは東京に住んでいます",
+            "ユーザーは大阪に住んでいます",
+            "ユーザーは東京に住んでいます！？テストは通りました。",
+            "テストは通りました。",
         ),
         # The iteration mark is part of the name.
         (
@@ -449,7 +541,20 @@ def test_turns_that_search_put_on_one_line_are_still_turns() -> None:
             "ผู้ใช้ไปเที่ยวกรุงเทพกับเพื่อน ผู้ใช้ชอบกาแฟ",
         ),
     ],
-    ids=["russian", "chinese", "chinese-place", "hindi", "japanese", "japanese-name", "thai"],
+    ids=[
+        "russian",
+        "chinese",
+        "french",
+        "german",
+        "chinese-place",
+        "hindi",
+        "hindi-short-word",
+        "japanese",
+        "japanese-quote",
+        "japanese-marks",
+        "japanese-name",
+        "thai",
+    ],
 )
-def test_a_restatement_in_any_script_is_masked_alone(old, new, text, left) -> None:
-    assert _masked(old, new, text) == (left, 1)
+def test_a_restatement_in_any_script_is_masked_alone(monkeypatch, old, new, text, left) -> None:
+    assert _masked_from_store(monkeypatch, [("k", old, "k", new)], new, text) == (left, 1)
