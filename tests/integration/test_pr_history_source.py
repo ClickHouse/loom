@@ -1451,7 +1451,7 @@ async def test_the_step_takes_back_the_links_the_other_repositorys_prs_gave(
     commit = CommitRef(sha, "fix", "s", NOW - timedelta(days=4))
     assert await run_links.record(ref("pushed", "fix"), [commit], None) == 1
     result = w.CodePrHistoryResult()
-    await run_links.resolve_pending(cfg, CodeRepo(), result)
+    await run_links.resolve_pending(cfg, CodeRepo(), result, hold=contextlib.nullcontext)
     assert (result.errors, result.links_resolved) == ([], 1)
     await run_links.record_trailers(
         cfg, [four, replace(MERGED["fork/app"][0], body="Loom-Run: own")]

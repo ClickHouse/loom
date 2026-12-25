@@ -229,6 +229,7 @@ STORES = {
 ELSEWHERE = {
     "server/cli/code_prs.py:_backfill_prs_forgejo": "a Forgejo entry's source never changes",
     "server/code/workers/pr_history.py:sync_git": "a mirror's history has no other source",
+    "server/code/workers/pr_history.py:_sync_entry": "`resolve_pending` holds it to write",
     "server/code/workers/pr_history.py:_sync_repo": "`_set_cursor` holds it",
     "server/code/workers/pr_history.py:walk_window": "`_set_cursor` holds it",
     "server/code/workers/pr_decisions.py:_read_one": "under the trunk's `mining_lease`",
@@ -280,7 +281,6 @@ def test_every_writer_of_the_history_holds_its_source() -> None:
         "server/code/workers/pr_history.py:_fill_pr_heads",
         "server/code/workers/pr_history.py:_set_cursor",
         "server/code/workers/pr_history.py:_store_prs",
-        "server/code/workers/pr_history.py:_sync_entry",
         "server/code/workers/pr_history.py:_sync_items",
         "server/code/workers/pr_history.py:_sync_reviews",
         "server/erasure/app/speaker_saga.py:step_code_rows",

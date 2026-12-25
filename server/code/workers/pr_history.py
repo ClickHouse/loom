@@ -201,8 +201,9 @@ async def _sync_entry(
         await _sync_items(cfg, repo, result, keep)
         await _fill_pr_heads(cfg, repo, result)
     # After the ledger and the PR heads are current; the trunk entry's alone.
-    async with pr_history_source.held(cfg, repo):
-        await run_links.resolve_pending(cfg, repo, result)
+    await run_links.resolve_pending(
+        cfg, repo, result, hold=lambda: pr_history_source.held(cfg, repo)
+    )
 
 
 def _not_read(cfg: Any) -> str:
