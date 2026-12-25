@@ -1361,11 +1361,11 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a Postgres restore: runs the erasures' Postgres steps, the replay answers', a
   namespace erasure's step over the rows of other namespaces its reach plan admits
   (`label_reached.erase`) and a user erasure's step that blanks the admin who added an
-  attribution opt-out entry (`namespaces.forget_optout_adder`, which rewrites the registry
-  head and records itself in no ledger row, so it runs with every such erasure and changes
-  only a list that still names the user on an entry added by the second the erasure
-  completed in) on the restored copy, and every redaction ClickHouse records after the
-  point; a redacted
+  attribution opt-out entry (`namespaces.forget_optout_adder`, which rewrites the
+  registry head and records itself in no ledger row, so it runs with every such erasure
+  and changes only a list that still names the user on an entry added by the second the
+  erasure completed in) on the restored copy, and every redaction ClickHouse records
+  after the point; a redacted
   version that is the copy's live head again (the write that replaced it was lost) is
   scrubbed in place, and so is the plan item of the correction that published it, which
   the copy may still hold. A user erasure's replay ends with the Postgres side of the

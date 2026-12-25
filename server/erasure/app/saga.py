@@ -717,8 +717,8 @@ async def _handed_off(run: _Run) -> ErasureRequestOutput:
 # a Postgres copy), the attribution opt-out adder's (the registry row it rewrites is a
 # head) and the label reach's (the heads of other namespaces labelled with an erased name),
 # which a Postgres restore undoes, and a speaker saga's that write through the memory and
-# knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either authority
-# runs the three named here, and none marks the ledger row: each runs again after a
+# knowledge funnels (`speaker.suppress` is ClickHouse only). Sagas of either authority
+# run the three named here, and none marks the ledger row: each runs again after a
 # restore of either store, the label reach's ClickHouse half finding what it took gone. A
 # run again of an abandoned saga runs those its ledger row does not record
 # (`_run_steps`); a reconcile after a restore replays them or takes them off a checkpoint
