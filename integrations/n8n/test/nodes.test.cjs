@@ -186,8 +186,8 @@ test("a turn kept where the history does not read it is reported, and one kept w
   const { response: memory } = await new LoomMemory().supplyData.call(context(), 0);
   await memory.saveContext({ input: "first" }, { output: "one" });
   const message =
-    "Loom Chat Memory: a saved turn was kept in namespace 'personal' under user 'alice', a scope the chat " +
-    "history does not read back; ways forward: label_person_writes (label the person's writes)";
+    "Loom Chat Memory: 1 saved row was kept in namespace 'personal' under user 'alice', a scope it does " +
+    "not read back; ways forward: label_person_writes (label the person's writes)";
   assert.deepEqual(warnings, [message, message]);
   // Each one is in the execution's memory log too.
   assert.deepEqual(executionLog.slice(0, 2), [

@@ -33,7 +33,9 @@ export interface HistoryReads {
 /**
  * What to report of a save whose answer kept the turn where the history does not read it
  * back (its `withheld.kept_in` names another namespace than `namespace`, or another user
- * than `userId`); undefined when it did not.
+ * than `userId`); undefined when it did not. The SDK's `keptElsewhere` and `keptMessage`
+ * make the same check and say the same, but the published SDK this node bundles does not
+ * export them.
  */
 export function keptWarning(answer: unknown, namespace: string, userId: string): string | undefined {
   const withheld = (answer as { withheld?: Withheld } | null | undefined)?.withheld;
@@ -45,8 +47,8 @@ export function keptWarning(answer: unknown, namespace: string, userId: string):
     .filter((way) => way?.route)
     .map((way) => (way.link || way.change ? `${way.route} (${way.link || way.change})` : String(way.route)));
   const text =
-    `Loom Chat Memory: a saved turn was kept in namespace '${keptIn.namespace}' under user ` +
-    `'${keptIn.user_id}', a scope the chat history does not read back`;
+    `Loom Chat Memory: 1 saved row was kept in namespace '${keptIn.namespace}' under user ` +
+    `'${keptIn.user_id}', a scope it does not read back`;
   return ways.length ? `${text}; ways forward: ${ways.join(", ")}` : text;
 }
 

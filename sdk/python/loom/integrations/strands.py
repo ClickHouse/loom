@@ -68,10 +68,11 @@ class LoomMemoryStore:
 
     ``add`` writes a ``memory.set`` with a content-addressed key and the
     metadata's short string values as tags. ``search`` runs ``memory.search``
-    and returns entries newest-ranked first; when loom abstains (no hit
-    above the calibrated threshold) the store returns nothing rather than a
-    low-similarity row, so the Memory Manager injects no context at all, and
-    a hit below the threshold in a response that does not abstain is left out.
+    over this namespace alone and returns entries newest-ranked first; when
+    loom abstains (no hit above the calibrated threshold) the store returns
+    nothing rather than a low-similarity row, so the Memory Manager injects no
+    context at all, and a hit below the threshold in a response that does not
+    abstain is left out.
 
     Bound and ambient protection contributors are retained across calls. An
     application-supplied automatic context guards these calls; direct calls
@@ -148,6 +149,8 @@ class LoomMemoryStore:
                 # search defaults, and from a server a release behind too.
                 "bodies": "full",
                 "explain": False,
+                # Pinned: this namespace alone, the one `add` warns against keeping outside.
+                "namespace_scope": "this",
                 # Pinned as the typed search pins them: rank fusion of both legs, and each
                 # served row touched.
                 "search_mode": "rrf",

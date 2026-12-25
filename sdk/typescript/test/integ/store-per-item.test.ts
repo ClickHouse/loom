@@ -140,7 +140,7 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
     expectMarked(sent, setting, ["memory.list", "memory.get"]);
   });
 
-  it.for(SETTINGS)("a session reads back its transcript (%s)", async (setting) => {
+  it.for(SETTINGS)("a session reads back its transcript and resumes (%s)", async (setting) => {
     const { agent, sent } = recorded("store-per-item-session", setting);
     // Recording conversations is a namespace admin's switch.
     await agent.call("conversation.set_logging", { enabled: true });
@@ -150,6 +150,8 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
     await expect
       .poll(async () => (await session.history()).map((m) => [m.role, m.content]), { timeout: 15_000 })
       .toEqual([["user", "I prefer aisle seats"]]);
-    expectMarked(sent, setting, ["conversation.get"]);
+    const resumed = await session.resume();
+    expect(resumed.messages.map((m) => [m.role, m.content])).toEqual([["user", "I prefer aisle seats"]]);
+    expectMarked(sent, setting, ["context.pack", "conversation.get"]);
   });
 });

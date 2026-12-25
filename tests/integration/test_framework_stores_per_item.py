@@ -148,7 +148,7 @@ async def test_the_strands_store_finds_what_it_added(
 
 
 @pytest.mark.parametrize("setting", SETTINGS)
-async def test_a_session_reads_back_its_transcript(
+async def test_a_session_reads_back_its_transcript_and_resumes(
     setting: per_item.AutomaticPerItem, sent: list[_Sent], identity: Identity
 ) -> None:
     turn = {"role": "user", "content": "I prefer aisle seats"}
@@ -165,7 +165,11 @@ async def test_a_session_reads_back_its_transcript(
         assert await eventually(history, description="the turn read back") == [
             (turn["role"], turn["content"])
         ]
-    _marked(sent, setting, {"conversation.get"})
+        resumed = await session.resume()
+        assert [(m["role"], m["content"]) for m in resumed.messages] == [
+            (turn["role"], turn["content"])
+        ]
+    _marked(sent, setting, {"context.pack", "conversation.get"})
 
 
 @pytest.mark.parametrize("setting", SETTINGS)

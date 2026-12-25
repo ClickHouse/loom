@@ -247,17 +247,19 @@ user, than the store reads; the write's answer then names where in its
 `withheld.kept_in`. A new row Loom keeps for a person is stored under that person's
 `user_id`. A store that reads under one user reads back only the rows kept under that
 user: the LangGraph stores read under none (`-`), the OpenAI Agents sessions, Agno,
-Mastra and n8n under theirs, and the TypeScript Strands store under its scope's `userId`
-when it names one. The other stores compare the namespace alone. The store does not read
-such a row back, so it warns of the save, naming how many rows were kept, the namespace
-and user they were kept under, and the ways forward the answer offers. Python issues
-`loom.LoomKeptWriteWarning`, a `UserWarning`, which the default `warnings` filter shows
-once for each message and call site. TypeScript emits a process warning of type
-`LoomKeptWriteWarning` at each such save, or logs one where there is no `process`. The
-Java conversation window logs a `WARNING` on the `System.Logger` named
-`com.clickhouse.loom.ConversationWindow` for each such turn. The n8n node writes it to
-the execution's memory log and the n8n log. A row kept where the store reads is read back
-and not warned of.
+Mastra and n8n under theirs, the TypeScript Strands store under its scope's `userId`
+when it names one, and `Session`'s `resume()` reads a flush's memories under the
+session's user when it names one. The others compare the namespace alone: the Python
+Strands store, Haystack, a session's transcript, which `history()` reads by thread, and
+the Java conversation window. The store does not read such a row back, so it warns of
+the save, naming how many rows were kept, the namespace and user they were kept under,
+and the ways forward the answer offers. Python issues `loom.LoomKeptWriteWarning`, a
+`UserWarning`, which the default `warnings` filter shows once for each message and call
+site. TypeScript emits a process warning of type `LoomKeptWriteWarning` at each such
+save, or logs one where there is no `process`. The Java conversation window logs a
+`WARNING` on the `System.Logger` named `com.clickhouse.loom.ConversationWindow` for each
+such turn. The n8n node writes it to the execution's memory log and the n8n log. A row
+kept where the store reads is read back and not warned of.
 
 Once an answer carries `mirrored`, which Loom sets for per-item content the token did
 not write, a session's later automatic writes stop with `AutomaticCaptureSuppressed`
@@ -1736,11 +1738,12 @@ await agent.invoke("Which seat should I pick for my trip?");
   `<key_prefix>/<first 20 hex of sha256(content)>`, so the same fact added twice is one
   row and the server's supersession handles near-duplicates. Metadata values under `kind`,
   `source`, `topic` and `category` (strings up to 64 characters) become `key:value` tags.
-- **`search`** runs `memory.search` limited to the store's tags and memory type. When Loom
-  **abstains** (no hit above its calibrated floor), the store returns nothing rather than
-  a weak match, so the Memory Manager adds no context at all; a hit below the floor
-  in a response that does not abstain is left out too. Each entry's metadata carries
-  `memory_key`, `memory_type`, `similarity`, `source` and `valid_at`.
+- **`search`** runs `memory.search` over the agent's namespace, limited to the store's
+  tags and memory type. When Loom **abstains** (no hit above its calibrated floor), the
+  store returns nothing rather than a weak match, so the Memory Manager adds no context at
+  all; a hit below the floor in a response that does not abstain is left out too. Each
+  entry's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and
+  `valid_at`.
 
 | Option (Python / TypeScript)              | Default    | Effect                                                        |
 | ----------------------------------------- | ---------- | ------------------------------------------------------------- |

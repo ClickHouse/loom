@@ -104,7 +104,7 @@ export class LoomMemoryStore {
     warnKept(this, out, this.agent.namespace, this.agent.client.transport.log, this.scope.userId);
   }
 
-  /** `memory.search` limited to this store's tags and type; empty when loom abstains, and without hits below the floor, unless `honourAbstain` is false. */
+  /** `memory.search` of this namespace limited to this store's tags and type; empty when loom abstains, and without hits below the floor, unless `honourAbstain` is false. */
   async search(query: string, options: SearchOptions = {}): Promise<MemoryEntry[]> {
     const topK = options.maxSearchResults ?? this.maxSearchResults;
     const out = await this.agent.automaticRead(
@@ -115,6 +115,8 @@ export class LoomMemoryStore {
         // Pinned: the stored clip with no ranking terms, whatever the namespace's search defaults, and from a server a release behind too.
         bodies: "full",
         explain: false,
+        // Pinned: this namespace alone, the one `add` warns against keeping outside.
+        namespace_scope: "this",
         memory_type: this.memoryType,
         ...(this.tags.length ? { tags: [...this.tags] } : {}),
       },

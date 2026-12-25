@@ -74,6 +74,8 @@
   "decodeTokenClaims",
   "defaultProfile",
   "errorFromResponse",
+  "keptElsewhere",
+  "keptMessage",
   "login",
   "logout",
   "machineLogin",

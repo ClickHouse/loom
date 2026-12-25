@@ -210,6 +210,9 @@ save the answer kept in another namespace, or under another user, than it reads 
 process warning of type `LoomKeptWriteWarning` (`KEPT_WRITE_WARNING`) at each such save,
 or logs one
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
+A store of your own makes the same check with `keptElsewhere(answer, namespace, userId?)`,
+the `withheld` of each row the answer kept outside that scope, and words it with
+`keptMessage(writer, kept)`.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked

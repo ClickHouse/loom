@@ -21,8 +21,9 @@ tail. The blocking twin is `SyncAgent.session(...)`.
 
 `resume()` and `history()` read the pack and the transcript as the client's
 `automatic_per_item` says (`loom.per_item`), so they hold the rows and turns this token
-kept or labelled. A turn or a flush kept outside the namespace, where `history()` and
-`resume()` do not read it back, warns with `loom.LoomKeptWriteWarning`.
+kept or labelled. A turn kept outside the namespace, or a flush kept outside it or under
+another user than the session names, where `history()` and `resume()` do not read it
+back, warns with `loom.LoomKeptWriteWarning`.
 """
 
 from __future__ import annotations
@@ -35,7 +36,8 @@ from typing import TYPE_CHECKING, Any
 
 from loom._logging import logger
 from loom.errors import NotFound
-from loom.per_item import warn_kept
+from loom.memory import SENTINEL
+from loom.per_item import FIELD, warn_kept
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
     SessionProtection,
@@ -156,7 +158,10 @@ class Session:
             out = await self._call(op, body)
             if write:
                 require_automatic_allowed(self.agent.transport.session_protection)
-                warn_kept(self, out, self.agent.namespace)
+                # `resume()`'s pack reads a flush's memories under the session's user when it
+                # names one, else every user's; `history()` reads turns by thread.
+                named = op == "memory.set_from_messages" and (self.user_id or SENTINEL) != SENTINEL
+                warn_kept(self, out, self.agent.namespace, self.user_id if named else None)
             return out
 
     @property
@@ -177,7 +182,12 @@ class Session:
         """The context pack for this scope (the system prompt) and the recent
         transcript. `history=0` skips the transcript read. Both are reads the client makes
         on its own (`Agent.automatic_read`): the pack sends the client's
-        `automatic_per_item`, whatever `pack_fields` says."""
+        `automatic_per_item`, so `pack_fields` naming `include_per_item` raises `TypeError`."""
+        if FIELD in pack_fields:
+            raise TypeError(
+                f"resume() sends the client's automatic_per_item as {FIELD}: set "
+                "automatic_per_item on the client instead"
+            )
         with self._capture():
             pack = await self._read(
                 "context.pack",

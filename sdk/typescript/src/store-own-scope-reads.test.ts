@@ -203,7 +203,8 @@ describe("the stores' own reads", () => {
       ["memory.set", null, "-"],
       ["memory.search", "automatic", false],
     ]);
-    expect(sent[1].body).toMatchObject({ user_id: "alice", bodies: "full", explain: false });
+    // It reads the namespace it adds to, whatever the deployment's search default.
+    expect(sent[1].body).toMatchObject({ user_id: "alice", bodies: "full", explain: false, namespace_scope: "this" });
   });
 
   it("a session resumes and reads back its transcript marked and writes it unmarked", async () => {
@@ -214,9 +215,10 @@ describe("the stores' own reads", () => {
     });
     const session = agent.session("thread-1", { userId: "alice", flushEvery: 1 });
     await session.append(turn);
-    // A value the caller hands the pack gives way to the client's setting.
-    const resumed = await session.resume({ query: "plan", pack: { include_per_item: true } });
+    const resumed = await session.resume({ query: "plan" });
     expect([resumed.system, resumed.messages]).toEqual(["plan", [turn]]);
+    // The pack takes the client's setting: a value handed to it is refused, unsent.
+    await expect(session.resume({ pack: { include_per_item: true } as never })).rejects.toThrow(/automaticPerItem/);
     expect(marks(sent)).toEqual([
       ["conversation.create", null, "-"],
       ["conversation.append", null, "-"],
@@ -272,8 +274,8 @@ describe("the kept warning", () => {
     );
   });
 
-  // The stores that warn when each save answers `withheld`.
-  async function warners(kept: ReturnType<typeof withheld>): Promise<string[]> {
+  // The stores that warn when each save answers `withheld`, the session scoped to `userId`.
+  async function warners(kept: ReturnType<typeof withheld>, userId?: string): Promise<string[]> {
     const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     const one = { version: 1, status: "active", withheld: kept };
     const { agent } = harness({
@@ -287,7 +289,7 @@ describe("the kept warning", () => {
     const now = new Date("2026-09-16T10:00:00Z");
     const thread = { id: "t1", resourceId: "alice", title: "t", createdAt: now, updatedAt: now, metadata: {} };
     await new LoomMemoryStorage(agent, { resourceId: "alice" }).saveThread({ thread });
-    await agent.session("thread-1", { flushEvery: 1 }).append({ role: "user", content: "hi" });
+    await agent.session("thread-1", { flushEvery: 1, userId }).append({ role: "user", content: "hi" });
     const warned = emit.mock.calls.filter(([, options]) => (options as { type?: string })?.type === KEPT_WRITE_WARNING);
     emit.mockRestore();
     return warned.map(([message]) => String(message).split(":")[0]);
@@ -306,6 +308,12 @@ describe("the kept warning", () => {
     expect(await warners(withheld("support"))).toEqual(["LoomStore"]);
     expect(await warners(withheld("support", {}, "alice@example.com"))).toEqual(["LoomStore", "LoomMemoryStorage"]);
     expect(await warners(withheld("support", {}, "-"))).toEqual(["LoomMemoryStorage"]);
+    // A session that names a user: `resume()` reads its flush's memories under that user
+    // alone, and `history()` its turns by thread. "-" names none.
+    const person = withheld("support", {}, "alice@example.com");
+    expect(await warners(person, "alice")).toEqual(["LoomStore", "LoomMemoryStorage", "Session"]);
+    expect(await warners(withheld("support"), "alice")).toEqual(["LoomStore"]);
+    expect(await warners(person, "-")).toEqual(["LoomStore", "LoomMemoryStorage"]);
   });
 
   it.each<[string, number]>([

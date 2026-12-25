@@ -710,14 +710,14 @@
     "sdk/python/loom/integrations/openai_agents.py": "5bc63169df715b89b9338f088ae546d841f095469383404ec7d78bb42b3a4e15",
     "sdk/python/loom/memory.py": "d5b287aee73c8d390a36ec632ca01413e900a5b31a4852ab06f16d05827fd6db",
     "sdk/python/loom/run.py": "26da81b6e4f5d389578359d1cca67346acc60abdaf00ec5489cb034f1657b975",
-    "sdk/python/loom/session.py": "41dbc79d257ccdf146c7df35b5ece45a7a746a7c7840fd372140cf06c52a5512",
+    "sdk/python/loom/session.py": "58b7d2ff31e0e3f11a11cb09b2da82c0a7579af22b51aa10eb3af426e10fb37d",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
     "sdk/typescript/src/integrations/google-adk.ts": "e6fb7d5149c5eed76fd2b51110c36f6bf50f545956cdbb5882d865f17bd68fc2",
     "sdk/typescript/src/integrations/langchain.ts": "5fd19bcf471036599ae7bef597008423499697a29bd59c68f884bf07ca58a1db",
     "sdk/typescript/src/integrations/langgraph.ts": "37688fd10b59866eab020c49086d3af59b20bcf1074fea248c89341afd702500",
     "sdk/typescript/src/integrations/mastra-memory.ts": "71310d0f44f736a24b9dd6ff1d28a9f13e893d07ba60e9867893514d4dabbf96",
     "sdk/typescript/src/integrations/openai-agents.ts": "180421fed6a0d69f386922e85fbd5c1f8ae1b2503cdc7db8dda2fa9eea437b19",
-    "sdk/typescript/src/session.ts": "4db0aca9e657dd55473af21ddf0b1eaa61272d1648aee93abe48735e98785c3b",
+    "sdk/typescript/src/session.ts": "403be41ab13f22781b243562c53dbfc3d6d4cd92b18c2572189cf2ccf9ac6505",
     "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832"
   }
 }

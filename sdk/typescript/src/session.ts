@@ -21,13 +21,14 @@
  *
  * `resume()` and `history()` read the pack and the transcript as the client's
  * `automaticPerItem` says (`per-item.ts`), so they hold the rows and turns this token
- * kept or labelled. A turn or a flush kept outside the namespace, where `history()` and
- * `resume()` do not read it back, warns with a `LoomKeptWriteWarning`.
+ * kept or labelled. A turn kept outside the namespace, or a flush kept outside it or under
+ * another user than the session names, where `history()` and `resume()` do not read it
+ * back, warns with a `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Body, Scope } from "./agent.js";
 import type { OpOutput } from "./client.js";
-import { NotFound } from "./errors.js";
+import { LoomError, NotFound } from "./errors.js";
 import type {
   ContextFetchOutput,
   ContextOffloadOutput,
@@ -38,7 +39,7 @@ import type {
   Message,
   OpName,
 } from "./generated/ops.js";
-import { warnKept } from "./per-item.js";
+import { PER_ITEM_FIELD, warnKept } from "./per-item.js";
 import {
   AutomaticCaptureSuppressed,
   boundProtection,
@@ -73,7 +74,8 @@ export interface ResumeOptions {
   tokenBudget?: number;
   /** Transcript turns to return with the pack. Default 20; 0 skips the transcript read. */
   history?: number;
-  pack?: Omit<Body<"context.pack">, "query" | "mode" | "token_budget">;
+  /** More `context.pack` fields; the pack sends the client's `automaticPerItem` as `include_per_item`. */
+  pack?: Omit<Body<"context.pack">, "query" | "mode" | "token_budget" | "include_per_item">;
 }
 
 export interface Resumed {
@@ -185,7 +187,11 @@ export class Session {
       const out = await this.agent.call(name, body, this.scope(), this.control(automatic));
       if (write) {
         await this.requireAllowed();
-        warnKept(this, out, this.agent.namespace, this.agent.client.transport.log);
+        // `resume()`'s pack reads a flush's memories under the session's user when it names
+        // one, else every user's; `history()` reads turns by thread.
+        const { userId } = this.opts;
+        const named = name === "memory.set_from_messages" && userId && userId !== "-";
+        warnKept(this, out, this.agent.namespace, this.agent.client.transport.log, named ? userId : undefined);
       }
       return out;
     });
@@ -201,10 +207,14 @@ export class Session {
    * What a restarted process needs: the context pack for this scope (the
    * system prompt) and the recent transcript. A session that never wrote a
    * transcript resumes with `messages: []`. Both are reads the client makes on its own
-   * (`Agent.automaticRead`): the pack sends the client's `automaticPerItem`, whatever
-   * `opts.pack` says.
+   * (`Agent.automaticRead`): the pack sends the client's `automaticPerItem`, so `opts.pack`
+   * naming `include_per_item` throws a `LoomError`.
    */
   async resume(opts: ResumeOptions = {}): Promise<Resumed> {
+    if (opts.pack && PER_ITEM_FIELD in opts.pack)
+      throw new LoomError(
+        `resume() sends the client's automaticPerItem as ${PER_ITEM_FIELD}: set automaticPerItem on the client instead`,
+      );
     const body = {
       ...(opts.pack ?? {}),
       query: opts.query ?? "",
