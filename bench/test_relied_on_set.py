@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bench.relied_on_set import (
     NamespaceSet,
+    _fetch_documents,
     dedupe_pairs,
     document_pairs,
     pair_traces,
@@ -181,26 +182,46 @@ def test_a_document_question_names_the_gold_a_run_that_did_not_ask_it_credited()
     prior's lift would be read again on the label it counts."""
     queries = {"r1": "refund window?", "r2": "refund window?", "r3": "who approves?"}
     served = [
-        _served("r1", ["kb://acme/a.md", "kb://acme/b.md"]),
+        _served("r1", ["kb://acme/a.md", "kb://acme/b.md", "kb://acme/d.md"]),
         _served("r2", ["kb://acme/a.md", "kb://acme/c.md"], dt=5),
         _served("r3", ["kb://acme/c.md"], dt=9),
     ]
     credited = [
-        _credited("r1", ["kb://acme/a.md", "kb://acme/b.md"]),
+        _credited("r1", ["kb://acme/a.md", "kb://acme/b.md", "kb://acme/d.md"]),
         _credited("r2", ["kb://acme/a.md", "kb://acme/c.md"]),
         _credited("r3", ["kb://acme/c.md"]),
     ]
-    # Credited by a: the two runs that asked it; b: r1 and a run outside the file; c: r2
-    # and r3, which asked another question.
-    runs = {("kb", "kb://acme/a.md"): 2, ("kb", "kb://acme/b.md"): 2, ("kb", "kb://acme/c.md"): 2}
+    # The runs that credited each document within the prior's window. a: the two runs
+    # that asked it; b: r1 and a run outside the file; c: r2 and r3, which asked another
+    # question; d: r1 alone, since the other run's credit is older than the window.
+    runs = {
+        ("kb", "kb://acme/a.md"): {"r1", "r2"},
+        ("kb", "kb://acme/b.md"): {"r1", "r9"},
+        ("kb", "kb://acme/c.md"): {"r2", "r3"},
+        ("kb", "kb://acme/d.md"): {"r1"},
+    }
     by_ns, _ = document_pairs(queries, served, credited, crediting_runs=runs)
     assert [p.credited_elsewhere for p in by_ns["kb"]] == [
         ["kb://acme/b.md"],
         ["kb://acme/c.md"],
         ["kb://acme/c.md"],
     ]
+    # The asking run r2's own credit of e, older than --days but within the prior's
+    # window, is no credit elsewhere.
+    late, _ = document_pairs(
+        {"r1": "q", "r2": "q"},
+        [_served("r1", ["kb://acme/e.md"])],
+        [_credited("r1", ["kb://acme/e.md"])],
+        crediting_runs={("kb", "kb://acme/e.md"): {"r1", "r2"}},
+    )
+    assert late["kb"][0].credited_elsewhere == []
     [refund, who] = dedupe_pairs(by_ns["kb"])
-    assert refund.relied_keys == ["kb://acme/a.md", "kb://acme/b.md", "kb://acme/c.md"]
+    assert refund.relied_keys == [
+        "kb://acme/a.md",
+        "kb://acme/b.md",
+        "kb://acme/d.md",
+        "kb://acme/c.md",
+    ]
     assert refund.credited_elsewhere == ["kb://acme/b.md", "kb://acme/c.md"]
     assert who.credited_elsewhere == ["kb://acme/c.md"]
     ds = to_dataset(
@@ -214,6 +235,30 @@ def test_a_document_question_names_the_gold_a_run_that_did_not_ask_it_credited()
         ["kb://acme/b.md", "kb://acme/c.md"],
         ["kb://acme/c.md"],
     ]
+
+
+async def test_the_runs_crediting_gold_are_read_within_the_priors_window() -> None:
+    """Fails when other runs' credits are read over another window than the prior's, so a
+    credit the prior no longer counts reads as gold credited elsewhere."""
+    reads: list[tuple[str, dict]] = []
+
+    class FakeCH:
+        async def query_all(self, sql: str, params: dict) -> list[dict]:
+            reads.append((sql, params))
+            if "read_receipts" in sql:
+                return [_served("r1", ["kb://acme/a.md"])]
+            if "groupUniqArray(run_id)" in sql:
+                return [{"namespace": "kb", "item_key": "kb://acme/a.md", "runs": ["r1", "r2"]}]
+            return [_credited("r1", ["kb://acme/a.md"])]
+
+        async def query_one(self, sql: str) -> dict:
+            return {"ch_version": "25.8"}
+
+    _, _, runs, _ = await _fetch_documents("acme", None, 7, ["r1"], FakeCH(), prior_days=190)
+    assert runs == {("kb", "kb://acme/a.md"): {"r1", "r2"}}
+    sql, params = reads[-1]
+    assert "ts >= now() - toIntervalDay({prior_days:UInt16})" in sql
+    assert params["prior_days"] == 190
 
 
 def test_the_queries_file_keeps_the_last_question_of_each_run(tmp_path: Path) -> None:

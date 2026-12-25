@@ -811,11 +811,11 @@ class GlossaryResult(BaseModel):
 class KnowledgeSearchOutput(AudienceEcho):
     # Hits best first: the reranked head in the reranker's order when `reranked_by` is
     # set, the rest by `score` (then similarity); with `citation_prior`, then reordered
-    # by their documents' citers within their slots and literal runs. Empty when nothing
-    # matched. With `knowledge_noise_filter` on, noise sections move below the hits close
-    # to the query. With `order: "recent"`: one hit per document, newest first by the
-    # document's date, then namespace and `source_uri` descending. With `glossary`, the
-    # passages it adds follow, each with its `glossary_name`.
+    # by their documents' citers, no hit crossing a placed one or the literal boundary.
+    # Empty when nothing matched. With `knowledge_noise_filter` on, noise sections move
+    # below the hits close to the query. With `order: "recent"`: one hit per document,
+    # newest first by the document's date, then namespace and `source_uri` descending.
+    # With `glossary`, the passages it adds follow, each with its `glossary_name`.
     results: list[_SearchHit]
     # The reranker that ordered `results`; empty when no reranker ran, it failed, it ran
     # past its time limit, or it kept the fused order.

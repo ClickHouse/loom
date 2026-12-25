@@ -976,10 +976,11 @@ python bench/relied_on_sweep.py --op knowledge.search \
 Each question's gold document was credited by the run that asked it, and the prior counts
 that credit, so on every question the bound favours the prior
 ([sources of bias](#sources-of-bias)). The set therefore names, per question, the gold
-documents a run that did not ask it credited too (`gold_credited_elsewhere`), and the sweep
-compares each arm again on those questions, scored against that gold alone
-(`credited_elsewhere` beside `gate` in the arm's entry, and `credited_elsewhere_share`, the
-share of questions it covers, in the report).
+documents a run that did not ask it credited too (`gold_credited_elsewhere`), within the
+window the prior reads (`--prior-days`, by default the server's
+`retention_read_receipts_days`), and the sweep compares each arm again on those questions,
+scored against that gold alone (`credited_elsewhere` beside `gate` in the arm's entry, and
+`credited_elsewhere_share`, the share of questions it covers, in the report).
 
 The report is committed as `docs/benchmarks/citation-prior-sweep.json`. A default above 0
 needs that report to name `knowledge.search` and `top_k` 10, and to hold an arm at the new

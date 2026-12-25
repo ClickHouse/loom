@@ -84,7 +84,8 @@ async def credit_counts(
     """The distinct citing principals of each (kind, namespace, item_key) of `items`
     within the last `days`: the actor, with the user only where the credential vouched
     for it, so one token naming many users counts once. One `IN` list over a prefix of
-    the sort key, the org first. No item, no statement."""
+    the sort key, the org first. No item, no statement. Its one reader is a search's
+    citation prior (`server/knowledge/app/citation_prior.py`)."""
     if not items:
         return {}
     rows = await (ch or _default_client()).query_all(
