@@ -20548,33 +20548,6 @@ in ClickHouse as before.
      `source_worker/tests/test_api_version.py` the worker's choice of error, and the
      mixed-version gate N-1's answer to the commit a worker sends it.
 
-<<<<<<< HEAD
-850. **`namespace.register` answers whether it created the namespace, and its audit row
-     records it** (no migration; a wire field added: `created` on the answer; a stored
-     form: the audit subject keys `registered` and `created`). N's `namespace.register`
-     answers `created`, true when the call created the namespace and false when it wrote
-     the settings of a registered one or wrote nothing, and the call's audit row holds
-     the answer's `registered` and `created`. `registered` is false for a call that wrote
-     nothing: a dry run, or a previewed change sent without `preview_sha256`. N-1 answers
-     without `created`, whichever the call did, and stores its row without the two keys:
-     a client that reads an absent `created` as false takes a creation N-1 served for a
-     change until the upgrade ends. N's dashboard words a `namespace.register` row by
-     them: a preview for `registered` false or an input that holds `dry_run` true, else
-     a creation for `created` true, a change of the namespace's settings for `created`
-     false, and "Created or changed namespace" for a row without `created`. That last
-     wording is every other row N-1 stores, the row of a previewed change sent without
-     `preview_sha256` included, though that call wrote nothing. A tab on N-1's bundle
-     words every `namespace.register` row as a creation, N's rows included, until it
-     reloads. A creation whose call fails after the registry row is written leaves no
-     audit row on either build, and N records the retry, which finds the namespace
-     registered, as a change. A row's hash is taken over its subject as stored, so the
-     verifier passes rows with the keys and rows without them on both builds. A rollback
-     leaves N's rows with the keys, which N-1 serves as stored and words as a creation;
-     it needs no step. `tests/unit/test_identity_audit_subjects.py`,
-     `frontend/src/views/admin/Audit.test.tsx` and
-     `frontend/src/views/admin/auditGroups.test.ts` check N's side; the mixed-version
-     gate does not check this rule.
-=======
 850. **A source assigned to a worker takes retention and a first-run window once every
      process reads them** (`421_source_controls_backfill.sql`;
      `source_controls.SOURCE_BACKFILL_MIGRATION`). The migration adds
@@ -20607,7 +20580,32 @@ in ClickHouse as before.
      `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
      gate checks N's refusal and its dry run, N-1's `not_governable` and that neither
      build lists a window while N-1 serves.
->>>>>>> origin/main
+
+851. **`namespace.register` answers whether it created the namespace, and its audit row
+     records it** (no migration; a wire field added: `created` on the answer; a stored
+     form: the audit subject keys `registered` and `created`). N's `namespace.register`
+     answers `created`, true when the call created the namespace and false when it wrote
+     the settings of a registered one or wrote nothing, and the call's audit row holds
+     the answer's `registered` and `created`. `registered` is false for a call that wrote
+     nothing: a dry run, or a previewed change sent without `preview_sha256`. N-1 answers
+     without `created`, whichever the call did, and stores its row without the two keys:
+     a client that reads an absent `created` as false takes a creation N-1 served for a
+     change until the upgrade ends. N's dashboard words a `namespace.register` row by
+     them: a preview for `registered` false or an input that holds `dry_run` true, else
+     a creation for `created` true, a change of the namespace's settings for `created`
+     false, and "Created or changed namespace" for a row without `created`. That last
+     wording is every other row N-1 stores, the row of a previewed change sent without
+     `preview_sha256` included, though that call wrote nothing. A tab on N-1's bundle
+     words every `namespace.register` row as a creation, N's rows included, until it
+     reloads. A creation whose call fails after the registry row is written leaves no
+     audit row on either build, and N records the retry, which finds the namespace
+     registered, as a change. A row's hash is taken over its subject as stored, so the
+     verifier passes rows with the keys and rows without them on both builds. A rollback
+     leaves N's rows with the keys, which N-1 serves as stored and words as a creation;
+     it needs no step. `tests/unit/test_identity_audit_subjects.py`,
+     `frontend/src/views/admin/Audit.test.tsx` and
+     `frontend/src/views/admin/auditGroups.test.ts` check N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
