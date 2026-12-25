@@ -281,23 +281,34 @@ describe("PushSession", () => {
     });
     const err = await run.catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PushError);
-    expect(err).toMatchObject({ code: "PROVIDER_UNAVAILABLE", retryAfterS: 30, documents: 0, retryable: true });
+    expect(err).toMatchObject({
+      code: "PROVIDER_UNAVAILABLE",
+      retryAfterS: 30,
+      documents: 0,
+      retryable: true,
+      category: "dependency",
+    });
     expect((err as PushError).message).toMatch(/run the session again after 30 s$/);
     const commits = fake.ops("knowledge.source.worker.commit");
     expect(commits.at(-1)).toMatchObject({ done: true, error: "internal" });
   });
 
   // Fails when an entry the server failed with a code and no wait, such as one whose
-  // embedding call it does not send for its endpoint, is counted and the session goes on, or
-  // the error names a wait.
+  // embedding call it does not send for its endpoint, is counted and the session goes on,
+  // the error names a wait, or a code the SDK never resends does not read its category.
   it.each([
-    { entry: { error_code: "MODEL_ENDPOINT_INSECURE" }, code: "MODEL_ENDPOINT_INSECURE" },
-    { entry: { error_code: "MODEL_ENDPOINT_INSECURE", retry_after_s: 0 }, code: "MODEL_ENDPOINT_INSECURE" },
+    { entry: { error_code: "MODEL_ENDPOINT_INSECURE" }, code: "MODEL_ENDPOINT_INSECURE", category: "configuration" },
+    {
+      entry: { error_code: "MODEL_ENDPOINT_INSECURE", retry_after_s: 0 },
+      code: "MODEL_ENDPOINT_INSECURE",
+      category: "configuration",
+    },
+    { entry: { error_code: "PUBLICATION_PENDING" }, code: "PUBLICATION_PENDING", category: "dependency" },
     // An entry that names no code: the session names the server's own failure.
-    { entry: {}, code: "INTERNAL_ERROR" },
+    { entry: {}, code: "INTERNAL_ERROR", category: "internal" },
   ])(
     "ends the turn with the entry's code and no wait on a failed entry that asks none ($entry)",
-    async ({ entry, code }) => {
+    async ({ entry, code, category }) => {
       const { fake, bot } = harness();
       fake.putBatch = () => [{ status: "failed", ...entry }];
       const run = PushSession.run(bot, OPTS, async (push) => {
@@ -306,7 +317,7 @@ describe("PushSession", () => {
       });
       const err = await run.catch((e: unknown) => e);
       expect(err).toBeInstanceOf(PushError);
-      expect(err).toMatchObject({ code, retryAfterS: 0, documents: 0, retryable: false });
+      expect(err).toMatchObject({ code, retryAfterS: 0, documents: 0, retryable: false, category });
       expect((err as PushError).message).toMatch(/run the session again$/);
       const commits = fake.ops("knowledge.source.worker.commit");
       expect(commits.at(-1)).toMatchObject({ done: true, error: "internal" });
