@@ -179,6 +179,7 @@ def _knowledge_input(
         match=input.match,
         uri_prefix=list(input.uri_prefix),
         literal=input.literal,
+        brute_force=input.brute_force,
     )
 
 

@@ -53,7 +53,7 @@ import functools
 import json
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
@@ -74,6 +74,7 @@ from server.core.vectors.index.domain import (
     DROP_PENDING,
     FILL_STARTED_AT,
     FILL_TIME_LIMIT_SECONDS,
+    GRAPH,
     GRAPH_BYTES,
     HNSW,
     METHOD,
@@ -82,15 +83,19 @@ from server.core.vectors.index.domain import (
     PURGE_WINDOW_SECONDS,
     READY,
     READY_AT,
+    REPORT_KINDS,
     RESET,
     RESET_ERASURE,
     RESET_RESTORE,
+    SERVING,
     STATE_CACHE_SECONDS,
     HeldBytes,
     IndexSpec,
     IndexState,
+    ReportSlot,
     build_targets,
     index_state,
+    serves_graph,
     slot_value,
 )
 from server.core.vectors.index.domain import (
@@ -110,6 +115,12 @@ _PENDING_DETAIL = (
 )
 # A reset whose newest row is an erasure's with its partition drop to come.
 _DROP_PENDING = f"slot = '{RESET}' AND {_PENDING_DETAIL}"
+# A `build` row, not `ready`, of a build that keeps the graph it replaces serving
+# (`domain.serves_graph`): its graph's figures are under `GRAPH`.
+_SERVES_GRAPH = (
+    f"(value != '{READY}' AND JSONExtractString(detail, '{SERVING}') = '{HNSW}' "
+    f"AND JSONType(detail, '{GRAPH}') = 'Object')"
+)
 # The close of a purge window opened now.
 _WINDOW_END = "now64(3, 'UTC') + toIntervalSecond({window:UInt32})"
 # A reset's version, never older than the slot's newest row: `newest` is that row's
@@ -294,9 +305,12 @@ def sql(spec: IndexSpec) -> StateSql:
         graph_bytes_held=(
             "SELECT sum(bytes) AS deployment, sumIf(bytes, org = {org:String}) AS org_bytes, "
             "sumIf(bytes, org = {org:String} AND namespace = {ns:String}) AS namespace_bytes "
-            f"FROM (SELECT org, namespace, JSONExtractUInt(detail, '{GRAPH_BYTES}') AS bytes "
+            f"FROM (SELECT org, namespace, if({_SERVES_GRAPH}, "
+            f"JSONExtractUInt(detail, '{GRAPH}', '{GRAPH_BYTES}'), "
+            f"JSONExtractUInt(detail, '{GRAPH_BYTES}')) AS bytes "
             f"FROM {t} FINAL "
-            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}')) "
+            f"WHERE slot = '{BUILD}' AND (value = '{READY}' OR JSONHas(detail, '{READY_AT}') "
+            f"OR {_SERVES_GRAPH}) "
             f"AND (org, namespace) IN (SELECT org, namespace FROM {t} FINAL "
             f"WHERE slot = '{METHOD}' AND value = '{HNSW}'))"
         ),
@@ -334,7 +348,8 @@ async def read_state(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The newest row of every slot of the org's namespaces; from Postgres, each one's
-    namespace, slot and value alone."""
+    namespace, slot and value, the reason its detail holds and whether it serves a graph
+    beside a build (`serves_graph`)."""
     if in_postgres(spec):
         return await pg_state.read_state(org)
     return await (ch or _default_client()).query_all(sql(spec).state, params={"org": org})
@@ -533,6 +548,40 @@ async def write_method(
     )
 
 
+async def write_report_slots(
+    spec: IndexSpec, rows: Sequence[ReportSlot], *, actor: str, ch: _CHClient | None = None
+) -> None:
+    """The threshold watch's rows (`REPORT_KINDS`), a plain insert each: one writer under
+    its lease, so the insert's time orders them. ValueError for a slot of another kind,
+    which only the writers above write."""
+    if not rows:
+        return
+    if any(r.slot.split("/", 1)[0] not in REPORT_KINDS for r in rows):
+        raise ValueError("the threshold watch writes only its own slots")
+    if in_postgres(spec):
+        await pg_state.write_report_slots(rows, actor=actor)
+        return
+    now = utc_now()
+    # The document state table holds every class but memory's, so its rows name theirs.
+    classed = spec.state_table == "loom.chunk_vector_state"
+    await (ch or _default_client()).insert(
+        spec.state_table,
+        [
+            {
+                "org": r.org,
+                "namespace": r.namespace,
+                "slot": r.slot,
+                "value": r.value,
+                "detail": r.detail,
+                "actor": actor,
+                "written_at": now,
+            }
+            | ({"vector_class": r.vector_class} if classed else {})
+            for r in rows
+        ],
+    )
+
+
 def _refuse_shadow(namespace: str) -> None:
     """A derived shadow is searched by scan and never indexed: with no state, no index
     copy holds one of its rows, so none mixes into its target's index."""
@@ -541,6 +590,30 @@ def _refuse_shadow(namespace: str) -> None:
 
 
 # --- The cached state of an org ---
+
+
+class SlotValues(dict[tuple[str, str], str]):
+    """The value of each `(namespace, slot)` of an org's state as this release reads it
+    (`slot_value`), and the `(namespace, slot)` of each `build` row whose build keeps the
+    graph it replaces serving (`serving_graphs`, `domain.serves_graph`, which parses the
+    detail of no other slot's row)."""
+
+    def __init__(
+        self,
+        values: Mapping[tuple[str, str], str] | None = None,
+        serving_graphs: Iterable[tuple[str, str]] = (),
+    ) -> None:
+        super().__init__(values or {})
+        self.serving_graphs = frozenset(serving_graphs)
+
+    @classmethod
+    def of_rows(cls, rows: Sequence[Mapping[str, Any]]) -> SlotValues:
+        """The values of an org's state rows, as `read_state` returns them."""
+        keys = [(str(r.get("namespace") or ""), str(r.get("slot") or "")) for r in rows]
+        return cls(
+            dict(zip(keys, map(slot_value, rows), strict=True)),
+            (key for key, row in zip(keys, rows, strict=True) if serves_graph(row)),
+        )
 
 
 @dataclass(frozen=True)
@@ -552,14 +625,11 @@ class _State:
     width: int  # the declared index's vector width; 0 with no such namespace or index
 
     @functools.cached_property
-    def values(self) -> dict[tuple[str, str], str]:
+    def values(self) -> SlotValues:
         """The value of each `(namespace, slot)` as this release reads it
-        (`slot_value`), built at the first lookup of this read: a caller on a request's
+        (`SlotValues`), built at the first lookup of this read: a caller on a request's
         path asks for its own namespaces and walks no row of the org."""
-        return {
-            (str(r.get("namespace") or ""), str(r.get("slot") or "")): slot_value(r)
-            for r in self.rows
-        }
+        return SlotValues.of_rows(self.rows)
 
 
 class Verified(NamedTuple):
@@ -654,7 +724,7 @@ async def state_rows(
     return None if state is None else state.rows
 
 
-async def slot_values(spec: IndexSpec, org: str) -> dict[tuple[str, str], str] | None:
+async def slot_values(spec: IndexSpec, org: str) -> SlotValues | None:
     """The value of each `(namespace, slot)` of `org`'s state, built once for the read
     that is kept; None when the state cannot be read, which no caller may take for a
     state that turns anything on."""

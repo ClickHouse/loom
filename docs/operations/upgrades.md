@@ -267,10 +267,67 @@ files.
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
 method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
-it has none. No other read takes that method or that setting. On `exact`, every write
-reads its candidates at full precision, which on a large namespace costs several times
-the CPU of a codes-first read. An install that set the setting to `exact` sets it to
-`codes_first` before the upgrade unless it wants that cost on every write.
+it has none. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
+On `exact`, every write reads its candidates at full precision, which on a large
+namespace costs several times the CPU of a codes-first read. An install that set the
+setting to `exact` sets it to `codes_first` before the upgrade unless it wants that cost
+on every write.
+
+## Memory search reads its graphs
+
+Memory search ranks each scope by the namespace's memory vector method. A scope whose
+method is `hnsw` and whose graph is ready is ranked from the keys its graph proposes; any
+other scope is ranked by the scan it was ranked by before
+([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+
+A build of the memory index that chose its own namespaces, the largest ones, wrote
+their `method` rows in the worker's name, `process:memory-vector-index`. The first pass
+of `memory_vector_index` after the upgrade writes `brute_force` over each memory
+`method` row that says `hnsw` in that name, so those namespaces are ranked by the scan
+again and their graphs are dropped. To keep the graph of such a namespace, write an
+`hnsw` row in the operator's name over its row before the upgrade, so that the first
+pass finds no row of the worker's for it; written after that pass, the row starts a
+new build from an empty partition. The rows the worker wrote:
+
+```sql
+SELECT org, namespace FROM loom.memory_vector_state FINAL
+WHERE slot = 'method' AND value = 'hnsw' AND actor = 'process:memory-vector-index'
+```
+
+and the row for the namespaces to keep, here `support` of the org `acme`:
+
+```sql
+INSERT INTO loom.memory_vector_state
+    (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'method', 'hnsw', '{}', 'operator',
+       greatest(now64(3), written_at + toIntervalMillisecond(1))
+FROM loom.memory_vector_state FINAL
+WHERE slot = 'method' AND value = 'hnsw' AND actor = 'process:memory-vector-index'
+  AND (org, namespace) IN (('acme', 'support'))
+```
+
+Each row is newer than the one it replaces, and an `hnsw` row keeps the namespace's
+build and its ready graph.
+
+No operation writes a memory `method` row: `knowledge.vector_search_set` takes the
+documents class only, and a `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` of `hnsw` builds no
+graph. For a namespace's memory scopes to read a graph, an operator writes its `hnsw`
+row, here for `support` of the org `acme`; `memory_vector_index` then builds the graph,
+and searches read it once the build is ready:
+
+```sql
+INSERT INTO loom.memory_vector_state
+    (org, namespace, slot, value, detail, actor, written_at)
+SELECT 'acme', 'support', 'method', 'hnsw', '{}', 'operator',
+       greatest(now64(3), max(written_at) + toIntervalMillisecond(1))
+FROM loom.memory_vector_state FINAL
+WHERE org = 'acme' AND namespace = 'support' AND slot = 'method'
+```
+
+The migration adds the column `leg` to `loom.memory_vectors` and
+`loom.memory_vectors_staging`: metadata only. A memory version's key vector gets an index
+row of its own once every live process runs the migration, and the next audit of each
+ready index copies the key rows written before then.
 
 ## Session search's word indexes and statistics
 
@@ -698,6 +755,39 @@ holds its writes until it reads `enforced`
 ([headless bots](../guides/headless-bots.md#reads-that-label-writes)). Do not roll back
 below migration 332 once a labelled row is stored: a build before it reads a shadow as an
 ordinary namespace.
+
+## Removals that lapse on a grant to the public
+
+A release decides whether a removal lapsed from the grants to the public too ([lapsed
+removals](../architecture/labels.md#lapsed-removals)): once the public reaches a target (a
+`public` grant on it, or on every namespace of a working namespace's default label), its
+rows' `everyone` and `org_readable` removals lapse, and a `public` removal holds while its
+namespace keeps the grant. A replica of the previous build reads no grant to the public:
+it serves those rows as before the grant, and hides every row that carries a `public`
+removal from a reader who cannot read the collection the removal names. During a rolling
+upgrade the two builds answer such a row differently until every replica runs the new one;
+the lapses both builds share (`everyone` revoked, a move, a narrowed default label, an
+erased namespace) apply on every replica. `grants.revoke` with `dry_run` is refused by a
+replica of the previous build, which names the field it does not know, so a dry run never
+revokes.
+
+The same facts change what a labelled write stores on the new build. A write that read a
+collection granted to the public stores a `public` removal of it in place of a label
+entry, and a write into a target the public reaches keeps a collection granted to everyone
+as a label entry in place of an `everyone` removal. Until every replica runs the new
+build, a replica of the previous one hides a row carrying such a `public` removal from
+every reader of the target who cannot read the collection the removal names.
+
+The new build labels every copy ([the copy's
+label](../architecture/copy-rules.md#the-copys-label)) and stores a copy whose label names
+a namespace in the destination's derived shadow. A copy rule's run on a replica of the
+previous build reads the destination under its own name only. It does not see a copy in
+the shadow, and proposes the same source a second time, in the destination itself and with
+the source's label columns as stored, which a reader of the destination need not hold.
+Like every copy a rule makes, that proposal is served to no reader until a review accepts
+it, and runs of the new build leave it as it is. A source a rule proposes twice during the
+upgrade has one proposal of each kind: accepting the one in the destination itself serves
+the source's content to every reader of the destination.
 
 ## The speaker erasure request
 
@@ -1908,15 +1998,19 @@ their tables are empty: an erasure that build runs does not reach the index's ro
 `SELECT count() FROM loom.chunk_vectors` and `SELECT count() FROM loom.memory_vectors`
 until both answer 0; the index builds drop each index about 90 seconds after they read
 the setting, and need the `knowledge_vector_index` and `memory_vector_index` workers
-running. The chosen methods stay stored, and each index is built again once the newer
-build serves alone and the budget is unset
-([rolling upgrades](../architecture/rolling-upgrades.md), rules 141 and 173). A rollback
-to a build that has the indexes but not the memory budget needs no step: that build
-reads its own namespace caps, ignores the budget's settings, and begins every `queued`
-or `held` build again under its cache check (rule 507). A build held under the budget
-may then be built, or fail for the cache, there. Before rolling back to a build without
-`LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is above 0, set it to 0 on every
-running process and wait until the table carries no TTL (rule 231):
+running. Before rolling back below migration 382, also wait until
+`SELECT count() FROM loom.chunk_vectors_staging` and
+`SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
+know the staging tables, and its erasure does not reach them (rule 595). The chosen
+methods stay stored, and each index is built again once the newer build serves alone
+and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
+rules 141 and 173). A rollback to a build that has the indexes but not the memory budget
+needs no step: that build reads its own namespace caps, ignores the budget's settings,
+and begins every `queued` or `held` build again under its cache check (rule 507). A
+build held under the budget may then be built, or fail for the cache, there. Before
+rolling back to a build without `LOOM_RETENTION_MEMORY_USAGE_EVENTS_DAYS` while it is
+above 0, set it to 0 on every running process and wait until the table carries no TTL
+(rule 231):
 
 ```sql
 SELECT position(engine_full, ' TTL ') > 0 AS has_ttl FROM system.tables
@@ -2288,7 +2382,8 @@ Follow its lines:
 
 - `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
   at least the longest write a bot runs). Stop the named bots' writing jobs, wait, and run
-  the check again.
+  the check again. A copy rule's copy is labelled as a workload's write, so the line also
+  names whoever ran a copy rule: save its rules with `enabled: false` too.
 - `rollback_registered_writers` warns with every registered bot that can write and both
   ways to stop it: stop the jobs that use it, which needs nothing undone, or `loom bot
 disable`, which revokes its tokens, so the bot is re-created after the roll-forward with
@@ -2299,10 +2394,10 @@ disable`, which revokes its tokens, so the bot is re-created after the roll-forw
   removal entries or a namespace default label exists. Declassify or erase that state
   first, or roll forward instead.
 
-Ledger rows for private namespaces may be absent; the audit rows of `memory.set` and
-`knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
-could still write. On a build at or above the reading release, labelled rows stay hidden
-from every read until the roll-forward.
+Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
+`knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
+the registered-bot warning lists every bot that could still write. On a build at or above
+the reading release, labelled rows stay hidden from every read until the roll-forward.
 
 ### Downgrading an installer install
 

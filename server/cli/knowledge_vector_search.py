@@ -1,17 +1,43 @@
-"""`loom knowledge vector-search status|set`: a namespace's document vector search
+"""`loom knowledge vector-search status|set|report`: a namespace's document vector search
 method over a running server's `knowledge.vector_search_status` and
-`knowledge.vector_search_set` ops, as the token's principal. `set` is a dry run unless
+`knowledge.vector_search_set` ops, as the token's principal, and the vector scopes past
+their method's threshold over `knowledge.vector_search_report`. `set` is a dry run unless
 `--apply` is passed: it prints the benchmark's recall beside its time, the estimate for
-the namespace and any refusal, and changes nothing. With `--json` either command prints
+the namespace and any refusal, and changes nothing. With `--json` each command prints
 the op's answer."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import sys
 from typing import Any
 
-from server.cli.knowledge_source import _call, _common
-from server.knowledge.domain.vector_search_option import size
+from server.cli._client import (
+    add_client_options,
+    answered_detail,
+    connect,
+    detail_line,
+    post_op,
+    refused_for_agent,
+)
+from server.cli.knowledge_source import (
+    UNSERVED_LINE,
+    _call,
+    _common,
+    _phrase,
+    _principal,
+    no_route,
+)
+from server.core.vectors.index.classes import VECTOR_CLASSES
+from server.knowledge.domain.vector_search_option import (
+    binding_text,
+    no_recommendation,
+    percent,
+    size,
+)
+
+REPORT_OP = "knowledge.vector_search_report"
 
 _LABELS = {"brute_force": "Brute force (full scan)", "hnsw": "HNSW index"}
 _NO_REFERENCE = (
@@ -51,6 +77,28 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
     p_set.add_argument("--apply", action="store_true", help="Set the method")
     p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
     p_set.set_defaults(func=_cmd_set)
+    text = (
+        "List the vector scopes past their method's report share, or whose graph is not "
+        "helping their searches, ranked by their share of the scan CPU "
+        "(knowledge.vector_search_report)."
+    )
+    p_report = vsub.add_parser("report", help=text, description=text)
+    who = p_report.add_mutually_exclusive_group()
+    who.add_argument("--org", default="", help="Default: the token's org")
+    who.add_argument(
+        "--every-org", action="store_true", help="Every org's scopes; a platform admin's read"
+    )
+    p_report.add_argument(
+        "--class", dest="vector_class", choices=VECTOR_CLASSES, help="Only this class's scopes"
+    )
+    p_report.add_argument(
+        "--page-size", type=int, default=50, help="Scopes a page holds, 1 to 200 (default 50)"
+    )
+    p_report.add_argument("--cursor", default=None, help="The next_cursor of the page before")
+    p_report.add_argument("--all", action="store_true", help="Read every page")
+    p_report.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
+    add_client_options(p_report)
+    p_report.set_defaults(func=_cmd_report)
 
 
 def reference_line(out: dict[str, Any]) -> str:
@@ -95,6 +143,28 @@ def _class_defaults(out: dict[str, Any]) -> list[str]:
 _COUNTED_BY = {"observed": " (observed)", "block_capacity": " (block model)"}
 
 
+def threshold_line(out: dict[str, Any]) -> list[str]:
+    """What the threshold watch last found of the scope: a line while it is past its
+    report share, or its graph is not helping; none otherwise."""
+    state, not_helping = out.get("threshold_state"), "method_not_helping" in out.get("flags", [])
+    if out.get("binding") is None or (state in (None, "clear") and not not_helping):
+        return []
+    method = out.get("evaluated_method") or out.get("serving") or ""
+    text = binding_text(out["binding"], out["share"], method, out.get("filtered_share"))
+    recommended = out.get("recommended") or []
+    if state in (None, "clear"):
+        head = f"not helping: {text}"
+    else:
+        head = (
+            f"threshold {state}{', not helping' if not_helping else ''}: {text}; projected "
+            f"p95 {out['projected_p95_ms']:,.0f} ms, {out['cpu_ms_per_search']:,.0f} ms CPU "
+            "per search"
+        )
+    if recommended:
+        return [f"{head} (recommended {', '.join(recommended)})"]
+    return [f"{head}. {no_recommendation(out.get('scope') or '')}"]
+
+
 def _show_status(out: dict[str, Any]) -> None:
     lines = [f"Method: {out['method']} ({_LABELS.get(out['method'], out['method'])})"]
     state = f"State: {out['state']}"
@@ -121,6 +191,7 @@ def _show_status(out: dict[str, Any]) -> None:
                 f"Checked recall@10 on this namespace's own chunks: {out['checked_recall']:.3f} "
                 f"(built {out['built_at'] or 'never'}, verified {out['verified_at'] or 'never'})."
             )
+    lines += threshold_line(out)
     print("\n".join(lines + _trade(out) + _class_defaults(out)))
 
 
@@ -147,3 +218,123 @@ def _cmd_set(args: argparse.Namespace) -> int:
     body = {"method": args.method, "dry_run": not args.apply}
     show = _show_set if args.apply else _show_dry_run
     return _call(args, "knowledge.vector_search_set", body, show=None if args.json else show)
+
+
+def _report_state(out: dict[str, Any]) -> list[str]:
+    """The line above the report's rows, as the dashboard words it; none for a page with
+    rows that is whole."""
+    degraded = [str(d) for d in out.get("degraded") or []]
+
+    def noted(effect: str) -> bool:
+        return any(d.startswith(f"knowledge: {effect}") for d in degraded)
+
+    lines = []
+    if noted("watch_unread"):
+        lines.append("Partial: the threshold watch could not be read.")
+    elif out.get("last_pass_at") is None:
+        lines.append("Not evaluated yet: the threshold watch has not completed a pass.")
+    elif noted("watch_stale"):
+        lines.append(
+            f"Partial: the threshold watch last completed a pass at {out['last_pass_at']}."
+        )
+    if noted("restricted_unread"):
+        lines.append("Partial: the namespaces your organization restricts could not be read.")
+    if not lines and not out.get("entries"):
+        lines.append(f"No scope is past {percent(out['report_share'])}% of its threshold.")
+    return lines
+
+
+_SCOPE_WORDS = {"": "whole namespace", "mirror": "mirrored sources"}
+
+
+def _report_rows(rank: int, e: dict[str, Any]) -> list[str]:
+    """Three lines of one scope."""
+    where = f"{e['org']}/{e.get('label') or e['namespace']}"
+    state = e["threshold_state"]
+    if e["not_helping"]:
+        state += ", not helping"
+    text = binding_text(e["binding"], e["share"], e["serving"], e.get("filtered_share"))
+    filtered = e.get("filtered_share")
+    head = (
+        f"{rank:>2}  {e['vector_class']}  {where}  {_SCOPE_WORDS.get(e['scope'], e['scope'])}  "
+        f"{e['configured']}→{e['serving']}  {state}  {text}"
+    )
+    figures = (
+        f"      scan CPU {percent(e['scan_cpu_share'])}%; projected p95 "
+        f"{e['projected_p95_ms']:,.0f} ms, {e['cpu_ms_per_search']:,.0f} ms CPU per search; "
+        f"filtered {'—' if filtered is None else f'{percent(filtered)}%'}"
+    )
+    recommended = e.get("recommended") or []
+    if not recommended:
+        return [head, figures, f"      {no_recommendation(e['scope'])}"]
+    advice = f"      recommended {', '.join(recommended)}"
+    cost = e.get("cost") or {}
+    if cost.get("memory_bytes") or cost.get("build_seconds"):
+        minutes = max(1, round(cost["build_seconds"] / 60))
+        advice += (
+            f" ({recommended[0]}: {size(cost['memory_bytes'])} loaded, about {minutes:,} min "
+            "to build)"
+        )
+    return [head, figures, advice]
+
+
+def _show_report(out: dict[str, Any]) -> None:
+    lines = _report_state(out)
+    for rank, e in enumerate(out.get("entries") or [], start=1):
+        lines += _report_rows(rank, e)
+    print("\n".join(lines))
+
+
+def _report_page(
+    args: argparse.Namespace, token: str, body: dict[str, Any]
+) -> dict[str, Any] | None:
+    """One page of the report, or None once the refusal is printed."""
+    status, out = post_op(args.server_url, REPORT_OP, body, token)
+    if status == 0:
+        print(f"{REPORT_OP} → no Loom answer: {out.get('detail', '')}", file=sys.stderr)
+        return None
+    if status != 200:
+        line = detail_line(status, _phrase(status), answered_detail(out))
+        print(f"{REPORT_OP} → {line}", file=sys.stderr)
+        if no_route(status, out.get("detail")):
+            print(UNSERVED_LINE.format(op=REPORT_OP), file=sys.stderr)
+        return None
+    return out
+
+
+def _cmd_report(args: argparse.Namespace) -> int:
+    # Its own call: `_call` sends a namespace, which the op refuses, and makes one call.
+    org: str | None = None
+    if args.every_org:
+        token, source = connect(args)
+        if refused_for_agent(source):
+            return 2
+    else:
+        principal = _principal(args)
+        if principal is None:
+            return 2
+        token, org = principal
+    body: dict[str, Any] = {"org": org, "page_size": args.page_size}
+    if args.vector_class:
+        body["vector_class"] = args.vector_class
+    cursor, pages = args.cursor, []
+    while True:
+        out = _report_page(args, token, body | ({"cursor": cursor} if cursor else {}))
+        if out is None:
+            return 1
+        pages.append(out)
+        cursor = out.get("next_cursor")
+        if not (args.all and cursor):
+            break
+    last = pages[-1]
+    merged = {
+        "entries": [e for page in pages for e in page.get("entries") or []],
+        "last_pass_at": last.get("last_pass_at"),
+        "report_share": last.get("report_share"),
+        "degraded": sorted({str(d) for page in pages for d in page.get("degraded") or []}),
+    }
+    if args.json:
+        print(json.dumps(merged if args.all else last, indent=2, sort_keys=True))
+    else:
+        _show_report(merged)
+    return 0

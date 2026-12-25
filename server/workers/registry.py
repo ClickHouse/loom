@@ -483,6 +483,9 @@ _WORKERS: tuple[_Worker, ...] = (
         900,
         behind_interval="copy_rule_runs_behind_interval_seconds",
     ),
+    # Always on: recounts the label removal summary, an estimate no read is decided by.
+    # A pass with no entry due a count is one statement an org.
+    _Worker("label_upkeep", "server.memory.workers.label_upkeep", None, 300),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -962,6 +965,17 @@ _WORKERS: tuple[_Worker, ...] = (
         # the work a pass starts inside its budget, and the statements that end it
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Judges every vector scope against its method's threshold and writes the scopes
+    # past the report share, or whose graph is not helping, for the threshold report;
+    # one process at a time, under its lease. It changes no method.
+    _Worker(
+        "knowledge_vector_method_watch",
+        "server.knowledge.workers.vector_method_watch",
+        None,
+        300,
+        # inside the work share of its lease
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
     # Completes each namespace's postings, checks them hourly and removes the postings
     # of chunks that are gone; one read when no namespace holds a document chunk. A pass
     # that stopped at its budget with postings left to write is followed by the next one
@@ -1404,6 +1418,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
     ),
     "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "knowledge_vector_method_watch": _picks("server.knowledge.workers.vector_method_watch._pass"),
     "decision_cascade": _picks(
         (
             "server.memory.store.decision_sources.edge_namespaces",
@@ -1417,6 +1432,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
     ),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
+    ),
+    "label_upkeep": _picks(
+        "server.memory.store.label_removals.orgs", "server.memory.workers.label_upkeep._pass"
     ),
     # A transfer's orgs are known only once its map is read: it waits as a whole. Under the
     # Postgres authority a transfer job's claim takes it whatever its orgs, under no org,

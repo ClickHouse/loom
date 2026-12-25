@@ -43,11 +43,13 @@ S = index_state.sql(DOCUMENT_INDEX)
 # state module sends the document index's purge requests to them under its authority.
 SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
     # the op that sets a namespace's document method; core's state module sends the
-    # document index's to Postgres under its authority
+    # document index's to Postgres under its authority; the memory index's pass, which
+    # turns an earlier release's selection rows back to the scan
     vi.METHOD: {
         "write_method": {
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_search_option.py",
+            "server/memory/app/vector_index_build.py",
         }
     },
     vi.RESET: {
@@ -167,11 +169,29 @@ def test_each_slot_has_its_writers() -> None:
         if not name.startswith("_") and isinstance(v, str) and v.startswith("INSERT INTO ")
     }
     layered = {pg_state.WRITE_TERMS, pg_state.WRITE_TERMS_RESET}
-    assert statements == set(pg_inserts) | layered | {pg_state.COPY_ROWS}
+    report = {pg_state.WRITE_REPORT_SLOTS}
+    assert statements == set(pg_inserts) | layered | report | {pg_state.COPY_ROWS}
     for statement, slot in pg_inserts.items():
         written = statement.split(" FROM ")[0]
         assert f", '{slot}', " in written and "clock_timestamp()" in statement
         assert not any(f"'{other}'" in written for other in vi.SLOTS if other != slot)
+    # The threshold watch's rows take their slots as parameters, of its own kinds alone.
+    assert not any(f"'{slot}'" in pg_state.WRITE_REPORT_SLOTS for slot in vi.SLOTS)
+    assert "split_part(r.slot, '/', 1) = ANY($8::text[])" in pg_state.WRITE_REPORT_SLOTS
+    assert not set(vi.REPORT_KINDS) & set(vi.SLOTS)
+
+
+def test_only_the_threshold_watch_writes_its_slots() -> None:
+    call = re.compile(r"(?<![\w.])(?:\w+\.)*write_report_slots\(")
+    callers = {
+        path
+        for path, text in _sources().items()
+        if any(
+            call.search(line) and not line.lstrip().startswith(("async def ", "def "))
+            for line in text.splitlines()
+        )
+    }
+    assert callers == {STORE, "server/knowledge/store/vector_method_watch.py"}
 
 
 def test_the_fleet_gate_names_its_migration_file() -> None:
@@ -478,6 +498,42 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
         (table, "p", "mine"): 100,
         (table, "o", "catching-up"): 1000,
     }
+
+
+@needs_clickhouse
+def test_a_graph_a_build_keeps_serving_is_read_and_counted_in_place_of_its_own(
+    tmp_path: Path,
+) -> None:
+    """A worn index built again keeps its graph serving: the state read flags its build
+    row (`SlotValues.serving_graphs`), the set op's sums count that graph's recorded
+    figure in place of the build's own, and the pass's room counts it and, once the
+    budget admitted the build, the build's own graphs beside it. A build whose searches
+    scan meanwhile is neither flagged nor counted."""
+    ch = _Local(tmp_path)
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    merging = {vi.STAGING: True, "phase": vi.PHASE_MERGE, vi.GRAPH_BYTES: 7}
+    serving = {**merging, vi.SERVING: vi.HNSW, vi.GRAPH: graph}
+
+    def index(ns: str, value: str, detail: dict[str, Any]) -> None:
+        ch.run(_METHOD_ROW, org="o", ns=ns, value="hnsw", at=0)
+        ch.run(_GRAPH_ROW, org="o", ns=ns, value=value, detail=json.dumps(detail))
+
+    def room() -> dict[str, int]:
+        states = [vi.index_state(r) for r in ch.run(S.build_states)]
+        return {ns: n for (_, _, ns), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
+
+    index("serving", vi.BUILDING, serving)
+    index("held", vi.HELD, {**serving, vi.GRAPH: {**graph, vi.GRAPH_BYTES: 40}})
+    index("scanning", vi.BUILDING, {**merging, vi.SERVING: vi.BRUTE_FORCE})
+    index("ready", vi.READY, {vi.SERVING: vi.HNSW, vi.GRAPH_BYTES: 100})
+
+    values = index_state.SlotValues.of_rows(ch.run(S.state, org="o"))
+    assert values.serving_graphs == {("serving", vi.BUILD), ("held", vi.BUILD)}
+    (held,) = ch.run(S.graph_bytes_held, org="o", ns="serving")
+    assert (int(held["org_bytes"]), int(held["namespace_bytes"])) == (170, 30)
+    assert room() == {"serving": 30, "held": 40, "ready": 100}
+    index("serving", vi.BUILDING, {**serving, "phase": vi.PHASE_VERIFY})  # admitted
+    assert room() == {"serving": 37, "held": 40, "ready": 100}
 
 
 @needs_clickhouse

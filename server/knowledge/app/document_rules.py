@@ -34,7 +34,7 @@ from server.auth.single_user import single_user_person
 from server.code.app.repo_scope import repositories_by_id, shown_reference
 from server.code.domain.index.remote import written_ref
 from server.code.domain.index.repos import RegistryUnread, derived_once
-from server.core import ch_params, leases
+from server.core import ch_params, collection_tree, leases
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms
 from server.core.errors import (
@@ -448,7 +448,7 @@ async def children_without(
     tree = await sharing.tree(org)
     below: list[str] = []
     level, seen = [namespace], {namespace}
-    for _ in range(sharing.MAX_DEPTH):
+    for _ in range(collection_tree.MAX_DEPTH):
         level = sorted(c for ns in level for c in tree.children.get(ns, ()) if c not in seen)
         if not level:
             break

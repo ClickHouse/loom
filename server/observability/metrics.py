@@ -73,6 +73,7 @@ _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
 _memory_drops: Any = None
 _links_refused: Any = None
+_label_summary_repaired: Any = None
 _instruction_plans: Any = None
 _suggestion_events: dict[str, Any] = {}
 _anchoring: Any = None
@@ -378,7 +379,7 @@ def _init_memory_instruments(meter: Any) -> None:
     """The memory lifecycle instruments."""
     global _paid_errors, _memory_writes, _policy_decisions, _memory_drops
     global _enumeration_shaped, _attribute_tagged, _graph_support_rereads, _instruction_plans
-    global _suggestion_events, _links_refused
+    global _suggestion_events, _links_refused, _label_summary_repaired
     # --- Memory lifecycle --------------------------------------------
     # Belief revision outcomes. `outcome` is a closed enum, so this stays
     # low-cardinality while answering "are writes being merged, flagged as
@@ -425,6 +426,14 @@ def _init_memory_instruments(meter: Any) -> None:
     _links_refused = meter.create_counter(
         name="loom.links.refused",
         description="Links refused at write, by reason",
+        unit="1",
+    )
+
+    # Label removal entries a verifying count found rows for after the summary had
+    # cleared or missed them: the summary's estimate was wrong, never the read predicate.
+    _label_summary_repaired = meter.create_counter(
+        name="loom.labels.summary_repaired",
+        description="Label removal entries a recount re-opened or added to the summary",
         unit="1",
     )
 
@@ -2163,6 +2172,17 @@ def record_links_refused(refused: Mapping[str, int]) -> None:
     try:
         for reason, n in refused.items():
             _links_refused.add(int(n), attributes={"reason": str(reason)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_label_summary_repaired(n: int) -> None:
+    """Count `n` label removal entries a recount re-opened or added. Never raises."""
+    if _label_summary_repaired is None or n <= 0:
+        return
+    try:
+        _label_summary_repaired.add(int(n))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

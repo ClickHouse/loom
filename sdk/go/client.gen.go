@@ -3008,6 +3008,12 @@ type KnowledgeUpsertInput = wire.KnowledgeUpsertInput
 // KnowledgeUpsertOutput is the response from knowledge.upsert.
 type KnowledgeUpsertOutput = wire.KnowledgeUpsertOutput
 
+// KnowledgeVectorSearchReportInput is the request to knowledge.vector_search_report.
+type KnowledgeVectorSearchReportInput = wire.KnowledgeVectorSearchReportInput
+
+// KnowledgeVectorSearchReportOutput is the response from knowledge.vector_search_report.
+type KnowledgeVectorSearchReportOutput = wire.KnowledgeVectorSearchReportOutput
+
 // KnowledgeVectorSearchSetInput is the request to knowledge.vector_search_set.
 type KnowledgeVectorSearchSetInput = wire.KnowledgeVectorSearchSetInput
 
@@ -3019,6 +3025,12 @@ type KnowledgeVectorSearchStatusInput = wire.KnowledgeVectorSearchStatusInput
 
 // KnowledgeVectorSearchStatusOutput is the response from knowledge.vector_search_status.
 type KnowledgeVectorSearchStatusOutput = wire.KnowledgeVectorSearchStatusOutput
+
+// LabelPreview is a model used by Loom operations.
+type LabelPreview = wire.LabelPreview
+
+// LabelSettingsOut is a model used by Loom operations.
+type LabelSettingsOut = wire.LabelSettingsOut
 
 // LastDecisionOut is a model used by Loom operations.
 type LastDecisionOut = wire.LastDecisionOut
@@ -6092,6 +6104,15 @@ type VectorSearchEstimate = wire.VectorSearchEstimate
 // VectorSearchReference is a model used by Loom operations.
 type VectorSearchReference = wire.VectorSearchReference
 
+// VectorSearchReportEntry is a model used by Loom operations.
+type VectorSearchReportEntry = wire.VectorSearchReportEntry
+
+// VectorSearchReportInput is a model used by Loom operations.
+type VectorSearchReportInput = wire.VectorSearchReportInput
+
+// VectorSearchReportOutput is a model used by Loom operations.
+type VectorSearchReportOutput = wire.VectorSearchReportOutput
+
 // VectorSearchSetInput is a model used by Loom operations.
 type VectorSearchSetInput = wire.VectorSearchSetInput
 
@@ -6145,6 +6166,9 @@ type WebhookRemoveOutput = wire.WebhookRemoveOutput
 
 // WhyPr is a model used by Loom operations.
 type WhyPr = wire.WhyPr
+
+// WithheldTarget is a model used by Loom operations.
+type WithheldTarget = wire.WithheldTarget
 
 // WordView is a model used by Loom operations.
 type WordView = wire.WordView
@@ -10324,6 +10348,16 @@ func (s KnowledgeService) Upsert(ctx context.Context, in KnowledgeUpsertInput) (
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeUpsertOutput](s.client, ctx, "knowledge.upsert", in)
+}
+
+// VectorSearchReport calls knowledge.vector_search_report.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) VectorSearchReport(ctx context.Context, opts ...Option[KnowledgeVectorSearchReportInput]) (*KnowledgeVectorSearchReportOutput, error) {
+	in := applyOptions(opts)
+	if len(in.Org) == 0 && s.client.identity.Org != "" {
+		in.Org = Some(s.client.identity.Org)
+	}
+	return callOperation[KnowledgeVectorSearchReportOutput](s.client, ctx, "knowledge.vector_search_report", in)
 }
 
 // VectorSearchSet calls knowledge.vector_search_set.
@@ -14563,6 +14597,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.synthesize":                   {idempotent: true, readOnly: false, replays: true},
 	"knowledge.update_metadata":              {idempotent: true, readOnly: false, replays: true},
 	"knowledge.upsert":                       {idempotent: true, readOnly: false, replays: true},
+	"knowledge.vector_search_report":         {idempotent: true, readOnly: false, replays: false},
 	"knowledge.vector_search_set":            {idempotent: true, readOnly: false, replays: true},
 	"knowledge.vector_search_status":         {idempotent: true, readOnly: true, replays: true},
 	"learnings.list":                         {idempotent: true, readOnly: true, replays: true},
@@ -14993,7 +15028,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"code.verify_citations":                  {{"audience", "audience"}},
 	"code.why":                               {{"audience", "audience"}},
 	"collection.list":                        {{"audience", "audience"}},
-	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
+	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"dry_run", ""}, {"label_person_writes", ""}, {"working_for", ""}},
 	"conflicts.allowlist_list":               {{"audience", "audience"}},
 	"conflicts.list":                         {{"audience", "audience"}},
 	"conflicts.propose_revision":             {{"audience", "audience"}},
@@ -15023,6 +15058,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"facts.path":                             {{"audience", "audience"}},
 	"facts.related":                          {{"audience", "audience"}},
 	"facts.traverse":                         {{"closure", ""}, {"audience", "audience"}},
+	"grants.revoke":                          {{"dry_run", "dry_run"}},
 	"hypothesis.record":                      {{"audience", "audience"}},
 	"inbox.list":                             {{"audience", "audience"}},
 	"inbox.register":                         {{"audience", "audience"}},
@@ -15145,7 +15181,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.list_categories":              {{"audience", "audience"}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"audience", "audience"}},
 	"namespace.list_ontology":                {{"names", ""}, {"audience", "audience"}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
 	"namespace.search_categories":            {{"audience", "audience"}},
 	"namespace.snapshot":                     {{"audience", "audience"}},

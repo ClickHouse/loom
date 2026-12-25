@@ -55,10 +55,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind names the attribution opt-out lists and `dry_run` in
     # `ignored_args` and writes the call's other settings. `ignored_args` alone tells: a
     # current server answers no `attribution_preview` for empty lists, which change nothing.
+    # The label settings likewise: a current server answers no `label_settings` for a
+    # change back to the defaults.
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "dry_run": "",
+        "label_person_writes": "",
+        "working_for": "",
     },
     # A server a release behind answers the ledger sums without the measures, and names
     # `measures` in `ignored_args`.
@@ -76,17 +83,25 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # directions, trimmed per parent, with no chains, and names `closure` in
     # `ignored_args`.
     "facts.traverse": {"closure": ""},
+    # A server a release behind refuses `dry_run` (`arg_check.DRY_RUN_KEYS`) and revokes
+    # nothing. Only a server without that guard would revoke the grant; its answer then
+    # carries no `dry_run`, which the SDKs report as not applied.
+    "grants.revoke": {"dry_run": "dry_run"},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells. A server a
     # release behind names the attribution opt-out lists and `dry_run` there too and writes
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
-    # A server that stores `label_person_writes` echoes it.
+    # A server that stores `label_person_writes` echoes it; one a release behind names the
+    # other label settings in `ignored_args`.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
@@ -95,6 +110,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
+        "working_for": "",
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},

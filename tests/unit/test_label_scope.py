@@ -5,13 +5,17 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
+from itertools import pairwise
 from typing import Any
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
+from server.auth import sharing
 from server.core import label_scope, naming
+from server.core.collection_tree import MAX_DEPTH
 from server.core.label_scope import GrantFacts, LabelScope, Removal
 from tests.unit import clickhouse_local
 
@@ -264,3 +268,52 @@ def test_admits_keeps_the_rows_the_condition_keeps(
     ]
     assert [int(r["i"]) for r in got] == expected
     assert not re.search(r"'[a-z]#", condition)
+
+
+# --- The facts of a target, from the org's primitives -----------------------------------
+
+_PRIMITIVES = label_scope.Primitives(
+    incarnations={"n": 2},
+    everyone_direct=frozenset({"p"}),
+    public_direct=frozenset({"c"}),
+    parent={"n": "p", "c2": "c"},
+    code=frozenset({"code-a"}),
+    org_readable=frozenset({"code-a"}),
+    default_label={"t": ("k",)},
+)
+
+
+def test_grant_facts_inherits_everyone_and_never_public() -> None:
+    """Fails when a collection under a parent granted to everyone is read as not granted,
+    when a child of a public collection is read as public (a public grant reaches only
+    the collection it names), or when org-readable code is not granted to everyone."""
+    facts = label_scope.grant_facts("t", ["n", "c", "c2", "code-a", "r"], _PRIMITIVES)
+    assert facts.granted_everyone == {"n", "code-a"}
+    assert facts.granted_public == {"c"}
+    assert facts.org_readable == {"code-a"}
+    assert facts.default_label == {"k"}
+    assert dict(facts.incarnations) == {"n": 2, "c": 0, "c2": 0, "code-a": 0, "r": 0}
+    assert not facts.public_reachable
+
+
+def test_grant_facts_walks_no_deeper_than_the_tree_bound() -> None:
+    """Fails when the lapse rule reads a grant further up than the gate inherits it: both
+    walk the tree with `collection_tree.lineage`."""
+    chain = [f"c{i}" for i in range(MAX_DEPTH + 1)]
+    parent = dict(pairwise(chain))
+    granted = replace(_PRIMITIVES, parent=parent, everyone_direct=frozenset({chain[-1]}))
+    assert label_scope.grant_facts("t", [chain[0]], granted).granted_everyone == {chain[0]}
+    deep = replace(granted, parent={**parent, chain[-1]: "p"}, everyone_direct=frozenset({"p"}))
+    assert label_scope.grant_facts("t", [chain[0]], deep).granted_everyone == frozenset()
+    assert sharing.Tree(parent=dict(deep.parent)).lineage(chain[0]) == [*chain]
+
+
+def test_the_public_reaches_a_working_namespace_through_its_whole_default_label() -> None:
+    working = replace(_PRIMITIVES, default_label={"w": ("c", "k")}, working_for=frozenset({"w"}))
+    assert not label_scope.grant_facts("w", [], working).public_reachable
+    both = replace(working, public_direct=frozenset({"c", "k"}))
+    assert label_scope.grant_facts("w", [], both).public_reachable
+    # A namespace that is not a working one is reached only by a grant of its own.
+    assert not label_scope.grant_facts(
+        "w", [], replace(both, working_for=frozenset())
+    ).public_reachable

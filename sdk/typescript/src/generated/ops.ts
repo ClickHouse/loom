@@ -3792,12 +3792,27 @@ export interface CollectionEntry {
   archived_down_rank_factor?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
+  /** The label settings; null when each holds its default. */
+  label_settings?: LabelSettingsOut | null;
 }
 
 export interface OptOutEntryOut {
   /** The email masked: its first character and its domain. */
   hint: string;
   added_at: string; // date-time
+}
+
+export interface LabelSettingsOut {
+  /** The default label's namespaces the caller reads. */
+  default_label?: string[];
+  /** How many other namespaces it names, never named. */
+  default_label_hidden?: number;
+  /** The bots it works for. */
+  working_for?: string[];
+  /** Who may declassify its rows. */
+  declassify_role?: string;
+  label_person_writes?: boolean;
+  declassify_review?: boolean;
 }
 
 export interface CollectionListOutput {
@@ -3835,10 +3850,20 @@ export interface CollectionSettingsSetInput {
   attribution_opt_out_add?: string[] | null;
   /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. An admin's change, confirmed by `preview_sha256` like an addition. */
   attribution_opt_out_remove?: string[] | null;
-  /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
+  /** Answer the preview of the call's previewed changes (the attribution opt-out list, `default_label`, `working_for`) with its `preview_sha256`; write nothing. */
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
+  /** The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. At most 16; [] clears it and null keeps it. An */
+  default_label?: string[] | null;
+  /** The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. Needs a default label; [ */
+  working_for?: string[] | null;
+  /** Who may declassify labelled rows here: `admin` (the default), or on a collection `group:<id>` for a group that reads it. Null keeps it; refused on MCP. */
+  declassify_role?: string | null;
+  /** Label people's writes in this namespace from their run's reads too. Default unchanged (off); refused on MCP. */
+  label_person_writes?: boolean | null;
+  /** List labelled rows written here for review by who may declassify them. Default unchanged (off); refused on MCP. */
+  declassify_review?: boolean | null;
 }
 
 export interface AttributionPreview {
@@ -3856,6 +3881,25 @@ export interface AttributionPreview {
   preview_sha256?: string;
 }
 
+export interface LabelPreview {
+  /** People who hold a grant on the namespace, directly or through a group. */
+  grant_holders: number;
+  /** Of them, those who do not read every namespace of the new default label. */
+  persons_losing: number;
+  /** Groups granted on the namespace that do not read every one of them. */
+  groups_losing: number;
+  /** Rows of the namespace the change withholds, estimated: those written from a namespace taken out of the default label, and those written from namespaces everyone */
+  rows_withheld?: number;
+  /** The namespace's admins among the people losing it, who lose its administration too; sorted, at most 20. */
+  admins_losing?: string[];
+  /** How many admins lose it. */
+  admins_losing_total?: number;
+  /** False when the caller is among the people losing it. */
+  caller_keeps?: boolean;
+  /** Send it back to confirm the change; '' on the answer that wrote it. */
+  preview_sha256?: string;
+}
+
 export interface CollectionSettingsSetOutput {
   namespace: string;
   /** Whether the stored settings differed and a new row was written. */
@@ -3868,6 +3912,10 @@ export interface CollectionSettingsSetOutput {
   archived_down_rank_factor?: number | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
+  /** The counts of a change of `default_label` or `working_for`: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the  */
+  label_preview?: LabelPreview | null;
+  /** The label settings; null when each holds its default. */
+  label_settings?: LabelSettingsOut | null;
 }
 
 export interface ConflictsAllowlistListInput {
@@ -6713,11 +6761,21 @@ export interface GrantsRevokeInput {
   org: string;
   namespace: string;
   subject: string;
+  dry_run?: boolean;
+}
+
+export interface WithheldTarget {
+  namespace: string;
+  rows: number;
+  counted?: boolean;
 }
 
 export interface GrantsRevokeOutput {
   revoked: boolean;
   revoked_at?: string | null;
+  dry_run?: boolean;
+  withheld?: WithheldTarget[];
+  withheld_truncated?: boolean;
 }
 
 export interface GrantsShareAgentInput {
@@ -13116,17 +13174,56 @@ export interface KnowledgeUpsertOutput {
   decision_warnings?: DecisionWarningOut[];
 }
 
-export interface KnowledgeVectorSearchSetInput {
+export interface KnowledgeVectorSearchReportInput {
+  org?: string | null;
+  vector_class?: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other" | null;
+  cursor?: string | null;
+  page_size?: number;
+}
+
+export interface VectorSearchReportEntry {
   org: string;
   namespace: string;
-  method: "brute_force" | "hnsw";
-  dry_run?: boolean;
+  label?: string;
+  vector_class: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
+  scope: string;
+  scope_kind: "namespace" | "memory" | "derived" | "mirror";
+  configured: "exact" | "codes_first" | "hnsw" | "ivf";
+  serving: "exact" | "codes_first" | "hnsw" | "ivf";
+  threshold_state: "clear" | "report" | "over";
+  not_helping: boolean;
+  share: number;
+  binding: "vector_rows" | "conflict_scan" | "graph_memory" | "graph_parts" | "graph_rebuild" | "filtered_share" | "below_minimum";
+  scan_cpu_share: number;
+  scope_vectors: number;
+  projected_p95_ms: number;
+  cpu_ms_per_search: number;
+  filtered_share?: number | null;
+  rate_source: "ledger" | "default";
+  recommended?: Array<"exact" | "codes_first" | "hnsw" | "ivf">;
+  cost?: VectorSearchEstimate | null;
+  flags?: Array<"method_threshold_passed" | "method_not_helping">;
+  evaluated_at: string; // date-time
 }
 
 export interface VectorSearchEstimate {
   storage_bytes: number;
   memory_bytes: number;
   build_seconds: number;
+}
+
+export interface KnowledgeVectorSearchReportOutput {
+  entries?: VectorSearchReportEntry[];
+  next_cursor?: string | null;
+  last_pass_at?: string | null;
+  report_share: number;
+}
+
+export interface KnowledgeVectorSearchSetInput {
+  org: string;
+  namespace: string;
+  method: "brute_force" | "hnsw";
+  dry_run?: boolean;
 }
 
 export interface VectorSearchReference {
@@ -13168,6 +13265,19 @@ export interface KnowledgeVectorSearchSetOutput {
   eligible: boolean;
   refusal?: string;
   class_defaults?: VectorClassDefault[];
+  threshold_state?: "clear" | "report" | "over" | null;
+  evaluated_method?: "exact" | "codes_first" | "hnsw" | "ivf" | null;
+  share?: number | null;
+  binding?: "vector_rows" | "conflict_scan" | "graph_memory" | "graph_parts" | "graph_rebuild" | "filtered_share" | "below_minimum" | null;
+  recommended?: Array<"exact" | "codes_first" | "hnsw" | "ivf">;
+  scope_vectors?: number | null;
+  projected_p95_ms?: number | null;
+  cpu_ms_per_search?: number | null;
+  filtered_share?: number | null;
+  scan_cpu_share?: number | null;
+  rate_source?: "ledger" | "default" | null;
+  flags?: Array<"method_threshold_passed" | "method_not_helping">;
+  evaluated_at?: string | null;
   changed?: boolean;
 }
 
@@ -13201,6 +13311,19 @@ export interface KnowledgeVectorSearchStatusOutput {
   eligible: boolean;
   refusal?: string;
   class_defaults?: VectorClassDefault[];
+  threshold_state?: "clear" | "report" | "over" | null;
+  evaluated_method?: "exact" | "codes_first" | "hnsw" | "ivf" | null;
+  share?: number | null;
+  binding?: "vector_rows" | "conflict_scan" | "graph_memory" | "graph_parts" | "graph_rebuild" | "filtered_share" | "below_minimum" | null;
+  recommended?: Array<"exact" | "codes_first" | "hnsw" | "ivf">;
+  scope_vectors?: number | null;
+  projected_p95_ms?: number | null;
+  cpu_ms_per_search?: number | null;
+  filtered_share?: number | null;
+  scan_cpu_share?: number | null;
+  rate_source?: "ledger" | "default" | null;
+  flags?: Array<"method_threshold_passed" | "method_not_helping">;
+  evaluated_at?: string | null;
 }
 
 export interface LearningsListInput {
@@ -18522,6 +18645,8 @@ export interface NamespaceGetOutput {
   archived_down_rank_factor?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
+  /** The label settings; null when each holds its default. */
+  label_settings?: LabelSettingsOut | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -18951,12 +19076,20 @@ export interface NamespaceRegisterInput {
   attribution_opt_out_add?: string[] | null;
   /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. An admin's change, confirmed by `preview_sha256` like an addition. */
   attribution_opt_out_remove?: string[] | null;
-  /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
+  /** Answer the preview of the call's previewed changes (the attribution opt-out list, `default_label`, `working_for`) with its `preview_sha256`; write nothing. */
   dry_run?: boolean;
   /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
   preview_sha256?: string | null;
-  /** Label people's writes in this namespace from their run's reads too. Default unchanged (off). */
+  /** The namespaces every row here is labelled with: a reader is served its rows only while it reads each of them too. At most 16; [] clears it and null keeps it. An */
+  default_label?: string[] | null;
+  /** The bots this namespace works for, at most 16: their writes from what they read here carry its default label in place of the namespace. Needs a default label; [ */
+  working_for?: string[] | null;
+  /** Who may declassify labelled rows here: `admin` (the default), or on a collection `group:<id>` for a group that reads it. Null keeps it; refused on MCP. */
+  declassify_role?: string | null;
+  /** Label people's writes in this namespace from their run's reads too. Default unchanged (off); refused on MCP. */
   label_person_writes?: boolean | null;
+  /** List labelled rows written here for review by who may declassify them. Default unchanged (off); refused on MCP. */
+  declassify_review?: boolean | null;
 }
 
 export interface NamespaceRegisterOutput {
@@ -18969,6 +19102,10 @@ export interface NamespaceRegisterOutput {
   document_rules?: DocumentRulesOut | null;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
+  /** The counts of a change of `default_label` or `working_for`: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the  */
+  label_preview?: LabelPreview | null;
+  /** The label settings; null when each holds its default. */
+  label_settings?: LabelSettingsOut | null;
   label_person_writes?: boolean | null;
 }
 
@@ -19695,7 +19832,7 @@ export interface OpsIncidentsInput {
 }
 
 export interface OpsIncident {
-  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract";
+  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract" | "vector_method_threshold" | "vector_method_not_helping";
   subject: string;
   severity: "warn" | "error";
   detail: string;
@@ -21740,6 +21877,7 @@ export interface SearchQueryInput {
   uri_prefix?: string[];
   literal?: "auto" | "off";
   min_similarity?: number | null;
+  brute_force?: boolean;
   top_k?: number;
   tags?: string[];
   tags_every?: boolean;
@@ -24039,6 +24177,7 @@ export type OpName =
   | "knowledge.synthesize"
   | "knowledge.update_metadata"
   | "knowledge.upsert"
+  | "knowledge.vector_search_report"
   | "knowledge.vector_search_set"
   | "knowledge.vector_search_status"
   | "learnings.list"
@@ -24615,6 +24754,7 @@ export interface OpMap {
   "knowledge.synthesize": { input: KnowledgeSynthesizeInput; output: KnowledgeSynthesizeOutput };
   "knowledge.update_metadata": { input: KnowledgeUpdateMetadataInput; output: KnowledgeUpdateMetadataOutput };
   "knowledge.upsert": { input: KnowledgeUpsertInput; output: KnowledgeUpsertOutput };
+  "knowledge.vector_search_report": { input: KnowledgeVectorSearchReportInput; output: KnowledgeVectorSearchReportOutput };
   "knowledge.vector_search_set": { input: KnowledgeVectorSearchSetInput; output: KnowledgeVectorSearchSetOutput };
   "knowledge.vector_search_status": { input: KnowledgeVectorSearchStatusInput; output: KnowledgeVectorSearchStatusOutput };
   "learnings.list": { input: LearningsListInput; output: LearningsListOutput };
@@ -24999,7 +25139,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "label_person_writes": "", "working_for": ""} },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -25069,7 +25209,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "grants.list", group: "grants", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "grants.list_invites", group: "grants", method: "listInvites", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
   { name: "grants.pending_for_me", group: "grants", method: "pendingForMe", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: true },
-  { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "grants.revoke", group: "grants", method: "revoke", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false, appliedFields: {"dry_run": "dry_run"} },
   { name: "grants.share_agent", group: "grants", method: "shareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.unshare_agent", group: "grants", method: "unshareAgent", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "help.get", group: "help", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true },
@@ -25191,6 +25331,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": "", "include_turns": "", "audience": "audience"} },
   { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": "", "protected": "protected", "audience": "audience"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "expected_draft_sha256": "", "expected_revision": "outcome", "labels": "label_checked", "replaces": "", "audience": "audience"} },
+  { name: "knowledge.vector_search_report", group: "knowledge", method: "vectorSearchReport", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false, replays: false },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "learnings.list", group: "learnings", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
@@ -25330,7 +25471,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "audience": "audience"} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"names": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },

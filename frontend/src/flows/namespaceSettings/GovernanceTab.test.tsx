@@ -34,6 +34,7 @@ const INFO: NamespaceInfo = {
   preferred_namespaces: [],
   archived_down_rank_factor: null,
   attribution_opt_out: [{ hint: "a•••@example.com", added_at: "2026-03-02T10:00:00Z" }],
+  label_settings: null,
   created_at: "",
   updated_at: "",
 };

@@ -1196,9 +1196,39 @@ class ClickHouseSettings(BaseModel):
     # would be created plain: a plain table is coded only by a rebuild with every writer
     # stopped. Off, they are created plain where the Quantized codec cannot be on.
     vector_codec_required: bool = False
-    # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code
-    # distance, stage 2 rescores. Only read when the codes setting is sent.
-    vector_search_quantized_fetch_multiplier: float = 3.0
+    # Shortlist of a codes-first scan of document chunks, 1 to 100: the codes keep
+    # LIMIT × this rows, at least vector_search_quantized_min_shortlist, which are
+    # rescored at full precision. A leg that sends its own shortlist keeps it.
+    vector_codes_first_multiplier_documents: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of memories, 1 to 100, as for documents.
+    vector_codes_first_multiplier_memory: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of a code branch's chunks, summaries and answers,
+    # 1 to 100, as for documents.
+    vector_codes_first_multiplier_code: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of conversations and session summaries, 1 to 100,
+    # as for documents.
+    vector_codes_first_multiplier_conversations: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of entities, 1 to 100, as for documents.
+    vector_codes_first_multiplier_entities: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of tracker items, 1 to 100, as for documents.
+    vector_codes_first_multiplier_tracker: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
+    # Shortlist of a codes-first scan of categories, query nodes and events, 1 to 100,
+    # as for documents.
+    vector_codes_first_multiplier_other: Annotated[float, LIVE] = Field(
+        default=5.0, ge=1.0, le=100.0
+    )
     # Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no
     # floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs.
     vector_search_quantized_min_shortlist: Annotated[int, LIVE] = Field(default=90, ge=0, le=1000)
@@ -3083,8 +3113,8 @@ class KnowledgeSettings(BaseModel):
     # loaded the graph, else the allocator's block model. Unset = 80% of the replica's
     # vector_similarity_index_cache_size. 0 turns every index off: no search reads one,
     # no write copies a vector into one and the index workers drop every partition. Set
-    # 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a
-    # rollback to a build without the indexes.
+    # 0 and wait for loom.chunk_vectors, loom.memory_vectors and their staging tables
+    # to empty before a rollback to a build without the indexes or the staging tables.
     vector_index_memory_budget_bytes: Annotated[int | None, LIVE] = Field(default=None, ge=0)
     # Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take;
     # past it the org's own builds are held. 1.0 = no per-org share.
@@ -3103,14 +3133,18 @@ class KnowledgeSettings(BaseModel):
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
     # The default vector search method of documents: `exact`, `codes_first` or `hnsw`.
-    # Reported only: a search reads the namespace's `method` row, brute force with none.
+    # A search ranks a namespace with no `method` row by it, and `hnsw` by the scan: a
+    # graph is built only for a namespace that knowledge.vector_search_set sets to `hnsw`.
     vector_method_default_documents: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
         "hnsw"
     )
-    # The default vector search method of memories: `exact` or `codes_first` (exact on a
-    # table without a codec). Only the write-time conflict check's candidate read takes
-    # it, for a namespace with no `method` row; no search reads it.
-    vector_method_default_memory: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The default vector search method of memories: `exact`, `codes_first` (exact on a
+    # table without a codec) or `hnsw`. A memory search and the write-time conflict
+    # check's candidate read rank a scope with no `method` row by it, and `hnsw` by the
+    # scan: a graph is built only for a namespace whose `method` row says `hnsw`.
+    vector_method_default_memory: Annotated[Literal["exact", "codes_first", "hnsw"], LIVE] = (
+        "codes_first"
+    )
     # The default vector search method of a code branch's chunks, summaries and answers:
     # `exact` or `codes_first` (exact on a table without a codec). No search reads it.
     vector_method_default_code: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
@@ -3128,6 +3162,82 @@ class KnowledgeSettings(BaseModel):
     # The default vector search method of categories, query nodes and events: `exact` or
     # `codes_first` (exact on a table without a codec). No search reads it.
     vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
+    # The scan threshold of documents, 10,000 to 50,000,000: rows of one scope past which
+    # a codes-first scan of it no longer meets the search latency bar. The threshold
+    # report measures each scope against it and never changes a method.
+    vector_method_threshold_documents: Annotated[int, LIVE] = Field(
+        default=2_200_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of a memory scope, 10,000 to 50,000,000.
+    vector_method_threshold_memory: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of a code branch's chunks, summaries and answers, 10,000 to
+    # 50,000,000.
+    vector_method_threshold_code: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of conversations and session summaries, 10,000 to 50,000,000.
+    vector_method_threshold_conversations: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of entities, 10,000 to 50,000,000.
+    vector_method_threshold_entities: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of tracker items, 10,000 to 50,000,000.
+    vector_method_threshold_tracker: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
+    vector_method_threshold_other: Annotated[int, LIVE] = Field(
+        default=1_070_000, ge=10_000, le=50_000_000
+    )
+    # The exact-scan threshold of documents, at least 1,000: rows of one scope past which
+    # a full-precision scan no longer meets the search latency bar.
+    vector_method_threshold_exact_documents: Annotated[int, LIVE] = Field(default=300_000, ge=1_000)
+    # The exact-scan threshold of a memory scope, at least 1,000.
+    vector_method_threshold_exact_memory: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # The exact-scan threshold of a code branch's vectors, at least 1,000.
+    vector_method_threshold_exact_code: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # The exact-scan threshold of conversations, at least 1,000.
+    vector_method_threshold_exact_conversations: Annotated[int, LIVE] = Field(
+        default=160_000, ge=1_000
+    )
+    # The exact-scan threshold of entities, at least 1,000.
+    vector_method_threshold_exact_entities: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # The exact-scan threshold of tracker items, at least 1,000.
+    vector_method_threshold_exact_tracker: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # The exact-scan threshold of categories, query nodes and events, at least 1,000.
+    vector_method_threshold_exact_other: Annotated[int, LIVE] = Field(default=160_000, ge=1_000)
+    # Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report
+    # lists a vector scope and an incident opens; it stays listed until the clear share.
+    vector_method_report_share: float = Field(default=0.8, ge=0.1, le=1.0)
+    # Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and
+    # `loom doctor --capacity --check` fails.
+    vector_method_check_share: float = Field(default=1.0, ge=0.1, le=2.0)
+    # Share of its method threshold, 0.1 to 1.0, below which a listed scope clears.
+    vector_method_clear_share: float = Field(default=0.5, ge=0.1, le=1.0)
+    # Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or
+    # version-resolved (at least 100 reads) past which the graph is reported as not
+    # helping its searches; a scope that never built its graph is never reported.
+    vector_method_not_helping_share: Annotated[float, LIVE] = Field(default=0.5, ge=0.1, le=1.0)
+    # Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that
+    # asks for more candidates keeps that many.
+    vector_hnsw_ef_search: Annotated[int, LIVE] = Field(default=256, ge=16, le=10_000)
+    # Candidates a search through an HNSW graph asks for per row it serves, 1 to 100,
+    # and at least 60, each rescored at full precision.
+    vector_hnsw_rescore_multiplier: Annotated[float, LIVE] = Field(default=8.0, ge=1.0, le=100.0)
+    # Share of a namespace's graph rows, above 0 and at most 1, that a search's filters
+    # and the label removals it does not hold must leave for the graph to serve it; a
+    # smaller share is ranked by the namespace's scan.
+    vector_filter_postfilter_min_share: Annotated[float, LIVE] = Field(default=0.3, gt=0.0, le=1.0)
+    # How many times its candidates, 1 to 100, a graph read under a filter, or under label
+    # removals estimated to hide rows, asks for.
+    vector_filter_fetch_multiplier: Annotated[float, LIVE] = Field(default=10.0, ge=1.0, le=100.0)
+    # Most candidates a search asks of an HNSW graph, 100 to 10,000. A search that needs
+    # more for its page is ranked by the scan; a filtered read asks for at most this many.
+    vector_index_candidate_ceiling: Annotated[int, LIVE] = Field(default=1000, ge=100, le=10_000)
     # Seconds a replaced chunk version of a document of class `imported` is kept before
     # knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the
     # delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version.
@@ -3684,6 +3794,21 @@ class KnowledgeSettings(BaseModel):
             raise ValueError(
                 "LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S must not exceed "
                 "LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_MAX_S"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_vector_method_shares(self) -> KnowledgeSettings:
+        """A listed scope clears below a share lower than the one that lists it, and reads
+        `over` at or past it, so the report's states cannot flap at one share."""
+        if not (
+            self.vector_method_clear_share
+            < self.vector_method_report_share
+            <= self.vector_method_check_share
+        ):
+            raise ValueError(
+                "LOOM_VECTOR_METHOD_CLEAR_SHARE must be below LOOM_VECTOR_METHOD_REPORT_SHARE, "
+                "which must not exceed LOOM_VECTOR_METHOD_CHECK_SHARE"
             )
         return self
 
@@ -5379,18 +5504,6 @@ class MemorySearchSettings(BaseModel):
     # Which cosine the abstain gate reads: "first" = the fused rank-1 row,
     # "window" = the best cosine among returned rows.
     memory_search_abstain_top_sim_scope: Annotated[str, LIVE] = "first"
-    # Codes-first main fact leg (`vector_search_use_quantized_codes = 1`),
-    # safe only while loom.memory_embeddings has no patch part (ClickHouse
-    # skips the lazy rescore under patch parts). "auto" follows a 60 s
-    # system.parts probe (gauge loom.memory_embeddings.patch_parts); "on" /
-    # "off" pin it. The setting ships only where
-    # the replica probe finds it.
-    memory_search_fact_codes_first: Annotated[Literal["auto", "on", "off"], CaseFolded, LIVE] = (
-        "auto"
-    )
-    # Over-fetch of the codes pass on the main leg; x1 is too low (it changes the
-    # top-10 on a quarter of queries).
-    memory_search_fact_codes_fetch_multiplier: Annotated[float, LIVE] = 3.0
     # Vector rows a namespace holds past which a bm25_hybrid search that reads it whole
     # takes its fact rows codes first, where that table's fact reads are codes first; 0 = off.
     memory_search_bm25_codes_min_rows: Annotated[int, LIVE] = Field(default=1_000_000, ge=0)
@@ -8885,6 +8998,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # twice, around two waited state inserts.
     "knowledge.vector_search_status": 1500,
     "knowledge.vector_search_set": 3500,
+    # Reads the threshold watch's state rows of one org or every org, the mirror
+    # registry, the code registry and the watch's newest pass.
+    "knowledge.vector_search_report": 1500,
     "knowledge.gaps.list": 300,
     # server/knowledge/app/reports.py: a write takes the report's claim (Keeper round trips),
     # reads it with FINAL and inserts synchronously; submit and get add the target's read

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
 
-from server.core import grant_cache, pg, pg_groups
+from server.core import collection_tree, grant_cache, pg, pg_groups
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.principals import (
@@ -41,15 +41,12 @@ from server.core.principals import (
 from server.operations.base import Role, grant_rank, rank_role
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from server.auth.jwt import AuthorizationClaims
 
 log = logging.getLogger(__name__)
 
-# Ancestors a collection inherits from, at most; `collection.move` refuses a
-# deeper tree.
-MAX_DEPTH = 8  # not a setting: a lower value would cut inheritance in trees already stored
 # What a request names its end user's personal collection by.
 PERSONAL_ALIAS = "@me"
 
@@ -81,12 +78,7 @@ class Tree:
     def lineage(self, namespace: str) -> list[str]:
         """`namespace` and its ancestors, nearest first, at most MAX_DEPTH of
         them. A cycle stops the walk where it repeats."""
-        out = [namespace]
-        node = self.parent.get(namespace, "")
-        while node and node not in out and len(out) <= MAX_DEPTH:
-            out.append(node)
-            node = self.parent.get(node, "")
-        return out
+        return collection_tree.lineage(self.parent, namespace)
 
     @cached_property
     def children(self) -> dict[str, list[str]]:
@@ -109,7 +101,7 @@ class Tree:
         MAX_DEPTH levels down."""
         out: list[str] = []
         seen, level = {namespace}, [namespace]
-        for _ in range(MAX_DEPTH):
+        for _ in range(collection_tree.MAX_DEPTH):
             level = sorted(c for ns in level for c in self.children.get(ns, ()) if c not in seen)
             if not level:
                 break
@@ -121,7 +113,7 @@ class Tree:
         """`roots` and every collection below one of them, MAX_DEPTH levels down."""
         seen = set(roots)
         level = list(roots)
-        for _ in range(MAX_DEPTH):
+        for _ in range(collection_tree.MAX_DEPTH):
             level = [c for ns in level for c in self.children.get(ns, ()) if c not in seen]
             if not level:
                 break
@@ -164,6 +156,29 @@ async def groups_of(org: str, principal: str) -> list[str]:
         return await grant_cache.member_value(org, principal, _member_groups)
     members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
     return members.get(principal, [])
+
+
+async def members_by_group(org: str, groups: Iterable[str]) -> dict[str, list[str]]:
+    """Each of `groups` (`group:<id>` principals) with its members, sorted: the inverse of
+    the memberships `groups_of` reads. A deleted group, or one with none, has []. Under
+    Postgres one read of each group, else from the org's memberships read once. A failed
+    read raises."""
+    wanted = {g: g.removeprefix("group:") for g in groups if g.startswith("group:")}
+    if not wanted:
+        return {}
+    if pg.enabled():
+        out: dict[str, list[str]] = {}
+        for principal, group_id in wanted.items():
+            row = await pg_groups.group(org, group_id)
+            out[principal] = sorted(str(m) for m in (row or {}).get("members") or ())
+        return out
+    members = await grant_cache.org_value(grant_cache.GROUPS, org, _load_groups)
+    inverse: dict[str, list[str]] = {g: [] for g in wanted}
+    for member, of in members.items():
+        for g in of:
+            if g in inverse:
+                inverse[g].append(member)
+    return {g: sorted(m) for g, m in inverse.items()}
 
 
 async def groups_with_members(org: str) -> frozenset[str]:

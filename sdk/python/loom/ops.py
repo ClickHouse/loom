@@ -331,6 +331,7 @@ OpName = Literal[
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_report",
     "knowledge.vector_search_set",
     "knowledge.vector_search_status",
     "learnings.list",
@@ -907,6 +908,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.synthesize",
     "knowledge.update_metadata",
     "knowledge.upsert",
+    "knowledge.vector_search_report",
     "knowledge.vector_search_set",
     "knowledge.vector_search_status",
     "learnings.list",
@@ -4591,6 +4593,19 @@ OPS: dict[str, OpSpec] = {
         165,
         False,
         False,
+    ),
+    "knowledge.vector_search_report": OpSpec(
+        "knowledge.vector_search_report",
+        "KnowledgeVectorSearchReportInput",
+        "KnowledgeVectorSearchReportBody",
+        "KnowledgeVectorSearchReportOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1500,
+        False,
+        False,
+        replays=False,
     ),
     "knowledge.vector_search_set": OpSpec(
         "knowledge.vector_search_set",
@@ -8305,7 +8320,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "dry_run": "",
+        "label_person_writes": "",
+        "working_for": "",
     },
     "conflicts.allowlist_list": {"audience": "audience"},
     "conflicts.list": {"audience": "audience"},
@@ -8336,6 +8356,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "facts.path": {"audience": "audience"},
     "facts.related": {"audience": "audience"},
     "facts.traverse": {"closure": "", "audience": "audience"},
+    "grants.revoke": {"dry_run": "dry_run"},
     "hypothesis.record": {"audience": "audience"},
     "inbox.list": {"audience": "audience"},
     "inbox.register": {"audience": "audience"},
@@ -8612,6 +8633,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "archived_on": "",
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
+        "declassify_review": "",
+        "declassify_role": "",
+        "default_label": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
@@ -8620,6 +8644,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
+        "working_for": "",
     },
     "namespace.register_ontology": {
         "code_refs": "",
@@ -13839,6 +13864,7 @@ class CollectionEntry(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class OptOutEntryOut(TypedDict, total=False):
@@ -13846,6 +13872,17 @@ class OptOutEntryOut(TypedDict, total=False):
 
     hint: Required[str]
     added_at: Required[str]  # date-time as ISO-8601 text
+
+
+class LabelSettingsOut(TypedDict, total=False):
+    "The namespace's label settings, as the caller may read them."
+
+    default_label: NotRequired[list[str]]
+    default_label_hidden: NotRequired[int]
+    working_for: NotRequired[list[str]]
+    declassify_role: NotRequired[str]
+    label_person_writes: NotRequired[bool]
+    declassify_review: NotRequired[bool]
 
 
 class CollectionMoveInput(TypedDict, total=False):
@@ -13882,6 +13919,11 @@ class CollectionSettingsSetInput(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
@@ -13896,6 +13938,11 @@ class CollectionSettingsSetBody(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
+    label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -13905,6 +13952,8 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_preview: NotRequired[Optional["LabelPreview"]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
 
 
 class AttributionPreview(TypedDict, total=False):
@@ -13915,6 +13964,19 @@ class AttributionPreview(TypedDict, total=False):
     mirrored: NotRequired[bool]
     added: NotRequired[int]
     removed: NotRequired[int]
+    preview_sha256: NotRequired[str]
+
+
+class LabelPreview(TypedDict, total=False):
+    "What a change of the default label or of the bots it works for does to who reads."
+
+    grant_holders: Required[int]
+    persons_losing: Required[int]
+    groups_losing: Required[int]
+    rows_withheld: NotRequired[int]
+    admins_losing: NotRequired[list[str]]
+    admins_losing_total: NotRequired[int]
+    caller_keeps: NotRequired[bool]
     preview_sha256: NotRequired[str]
 
 
@@ -17930,17 +17992,28 @@ class GrantsRevokeInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     subject: Required[str]
+    dry_run: NotRequired[bool]
 
 
 class GrantsRevokeOutput(TypedDict, total=False):
     revoked: Required[bool]
     revoked_at: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    withheld: NotRequired[list["WithheldTarget"]]
+    withheld_truncated: NotRequired[bool]
+
+
+class WithheldTarget(TypedDict, total=False):
+    namespace: Required[str]
+    rows: Required[int]
+    counted: NotRequired[bool]
 
 
 class GrantsShareAgentInput(TypedDict, total=False):
@@ -25690,6 +25763,86 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     decision_warnings: NotRequired[list["DecisionWarningOut"]]
 
 
+class KnowledgeVectorSearchReportInput(TypedDict, total=False):
+    "List the vector scopes past their method's report share, or whose graph is not"
+
+    org: NotRequired[Optional[str]]
+    vector_class: NotRequired[
+        Optional[
+            Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+        ]
+    ]
+    cursor: NotRequired[Optional[str]]
+    page_size: NotRequired[int]
+
+
+class KnowledgeVectorSearchReportBody(TypedDict, total=False):
+    "List the vector scopes past their method's report share, or whose graph is not"
+
+    org: NotRequired[Optional[str]]
+    vector_class: NotRequired[
+        Optional[
+            Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+        ]
+    ]
+    cursor: NotRequired[Optional[str]]
+    page_size: NotRequired[int]
+
+
+class KnowledgeVectorSearchReportOutput(TypedDict, total=False):
+    entries: NotRequired[list["VectorSearchReportEntry"]]
+    next_cursor: NotRequired[Optional[str]]
+    last_pass_at: NotRequired[Optional[str]]
+    report_share: Required[float]
+
+
+class VectorSearchReportEntry(TypedDict, total=False):
+    "One scope past its report share, or whose graph is not helping."
+
+    org: Required[str]
+    namespace: Required[str]
+    label: NotRequired[str]
+    vector_class: Required[
+        Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
+    ]
+    scope: Required[str]
+    scope_kind: Required[Literal["namespace", "memory", "derived", "mirror"]]
+    configured: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    serving: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
+    threshold_state: Required[Literal["clear", "report", "over"]]
+    not_helping: Required[bool]
+    share: Required[float]
+    binding: Required[
+        Literal[
+            "vector_rows",
+            "conflict_scan",
+            "graph_memory",
+            "graph_parts",
+            "graph_rebuild",
+            "filtered_share",
+            "below_minimum",
+        ]
+    ]
+    scan_cpu_share: Required[float]
+    scope_vectors: Required[int]
+    projected_p95_ms: Required[float]
+    cpu_ms_per_search: Required[float]
+    filtered_share: NotRequired[Optional[float]]
+    rate_source: Required[Literal["ledger", "default"]]
+    recommended: NotRequired[list[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    cost: NotRequired[Optional["VectorSearchEstimate"]]
+    flags: NotRequired[list[Literal["method_threshold_passed", "method_not_helping"]]]
+    evaluated_at: Required[str]  # date-time as ISO-8601 text
+
+
+class VectorSearchEstimate(TypedDict, total=False):
+    "What an HNSW index of the namespace's live chunks takes."
+
+    storage_bytes: Required[int]
+    memory_bytes: Required[int]
+    build_seconds: Required[int]
+
+
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
     "Set a namespace's document vector search method. Setting the method the"
 
@@ -25747,15 +25900,32 @@ class KnowledgeVectorSearchSetOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    threshold_state: NotRequired[Optional[Literal["clear", "report", "over"]]]
+    evaluated_method: NotRequired[Optional[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    share: NotRequired[Optional[float]]
+    binding: NotRequired[
+        Optional[
+            Literal[
+                "vector_rows",
+                "conflict_scan",
+                "graph_memory",
+                "graph_parts",
+                "graph_rebuild",
+                "filtered_share",
+                "below_minimum",
+            ]
+        ]
+    ]
+    recommended: NotRequired[list[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    scope_vectors: NotRequired[Optional[int]]
+    projected_p95_ms: NotRequired[Optional[float]]
+    cpu_ms_per_search: NotRequired[Optional[float]]
+    filtered_share: NotRequired[Optional[float]]
+    scan_cpu_share: NotRequired[Optional[float]]
+    rate_source: NotRequired[Optional[Literal["ledger", "default"]]]
+    flags: NotRequired[list[Literal["method_threshold_passed", "method_not_helping"]]]
+    evaluated_at: NotRequired[Optional[str]]
     changed: NotRequired[bool]
-
-
-class VectorSearchEstimate(TypedDict, total=False):
-    "What an HNSW index of the namespace's live chunks takes."
-
-    storage_bytes: Required[int]
-    memory_bytes: Required[int]
-    build_seconds: Required[int]
 
 
 class VectorSearchReference(TypedDict, total=False):
@@ -25770,7 +25940,7 @@ class VectorSearchReference(TypedDict, total=False):
 
 
 class VectorClassDefault(TypedDict, total=False):
-    "One vector class and its default method, a platform setting no search reads."
+    "One vector class and its default method, a platform setting."
 
     vector_class: Required[
         Literal["documents", "memory", "code", "conversations", "entities", "tracker", "other"]
@@ -25834,6 +26004,31 @@ class KnowledgeVectorSearchStatusOutput(TypedDict, total=False):
     eligible: Required[bool]
     refusal: NotRequired[str]
     class_defaults: NotRequired[list["VectorClassDefault"]]
+    threshold_state: NotRequired[Optional[Literal["clear", "report", "over"]]]
+    evaluated_method: NotRequired[Optional[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    share: NotRequired[Optional[float]]
+    binding: NotRequired[
+        Optional[
+            Literal[
+                "vector_rows",
+                "conflict_scan",
+                "graph_memory",
+                "graph_parts",
+                "graph_rebuild",
+                "filtered_share",
+                "below_minimum",
+            ]
+        ]
+    ]
+    recommended: NotRequired[list[Literal["exact", "codes_first", "hnsw", "ivf"]]]
+    scope_vectors: NotRequired[Optional[int]]
+    projected_p95_ms: NotRequired[Optional[float]]
+    cpu_ms_per_search: NotRequired[Optional[float]]
+    filtered_share: NotRequired[Optional[float]]
+    scan_cpu_share: NotRequired[Optional[float]]
+    rate_source: NotRequired[Optional[Literal["ledger", "default"]]]
+    flags: NotRequired[list[Literal["method_threshold_passed", "method_not_helping"]]]
+    evaluated_at: NotRequired[Optional[str]]
 
 
 class LearningsListInput(TypedDict, total=False):
@@ -33426,6 +33621,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 
@@ -33938,7 +34134,11 @@ class NamespaceRegisterInput(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -34032,7 +34232,11 @@ class NamespaceRegisterBody(TypedDict, total=False):
     attribution_opt_out_remove: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
     preview_sha256: NotRequired[Optional[str]]
+    default_label: NotRequired[Optional[list[str]]]
+    working_for: NotRequired[Optional[list[str]]]
+    declassify_role: NotRequired[Optional[str]]
     label_person_writes: NotRequired[Optional[bool]]
+    declassify_review: NotRequired[Optional[bool]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -34044,6 +34248,8 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     review_policy: NotRequired[str]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
     attribution_preview: NotRequired[Optional["AttributionPreview"]]
+    label_preview: NotRequired[Optional["LabelPreview"]]
+    label_settings: NotRequired[Optional["LabelSettingsOut"]]
     label_person_writes: NotRequired[Optional[bool]]
 
 
@@ -35070,7 +35276,16 @@ class OpsIncidentsOutput(TypedDict, total=False):
 
 class OpsIncident(TypedDict, total=False):
     kind: Required[
-        Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
+        Literal[
+            "readiness",
+            "provider",
+            "worker",
+            "requests",
+            "quota",
+            "source_contract",
+            "vector_method_threshold",
+            "vector_method_not_helping",
+        ]
     ]
     subject: Required[str]
     severity: Required[Literal["warn", "error"]]
@@ -37804,6 +38019,7 @@ class SearchQueryInput(TypedDict, total=False):
     uri_prefix: NotRequired[list[str]]
     literal: NotRequired[Literal["auto", "off"]]
     min_similarity: NotRequired[Optional[float]]
+    brute_force: NotRequired[bool]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
@@ -37847,6 +38063,7 @@ class SearchQueryBody(TypedDict, total=False):
     uri_prefix: NotRequired[list[str]]
     literal: NotRequired[Literal["auto", "off"]]
     min_similarity: NotRequired[Optional[float]]
+    brute_force: NotRequired[bool]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]

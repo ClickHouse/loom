@@ -40,7 +40,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, ClassVar, Final, Literal
 
 from server.core.ch import query_tag
 from server.core.errors import (
@@ -56,7 +56,7 @@ from server.core.principals import (
     SERVICE_ACCOUNT,
     is_principal_id,
 )
-from server.core.read_envelope import AUDIENCE_MAX_CHARS
+from server.core.read_envelope import AUDIENCE_MAX_CHARS, WithheldReason
 from server.operations.base import Role
 
 if TYPE_CHECKING:
@@ -158,7 +158,10 @@ class Reach:
 class AudienceWithheld(PermissionError):
     """The caller passed and the audience did not: a single-namespace op answers as for a
     namespace the caller cannot read, and a multi-namespace read drops it. A plain
-    `PermissionError`, so no reason tells it apart from that refusal."""
+    `PermissionError` on the wire, so no reason tells it apart from that refusal; `reason`
+    is the withheld count it is noted under (`note_withheld`)."""
+
+    reason: ClassVar[WithheldReason] = "audience"
 
 
 def _unresolved(message: str = _UNRESOLVED) -> ValidationError:
@@ -313,7 +316,8 @@ class _Bound:
 
     reach: Reach
     namespaces: asyncio.Future[frozenset[str]] | None = None
-    withheld: set[str] = field(default_factory=set)
+    # Each namespace cut, with the withheld count it is noted under.
+    withheld: dict[str, WithheldReason] = field(default_factory=dict)
     unlisted: bool = False
 
 
@@ -429,11 +433,12 @@ async def _person_reach(org: str, handle: str) -> set[str]:
     return found | directory().org_readable_code_namespaces(org)
 
 
-def note_withheld(namespace: str) -> None:
-    """Note a namespace the caller reads and the audience cut."""
+def note_withheld(namespace: str, reason: WithheldReason = "audience") -> None:
+    """Note a namespace the caller reads and the audience cut: `audience` when the audience
+    does not read it, `label` when it does not read a namespace of its default label."""
     state = _BOUND.get()
     if state is not None:
-        state.withheld.add(namespace)
+        state.withheld[namespace] = reason
 
 
 def note_unlisted() -> None:
@@ -444,10 +449,21 @@ def note_unlisted() -> None:
         state.unlisted = True
 
 
-def withheld_namespaces() -> frozenset[str]:
-    """The namespaces the bound request's audience cut, each one the caller reads."""
+def withheld_namespaces(reason: WithheldReason | None = None) -> frozenset[str]:
+    """The namespaces the bound request's audience cut, each one the caller reads; with
+    `reason`, those noted under it alone."""
     state = _BOUND.get()
-    return frozenset(state.withheld) if state is not None else frozenset()
+    if state is None:
+        return frozenset()
+    return frozenset(n for n, why in state.withheld.items() if reason in (None, why))
+
+
+def withheld_counts() -> dict[WithheldReason, int]:
+    """What the bound request's coverage counts as withheld: the namespaces cut for their
+    default label (`label`). A namespace the audience alone cut is not counted; the legs
+    it would have fed read partly searched (`read_envelope.audience_marked`)."""
+    label = len(withheld_namespaces("label"))
+    return {"label": label} if label else {}
 
 
 def audience_cut() -> bool:
@@ -459,11 +475,11 @@ def audience_cut() -> bool:
 async def state() -> Literal["pending", "enforced"]:
     """`enforced` once every live replica runs `AUDIENCE_MIGRATION` or later, so each
     narrows a content read by its audience; `pending` before, and when the fleet cannot
-    be read. Kept `machines.FLEET_CACHE_S` in this process, a failed read for no later
+    be read. Kept `instances.FLEET_CACHE_S` in this process, a failed read for no later
     call."""
-    from server.auth import machines
+    from server.core import instances
 
-    return "enforced" if await machines.fleet_at_cached(AUDIENCE_MIGRATION) else "pending"
+    return "enforced" if await instances.fleet_at_cached(AUDIENCE_MIGRATION) else "pending"
 
 
 __all__ = [
@@ -485,5 +501,6 @@ __all__ = [
     "parse_audience",
     "resolve",
     "state",
+    "withheld_counts",
     "withheld_namespaces",
 ]

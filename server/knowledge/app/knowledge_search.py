@@ -234,6 +234,7 @@ class _SearchRenderer:
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
             applied=[*applied, *_literal_applied(self.input)],
         )
+        output._vector = self.vector.legs()
         output._lexical = self.lexical.lexical_path()
         output._literal = self._literal_outcome()
         output._archived_trimmed = archived
@@ -360,9 +361,11 @@ def literal_first(hits: list[_SearchHit]) -> list[_SearchHit]:
 
 def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Coverage:
     """The coverage (`input.coverage`) of a knowledge.search answer, read once its every
-    read ended: its documents leg (`knowledge_leg`), the sources of the namespaces it
-    read, the copies its reads left out for their state (`coverage_tally`) and the notes
-    its producers added to the output."""
+    read ended: its documents leg (`knowledge_leg`) with how its vector leg ranked each
+    namespace (`vector_index_read.Report.legs`), the sources of the namespaces it
+    read, the copies its reads left out for their state (`coverage_tally`), the
+    namespaces the request withheld for their default label (`reach.withheld_counts`) and
+    the notes its producers added to the output."""
     leg = knowledge_leg(
         output._lexical,
         output.namespaces_skipped,
@@ -372,11 +375,12 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
     leg.literal = literal_coverage(
         output._literal, output.results[0].matched_by if output.results else ()
     )
+    leg.vector = output._vector or None
     live = output.live.results if output.live is not None else []
     return present_coverage(
         [audience_marked(leg, reach.audience_cut())],
         sources=output._sources,
-        withheld=coverage_tally.withheld(),
+        withheld={**coverage_tally.withheld(), **reach.withheld_counts()},
         trimmed={"archived": output._archived_trimmed} if output._archived_trimmed else None,
         empty=not output.results and not live,
         view=input.coverage,

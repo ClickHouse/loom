@@ -1,13 +1,17 @@
 """`knowledge.search` through a namespace's document vector index, on a real ClickHouse
 and through the server: on a built index a search and the same search by brute force
 return the same rows, a retired, a deleted and a moved-out document never appear, a
-restored one appears in the next search, and a search the index cannot answer says why
-it was ranked by brute force.
+restored one appears in the next search, a filter that keeps most rows is read through
+the index and one that keeps few is not, and a search the index cannot answer says why
+it was ranked by its scan.
 
 A defect these fail on: a search that does not read a ready index, one whose rows
 differ from the scan's, a retired version, a deleted or a moved-out document served
 from its index row, a restored document the index read leaves out, a fallback where a
-spare key should have answered, and an answer that names no method or no reason.
+spare key should have answered, a filtered read through the index that returns other
+rows than the exact scan under the same filter or that ClickHouse refuses, a narrow
+filter, a source prefix or a past record time read through the index, and an answer
+that names no method or no reason.
 
 The method row is written through the state module, to the store that holds the state,
 before the first write, so the server's writes carry their index rows; the build's
@@ -16,6 +20,7 @@ turns run in the test's process.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -42,6 +47,9 @@ ANIMALS = (
     "kestrels",
 )
 PLACES = ("north ridge", "salt marsh", "birch grove", "tidal flat", "chalk quarry")
+# Tags: every document but those of the last place (48 of 60, over the share a filtered
+# read through the index must keep), and the herons' five (under it).
+WIDE, HERONS = "wide", "heron"
 
 
 def _text(animal: str, place: str) -> str:
@@ -50,9 +58,16 @@ def _text(animal: str, place: str) -> str:
     return f"{animal} {animal} {animal} {animal} at the {place}"
 
 
-def _documents() -> list[dict[str, str]]:
+def _documents() -> list[dict[str, Any]]:
     return [
-        {"source_uri": f"doc://{animal}/{place.replace(' ', '-')}", "content": _text(animal, place)}
+        {
+            "source_uri": f"doc://{animal}/{place.replace(' ', '-')}",
+            "content": _text(animal, place),
+            "tags": [
+                *([WIDE] if place != PLACES[-1] else []),
+                *([HERONS] if animal == "herons" else []),
+            ],
+        }
         for animal in ANIMALS
         for place in PLACES
     ]
@@ -90,6 +105,11 @@ def _rows(answer: dict[str, Any]) -> list[tuple[str, int]]:
 
 def _scores(answer: dict[str, Any]) -> dict[tuple[str, int], float]:
     return {(hit["source_uri"], hit["chunk_idx"]): hit["similarity"] for hit in answer["results"]}
+
+
+def _vector(answer: dict[str, Any]) -> list[dict[str, Any]]:
+    """`coverage.legs[].vector`: the path that ranked each namespace."""
+    return [v for leg in answer["coverage"]["legs"] for v in leg.get("vector") or []]
 
 
 async def test_a_search_through_the_index_returns_the_rows_brute_force_ranks(
@@ -182,3 +202,40 @@ async def test_a_retired_a_deleted_and_a_moved_document_never_appear_and_a_resto
         restored = await ns.op("knowledge.restore", source_uri=deleted)
         assert restored["restored"] is True, restored
         await nearest(_text("badgers", "birch grove"), deleted)
+
+
+async def test_a_filtered_search_reads_the_index_only_where_its_filter_keeps_enough_rows(
+    control_plane_url: str,
+) -> None:
+    """A tag 48 of the 60 documents carry keeps more than the share: the index serves the
+    search, post-filtered, with the rows the exact scan returns under the same tag. A tag
+    five carry and a source prefix keep fewer, and a past record time is held by no
+    index: the scan serves each, named, with the exact scan's rows."""
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as http:
+        ns = _Namespace(http, "idx-filtered")
+        await ns.indexed()
+        query = _text("herons", "salt marsh")
+        herons = {(f"doc://herons/{p.replace(' ', '-')}", 0) for p in PLACES}
+
+        wide = await ns.search(query, tags=[WIDE], top_k=4, coverage="full")
+        exact = await ns.search(query, tags=[WIDE], top_k=4, brute_force=True)
+        assert wide["vector_methods"] == ["hnsw"], wide.get("degraded")
+        assert wide["vector_index_skipped"] == [] and "degraded" not in wide
+        assert _vector(wide) == [{"namespace": NS, "method": "hnsw"}]
+        assert set(_rows(wide)) == set(_rows(exact)) == herons - {("doc://herons/chalk-quarry", 0)}
+        assert exact["vector_index_skipped"] == [{"namespace": NS, "reason": "requested"}]
+
+        for narrowed in ({"tags": [HERONS]}, {"uri_prefix": ["doc://herons/"]}):
+            scanned = await ns.search(query, top_k=5, coverage="full", **narrowed)
+            assert scanned["vector_methods"] == ["brute_force"], narrowed
+            assert scanned["vector_index_skipped"] == [{"namespace": NS, "reason": "filtered"}]
+            assert "degraded" not in scanned
+            (leg,) = _vector(scanned)
+            assert leg["skipped"] == "filtered" and leg["method"] in ("exact", "codes_first")
+            exact = await ns.search(query, top_k=5, brute_force=True, **narrowed)
+            assert set(_rows(scanned)) == set(_rows(exact)) == herons, narrowed
+
+        then = await ns.search(query, known_as_of=datetime.now(UTC).isoformat())
+        assert then["vector_methods"] == ["brute_force"], then
+        assert then["vector_index_skipped"] == [{"namespace": NS, "reason": "version_resolved"}]
+        assert set(_rows(then)) == herons

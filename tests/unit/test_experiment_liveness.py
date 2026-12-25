@@ -491,7 +491,8 @@ def test_a_copy_is_heard_as_a_new_row(
         return by_id.get(memory_id)
 
     async def get_by_key(identity: Any, key: str, **_k: Any) -> Any:
-        return sources.get(key)
+        # The sources are read by their keys; the destination holds no version of them.
+        return sources.get(key) if identity.namespace == "A" else None
 
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None

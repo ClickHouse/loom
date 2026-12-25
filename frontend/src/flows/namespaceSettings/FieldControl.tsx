@@ -18,6 +18,7 @@ import {
   type SettingField,
   type SettingValues,
 } from "./fields";
+import { LabelSettingsPanel } from "./LabelSettingsPanel";
 import type { SettingsSubject } from "./tabs";
 
 export interface FieldControlProps {
@@ -58,6 +59,8 @@ export function FieldControl(props: FieldControlProps) {
       return <TextControl {...props} />;
     case "emails":
       return <OptOutControl {...props} />;
+    case "labels":
+      return <LabelSettingsPanel {...props} />;
   }
 }
 

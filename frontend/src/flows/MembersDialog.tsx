@@ -86,6 +86,53 @@ function removeConfirm(o: {
   return { title, message: revoked + stops };
 }
 
+/** What a revoke of everyone or the public withholds: each place the caller reads whose rows
+ *  were written from here, by title, with its estimated rows and whether all of them were
+ *  counted, and whether more places were cut. */
+type Withheld = { places: { title: string; rows: number; counted: boolean }[]; truncated: boolean };
+
+/** The revoke's dry run, or null when it failed: the revoke is still allowed, since it only
+ *  narrows who reads. */
+async function previewWithheld(org: string, namespace: string, subject: string): Promise<Withheld | null> {
+  try {
+    const reply = await revokeGrant({ org, namespace }, subject, { dryRun: true });
+    const listed = reply.withheld ?? [];
+    let title = (ns: string) => ns;
+    if (listed.length) {
+      // Loaded on demand, as the boot loads it: titles only when there is a place to name.
+      const places = await import("../lib/collectionPlaces");
+      const page = await places.sharedCollections(org).catch(() => null);
+      title = (ns) => places.collectionTitleOf(ns, page?.collections ?? null, null);
+    }
+    return {
+      places: listed.map((w) => ({ title: title(w.namespace), rows: w.rows, counted: w.counted !== false })),
+      truncated: !!reply.withheld_truncated,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** How many rows of a place the confirm names: its estimate, a lower bound while one of the
+ *  place's entries is not counted yet, or none at all before any count. The noun is "row" for
+ *  one row either way, and the sentence after it is singular too. */
+function rowsWords(p: Withheld["places"][number]): string {
+  const noun = p.rows === 1 ? "row" : "rows";
+  if (p.counted) return `About ${fmtInt(p.rows)} ${noun}`;
+  return p.rows ? `At least ${fmtInt(p.rows)} ${noun}` : "Some rows";
+}
+
+/** The sentences Remove's confirm adds for what a revoke withholds, each after a space. */
+function withheldWords(w: Withheld | null, name: string): string {
+  if (w === null) return " The rows this hides could not be counted.";
+  const lines = w.places.map((p) => {
+    const [verb, pronoun] = p.rows === 1 ? ["was", "it"] : ["were", "them"];
+    return ` ${rowsWords(p)} in ${p.title} ${verb} written from ${name}; after this only people who can still read ${name} see ${pronoun}.`;
+  });
+  if (w.truncated) lines.push(" The same holds in more places.");
+  return lines.join("");
+}
+
 /** A row's Remove: the grant to everyone is no member, so removing it stops sharing. */
 function removeLabel(subject: string, org: string): string {
   return subject === "everyone" ? `Stop sharing with everyone in ${org}` : `Remove ${subjectLabel(subject, org)}`;
@@ -397,28 +444,38 @@ export function MembersDialog({
     const who = subjectLabel(subject, org);
     // The grant to everyone is no member: removing it narrows the collection to who is named.
     const toEveryone = subject === "everyone";
+    // A revoke of everyone or the public hides, in place, what was written from here into
+    // places they read: a dry run counts it first, with the row busy so a second click starts
+    // no second count. Sign-in off serves every request.
+    const previews = (toEveryone || subject === "public") && !signInOff;
+    if (previews) setBusy(subject);
+    const withheld = previews ? await previewWithheld(org, namespace, subject) : undefined;
+    const confirm = removeConfirm({
+      toEveryone,
+      who,
+      name,
+      org,
+      signInOff,
+      everyoneHere,
+      through,
+      unknownAbove,
+      noParents: inherited !== null && inherited.length === 0,
+      collection: isCollection,
+      // Only a signed-in person owns a connected source, never a group, an agent or a
+      // service account; the grant to everyone has its own words.
+      sourceMayStop: !subject.startsWith("group:") && !isAgentSubject(subject) && connectedSourceMayStop(copies),
+    });
     if (
       !(await confirmAction({
-        ...removeConfirm({
-          toEveryone,
-          who,
-          name,
-          org,
-          signInOff,
-          everyoneHere,
-          through,
-          unknownAbove,
-          noParents: inherited !== null && inherited.length === 0,
-          collection: isCollection,
-          // Only a signed-in person owns a connected source, never a group, an agent or a
-          // service account; the grant to everyone has its own words.
-          sourceMayStop: !subject.startsWith("group:") && !isAgentSubject(subject) && connectedSourceMayStop(copies),
-        }),
+        title: confirm.title,
+        message: withheld === undefined ? confirm.message : confirm.message + withheldWords(withheld, name),
         confirmLabel: toEveryone ? "Stop sharing" : "Remove",
         danger: true,
       }))
-    )
+    ) {
+      if (previews) setBusy(null);
       return;
+    }
     setBusy(subject);
     try {
       await revokeGrant({ org, namespace }, subject);

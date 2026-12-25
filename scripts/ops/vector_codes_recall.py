@@ -74,10 +74,9 @@ CEILING_CAP = 1_000_000
 
 EXACT_SETTINGS: dict[str, Any] = {"vector_search_use_quantized_codes": 0}
 
-# How the census finds a site's table: a string literal, a module string constant, the
-# rows label's chunk table (`code_vector_table`), or stated here because the call names
-# no table.
-Resolution = Literal["literal", "module constant", "code_vector_table", "stated"]
+# How the census finds a site's table: a string literal, a module string constant, or the
+# rows label's chunk table (`code_vector_table`).
+Resolution = Literal["literal", "module constant", "code_vector_table"]
 
 
 def coded_settings(multiplier: float) -> dict[str, Any]:
@@ -171,8 +170,11 @@ _MODEL_ROWS = (
     "org = {org:String} AND namespace = {ns:String}"
     " AND embedding_model = {model:String} AND embedding_dim > 0 AND tombstoned_at IS NULL"
 )
-_FACT_MULTIPLIER = "memory_search_fact_codes_fetch_multiplier"
-_MULTIPLIER = "vector_search_quantized_fetch_multiplier"
+# The shortlist multiplier each read's vector class takes (`classes.codes_first_multiplier`).
+_MEMORY = "vector_codes_first_multiplier_memory"
+_DOCUMENTS = "vector_codes_first_multiplier_documents"
+_CONVERSATIONS = "vector_codes_first_multiplier_conversations"
+_CODE = "vector_codes_first_multiplier_code"
 
 CODED_READS: tuple[Read, ...] = (
     Read(
@@ -180,10 +182,9 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/app/retrieval/fact_sql.py",
         function="_fact_leg_sql",
         table="loom.memory_embeddings",
-        resolved="stated",
         final=True,
         limit=60,
-        multiplier=_FACT_MULTIPLIER,
+        multiplier=_MEMORY,
         alias="e",
         read_filter=_FACT_FILTER,
         filter_from=(_FACT_WHERE,),
@@ -193,11 +194,10 @@ CODED_READS: tuple[Read, ...] = (
         file="server/memory/store/past_time_search.py",
         function="codes_settings",
         table="loom.memory_embeddings",
-        resolved="stated",
         final=True,
         # at a record time; about a world time the leg reads three times as many
         limit=60,
-        multiplier=_FACT_MULTIPLIER,
+        multiplier=_MEMORY,
         alias="e",
         read_filter=(
             "e.org = {org:String} AND e.namespace = {ns:String}"
@@ -214,7 +214,7 @@ CODED_READS: tuple[Read, ...] = (
         # a default search's pool; the request's entities and dates only narrow the rows
         # it ranks, so the namespace is the most it reads
         limit=30,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         alias="e",
         read_filter=_FACT_FILTER,
         filter_from=("server/memory/app/search/sql.py:_anchor_pool_where", _FACT_WHERE),
@@ -226,7 +226,7 @@ CODED_READS: tuple[Read, ...] = (
         table="loom.memory_embeddings",
         final=True,
         limit=50,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String} AND scope = 'private'"
             " AND tombstoned_at IS NULL"
@@ -241,7 +241,7 @@ CODED_READS: tuple[Read, ...] = (
         table="loom.memory_embeddings",
         final=True,
         limit=32,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String}"
             " AND scope = 'private' AND tombstoned_at IS NULL"
@@ -263,7 +263,7 @@ CODED_READS: tuple[Read, ...] = (
         table="loom.memory_embeddings",
         final=True,
         limit=3,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         read_filter=(
             _MODEL_ROWS + " AND status IN ('active', 'superseded', 'conflicted')"
             " AND (expires_at IS NULL OR expires_at > now())"
@@ -279,7 +279,7 @@ CODED_READS: tuple[Read, ...] = (
         final=False,
         # min(200, 3 x top_k), doubled for the versions stage 2 collapses
         limit=30,
-        multiplier=_MULTIPLIER,
+        multiplier=_MEMORY,
         alias="c",
         read_filter=(
             "c.org = {org:String} AND c.namespace = {ns:String}"
@@ -295,7 +295,7 @@ CODED_READS: tuple[Read, ...] = (
         column="summary_embedding",
         final=True,
         limit=20,
-        multiplier=_MULTIPLIER,
+        multiplier=_CONVERSATIONS,
         read_filter=_MODEL_ROWS,
     ),
     Read(
@@ -307,7 +307,7 @@ CODED_READS: tuple[Read, ...] = (
         # a hybrid page of 5 with sections collapsed; a default reranker widens it
         # (`knowledge_limit`)
         limit=45,
-        multiplier=_MULTIPLIER,
+        multiplier=_DOCUMENTS,
         read_filter=_KNOWLEDGE_FILTER,
         filter_from=("server/knowledge/domain/live_chunks.py:live_chunk_sql",),
     ),
@@ -319,7 +319,7 @@ CODED_READS: tuple[Read, ...] = (
         final=True,
         # the meaning leg of a default page of 20 (`session_search.leg_window`)
         limit=82,
-        multiplier=_MULTIPLIER,
+        multiplier=_CONVERSATIONS,
         read_filter=_MODEL_ROWS,
     ),
     Read(
@@ -340,7 +340,7 @@ CODED_READS: tuple[Read, ...] = (
         resolved="code_vector_table",
         final=True,
         limit=200,
-        multiplier=_MULTIPLIER,
+        multiplier=_CODE,
         read_filter=_MODEL_ROWS,
     ),
     Read(
@@ -351,7 +351,7 @@ CODED_READS: tuple[Read, ...] = (
         column="question_embedding",
         final=True,
         limit=5,
-        multiplier=_MULTIPLIER,
+        multiplier=_CODE,
         read_filter=(
             "org = {org:String} AND namespace = {ns:String}"
             " AND embedding_model = {model:String} AND tombstoned_at IS NULL"

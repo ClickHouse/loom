@@ -56,11 +56,12 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import vector_index_read
+from server.knowledge.app import vector_index_read, vector_search_report
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.vector_index import INDEX_SPECS
 from server.settings import settings
@@ -219,6 +220,10 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
         "refusal": refusal,
         "class_defaults": _class_defaults(),
     }
+    slots = await _read("threshold slots", watch_store.scope_slots(org, namespace, "documents", ""))
+    status.update(
+        vector_search_report.status_fields({r.slot.partition("/")[0]: r for r in slots or ()})
+    )
     if indexed:
         status.update(
             await _index(

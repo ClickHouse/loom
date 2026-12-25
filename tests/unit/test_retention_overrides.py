@@ -126,7 +126,7 @@ def test_compute_alters_per_namespace_override_uses_multiif() -> None:
         ],
     )
     # Namespace retention leaves the audit table alone.
-    assert len(out) == 9
+    assert len(out) == 10
     event_alter = next(s for t, s, _ in out if t.table == "loom.agent_events")
     assert "multiIf" in event_alter
     assert "org = 'clickhouse'" in event_alter
@@ -241,6 +241,7 @@ def test_namespace_retention_preserves_audit_rows() -> None:
         "loom.memory",
         "loom.memory_embeddings",
         "loom.memory_vectors",
+        "loom.memory_vectors_staging",
         "loom.memory_versions",
     ]
 
@@ -321,7 +322,7 @@ async def test_apply_uses_provided_overrides_without_ch_query() -> None:
 
 @pytest.mark.asyncio
 async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
-    """Namespace retention applies to nine tables and leaves audit rows alone."""
+    """Namespace retention applies to ten tables and leaves audit rows alone."""
     ch = _DiffCH({})
     n = await retention_overrides.apply(
         _FakeSettings(),
@@ -331,7 +332,7 @@ async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
         ],
         leader=True,
     )
-    assert n == 9
+    assert n == 10
 
 
 @pytest.mark.asyncio
@@ -684,6 +685,10 @@ def test_reconcile_worker_is_registered_by_default(monkeypatch: pytest.MonkeyPat
     assert "retention_reconcile" in names
 
 
+# The history and the memory index's copies, which no warm tier takes.
+_UNTIERED = ("loom.memory_versions", "loom.memory_vectors", "loom.memory_vectors_staging")
+
+
 def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> None:
     """Each setting pair reaches exactly its managed physical tables; both event
     streams share the agent-events retention and tiering settings, both receipt stores
@@ -700,6 +705,7 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
         "agent_events_private": "agent_events",
         "memory_versions": "memory",
         "memory_vectors": "memory_embeddings",
+        "memory_vectors_staging": "memory_embeddings",
         "read_receipts_private": "read_receipts",
     }
     for target in retention_overrides.TARGETS:
@@ -711,16 +717,17 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
         expected = {
             "agent_events": ["loom.agent_events", "loom.agent_events_private"],
             "memory": ["loom.memory", "loom.memory_versions"],
-            "memory_embeddings": ["loom.memory_embeddings", "loom.memory_vectors"],
+            "memory_embeddings": [
+                "loom.memory_embeddings",
+                "loom.memory_vectors",
+                "loom.memory_vectors_staging",
+            ],
             "read_receipts": ["loom.read_receipts", "loom.read_receipts_private"],
         }.get(source, [target.table])
         assert [t.table for t, _, _ in plan] == expected
         assert all(p["retention_global"] == 30 for _, _, p in plan)
         assert [p["tiering_global"] for _, _, p in plan] == [
-            0
-            if t.table in ("loom.memory_versions", "loom.memory_vectors") or not t.per_namespace
-            else 7
-            for t, _, _ in plan
+            0 if t.table in _UNTIERED or not t.per_namespace else 7 for t, _, _ in plan
         ]
 
 

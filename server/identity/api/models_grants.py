@@ -129,6 +129,23 @@ class GrantsRevokeInput(BaseModel):
     # An address no verified account holds that never held a row here takes the rows of
     # the unverified accounts naming it.
     subject: str
+    # Report the rows the revoke would hide from readers outside the namespace's remaining
+    # grants, per place the caller reads, and change nothing. Refused wherever the revoke
+    # would be.
+    dry_run: bool = False
+
+
+class WithheldTarget(BaseModel):
+    # A place whose rows were written from the namespace the revoke narrows.
+    namespace: str = Field(max_length=256)
+    # The rows there that only readers of that namespace would still be served, as the
+    # removal summary estimates them as of each entry's last count: head rows, each with
+    # its chunks, embeddings and fields, over the place and its derived shadow, which can
+    # count shadow rows the caller cannot read.
+    rows: int = Field(ge=0)
+    # False while one of the place's entries has not been counted yet: `rows` is then a
+    # lower bound.
+    counted: bool = True
 
 
 class GrantsRevokeOutput(BaseModel):
@@ -136,6 +153,13 @@ class GrantsRevokeOutput(BaseModel):
     revoked: bool
     # When the revoke was written (UTC); None when nothing was revoked.
     revoked_at: datetime | None = None
+    # True for a dry run's answer: nothing was revoked.
+    dry_run: bool = False
+    # A dry run of a revoke of `everyone` or `public`: each place the caller reads whose
+    # rows would be withheld, with their estimated count; empty for another subject.
+    withheld: list[WithheldTarget] = Field(default_factory=list)
+    # True when `withheld` was cut at its first 200 places.
+    withheld_truncated: bool = False
 
 
 class GrantsApproveInput(BaseModel):

@@ -224,7 +224,8 @@ def test_a_search_with_the_prefix_returns_only_that_sources_copies(sources: _Sou
         )
         return [hit.source_uri for hit in asyncio.run(hybrid_search(query, ch=chunks))]
 
-    assert search(body.uri_prefix) == copies
+    # The hits tie on distance, so they come in key order.
+    assert search(body.uri_prefix) == sorted(copies)
     # The same search with no prefix reads every document of the namespace.
     assert len(search([])) == len(chunks.addresses)
 
