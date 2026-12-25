@@ -25,6 +25,7 @@ from server.core.errors import (
     LoomServerError,
     ModelCallDeferred,
     ModelCallRefused,
+    ModelEndpointInsecure,
     ProviderUnavailableError,
     ValidationError,
 )
@@ -44,6 +45,7 @@ from server.knowledge.app import (
     ingest_lane,
     item_links_write,
     legal_holds,
+    mirrors,
     screening,
     source_push_turns,
     writes,
@@ -59,6 +61,7 @@ from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.extract.artifact import Artifact, Block, Coverage
 from server.knowledge.domain.item_links import WriteCounts
 from server.knowledge.domain.source_controls import Controls
+from server.knowledge.domain.source_fields import BYTES_KEY
 from server.knowledge.domain.sources import MIRRORED_ACCESS, mirror_uri_suffix
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
@@ -557,6 +560,38 @@ def test_a_refused_embedding_answers_every_entry_over_budget(
     assert lane.writes == 0
 
 
+def test_an_embedding_call_not_sent_for_its_endpoint_fails_the_batch_with_that_error(
+    world: ops._World, lane: ops._Library
+) -> None:
+    """Fails when a batch whose embedding call was not sent, for an endpoint the scope's
+    posture refuses, answers its entries `over_budget`: a count that leaves the source
+    `ok` and names the gateway's budget, where the answer must name the endpoint's
+    setting. The first entry to write answers `failed` with MODEL_ENDPOINT_INSECURE and
+    no wait, an entry answered before it keeps its answer, and nothing is written."""
+    src = world.assign()
+    claim = ops._claim().claim
+
+    def held() -> None:
+        raise ModelEndpointInsecure("the embedding endpoint is plain HTTP", hold_s=300.0)
+
+    lane.embedder.during = held
+    answer = _batch(claim, _entry("page-1"), _entry("page-2"))
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    first = answer.results[0]
+    assert (first.error_code, first.retry_after_s) == ("MODEL_ENDPOINT_INSECURE", 0)
+    assert lane.embedder.calls == 1  # the sentinel: the refusal is the embedding call's
+    assert lane.writes == 0 and lane.audits == [] and lane.copies(src.source_id) == []
+    # After an answered entry too: that one keeps its answer and the first to write fails.
+    lane.embedder.during = None
+    assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
+    writes = lane.writes
+    lane.embedder.during = held
+    after = _batch(claim, _entry("page-1"), _entry("page-2"), _entry("page-3"))
+    assert _statuses(after) == ["unchanged", "failed", "not_attempted"]
+    assert after.results[1].error_code == "MODEL_ENDPOINT_INSECURE"
+    assert lane.writes == writes and lane.copies(src.source_id) == _uris(src, "page-1")
+
+
 def test_a_window_refused_as_too_long_splits_the_batch(
     world: ops._World, lane: ops._Library
 ) -> None:
@@ -742,7 +777,7 @@ def test_the_copies_at_a_batchs_addresses_are_one_keyed_statement() -> None:
 
     uris = ["source-doc:s:b", "source-doc:s:a", "source-doc:s:a"]
     assert asyncio.run(source_store.documents_at("acme", "docs", uris, ch=_Client())) == {}
-    assert seen["params"] == {"org": "acme", "ns": "docs", "n": 2}
+    assert seen["params"] == {"org": "acme", "ns": "docs", "n": 2, "bytes_key": BYTES_KEY}
     assert seen["sql"].endswith("LIMIT 1 BY source_uri LIMIT {n:UInt32}")
     assert "source-doc:" not in seen["sql"]
     assert "source_uri IN (SELECT source_uri FROM listed)" in seen["sql"]
@@ -1238,6 +1273,70 @@ def test_a_mirrored_batch_with_no_list_makes_no_mirror_and_stores_nothing(
     assert (mirror.made, lane.docs, lane.stored_at_reads) == (0, {}, [])
 
 
+def test_a_mirrored_batch_whose_embedding_call_was_not_sent_fails_with_that_error(
+    world: ops._World, lane: ops._Library, mirror: mirrored._Mirrors
+) -> None:
+    """Fails when a mirrored source's batch whose embedding call was not sent, for an
+    endpoint the mirror's posture refuses, answers `over_budget` or stores a copy. The
+    first entry to write answers `failed` with MODEL_ENDPOINT_INSECURE and no wait, and
+    an entry after it answers `not_attempted`, one without a list included."""
+    mirrored._mirrored(world)
+    claim = ops._claim().claim
+
+    def held() -> None:
+        raise ModelEndpointInsecure("the embedding endpoint is plain HTTP", hold_s=300.0)
+
+    lane.embedder.during = held
+    answer = _batch(claim, _entry("page-1", access=mirrored._list()), _entry("page-2"))
+    assert [(r.status, r.reason) for r in answer.results] == [
+        ("failed", ""),
+        ("not_attempted", ""),
+    ]
+    first = answer.results[0]
+    assert (first.error_code, first.retry_after_s) == ("MODEL_ENDPOINT_INSECURE", 0)
+    assert lane.embedder.calls == 1 and lane.docs == {} and lane.audits == []
+
+
+def test_a_batch_into_a_live_mirror_sets_the_latch_once_before_it_writes(
+    world: ops._World,
+    lane: ops._Library,
+    mirror: mirrored._Mirrors,
+    mirror_latch_world: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a batch into a mirror the namespace already has writes an entry while
+    the deployment's mirror latch cannot be set, answers the entry that needed it other
+    than `failed` with a 503's code and wait or a later one other than `not_attempted`,
+    or checks the latch more than once per call."""
+    checks: list[str] = []
+    real = mirrors.latch_before_write
+
+    async def counted() -> None:
+        checks.append("latch")
+        await real()
+
+    monkeypatch.setattr(mirrors, "latch_before_write", counted)
+    mirror.live = mirrored.MIRROR
+    mirrored._mirrored(world)
+    claim = ops._claim().claim
+    entries = (
+        _entry("page-1"),
+        _entry("page-2", access=mirrored._list()),
+        _entry("page-3", access=mirrored._list()),
+    )
+    mirror_latch_world.fault = "wrong_engine"
+    refused = _batch(claim, *entries)
+    assert _statuses(refused) == ["access_missing", "failed", "not_attempted"]
+    failed = refused.results[1]
+    assert (failed.error_code, failed.retry_after_s) == ("BACKEND_UNAVAILABLE", 5)
+    assert lane.docs == {} and not mirror_latch_world.enabled and checks == ["latch"]
+    mirror_latch_world.fault = ""
+    checks.clear()
+    answer = _batch(claim, *entries)
+    assert _statuses(answer) == ["access_missing", "stored", "stored"]
+    assert mirror_latch_world.enabled and checks == ["latch"] and mirror.made == 0
+
+
 async def test_a_screen_of_other_text_than_the_entrys_is_refused(reads: list[list[str]]) -> None:
     """Fails when the bulk write takes an entry whose text is not the one its screen left,
     or one with no screen: it would embed a text no screen read."""
@@ -1421,7 +1520,7 @@ def test_a_new_revision_of_a_held_text_is_written_whole_with_its_vectors_reused(
     world: ops._World, lane: ops._Library, vectors: _Vectors, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a copy that holds the entry's text under another revision costs an
-    embedding call or a row write of its own (put's `_keeps_chunks`), is not written whole
+    embedding call or a row write of its own (put's `keeps_chunks`), is not written whole
     in the batch's one chunks insert and one documents commit, or when its windows are
     not looked up at the batch's addresses; a new text beside them embeds its own windows
     alone."""
@@ -1440,7 +1539,7 @@ def test_a_new_revision_of_a_held_text_is_written_whole_with_its_vectors_reused(
         commits.append(len(batch))
         return await lane.insert_many(batch, **kw)
 
-    monkeypatch.setattr(turns, "_keeps_chunks", row_alone)
+    monkeypatch.setattr(turns, "keeps_chunks", row_alone)
     monkeypatch.setattr(documents_repo, "insert_many", insert_many)
     moved = [{**e, "revision": "r2"} for e in entries]
     assert _statuses(_batch(claim, *moved)) == ["stored"] * 3
@@ -1539,7 +1638,7 @@ def test_the_unchanged_rule_is_one_text_comparison_for_put_and_the_batch(
     async def row_alone(*_: Any, **__: Any) -> bool:
         raise AssertionError("no row is written alone for a text the rule does not hold")
 
-    monkeypatch.setattr(turns, "_keeps_chunks", row_alone)
+    monkeypatch.setattr(turns, "keeps_chunks", row_alone)
     monkeypatch.setattr(turns, "same_content", lambda held, seen: False)
     assert _statuses(_batch(claim, _entry("page-1"))) == ["stored"]
     assert ops._put(claim, _entry("page-2")).status == "stored"

@@ -2917,6 +2917,9 @@ def test_the_owed_refusal_names_every_namespace_before_what_each_holds() -> None
         "namespaces to export,"
     ), text
     assert "export each once those have run" in text, text
+    # An export can cover several orgs: each holds command names the refused one's org.
+    assert "`loom holds list --org <org> --namespace <ns> --include-released`" in text, text
+    assert "`loom holds show <hold> --org <org> --namespace <ns> --waiting`" in text, text
     assert "has judged, in 2 of the 40 namespaces to export," in text, text
     assert "export each once an admin" in text, text
     assert (

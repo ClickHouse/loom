@@ -170,7 +170,7 @@ _HISTORY_COLUMNS = (
     "options_json, registrant_subject, approval_enc, crawl_generation, "
     "crawl_customer_id, crawl_credential_hash, worker_subject, "
     "created_by, active, pending_delete, created_at, "
-    "updated_at"
+    "updated_at, tier, tier_override"
 )
 _COLUMNS = f"{_HISTORY_COLUMNS}, version"
 # What a read's coverage judges and lists a source by (`coverage_state.source_state`):
@@ -495,6 +495,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         created_at=created if isinstance(created, datetime) else None,
         updated_at=updated if isinstance(updated, datetime) else None,
         version=int(row.get("version") or 0),
+        tier=str(row.get("tier") or ""),
+        tier_override=str(row.get("tier_override") or ""),
     )
 
 
@@ -1693,6 +1695,8 @@ def _row(src: KnowledgeSource, raw: dict[str, str]) -> dict[str, Any]:
         "pending_delete": src.pending_delete,
         "created_at": src.created_at or now,
         "updated_at": now,
+        "tier": src.tier,
+        "tier_override": src.tier_override,
     }
 
 
@@ -3503,41 +3507,34 @@ async def assigned_stored_at(
 async def document_at(
     org: str, namespace: str, uri: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
-    """The live document at `uri`, whoever wrote it: its actor, the revision its
-    metadata names, its document hash, whether its chunks are live and its access list;
-    None when no live document is there."""
+    """The live document at `uri`, whoever wrote it: its actor, its title, the revision
+    its metadata names, the digest of the bytes it was read from (`BYTES_KEY`, '' for
+    none), its document hash, whether its chunks are live and its access list; None when
+    no live document is there."""
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
         _LIVE_SQL,
     )
     row = await (ch or _default_client()).query_one(
-        "SELECT actor, JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        "SELECT actor, title, "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        "JSONExtractString(metadata, {bytes_key:String}) AS bytes_sha256, "
         f"content_sha256, {has_live_chunks} AS searchable, access_json "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL LIMIT 1",
-        params={"org": org, "ns": namespace, "uri": uri},
+        params={"org": org, "ns": namespace, "uri": uri, "bytes_key": BYTES_KEY},
     )
-    if row is None:
-        return None
-    return {
-        "actor": str(row.get("actor") or ""),
-        "source_revision": str(row.get("source_revision") or ""),
-        "content_sha256": hash_text(row.get("content_sha256")),
-        "searchable": bool(row.get("searchable")),
-        "access": access_list.from_json(str(row.get("access_json") or "")),
-    }
+    return None if row is None else _held_of(row)
 
 
 async def documents_at(
     org: str, namespace: str, uris: Collection[str], *, ch: _CHClient | None = None
 ) -> dict[str, dict[str, Any]]:
-    """`document_at` for each of `uris` in one statement, by address, with each
-    document's title and the digest of the bytes it was extracted from
-    (`BYTES_KEY`, '' for none): an address with no live document is left out.
-    The addresses travel as the external table `listed`, as `revisions_at` sends them,
-    and the live chunks read are those of the listed addresses alone. A decision
-    statement: its answers decide which uploads are written."""
+    """`document_at` for each of `uris` in one statement, by address: an address with no
+    live document is left out. The addresses travel as the external table `listed`, as
+    `revisions_at` sends them, and the live chunks read are those of the listed addresses
+    alone. A decision statement: its answers decide which uploads are written."""
     wanted = sorted(set(uris))
     if not wanted:
         return {}
@@ -3553,24 +3550,26 @@ async def documents_at(
         rows = await (ch or _default_client()).query_all(
             "SELECT source_uri, actor, title, "
             "JSONExtractString(metadata, 'source_revision') AS source_revision, "
-            f"JSONExtractString(metadata, '{BYTES_KEY}') AS bytes_sha256, "
+            "JSONExtractString(metadata, {bytes_key:String}) AS bytes_sha256, "
             f"content_sha256, {has_live_chunks} AS searchable, access_json "
             f"FROM loom.documents FINAL WHERE {scope} AND superseded_at IS NULL "
             "LIMIT 1 BY source_uri LIMIT {n:UInt32}",
-            params={"org": org, "ns": namespace, "n": len(wanted)},
+            params={"org": org, "ns": namespace, "n": len(wanted), "bytes_key": BYTES_KEY},
             external_data=listed,
         )
+    return {str(row["source_uri"]): _held_of(row) for row in rows}
+
+
+def _held_of(row: Mapping[str, Any]) -> dict[str, Any]:
+    """A live document as `document_at` and `documents_at` answer it."""
     return {
-        str(row["source_uri"]): {
-            "actor": str(row.get("actor") or ""),
-            "title": str(row.get("title") or ""),
-            "source_revision": str(row.get("source_revision") or ""),
-            "bytes_sha256": str(row.get("bytes_sha256") or ""),
-            "content_sha256": hash_text(row.get("content_sha256")),
-            "searchable": bool(row.get("searchable")),
-            "access": access_list.from_json(str(row.get("access_json") or "")),
-        }
-        for row in rows
+        "actor": str(row.get("actor") or ""),
+        "title": str(row.get("title") or ""),
+        "source_revision": str(row.get("source_revision") or ""),
+        "bytes_sha256": str(row.get("bytes_sha256") or ""),
+        "content_sha256": hash_text(row.get("content_sha256")),
+        "searchable": bool(row.get("searchable")),
+        "access": access_list.from_json(str(row.get("access_json") or "")),
     }
 
 

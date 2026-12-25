@@ -848,3 +848,193 @@ function pay() { orders.emit("paid"); }
     down = await _of(repo, "pay", up=False, linked=served.LINKED)
     assert [(s["callee_text"], s["candidates"]) for s in down.sites] == [("src.pay::bill", 1)]
     assert down.note == "conditional registration at `src/pay.ts:5`"
+
+
+@pytest.mark.parametrize(
+    ("path", "start", "guard", "line"),
+    [
+        (
+            "src/billing.js",
+            "function start() { %sbus.on('order.created', bill); }",
+            "if (!ready) return; ",
+            3,
+        ),
+        (
+            "src/billing.ts",
+            "function start() { %sbus.on('order.created', bill); }",
+            "if (paused) throw Error(); ",
+            3,
+        ),
+        (
+            "src/billing.py",
+            "def start():\n    %sbus.on('order.created', bill)",
+            "if not ready: return\n    ",
+            5,
+        ),
+    ],
+)
+async def test_an_exit_masks_the_indexed_handler_in_both_directions(
+    path: str, start: str, guard: str, line: int
+) -> None:
+    if path.endswith(".py"):
+        prefix = "from .bus import bus\ndef bill(): pass\n"
+        calls = {"src/pay.py": "from .bus import bus\ndef pay(): bus.emit('order.created')\n"}
+    else:
+        prefix = BILLING[: BILLING.index("bus.on")]
+        calls = {"src/pay.js": CHECKOUT}
+    repo = _Repo({path: prefix + start % "", **calls})
+    guarded, _ = _parsed({path: prefix + start % guard})[path]
+    for sent, linked in (({}, True), ({path: guarded}, False), ({}, True)):
+        up = await _of(repo, "bill", sent=sent, linked=served.LINKED)
+        down = await _of(repo, "pay", sent=sent, up=False, linked=served.LINKED)
+        assert bool(up.sites) == up.sure == bool(down.sites) == linked
+        if not linked:
+            assert _texts(up) == [
+                f"conditionally handles `'order.created'` on `bus` at `{path}:{line}`"
+            ]
+            assert down.note == f"conditional registration at `{path}:{line}`"
+
+
+async def test_a_guarded_list_add_keeps_the_site_but_proves_no_callback() -> None:
+    files, _ = LINKS["list_add Class.F"]
+    path = "feed.py"
+    repo = _Repo(
+        {path: files[path].replace("self.readers.append", "if ready: self.readers.append")}
+    )
+    found = await _of(repo, "read")
+    assert not found.sure and not found.sites
+    assert _texts(found) == ["conditionally added to `Feed.readers` at `feed.py:8`"]
+
+    feed = FEED.replace("this.readers.push", "if (!ready) return; this.readers.push")
+    observer = await _of(_Repo({"src/feed.js": feed, "src/reader.js": READER}), "read")
+    assert observer.sure and not observer.sites
+
+
+TARGET_LINKS = served.LINKED | {("js", "same_event_target")}
+LISTENER = """import { bus } from "./bus";
+export function bill() {}
+bus.addEventListener("paid", bill);
+"""
+DISPATCH = """import { bus } from "./bus";
+export function pay() { bus.dispatchEvent(new CustomEvent("paid", { detail: 3 })); }
+"""
+
+
+async def test_event_target_is_separate_from_emit_and_requires_its_own_gate() -> None:
+    repo = _Repo(
+        {
+            "src/listener.js": LISTENER,
+            "src/payment.ts": DISPATCH,
+            "src/mixed.js": """import { bus } from "./bus";
+export function audit() {}
+bus.on("paid", audit);
+export function log() { bus.emit("paid"); }
+""",
+        }
+    )
+    found = await _of(repo, "bill", linked=served.LINKED)
+    assert found.sure and not found.sites
+    assert [(f.role, f.key, f.line) for f in found.facts] == [("on", "paid", 3)]
+    assert not (await _of(repo, "pay", linked=served.LINKED, up=False)).sites
+    assert [s["callee_text"] for s in (await _of(repo, "log", up=False)).sites] == [
+        "src.mixed::audit"
+    ]
+    assert [s["caller"] for s in (await _of(repo, "audit")).sites] == ["src.mixed::log"]
+    up = await _of(repo, "bill", linked=TARGET_LINKS)
+    down = await _of(repo, "pay", up=False, linked=TARGET_LINKS)
+    assert [(s["caller"], s["reason"], s["candidates"]) for s in up.sites] == [
+        ("src.payment::pay", "same_event_target", 1)
+    ]
+    assert [(s["callee_text"], s["confidence"]) for s in down.sites] == [
+        ("src.listener::bill", 0.5)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "note"),
+    [
+        (DISPATCH.replace("CustomEvent", "Event"), ""),
+        (DISPATCH.replace("./bus", "./other"), ""),
+        (DISPATCH.replace("paid", "cancelled"), ""),
+        (DISPATCH.replace('"paid"', "kind"), "unresolved event name"),
+        (DISPATCH.replace("CustomEvent", "OtherEvent"), "unresolved event name"),
+        (DISPATCH.replace("pay()", "pay(CustomEvent)"), "unresolved event name"),
+        (DISPATCH.replace("pay()", "pay(bus: HTMLElement)"), "unresolved event receiver"),
+    ],
+)
+async def test_event_target_uses_the_overlay_dispatch_and_only_its_module(
+    change: str, note: str
+) -> None:
+    path = "src/payment.ts"
+    repo = _Repo({"src/listener.js": LISTENER, path: DISPATCH})
+    sent = {path: _parsed({path: change})[path][0]}
+    up = await _of(repo, "bill", sent=sent, linked=TARGET_LINKS)
+    down = await _of(repo, "pay", up=False, sent=sent, linked=TARGET_LINKS)
+    matches = "new Event(" in change
+    assert bool(up.sites) == bool(down.sites) == matches
+    assert down.note == (f"{note} at `{path}:2`" if note else "")
+    assert not (await _of(repo, "bill", sent={path: ()}, linked=TARGET_LINKS)).sites
+
+
+async def test_event_target_preserves_guarded_and_computed_registration_locations() -> None:
+    path = "src/listener.js"
+    repo = _Repo({path: LISTENER, "src/payment.ts": DISPATCH})
+    for change in (
+        LISTENER.replace("bus.add", "if (enabled) bus.add"),
+        LISTENER.replace('"paid"', "kind"),
+    ):
+        sent = {path: _parsed({path: change})[path][0]}
+        up = await _of(repo, "bill", sent=sent, linked=TARGET_LINKS)
+        down = await _of(repo, "pay", up=False, sent=sent, linked=TARGET_LINKS)
+        assert not up.sites and not down.sites
+        assert up.facts[0].line == 3
+        if "enabled" in change:
+            assert not up.sure and down.note == f"conditional registration at `{path}:3`"
+        else:
+            assert "unresolved event name" in up.facts[0].text and not down.note
+
+
+async def test_event_target_cannot_promote_a_local_closure_to_a_namesake() -> None:
+    repo = _Repo(
+        {
+            "src/listener.js": """import { bus } from "./bus";
+function bill() {}
+function setup() {
+    const bill = () => {};
+    bus.addEventListener("paid", bill);
+}
+""",
+            "src/payment.ts": DISPATCH,
+        }
+    )
+    assert not (await _of(repo, "bill", linked=TARGET_LINKS)).facts
+    down = await _of(repo, "pay", up=False, linked=TARGET_LINKS)
+    assert not down.sites and down.note == "unresolved listener at `src/listener.js:5`"
+
+
+async def test_event_target_dispatch_belongs_to_the_lexical_caller() -> None:
+    repo = _Repo(
+        {
+            "src/listener.js": LISTENER,
+            "src/payment.ts": DISPATCH.rstrip() + " function other() {}\n"
+            "function later() { queueMicrotask(() => bus.dispatchEvent(new Event('paid'))); }\n",
+        }
+    )
+    up = await _of(repo, "bill", linked=TARGET_LINKS)
+    assert [s["caller"] for s in up.sites] == ["src.payment::pay"]
+    assert up.note == "unresolved dispatch scope at `src/payment.ts:3`"
+    for name in ("other", "later"):
+        assert not (await _of(repo, name, linked=TARGET_LINKS, up=False)).sites
+
+
+async def test_common_event_target_channels_and_unresolved_names_do_not_link() -> None:
+    repeated = LISTENER + 'bus.addEventListener("paid", bill);\n' * served.COMMON
+    repo = _Repo({"src/listener.js": repeated, "src/payment.ts": DISPATCH})
+    for seed, up in (("bill", True), ("pay", False)):
+        found = await _of(repo, seed, up=up, linked=TARGET_LINKS)
+        assert not found.sites and "common" in found.note
+
+    repo = _Repo({"src/payment.ts": DISPATCH.replace('"paid"', "eventName")})
+    down = await _of(repo, "pay", up=False, linked=served.LINKED)
+    assert not down.sites and down.note == "unresolved event name at `src/payment.ts:2`"
+    assert repo.reads == ["of"]

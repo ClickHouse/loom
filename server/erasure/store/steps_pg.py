@@ -1829,8 +1829,9 @@ async def delete_pg_curation_by_namespace(org: str, namespace: str | Sequence[st
 
 
 # The label state under the Postgres authority (docs/architecture/labels.md): a shadow's
-# label sets and a target's removal entries, as on ClickHouse (`steps_labels`). A user's
-# sets are those that hold the user's person entry; a removal entry names no person.
+# label sets, a target's removal entries and a mirror's label items, as on ClickHouse
+# (`steps_labels`). A user's sets are those that hold the user's person entry; a removal
+# entry and an item name no person.
 _DELETE_LABEL_SETS = """
 WITH gone AS (
     DELETE FROM loom.label_sets
@@ -1852,14 +1853,25 @@ WITH gone AS (
 )
 SELECT count(*) FROM gone
 """
-# A set that holds a person entry, plain (`user:<P>`) or in a bot's form (`user:<P>/<bot>`),
-# whose person, lower-cased and without the `#0` an older build's write appends
-# (`label_scope.person_of`), is the spelling bound as $2 (`_LABEL_SET_OF_USER`: a step's
-# page), or one of the lower-cased spellings bound as $2 (`_LABEL_SET_OF_SPELLINGS`: a
-# census, a dated count). Each binds `_person_spellings`, so the counts and the delete agree.
+_DELETE_LABEL_ITEMS = """
+WITH gone AS (
+    DELETE FROM loom.label_item_sets
+    WHERE (org, item_set_id, mirror, source_uri) IN (
+        SELECT org, item_set_id, mirror, source_uri
+        FROM loom.label_item_sets WHERE org = $1 AND {pred} LIMIT $3
+    )
+    RETURNING 1
+)
+SELECT count(*) FROM gone
+"""
+# A set that holds a person entry, plain (`user:<P>`), kept (`user:<P>#kept`) or in a bot's
+# form (`user:<P>/<bot>`), whose person, lower-cased and without the `#0` an older build's
+# write appends (`label_scope.person_of`), is the spelling bound as $2 (`_LABEL_SET_OF_USER`:
+# a step's page), or one of the lower-cased spellings bound as $2 (`_LABEL_SET_OF_SPELLINGS`:
+# a census, a dated count). Each binds `_person_spellings`, so the counts and the delete agree.
 _LABEL_SET_NAMING = (
     "EXISTS (SELECT 1 FROM unnest(input_namespaces) AS e(v) WHERE starts_with(lower(e.v),"
-    " 'user:') AND split_part(regexp_replace(substr(lower(e.v), 6), '#0$', ''), '/', 1)"
+    " 'user:') AND split_part(regexp_replace(substr(lower(e.v), 6), '#(0|kept)$', ''), '/', 1)"
     " {person})"
 )
 _LABEL_SET_OF_USER = _LABEL_SET_NAMING.format(person="= lower($2::text)")
@@ -1867,15 +1879,19 @@ _LABEL_SET_OF_SPELLINGS = _LABEL_SET_NAMING.format(person="= ANY($2::text[])")
 
 
 async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
-    """The namespaces' removal entries, then their label sets. Only the last page of the
-    sets marks the step, so a copy restored between the two never skips the sets."""
+    """The namespaces' removal entries, their label sets, then the items of their
+    mirrors. Only the last page of the items marks the step, so a copy restored between
+    them never skips the sets or the items."""
     names = sorted(set(_storable(namespace)))
     if pg.unstorable(org) or not names:
         return 0
     removed = await _erase_in_pages(
         org, _DELETE_LABEL_REMOVALS, "namespace = $2", names, None, marks=False
     )
-    return removed + await _erase_in_pages(org, _DELETE_LABEL_SETS, "namespace = $2", names, None)
+    removed += await _erase_in_pages(
+        org, _DELETE_LABEL_SETS, "namespace = $2", names, None, marks=False
+    )
+    return removed + await _erase_in_pages(org, _DELETE_LABEL_ITEMS, "mirror = $2", names, None)
 
 
 async def delete_pg_label_sets_by_user(org: str, user_id: str, spellings: Sequence[str]) -> int:
@@ -2313,27 +2329,29 @@ _MAPS = (
     "THEN jsonb_typeof(options_json::jsonb) = 'object' AND options_json::jsonb ? 'reads_as' "
     "END, false)"
 )
-# A registry row a retirement still changes: active, holding a credential or a mapping.
+# A registry row a retirement still changes: active, holding a credential, a mapping or a
+# tier override.
 _UNRETIRED = (
-    f"(active OR credential_enc <> '' OR secret_enc <> '' OR {_MAPS} OR ({_CRAWL} "
-    "AND (approval_enc <> '' OR registrant_subject <> '')))"
+    f"(active OR credential_enc <> '' OR secret_enc <> '' OR {_MAPS} OR tier_override <> '' "
+    f"OR ({_CRAWL} AND (approval_enc <> '' OR registrant_subject <> '')))"
 )
 
 
 async def retire_pg_sources_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """After `retire_sources_of` retired the namespaces' sources under their leases, each
-    registry row of theirs that is still active or holds a credential or a reads_as
-    mapping retired as a retirement leaves it (`domain.retired`), the retirement entries
-    filed under the namespaces and their exclusion lists deleted, as `code_index.purge`
-    deletes their ClickHouse rows, and the step marked in the same transaction. A Postgres
-    restore's replay runs this alone, on the rows the restore brought back. The rows
-    changed."""
+    registry row of theirs that is still active or holds a credential, a reads_as
+    mapping or a tier override retired as a retirement leaves it (`domain.retired`), the
+    retirement entries filed under the namespaces and their exclusion lists deleted, as
+    `code_index.purge` deletes their ClickHouse rows, and the step marked in the same
+    transaction. A Postgres restore's replay runs this alone, on the rows the restore
+    brought back. The rows changed."""
     names = _storable(namespace)
     if pg.unstorable(org) or not names:
         return 0
     async with pg.transaction() as conn:
         status = await conn.execute(
             f"UPDATE {_SOURCES} SET active = false, credential_enc = '', secret_enc = '', "
+            "tier_override = '', "
             f"approval_enc = CASE WHEN {_CRAWL} THEN '' ELSE approval_enc END, "
             f"registrant_subject = CASE WHEN {_CRAWL} THEN '' ELSE registrant_subject END, "
             f"options_json = CASE WHEN {_CRAWL} THEN '{{}}' "
@@ -4620,6 +4638,8 @@ PG_CENSUS: dict[str, str] = {
     # and a target's removal entries; namespace names, set ids and person entries.
     "pg:loom.label_sets": "pg_label_state.delete",
     "pg:loom.label_removals": "pg_label_state.delete",
+    # The items per-item labels carry, counted in the namespace of their mirror.
+    "pg:loom.label_item_sets": "pg_label_state.delete",
     # A run's record of the namespaces it read: namespace names, run keys and the readers'
     # names (`subjects`).
     f"pg:{_RUN_READS}": "pg_run_reads.delete",
@@ -4635,6 +4655,7 @@ PG_NAMESPACE_ONLY = frozenset(
         "loom.conflict_allowlist",
         _PUSH,
         "loom.label_removals",
+        "loom.label_item_sets",
     )
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head, its message heads,
@@ -5705,22 +5726,28 @@ async def _scope_run_reads(
 async def _scope_label_state(
     conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str]
 ) -> dict[str, int]:
-    """A scope's label sets and, in a namespace scope, its removal entries; a user's are
-    the sets that hold a person entry of one of the user's spellings."""
-    if scope_type == "namespace":
-        pred = "namespace = ANY($2::text[])"
-        removals = await conn.fetchval(
-            f"SELECT count(*) FROM loom.label_removals WHERE org = $1 AND {pred}", org, arg
+    """A scope's label sets and, in a namespace scope, its removal entries and the items
+    of its mirrors; a user's are the sets that hold a person entry of one of the user's
+    spellings."""
+    if scope_type != "namespace":
+        sets = await conn.fetchval(
+            f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {_LABEL_SET_OF_SPELLINGS}",
+            org,
+            _person_spellings(str(arg), spellings),
         )
-    else:
-        pred, removals = _LABEL_SET_OF_SPELLINGS, None
-        arg = _person_spellings(str(arg), spellings)
-    sets = await conn.fetchval(
-        f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {pred}", org, arg
-    )
-    out = {"pg:loom.label_sets": int(sets or 0)}
-    if removals is not None:
-        out["pg:loom.label_removals"] = int(removals or 0)
+        return {"pg:loom.label_sets": int(sets or 0)}
+    out: dict[str, int] = {}
+    for table, column in (
+        ("loom.label_sets", "namespace"),
+        ("loom.label_removals", "namespace"),
+        ("loom.label_item_sets", "mirror"),
+    ):
+        n = await conn.fetchval(
+            f"SELECT count(*) FROM {table} WHERE org = $1 AND {column} = ANY($2::text[])",
+            org,
+            arg,
+        )
+        out[f"pg:{table}"] = int(n or 0)
     return out
 
 
@@ -5763,7 +5790,9 @@ _WRITE_TIMES = {
     _REPORTS: "updated_at",
     _CORRECTIONS: "updated_at",
     "loom.label_sets": "first_at",
-    "loom.label_removals": "counted_at",
+    "loom.label_item_sets": "first_at",  # counted by the namespace of its mirror
+    # No `loom.label_removals`: an entry is written with the rows that carry it, each
+    # dated here, and the label upkeep recount moves its `counted_at` at every count.
     _RUN_READS: "first_read_at",
 }
 # A journal row a drop's carry-forward (a late delivery's among them) or migration 137
@@ -5944,7 +5973,11 @@ async def pg_written_after(
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
     census = pg_census(scope_type)
-    of_scope = {} if scope_type == "namespace" else {"loom.conversation_states": _STATES_OF_USER}
+    of_scope = (
+        {"loom.label_item_sets": "mirror = ANY($2::text[])"}
+        if scope_type == "namespace"
+        else {"loom.conversation_states": _STATES_OF_USER}
+    )
     # A candidate has no user column: a user scope counts its curator drafts below. A run
     # read names the user in `subjects`, and a label set names its person under any of the
     # user's spellings: both counted with the access rows (`_subjects_written`,

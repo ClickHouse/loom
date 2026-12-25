@@ -29,6 +29,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   read-only role whose checklist names each privilege to revoke.
 - [Register a Prometheus-compatible API for live reads](live-promql-registration.md),
   with enforced label matchers and range, step, point and series caps.
+- [Run mapped live operations](live-mapped-operations.md) that the source worker sends
+  to an upstream from a live profile, under each operation's own credential mode.
 
 ## Put Loom to work
 

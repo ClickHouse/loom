@@ -101,6 +101,7 @@ _NO_OPTIONS = {
     "install_hooks._load": _SENTENCE,
     "install_hooks._opencode_plugin": _FILE,
     "install_hooks._remove": _SENTENCE,
+    "instance_export._owed_refusal": _SENTENCE,
     "knowledge._record": _LABEL,
     "knowledge_source.<module>": _HELP,
     "knowledge_source._register_exclude": _HELP,

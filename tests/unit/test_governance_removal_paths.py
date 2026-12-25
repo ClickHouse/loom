@@ -51,6 +51,7 @@ ERASURE_STEPS = re.compile(r"^server\.erasure\.store\.steps_\w+:")
 
 # "<module>:<function>" -> the path its deletes belong to.
 DELETE_SITES: dict[str, str] = {
+    "server.cli.authority_mover:abort": "authority.abort",
     "server.code.store.coverage_watches:clear_watches": "store.settled",
     "server.code.store.index.answers:delete_answer_entry": "code.answer_cache",
     "server.code.store.index.base:delete_state_keys": "store.settled",
@@ -104,6 +105,7 @@ DELETE_SITES: dict[str, str] = {
     "server.knowledge.store.document_drafts:delete": "knowledge.retired_purge",
     "server.knowledge.store.document_purge:_purge_retracted": "knowledge.source.held",
     "server.knowledge.store.document_purge:_purge_slice": "knowledge.document_purge",
+    "server.knowledge.store.document_purge:_retire_item_sets": "knowledge.document_purge",
     "server.knowledge.store.document_purge:purge_revisions": "knowledge.document_purge",
     "server.knowledge.store.gaps:delete_build": "erasure.fence",
     "server.knowledge.store.gaps:delete_builds": "knowledge.gaps_off",

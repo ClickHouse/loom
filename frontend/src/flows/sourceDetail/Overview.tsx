@@ -37,6 +37,7 @@ import {
   unshareLine,
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
+import { TIER_LABEL, tierLine } from "../../lib/environmentTiers";
 import { fmtInt } from "../../lib/format";
 import { ARCHIVED_ON_LABEL, archivedText } from "../../lib/sourceArchive";
 import { NameBadge } from "../../components/AgentBadge";
@@ -105,6 +106,7 @@ export function Overview({
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
   const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
+  const tier = tierLine(detail.tier_check);
   // A Drive source derives each copy again within its window, and is never mined.
   const rolling = hidden ? "" : rollingLine(detail);
   // What the governance pass removes of it at each window's end.
@@ -132,6 +134,13 @@ export function Overview({
         ))}
       <MetaList>
         <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
+        {/* Answered to every reader once the source or the deployment states a tier; an
+            override's reason reaches the namespace's admins in Access. */}
+        {tier && (
+          <MetaRow label={TIER_LABEL} tone={detail.tier_check?.state === "mismatch" ? "warn" : undefined}>
+            {tier}
+          </MetaRow>
+        )}
         {archived && (
           <MetaRow label={ARCHIVED_ON_LABEL} tone="warn">
             {archivedText(archived)}

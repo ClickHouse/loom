@@ -84,13 +84,18 @@ ORG_STATE, TEAMS_STATE, STREAMS_STATE, SETS_STATE, MOVES_STATE, REMOVALS_STATE =
     "linear_moves",
     "linear_removals",
 )
-# A team's status: its issues are read (ok, archived), withheld (private) or unknown.
+# A team's status: its issues are read (ok, archived: `TEAM_READ`), withheld (private) or
+# unknown.
 TEAM_OK, TEAM_PRIVATE, TEAM_NOT_VISIBLE, TEAM_ARCHIVED = (
     "ok",
     "private_withheld",
     "not_visible",
     "archived",
 )
+TEAM_READ: Final = (TEAM_OK, TEAM_ARCHIVED)
+# A team entry's mark once the team's own issue stream ended and it joined the source's
+# shared stream: its issues were read whole.
+TEAM_SETTLED: Final = "settled"
 
 
 def team_held(status: str, private: bool) -> bool:
@@ -98,7 +103,7 @@ def team_held(status: str, private: bool) -> bool:
     (`catalog_card.private_item`'s `held`): a public team's, and a private team's whose
     issues it reads (ok or archived); not a private team's it withholds or no longer sees,
     which a listing shows to an admin alone."""
-    return not private or status in (TEAM_OK, TEAM_ARCHIVED)
+    return not private or status in TEAM_READ
 
 
 AddressKind = Literal["issue", "project", "project-update", "customer-request"]

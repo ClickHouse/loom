@@ -163,9 +163,12 @@ When the holds of a namespace can't be read, every document of it is held. The o
 503 `HOLDS_UNREADABLE` with nothing changed, except a move that meets it for one document,
 under that document's claims or when the erasures waiting on its address or on the one it
 would take can't be read: that document stays, and the call keeps the other documents it
-moved (`detail.moved`). The funnel refuses the tombstone the same way; the internal callers
-keep the document. A namespace with more than 200 active holds, which the server never
-writes, also reads as unreadable.
+moved (`detail.moved`). A source worker's commit is the other exception: it keeps the
+copies past retention it already removed for good, and it answers the same code when a
+hold placed while it ran kept a copy it reports gone
+([a worker subject's turn](document-sources.md#a-worker-subjects-turn)). The funnel
+refuses the tombstone the same way; the internal callers keep the document. A namespace
+with more than 200 active holds, which the server never writes, also reads as unreadable.
 
 ## What a hold defers
 
@@ -247,13 +250,17 @@ it: the head, an older version whose row is stored, or the head of a deleted doc
 An open job needs the file it was uploaded with, the transcript it reads and the artifact it
 stored.
 Ahead of this step a purge of every version of an address deletes the address's jobs created
-before its removal under the ClickHouse authority, unless the address was written since the
-purge's first read, and only the finished ones under the Postgres authority, where an open one
-stays until a later pass; a purge below a revision or of named revisions deletes no job.
-An open job a purge leaves at a purged address keeps its file, its transcript and its artifact
-until it ends or its row is dropped after its retention (at a merge under the ClickHouse
-authority, by the `knowledge_pg_retention_sweep` worker under the Postgres authority), and the
-original-blob GC then deletes what nothing names, once the namespace has no active hold.
+before its removal, open or finished, under either authority, unless the address was written
+since the purge's first read; a job created since the removal stays, and a purge below a
+revision or of named revisions deletes no job.
+So no job of an address purged whole, created before its removal, keeps an original of the
+purged versions; an open job of the address created since the removal keeps what it names, as an
+open job of any other address does.
+Where a purge leaves the document, an open job of the namespace keeps its file, its transcript
+and its artifact until it ends or its row is dropped after its retention (at a merge under the
+ClickHouse authority, by the `knowledge_pg_retention_sweep` worker under the Postgres
+authority), and the original-blob GC then deletes what nothing names, as it does an original
+only a deleted job named, once the namespace has no active hold.
 Under the Postgres authority the step also keeps an original that a stored version names at
 an address whose head committed in Postgres, published to ClickHouse or not, carries a held
 source's tag.
@@ -337,6 +344,12 @@ records that no active hold covers any more:
    every version; a deleted head is marked removed for the purge.
 4. A hold placed between the read and the delete keeps the record deferred. Unreadable
    holds run nothing in that namespace.
+5. Under the Postgres authority, before the leg cancels a record or marks one removed
+   whose document is not live, it asks, in the read a list delete uses, whether the
+   record's address has a head above the row it read, or a head and no row. With one,
+   the namespace's release fails with 409 (`HeadMoved`) as a failed statement does,
+   those records stay `deferred`, and the namespace is walked again next round
+   ([storage authority](storage-authority.md#knowledge-documents)).
 
 A namespace's 1,000 records take two bulk deletes of 500, about two seconds on a
 250,000-document namespace, so a release that lets 200,000 documents go runs in about 200
@@ -425,11 +438,11 @@ document, and nothing about the matter. A caller whose request is narrowed to an
 learns the same and no more, an admin included.
 
 `knowledge.legal_hold.list` with `namespaces: ["*"]` lists the holds of every namespace of
-the org that the caller may read. It needs an org admin signed in itself, reads the
-visible namespaces before its `LIMIT`, and answers `partial` when restricted namespaces,
-repositories its reach does not cover or collections were left out. When the server can't
-tell which namespaces the caller may read, it refuses with `AUTH_INSUFFICIENT`,
-`detail.reason` `classification_unavailable`.
+the org that the caller may read. It needs an org admin signed in itself or a platform
+admin, reads the visible namespaces before its `LIMIT`, and answers `partial` when
+restricted namespaces, repositories its reach does not cover or collections were left
+out. When the server can't tell which namespaces the caller may read, it refuses with
+`AUTH_INSUFFICIENT`, `detail.reason` `classification_unavailable`.
 
 MCP lists `place`, `list` and `get`, and hides `update` and `release`: a release lets
 deferred deletions run, and a person decides that on the Holds and erasures page or with

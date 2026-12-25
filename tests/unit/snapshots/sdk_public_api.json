@@ -3305,6 +3305,7 @@
           "namespaces",
           "repo_group",
           "focus_paths",
+          "delivered_ranges",
           "connectivity",
           "include_lessons"
         ],
@@ -3312,6 +3313,7 @@
           "name",
           "symbol_id",
           "include_body",
+          "source_mode",
           "include_history",
           "include_examples",
           "example_context_lines",
@@ -4002,7 +4004,8 @@
           "subjects"
         ],
         "revoke": [
-          "subject"
+          "subject",
+          "dry_run"
         ]
       }
     },
@@ -4776,6 +4779,7 @@
           "memory_key",
           "ttl_seconds",
           "clear_expiry",
+          "clear_expiry_at_version",
           "memory_keys",
           "on_expire",
           "expire_reason",

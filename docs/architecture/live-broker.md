@@ -19,7 +19,10 @@ monotonic deadline and the caller's reach:
    (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
    otherwise); a leg that reads a person's account runs only for whom its credential
    mode allows (`skipped: owner` or `skipped: identity` otherwise,
-   [below](#whom-a-leg-runs-as)); the registration serves
+   [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
+   deployment's or an override covers the pair (`unavailable: tier_mismatch` otherwise,
+   [environment tiers](security.md#environment-tiers)), asked before its check's age,
+   which a held registration's checks stop renewing; the registration serves
    (`unavailable: registration_refused` otherwise, [below](#checks-and-their-age)). A
    registration of another org reads `not_found`.
 2. **Start together.** The admitted legs are started in one event-loop turn.
@@ -407,7 +410,9 @@ raises, makes every leg read `unavailable: reach_unverified`, and no upstream is
 
 ### Whom a leg runs as
 
-A registration's credential mode says whose account its legs read.
+A leg's credential mode says whose account it reads: its operation's own, else its
+registration's (`model.effective_mode`), and only a mapped operation names its own. The
+mode decides the skips below and is the one the leg's audit row names.
 `leg_identity.identity_for(mode, reach, owner=...)` (`server/live/domain/leg_identity.py`)
 is the one rule, asked before any credential is used. It reads the request's bound reach
 ([reading for an audience](sharing.md#reading-for-an-audience)), with the person by login
@@ -459,6 +464,14 @@ login handle once (`reach.login_handle`), so its connected-account check and the
 share one directory read. A person whose login
 handle cannot be read makes the leg `unavailable: reach_unverified`. The runner reads whom
 it runs as from `LegContext.identity`, never the caller's token, reach or request headers.
+
+A mapped operation reads each caller's own account on the registration's account profile
+([mapped live operations](../guides/live-mapped-operations.md)), so the rule runs a
+`connected` or `obo` leg of one with the caller as the account's owner: the person, or the
+creator of their personal agent token. The engine adapter says so
+(`EngineAdapter.reads_callers_account`); every other engine's owner is the registration's.
+The runner reads that person's active account and names them, and the bot of an `obo`
+leg, in the grant it sends the source worker.
 
 ### Per-hop grants
 
@@ -515,7 +528,10 @@ for, and a key whose sealing root the key manager has not unwrapped yet, make th
 `unavailable` with no reason: the key is intact, so nothing asks for a new one. None of
 the three sends anything. The ClickHouse and Postgres engines
 take `service` only; an engine adapter that lists `obo` among its modes gets the grant
-with no code of its own.
+with no code of its own. The mapped engine lists `obo` and holds no key
+(`EngineAdapter.signs_hop_grants`): its source worker reaches the upstream and reads as
+the person, under the grant each call sends the worker, so a mapped registration shows no
+public key and its legs send no per-hop grant.
 
 ## Private work
 
@@ -992,6 +1008,38 @@ another format reads as no spec and no card texts. The approved spec sent again 
 rows active and withdraws another pending spec; it is the pending one itself only where
 its golden item does not stand, after a move to another target.
 
+A spec may also declare `catalogues`, the [entity
+catalogues](../features/knowledge.md#entity-catalogues) refreshed from its operations.
+`spec.with_catalogues` reads them around every engine's parser, which never sees them, so no
+engine's shape refuses or drops them; the header row stores them in canonical form, sorted
+by operation, and the digest covers them, while a spec without them keeps the canonical form
+and digest it had. A stored declaration this build cannot read, such as one with a later
+build's field, is left out of the spec read back: its operations still serve, and its
+recomputed digest is another spec's, so approving it answers `spec_incomplete`.
+`live.source.set_spec` checks each one against the spec's operations, the credential mode
+its operation runs under (its own, else the registration's: `model.op_mode`) and the
+namespace's entity kinds before anything is stored, and the diff lists the catalogues
+approving adds, changes and removes. It and `live.source.approve` also refuse a spec that
+gives an operation an entity kind binds to an `audience` (`bound_operation_audience`). Both
+checks read the namespace's entity kinds past the process's ontology cache, so a kind or a
+binding another replica registered a moment ago is seen. The approval checks before its
+golden check, which then sends nothing upstream, and again under the namespace's
+registration claim just before its write; `namespace.register_ontology` holds the same
+claim, inside its ontology lease, from the check of a binding it sets or changes through the
+kind's write. Each holds the claim with `settle_writes`, so a write the server has not
+answered keeps it until that write can no longer land, and neither lands on a check that
+read the state from before the other's write. No live source write takes the ontology lease,
+so the two claims are always taken in one order. The catalogue worker reads the approved
+declarations of the deployment in one statement (`specs.approved_catalogues`, each header's
+format and catalogues alone), reads the registration again under a run's lease and runs a
+catalogue only while the spec that declares it is still the approved one, through
+`broker.run_service` with a row bound of 50,000, the entity records write path's, and the
+declared columns as its `fields`, so no other column counts against the size bound of the
+answer the server holds: a run with more rows is cut and fails. Neither widens a bound the
+upstream side applies first: a mapped operation's source worker answers at most the
+operation's own `max_rows` rows within its `max_result_bytes`, over every column it maps,
+and a run that bound cut short fails as `operation_cap`.
+
 `live.source.approve` takes the digest, never the text. It reads the pending rows back,
 refuses them unless they still give the digest, parses them again against the
 registration's limits as they are now, and runs the golden check (item 12,
@@ -1045,13 +1093,23 @@ a failed read or delivery lost goes out on a later run. Under `enforce`, a proce
 has not read the approved live hosts yet runs no re-check: item 1 would refuse a host
 only they list, and the refused state would stand until the next run, so the pass checks
 nothing and `live.source.check` answers `BACKEND_UNAVAILABLE` with a 30 s wait
-([approved live hosts](security.md#approved-live-hosts)).
+([approved live hosts](security.md#approved-live-hosts)). A registration held for its
+environment tier is not run: the check reaches the target the hold keeps Loom from, so
+it writes nothing and `live.source.check` refuses it with 422 `tier_mismatch`. The
+worker's re-check and probe reads and its unsafe and probe gauges leave it out
+(`sources.TIER_SERVES`), so held registrations never take a pass's places from the
+others; `loom.live.registrations_tier_held` counts them. Its passing check then ages, so
+a registration held past `live_registration_check_max_age_s` lists `stale`, and serves
+again after the first check that passes once the tiers agree.
 
-`registrations.serving_state` is the one rule for whether a registration serves, read by
-the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a
-pending or refused registration reads its check state; a ready one serves until
-`check_ok_at` plus `live_registration_check_max_age_s`, and reads `stale` past it or with
-no passing check. Native sources have no checklist and are not aged.
+Two rules decide whether a registration serves, and the broker's classify step and
+`live.source.list` read both. The first is its environment tier
+(`registration_tiers.held`): a registration whose `tier_check.state` is `mismatch`
+answers no call, whatever `serving` says. The second is `registrations.serving_state`
+(`serving`, `check_expires_at`): a pending or refused registration reads its check state;
+a ready one serves until `check_ok_at` plus `live_registration_check_max_age_s`, and reads
+`stale` past it or with no passing check. Native sources have no checklist and are not
+aged.
 
 ### Probes
 
@@ -1201,19 +1259,20 @@ their number (the registrations, then their specs' operations and headers togeth
 5 s), with the operations each reader's role and subject admit (under an audience that
 narrows the read, only the operations whose `audience` is empty, and none of a `connected`
 or `obo` source, whose legs that audience skips, or in a namespace `LiveReach.admits`
-refuses, such as a bot's working namespace the audience does not read, where the gate
-admits the bot but every leg is `not_found`), and an index line of each registration
-and operation once every replica runs migration 341. Each operation's example call names
-the audience the request named (`reach.sent_argument`), so a call made from the card reads
-for that audience too. An operation's line names it, its title, the first sentence of its
-description, its parameters and its tags, and holds no probe state, so a probe never
-embeds a line again; its search hit takes the probe state from the card, its `next` is
-the card's example call, and its `audience_label` is `item_access`, or under an audience
-that narrows the read its namespace's.
-`knowledge.catalog` narrows these cards by `sources` and `kinds` (`live_clickhouse`) as it
-does a source's, and `fields` without `mode` leaves out their mode. A registration's card
-is read at `catalog://<namespace>/registration/<source>`, so a document source and a live
-source of one name each keep an address of their own.
+refuses or cannot verify, such as a bot's working namespace the audience does not read,
+where the gate admits the bot but every leg is `not_found`, or one whose reach cannot be
+read, where every leg is `unavailable: reach_unverified`), and an index line of each
+registration and operation once every replica runs migration 341. Each operation's example
+call names the audience the request named (`reach.sent_argument`), so a call made from the
+card reads for that audience too. An operation's line names it, its title, the first
+sentence of its description, its parameters and its tags, and holds no probe state, so a
+probe never embeds a line again; its search hit takes the probe state from the card, its
+`next` is the card's example call, and its `audience_label` is `item_access`, or under an
+audience that narrows the read its namespace's. `knowledge.catalog` narrows these cards by
+`sources` and `kinds` (`live_clickhouse`) as it does a source's, and `fields` without
+`mode` leaves out their mode. A registration's card is read at
+`catalog://<namespace>/registration/<source>`, so a document source and a live source of
+one name each keep an address of their own.
 
 ## Metrics
 
@@ -1234,10 +1293,11 @@ source's search is in none of them, and its `live.leg` rows hold no outcome. The
 metrics count callers' legs alone: a probe, Loom's own leg, is in neither
 `loom.live.legs` nor `loom.live.leg_duration`. The check
 pass counts `loom.live.check_failures` {`reason`} and `loom.live.owner_notices` {`kind`},
-and sets the gauge `loom.live.registrations_unsafe` on the workers-lease holder, which
+and sets the gauges `loom.live.registrations_unsafe`, which
 `LoomRemoteRegistrationUnsafe` reads
-([alerts](../operations/alerts.md#loomremoteregistrationunsafe)); a process that loses the
-lease sets it to 0, since a gauge keeps exporting its last value. Its probes set
+([alerts](../operations/alerts.md#loomremoteregistrationunsafe)), and
+`loom.live.registrations_tier_held` on the workers-lease holder; a process that loses the
+lease sets both to 0, since a gauge keeps exporting its last value. Its probes set
 `loom.live.probe_failing_operations`, which `LoomLiveProbeFailing` reads
 ([alerts](../operations/alerts.md#loomliveprobefailing)).
 `loom.live.handle_refusals` {`reason`: `org_bytes`, `fleet`} counts the results not

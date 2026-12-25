@@ -689,6 +689,15 @@ _PATHS: dict[str, PathRule] = {
             "command makes the removal that reaches the copy"
         ),
     ),
+    "authority.abort": PathRule(
+        "housekeeping",
+        _AUTHORITY_COPY | {"pg:loom.idempotency"},
+        "cli",
+        reason=(
+            "empties an authority migration's pre-copy, which serves no reader, when an "
+            "operator undoes it with `loom authority migrate --abort`"
+        ),
+    ),
     # Every leg of the `knowledge_retired_purge` pass. Its old tombstones and drafts are
     # not the document purge's: a closed mark, an ended link and an expired draft are no
     # recorded removal.
@@ -734,8 +743,8 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.document_purge": PathRule(
         "housekeeping",
         # A whole purge also takes the rest of `document_purge.WHOLE_ONLY`: the address's
-        # ingestions, drafts, marks, links and derivation records, and the decision
-        # proposals that quote it.
+        # ingestions, drafts, marks, links, derivation records and per-item labels'
+        # references, and the decision proposals that quote it.
         _DOCUMENT_PURGE
         | {
             "loom.knowledge_ingestions",
@@ -746,6 +755,8 @@ _PATHS: dict[str, PathRule] = {
             "loom.document_links",
             "loom.document_link_targets",
             "loom.item_derivations",
+            "loom.label_item_sets",
+            "pg:loom.label_item_sets",
             "loom.decision_proposals",
         },
         # The purge workers, and `loom reconcile` after a Postgres restore, which deletes

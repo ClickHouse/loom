@@ -335,7 +335,7 @@ async def test_stale_compiler_definition_keeps_the_live_parser_symbol(graph, com
     assert result["status"] == "found", result
     assert [sym["id"] for sym in result["symbols"]] == ["start", "middle", "sink"]
     assert all("stale" not in sym["signature"] for sym in result["symbols"])
-    assert graph.file_reads == []
+    assert graph.file_reads == ["src/middle.py", "src/sink.py", "src/start.py"]
 
 
 async def test_stale_compiler_rows_do_not_suppress_current_parser_evidence(graph):
@@ -594,7 +594,7 @@ async def test_single_tier_incoming_call_can_continue_on_the_other_tier(graph, e
     result = await run()
     assert result["status"] == "found", result
     assert [h["tier"] for h in result["hops"]] == [e["tier"] for e in graph.edges]
-    assert graph.file_reads == ["src/middle.py"]
+    assert graph.file_reads == ["src/middle.py", "src/middle.py", "src/sink.py", "src/start.py"]
 
 
 async def test_compiler_overloads_cannot_borrow_the_same_parser_span(graph):
@@ -830,3 +830,202 @@ async def test_local_flow_read_keeps_sequential_consistency_scoped_to_walk(graph
     assert (await run())["status"] == "found"
     assert observed and all(observed)
     assert sequential_reads_active() == before
+
+
+@pytest.mark.parametrize(
+    "change", ["tombstone", "competitor", "definition", "site", "stale", "other"]
+)
+async def test_same_head_update_after_walk_rechecks_selected_path(graph, monkeypatch, change):
+    graph.node("start", "    middle()")
+    graph.node("middle", "    sink()")
+    graph.link("start", "middle")
+    graph.link("middle", "sink", tier="scip")
+    find = flow._Read.find
+
+    async def interleave(self, query):
+        candidate = await find(self, query)
+        assert candidate["status"] == "found"
+        if change == "tombstone":
+            graph.edges.pop()
+        elif change == "competitor":
+            graph.link("middle", "other", tier="scip")
+            graph.edges[-1]["to_qualified_name"] = "other::sink"
+        elif change == "definition":
+            graph.rows[0]["end_line"] += 1
+        elif change == "site":
+            graph.edges[-1]["site_ranges"] = [(60, 68)]
+        elif change == "stale":
+            graph.stale.add("src/middle.py")
+        else:
+            graph.link("unrelated", "sink")
+        return candidate
+
+    monkeypatch.setattr(flow._Read, "find", interleave)
+    result = await run(source_mode="local_read")
+    if change == "other":
+        assert result["status"] == "found"
+    else:
+        assert result == {"status": "drift", "stop": "index_changed"}
+
+
+async def test_path_check_shares_walk_budget(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    monkeypatch.setattr(flow, "MAX_EDGES", 2)
+    assert await run() == {"status": "limit", "stop": "edge_limit"}
+    monkeypatch.setattr(flow, "MAX_EDGES", 3)
+    assert (await run())["status"] == "found"
+
+
+async def test_flow_batches_endpoint_metadata_and_rechecks_both_ends(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    load = graph.symbols_by_ids
+    batches = []
+
+    async def load_batch(org, ns, ids, **kwargs):
+        batches.append(sorted(ids))
+        return await load(org, ns, ids, **kwargs)
+
+    monkeypatch.setattr(graph, "symbols_by_ids", load_batch)
+    assert (await run())["status"] == "found"
+    assert batches == [["sink", "start"]]
+    assert graph.file_reads == ["src/sink.py", "src/start.py"]
+
+
+@pytest.mark.parametrize("name", ["start", "src/start.py::start"])
+async def test_new_compiler_id_can_change_a_previously_verified_site(graph, monkeypatch, name):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    find = flow._Read.find
+
+    async def interleave(self, query):
+        candidate = await find(self, query)
+        assert candidate["status"] == "found"
+        graph.rows.append(
+            dict(graph.rows[-1], tier="scip", symbol_id="c_start", qualified_name=name, end_line=10)
+        )
+        graph.link("start", "other", tier="scip")
+        graph.edges[-1].update(
+            from_symbol_id="c_start", from_qualified_name=name, to_qualified_name="other::sink"
+        )
+        return candidate
+
+    monkeypatch.setattr(flow._Read, "find", interleave)
+    assert await run() == {"status": "drift", "stop": "index_changed"}
+
+
+async def test_definition_check_cannot_certify_a_truncated_file(graph, monkeypatch):
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+
+    async def cut(*args, limit, **kwargs):
+        return [graph.rows[0]] * limit
+
+    monkeypatch.setattr(graph, "functions_for_paths", cut)
+    assert await run() == {"status": "limit", "stop": "node_limit"}
+
+
+@pytest.mark.parametrize("members", [2, 3, 4])
+async def test_numbered_bundle_keeps_the_first_current_override_and_unrelated_bodies(
+    graph, members
+):
+    from server.code.app.symbol.numbered import numbered_bundle
+    from server.code.domain.units import unit_from_symbol
+
+    for i in reversed(range(members)):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    graph.node("unrelated")
+    units = [unit_from_symbol(r, body=graph.sources[r["symbol_id"]]) for r in graph.rows[1:]]
+    out = await numbered_bundle(graph, "o", "n", units)
+    assert out[0].body.startswith(f"10\tdef variant{members - 1}") and out[-1].body
+    for unit in out[1:-1]:
+        assert bool(unit.body) == (members < 3)
+        if members >= 3:
+            assert unit.signature and unit.elided and unit.granularity == "card"
+            assert unit.next
+    assert all(unit.body.startswith("def") for unit in units)
+
+
+@pytest.mark.parametrize(
+    "gap", ["stale", "stale_base", "weak", "name", "missing", "parser", "revision", "second_base"]
+)
+async def test_uncertain_override_family_keeps_every_numbered_body(graph, gap):
+    from server.code.app.symbol.numbered import numbered_bundle
+    from server.code.domain.units import unit_from_symbol
+
+    for i in range(3):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    units = [unit_from_symbol(r, body=graph.sources[r["symbol_id"]]) for r in graph.rows[1:]]
+    if gap == "stale":
+        graph.stale.add("src/variant2.py")
+    if gap == "stale_base":
+        graph.stale.add("src/sink.py")
+    if gap == "weak":
+        graph.edges[-1]["confidence"] = 0.5
+    if gap == "name":
+        graph.edges[-1]["from_qualified_name"] = "elsewhere"
+    if gap == "missing":
+        graph.rows.pop(0)
+    if gap == "parser":
+        graph.edges[-1]["tier"] = "treesitter"
+    if gap == "revision":
+        graph.edges[-1]["indexed_commit"] = OTHER
+    if gap == "second_base":
+        graph.node("other")
+        graph.link("variant2", "other", 10, kind="overrides", tier="scip")
+    out = await numbered_bundle(graph, "o", "n", units)
+    assert all(u.body.startswith("10\tdef") and not u.elided for u in out)
+
+
+async def test_batch_retains_requested_override_order_and_card_locations(graph, monkeypatch):
+    from server.code.app.symbol import symbol
+
+    for i in range(3):
+        graph.node(f"variant{i}", "    return " + repr("x" * 512))
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+
+    async def body(repo, org, ns, row):
+        return graph.sources[row["symbol_id"]]
+
+    monkeypatch.setattr(symbol, "symbol_body", body)
+    monkeypatch.setattr(symbol, "CodeRepo", lambda: graph)
+    monkeypatch.setattr(symbol, "schedule_code_trace", lambda **kw: graph.traces.append(kw))
+    names = ["variant2", "variant0", "variant1"]
+    req = CodeEditContextInput(
+        names=names, token_budget=4000, include_lessons=False, include_related_source=False
+    )
+    raw = await handle_code_edit_context(req)
+    out = await handle_code_edit_context(req.model_copy(update={"source_mode": "numbered"}))
+    assert all(u.body for u in raw.definitions)
+    assert [u.symbol for u in out.definitions] == names
+    assert [t.definition_indices for t in out.edit_targets] == [[0], [1], [2]]
+    assert out.definitions[0].body.startswith("10\tdef variant2")
+    for unit in out.definitions[1:]:
+        assert not unit.body and unit.elided and unit.signature
+        assert unit.next == f"code.symbol symbol_id={unit.unit_id}"
+    assert out.tokens_returned < raw.tokens_returned
+
+
+@pytest.mark.parametrize("members", [3, 4])
+@pytest.mark.parametrize("parent", ["missing", "stale", "outside"])
+async def test_unavailable_second_base_still_protects_its_implementation(graph, members, parent):
+    from server.code.app.symbol.numbered import numbered_bundle
+    from server.code.domain.units import unit_from_symbol
+
+    for i in range(members):
+        graph.node(f"variant{i}")
+        graph.link(f"variant{i}", "sink", 10, kind="overrides", tier="scip")
+    units = [unit_from_symbol(r, body=graph.sources[r["symbol_id"]]) for r in graph.rows[1:]]
+    if parent == "outside":
+        graph.node("other", path="private/other.py")
+    if parent == "stale":
+        graph.node("other")
+        graph.stale.add("src/other.py")
+    graph.link(f"variant{members - 1}", "other", 10, kind="overrides", tier="scip")
+    out = await numbered_bundle(graph, "o", "n", units)
+    assert out[0].body and out[-1].body
+    assert all(bool(u.body) == (members == 3) for u in out[1:-1])
+    assert not graph.bodies

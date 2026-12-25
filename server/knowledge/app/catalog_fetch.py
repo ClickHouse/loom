@@ -40,6 +40,7 @@ from server.knowledge.domain.catalog_card import (
     rung_text,
 )
 from server.knowledge.domain.hidden_text import Served
+from server.live.domain.model import MODE_WORDS
 from server.memory.app.read_receipts import card_item, note_card
 
 CARD_FIELDS_REFUSED = (
@@ -209,13 +210,13 @@ def _probe(op: LiveOperationView) -> str:
 
 
 def _live_lines(live: LiveCardView) -> list[str]:
-    """A live source's operations as a table, an example call of each, its schema cards
-    and whether it runs ad hoc SQL."""
+    """A live source's operations as a table, with whose credential each reads, an example
+    call of each, its schema cards and whether it runs ad hoc SQL."""
     rows = [
-        "| operation | title | parameters | probe |",
-        "| --- | --- | --- | --- |",
+        "| operation | title | reads as | parameters | probe |",
+        "| --- | --- | --- | --- | --- |",
         *(
-            f"| `{op.address}` | {_cell(op.title)} | "
+            f"| `{op.address}` | {_cell(op.title)} | {MODE_WORDS[op.credential_mode]} | "
             f"{_cell('; '.join(map(_param, op.params))) or 'none'} | {_cell(_probe(op))} |"
             for op in live.operations
         ),

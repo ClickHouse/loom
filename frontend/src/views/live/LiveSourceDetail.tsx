@@ -1,6 +1,7 @@
 /**
  * One live source, opened from its list row: its summary, the checklist with Check, the
- * active and pending spec, the approved operations with their probe state, and health.
+ * active and pending spec, the approved operations with whose credential each reads and
+ * their probe state, the entity catalogues its spec declares, and health.
  * Everything comes from the list row; only Check calls the server, and the actions open
  * the tab's dialogs. A reader below namespace admin sees no checklist, pending spec,
  * health or action, as the row carries none.
@@ -12,15 +13,21 @@ import { ColumnValue } from "../../components/ColumnValue";
 import { CredentialRows } from "../../components/CredentialRows";
 import { Alert } from "../../components/ui/Alert";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { Chip } from "../../components/ui/Chip";
 import { ListTime } from "../../components/ui/ListTime";
 import { MetaList, MetaRow } from "../../components/ui/Meta";
+import { TIER_LABEL, tierLine } from "../../lib/environmentTiers";
 import { refusalLine } from "../../lib/errorWords";
 import { useMounted } from "../../lib/hooks";
 import { rateWords } from "../../lib/knowledgeSources";
 import {
   breakerLine,
+  catalogueChip,
+  catalogueDetailLine,
+  catalogueDropWords,
   CHECKING,
   MAY_HAVE_FINISHED,
+  modeLine,
   outcomeTitle,
   paramText,
   probeState,
@@ -87,6 +94,14 @@ export function LiveSourceDetail({
       <MetaList>
         <MetaRow label="Engine">{row.engine}</MetaRow>
         <MetaRow label="State">{stateLine(row, admin)}</MetaRow>
+        {row.tier_check && row.tier_check.state !== "mismatch" && (
+          <MetaRow label={TIER_LABEL}>
+            {tierLine(row.tier_check, "registration") || ABSENT}
+            {row.tier_check.override?.reason && (
+              <span className="block text-xs text-text-muted">{`Override reason: ${row.tier_check.override.reason}`}</span>
+            )}
+          </MetaRow>
+        )}
         <MetaRow label="Last passing check">
           {row.check_ok_at ? <ListTime time={row.check_ok_at} quiet /> : ABSENT}
         </MetaRow>
@@ -100,9 +115,31 @@ export function LiveSourceDetail({
             {row.login}
           </MetaRow>
         )}
-        <MetaRow label="Tables" mono>
-          {row.objects.join(", ") || ABSENT}
-        </MetaRow>
+        {row.worker_id && (
+          <MetaRow label="Source worker" mono>
+            {row.worker_id}
+          </MetaRow>
+        )}
+        {row.profile_digest && (
+          <MetaRow label="Live profile" mono>
+            <span title={row.profile_digest}>{shortDigest(row.profile_digest)}</span>
+          </MetaRow>
+        )}
+        {row.account_profile_digest && (
+          <MetaRow label="Account profile" mono>
+            <span title={row.account_profile_digest}>{shortDigest(row.account_profile_digest)}</span>
+          </MetaRow>
+        )}
+        {row.placement_values?.length ? (
+          <MetaRow label="Placement values" mono>
+            {row.placement_values.join(", ")}
+          </MetaRow>
+        ) : null}
+        {row.engine !== "mapped" && (
+          <MetaRow label="Tables" mono>
+            {row.objects.join(", ") || ABSENT}
+          </MetaRow>
+        )}
       </MetaList>
 
       {admin && (
@@ -183,6 +220,7 @@ export function LiveSourceDetail({
                 <tr>
                   <th scope="col">Operation</th>
                   <th scope="col">Kind</th>
+                  <th scope="col">Reads as</th>
                   <th scope="col">Parameters</th>
                   <th scope="col">Columns</th>
                   <th scope="col">Probe</th>
@@ -198,6 +236,7 @@ export function LiveSourceDetail({
                         {op.title && <div className="text-text-muted">{op.title}</div>}
                       </td>
                       <td>{op.kind}</td>
+                      <td>{modeLine(op)}</td>
                       <td>
                         {op.params.length ? (
                           <ul className="m-0 list-none p-0">
@@ -232,6 +271,42 @@ export function LiveSourceDetail({
           </div>
         )}
       </section>
+
+      {(row.catalogues?.length ?? 0) > 0 && (
+        <section className="space-y-2">
+          <h3 className="m-0 text-sm font-semibold">Catalogues</h3>
+          <ul aria-label={`Catalogues of ${row.name}`} className="m-0 list-none space-y-3 p-0">
+            {(row.catalogues ?? []).map((c) => {
+              const reads = admin ? catalogueDetailLine(c) : null;
+              const dropped = catalogueDropWords(c.dropped);
+              return (
+                <li key={c.operation} className="space-y-1 text-sm">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono">{c.operation}</span>
+                    <span className="text-text-muted">{`→ ${c.entity_kind || ABSENT}`}</span>
+                    <Chip label={catalogueChip(c.state)} />
+                  </div>
+                  <div className="text-xs">
+                    <span className="tabular">{`${c.rows.toLocaleString()} records`}</span>
+                    {", last accepted "}
+                    {c.last_accepted_at ? <ListTime time={c.last_accepted_at} quiet /> : "never"}
+                    {c.failures > 0 && `, ${c.failures} failed ${c.failures === 1 ? "run" : "runs"} in a row`}
+                  </div>
+                  {reads && <div className="font-mono text-xs break-words">{reads}</div>}
+                  {admin && c.partitions.length > 0 && (
+                    <div className="text-xs">
+                      {"Partitions: "}
+                      {c.partitions.map((p) => `${p.name || "one partition"} ${p.rows.toLocaleString()}`).join(", ")}
+                    </div>
+                  )}
+                  {admin && c.last_error_text && <p className="m-0 text-xs text-warn">{c.last_error_text}</p>}
+                  {admin && dropped && <div className="text-xs text-text-muted">{`Left out: ${dropped}`}</div>}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {admin && (breaker || row.outcomes_24h || row.rate) && (
         <section className="space-y-2">

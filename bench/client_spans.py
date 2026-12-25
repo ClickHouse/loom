@@ -87,8 +87,10 @@ class Spans:
         self._files: dict[str, str] = {}
         self._blobs: dict[str, str] = {}
         self._shown: dict[str, list[tuple[int, int, int]]] = {}
+        self._local: dict[str, list[tuple[int, int]]] = {}
         self.turn = 1
         self.same_turn_rereads = 0
+        self.local_repeats = 0
         self.prior_turn_rereads = 0
 
     def next_turn(self) -> None:
@@ -98,6 +100,7 @@ class Spans:
         self.rereads = 0
         self.unknown = 0
         self.same_turn_rereads = 0
+        self.local_repeats = 0
         self.prior_turn_rereads = 0
 
     def _git(self, *args: str) -> str:
@@ -111,6 +114,7 @@ class Spans:
 
     def reset(self) -> None:
         self._shown.clear()
+        self._local.clear()
         self.events.append({"kind": "reset"})
 
     def _source(self, path: str, local: bool) -> tuple[str, list[str]]:
@@ -158,6 +162,10 @@ class Spans:
             }
         )
         if local:
+            # Native reads can repeat without a single code tool participating.
+            previous = self._local.setdefault(file, [])
+            self.local_repeats += any(start <= hi and lo <= end for lo, hi in previous)
+            previous.append((start, end))
             overlaps = {
                 turn == self.turn
                 for lo, hi, turn in self._shown.get(file, [])
@@ -175,12 +183,51 @@ class Spans:
         ):
             raise ValueError("index scope differs")
 
-    def _body(self, row: Row) -> None:
+    def _source_lines(self, row: Row, source: str, *, full: bool) -> None:
+        lines = _lines(source)
+        if not lines:
+            raise ValueError("missing numbered lines")
+        first, sep, _ = lines[0].partition("\t")
+        if not sep or not first.isdecimal():
+            raise ValueError("invalid source prefix")
+        start = int(first)
+        end = start + len(lines) - 1
+        if not row["start_line"] <= start <= end <= row["end_line"] or (
+            full and (start, end) != (row["start_line"], row["end_line"])
+        ):
+            raise ValueError("numbered source outside declaration")
+        body = []
+        for n, line in enumerate(lines, start):
+            prefix = f"{n}\t"
+            if not line.startswith(prefix):
+                raise ValueError("noncontiguous source")
+            body.append(line[len(prefix) :])
+        self._record(row["path"], start, end, "\n".join(body) + "\n", local=False)
+
+    def _flow(self, flow: Row) -> None:
+        self._check_scope(flow)
+        if flow["head"] != self.revision:
+            raise ValueError("flow revision differs")
+        for row in flow.get("symbols", []) + flow.get("siblings", []):
+            self._check_scope(row)
+            if row.get("source"):
+                if (
+                    row["indexed_commit"] != self.revision
+                    or row.get("outline_only")
+                    or flow.get("source_mode") == "local_read"
+                ):
+                    raise ValueError("unverified flow source")
+                self._source_lines(row, row["source"], full=False)
+
+    def _body(self, row: Row, *, numbered: bool = False) -> None:
         self._check_scope(row)
         if not row.get("body"):
             return
         if row.get("commit", self.revision) != self.revision or row.get("elided"):
             raise ValueError("unverified body")
+        if numbered:
+            self._source_lines(row, row["body"], full=True)
+            return
         self._record(row["path"], row["start_line"], row["end_line"], row["body"], local=False)
 
     def _matches(self, row: Row) -> None:
@@ -207,6 +254,9 @@ class Spans:
             site["path"], context["start_line"], context["end_line"], context["text"], local=False
         )
 
+    def _unstamped(self, op: str, args: Row, data: Row) -> None:
+        raise ValueError("no revision")
+
     def _answer(self, op: str, args: Row, content: str) -> None:
         data = json.loads(content)
         for source in (args, data, data.get("as_of", {})):
@@ -214,6 +264,8 @@ class Spans:
         if args.get("expected_commit", "") not in ("", self.revision):
             raise ValueError("continuation revision differs")
         if "as_of" in data:
+            if data["as_of"].get("stale"):
+                raise ValueError("stale source")
             commit = data["as_of"]["commit"]
             if commit != self.revision and (
                 commit != self.revision[:9]
@@ -239,7 +291,12 @@ class Spans:
                         window["text"],
                         local=False,
                     )
+        elif op == "edit_context" and data.get("flow"):
+            if data.get("definitions") or data.get("read_sources"):
+                raise ValueError("mixed flow and edit sources")
+            self._flow(data["flow"])
         elif op in ("symbol", "edit_context", "search"):
+            numbered = op != "search" and args.get("source_mode") == "numbered"
             rows = data["results" if op == "search" else "definitions"]
             budget = data.get("edit_budget")
             if budget is not None:
@@ -252,9 +309,9 @@ class Spans:
                 ):
                     raise ValueError("unverified edit")
             elif "as_of" not in data:
-                raise ValueError("no revision")
+                self._unstamped(op, args, data)
             for row in rows:
-                self._body(row)
+                self._body(row, numbered=numbered)
                 if op == "search" and "lines" in row:
                     self._matches(row)
                 for site in row.get("examples", []):
@@ -264,7 +321,7 @@ class Spans:
             for row in data.get("read_sources", []):
                 if row["commit"] != self.revision:
                     raise ValueError("related source revision differs")
-                self._body(row)
+                self._body(row, numbered=numbered)
         else:
             raise ValueError("unsupported source format")
 

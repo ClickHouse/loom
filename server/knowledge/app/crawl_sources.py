@@ -8,8 +8,8 @@ import hashlib
 import hmac
 import time
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any
 
 from server.auth import login, machines, source_registration
@@ -23,6 +23,7 @@ from server.core.diagnostics import private_work
 from server.core.errors import (
     BackendUnavailableError,
     BadConfigError,
+    LoomServerError,
     OverloadedError,
     ValidationError,
 )
@@ -59,6 +60,33 @@ def unavailable() -> ValidationError:
     return ValidationError("crawl source authority unavailable", code="CREDENTIAL_REFUSED")
 
 
+@contextmanager
+def _refusals(*, retryable: bool | None = None) -> Iterator[None]:
+    """A refusal of the crawl authority's checks (the presenter's permit, the registrant's
+    approval) as a crawl op answers it: `unavailable()`, whatever refused. One made after a
+    read the check needed failed (`fail_closed.marks_unverified`), and a failed SCIM
+    standing read, answer 503: the check could not tell, so it admits nothing and a later
+    try may pass. `retryable`: True where no caller has written yet, so a resend of an op
+    that is not idempotent is safe too; None leaves it to the op. A coded error is
+    answered as raised."""
+    try:
+        yield
+    except login.SignInUnavailable:
+        raise _standing_unavailable(retryable) from None
+    except (PermissionError, ValueError) as e:
+        if isinstance(e, LoomServerError):
+            raise
+        if getattr(e, "unverified", False):
+            raise _standing_unavailable(retryable) from None
+        raise unavailable() from None
+
+
+def _standing_unavailable(retryable: bool | None) -> BackendUnavailableError:
+    return BackendUnavailableError(
+        "crawl source standing unavailable", operation="crawl", retryable=retryable
+    )
+
+
 @asynccontextmanager
 async def private() -> AsyncIterator[None]:
     """A crawl op's private work, its failures as the op answers them. An upstream that
@@ -66,14 +94,9 @@ async def private() -> AsyncIterator[None]:
     off is refused as such (`ops._disabled_refusal`), never as the authority."""
     if not request_work.mark_mirrored():
         raise unavailable()
-    with private_work():
+    with private_work(), _refusals():
         try:
             yield
-        except login.SignInUnavailable:
-            # The SCIM standing read failed: never admit; a later try may pass.
-            raise BackendUnavailableError(
-                "crawl source standing unavailable", operation="crawl"
-            ) from None
         except (Unreachable, RateLimited, TimeoutError):
             # The provider failed to answer or throttled the call; it did not refuse the
             # credential.
@@ -85,8 +108,6 @@ async def private() -> AsyncIterator[None]:
                 ) from None
             if (off := _vendor.disabled()) is not None:
                 raise ops._disabled_refusal(off) from None
-            raise unavailable() from None
-        except (source_registration.Refused, ValueError):
             raise unavailable() from None
 
 
@@ -104,15 +125,11 @@ async def require_operator(
 ) -> source_registration.AdminPermit:
     if source.credential_mode != "crawl" or not request_work.mark_mirrored():
         raise unavailable()
-    # Remove and sync_now call this outside `private()`: refuse here as it would.
-    try:
+    # Every caller but `check` calls this outside `private()`: refuse here as it would.
+    # Each asks it before it writes (remove's ask under the lease follows only link
+    # retractions, which a refusal marks pending again), so its 503 is safe to resend.
+    with _refusals(retryable=True):
         return await source_registration.current_permit(crawl_authority.scope(source), fresh=fresh)
-    except login.SignInUnavailable:
-        raise BackendUnavailableError(
-            "crawl source standing unavailable", operation="crawl"
-        ) from None
-    except (source_registration.Refused, ValueError):
-        raise unavailable() from None
 
 
 @dataclasses.dataclass
@@ -247,6 +264,8 @@ async def add(
     kind: str,
     config: dict[str, Any],
     items: list[dict[str, Any]],
+    tier: str,
+    tier_override: str,
 ) -> KnowledgeSourceAddOutput:
     set_query_tag("knowledge.crawl.add")
     if kind != "gdrive":
@@ -269,6 +288,8 @@ async def add(
             crawl_options=_options(input.crawl_options.model_dump()),
             discover_org_wide=bool(input.discover_org_wide),
             created_by=acting_subject(),
+            tier=tier,
+            tier_override=tier_override,
         )
         if not input.dry_run:
             # A shape an older build cannot list waits for the fleet, before the proof.

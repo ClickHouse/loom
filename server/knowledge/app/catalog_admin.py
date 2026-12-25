@@ -66,7 +66,6 @@ from server.operations.base import Role
 from server.settings import settings
 
 CATALOG_CARDS_MIGRATION: Final = 284  # the migration that creates the card table
-_IDENTITY = frozenset({"org", "namespace", "name"})
 # The pydantic rules whose message names the rule and its bounds, never the value; a
 # validator's own text (`value_error`, `assertion_error`, a custom type) may quote it.
 _RULE_ERRORS: Final = frozenset(get_args(ErrorType)) - {"value_error", "assertion_error"}
@@ -334,22 +333,10 @@ def card_fields_sent(input: BaseModel, fields: Sequence[str] = CARD_FIELDS) -> d
     return {f: v for f in fields if (v := getattr(input, f, None)) is not None}
 
 
-def sent_fields(input: KnowledgeSourceUpdateInput) -> set[str]:
-    """The fields an update sends beside the source's name. A sent field counts unless its
-    value is the field's default, so `paused: false` counts (its default is None) while
-    `add_items: []` does not."""
-    fields = type(input).model_fields
-    return {
-        f
-        for f in input.model_fields_set - _IDENTITY
-        if getattr(input, f) != fields[f].get_default(call_default_factory=True)
-    }
-
-
 def require_card_alone(input: KnowledgeSourceUpdateInput) -> None:
     """Card fields go in a call of their own: one atomic write under one role
-    (`sent_fields`)."""
-    other = sorted(sent_fields(input) - set(CARD_FIELDS))
+    (`domain.changed_fields`)."""
+    other = sorted(domain.changed_fields(input) - set(CARD_FIELDS))
     if other:
         raise BadConfigError(
             f"the card fields ({', '.join(CARD_FIELDS)}) are set in their own call: send "

@@ -315,6 +315,8 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
     monkeypatch.setattr("server.knowledge.app.source_push.retire", no_push)
     # No source has a card unless a test gives it one.
     monkeypatch.setattr(catalog_store, "read_cards", no_cards)
+    # A new mirrored assignment needs mirrored sources on (`sources.mirror_refusal`).
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     return fake
 
 
@@ -1434,6 +1436,38 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
         assert (refused.value.status_code, refused.value.to_detail()["code"]) == (503, "OVERLOADED")
     assert len(registry.written) == written
     assert registry.queue == {}
+
+
+def test_a_new_mirrored_assignment_or_a_switch_to_one_needs_mirrored_sources(
+    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored assignment, its preview, or a switch of a namespace source to
+    `access: mirrored` is taken with mirrored sources off, or a mirrored assignment sent
+    again, which keeps its worker's turns, is refused."""
+
+    def refused(call: Any, name: str) -> dict[str, Any]:
+        with pytest.raises(LoomServerError) as caught:
+            call(name=name, access="mirrored")
+        assert caught.value.status_code == 422
+        return caught.value.to_detail()
+
+    assert _assign(access="mirrored").created is True
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", False)
+    assert _assign(access="mirrored").changed is False
+    assert _preview(access="mirrored").access_rule.reader_policy == (
+        domain.POLICY_SOURCE_PERMISSION_CHECKED
+    )
+    written = len(registry.written)
+    for call in (_assign, _preview):
+        detail = refused(call, "other")
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
+        assert "knowledge_mirrored_sources_enabled" in detail["message"]
+    assert _assign(name="plain").created is True
+    for call in (_assign, _preview):
+        detail = refused(call, "plain")
+        assert detail["reason"] == "mirrored_sources_off"
+    assert len(registry.written) == written + 1
+    assert registry.rows["plain"].access == domain.NAMESPACE_ACCESS
 
 
 def test_a_mirrored_assignment_names_the_rollout_beside_a_process_without_the_subject_column(

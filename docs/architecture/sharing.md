@@ -556,6 +556,14 @@ table by a computed name (a table function or a dictionary), so a statement read
 only by spelling its name, and only an escape in a quoted identifier spells it otherwise.
 The text is not lexed, so a quote or comment form that ClickHouse reads otherwise than a
 scan (a Unicode quote, a `$` inside a name) hides nothing.
+A read of a
+[tracker binding on Loom's store](../features/tracker/loom-store.md#who-reads-what)
+serves no item where a class is hidden from the request in a read namespace it reads, as
+its rows are projected in SQL and none is masked: the tracker op answers as for a tracker
+that cannot serve, and `degraded` says `tracker: field_class_not_granted` and names the
+namespace and the class as far as a note's bound holds them. Declarations or grants that
+cannot be read refuse the read as for a tracker that cannot serve too, with no 503. The
+binding's `health` figures are counts and are served.
 A mirrored copy is masked by its namespace's declarations, a derived shadow by its
 target's. Each process keeps an org's declarations as it keeps a grant map, until a
 profile apply that changes them moves the org's `field_classes` watermark, and a mirror's
@@ -853,6 +861,20 @@ the same map. With auth off, which runs no gate, both do.
 A collection's name, not a lookup, decides that it is one, so a namespace that already
 used the `col-` prefix admits only a platform admin after the upgrade; the server logs the
 active ones at boot.
+
+A revoke of `everyone` or `public`, and a move out from under a parent granted to everyone,
+also narrow what other places serve: rows written into them from this collection carry a
+removal of it, which lapses with the grant, and from then on those rows reach only readers
+of the collection, within the same poll interval and with no row rewritten
+([lapsed removals](labels.md#lapsed-removals)). `grants.revoke` with `dry_run: true`
+reports them first and changes nothing: it refuses wherever the revoke would, then lists
+each place the caller reads whose rows the revoke would withhold, with their estimated
+count (`withheld`, at most 200 places, `withheld_truncated` past them). The count is the
+removal summary's estimate of head rows, each with its chunks, embeddings and fields, over
+the place and its derived shadow, so it can include shadow rows the caller cannot read; a
+place with an entry not counted yet is listed with `counted: false`, its count a lower
+bound. A place the caller does not read is left out with no trace. Another subject's dry
+run answers an empty list.
 
 ## Read cost
 

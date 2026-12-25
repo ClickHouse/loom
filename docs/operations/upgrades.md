@@ -1017,6 +1017,28 @@ sent during the rollout does depends on the release it upgrades from:
 
 Once every replica runs this release, a switch is served from the next request.
 
+## Tracker feed retention
+
+A repository of a [feed record](../features/tracker/github-feed.md#retention) can follow
+the retention and first-run window of the knowledge table source that reads its
+documents. It needs record version 8, which adds `feed_retention`. No migration of
+Loom's database is involved. Upgrade in this order:
+
+1. Roll out this release to every scheduled feed job. A feed job of the earlier release
+   refuses a version-8 record at its first read, and a writer that holds `ALTER DELETE`.
+2. Run `loom tracker-feed init` once with the record's usual flags. It creates
+   `feed_retention` and writes the version-8 owner row; an earlier build cannot read
+   the record again.
+3. To follow a source, check that the record's ClickHouse runs 25.3 or later: the reads
+   that decide a bound repository's scans and deletes send the
+   `use_query_condition_cache` setting, which an earlier server refuses as unknown, so
+   `retention --follow` refuses such a server. Grant the writer `ALTER DELETE`
+   on the record's database and run, for each repository,
+   `loom tracker-feed retention --org <org> --source <tracker source> --writer-user <writer> --repo <repository> --follow <namespace>/<name>`.
+   The next `sync` of the repository retires its items past the source's retention, at
+   most 5,000 a run. A record none of whose repositories follows a source needs no new
+   grant and keeps its whole history.
+
 ## The reserved subject `public`
 
 From this release `public` is a reserved grant subject, kept for writes. No grant is
@@ -1318,6 +1340,50 @@ follow from builds that predate them:
   rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
   a label set that holds the user's entry in a bot's form, and its census does not count
   that set.
+
+## Removals that lapse on a grant to the public
+
+A release decides whether a removal lapsed from the grants to the public too ([lapsed
+removals](../architecture/labels.md#lapsed-removals)): once the public reaches a target (a
+`public` grant on it or `public` in its repository's audience grants, or either on every
+namespace of a working namespace's default label), its rows' `everyone` and
+`org_readable` removals lapse, and a `public` removal holds while its namespace keeps the
+grant. A replica of the previous build reads no grant to the public: it serves those rows
+as before the grant, and hides every row that carries a `public` removal from a reader who
+cannot read the namespace the removal names. During a rolling
+upgrade the two builds answer such a row differently until every replica runs the new one;
+the lapses both builds share (`everyone` revoked, a move, a narrowed default label, an
+erased namespace) apply on every replica. `grants.revoke` with `dry_run` is refused by a
+replica of the previous build, which names the field it does not know, so a dry run never
+revokes. Neither does a replica of the previous build list in a repository's audience
+grants dry run the rows a change of `public` there withholds (`withheld`).
+
+The same facts change what a labelled write stores on the new build. A write that read a
+collection granted to the public, or a repository whose audience grants name the public,
+stores a `public` removal of it in place of a label entry, and a write into a target the
+public reaches keeps a collection granted to everyone as a label entry in place of an
+`everyone` removal. Until every replica runs the new build, a replica of the previous one
+hides a row carrying such a `public` removal from every reader of the target who cannot
+read the namespace the removal names.
+
+The new build labels every copy ([the copy's
+label](../architecture/copy-rules.md#the-copys-label)) and stores a copy whose label names
+a namespace in the destination's derived shadow. A copy rule's run on a replica of the
+previous build reads the destination under its own name only. It does not see a copy in
+the shadow, and proposes the same source a second time, in the destination itself with no
+label. Like every copy a rule makes, that proposal is served to no reader until a review
+accepts it, and runs of the new build leave it as it is. A source a rule proposes twice
+during the upgrade has one proposal of each kind: accepting the one in the destination
+itself serves the source's content to every reader of the destination.
+
+A replica of the previous build still refuses what the new one copies with a label: a
+source row that carries a label or a removal (422 `LABELLED_COPY_REFUSED`, a rule's
+`labelled`), and a source namespace with a default label (422 `VALIDATION_FAILED`, reason
+`source_labelled`, and a rule out of one stands `restricted`). A copy that replica refused
+during the upgrade writes nothing, and is asked again once every replica runs the new
+build. The new build's dashboard and `loom copy-rule run` no longer word the rule's
+`labelled` and `labelled_copy_refused`: a run that replica answered lists such a memory as
+held back for a reason the dashboard does not know, and the CLI prints the code.
 
 ## The speaker erasure request
 
@@ -3733,16 +3799,19 @@ upstream ids and mirrors).
 
 ### Rolling back below the label releases
 
-Four releases are named by their migrations: the release that reads labels (migration
+Five releases are named by their migrations: the release that reads labels (migration
 350), the release that writes them (migration 394), the release that reads a
-working-memory block in a shadow (migration 408) and the release whose derived rows carry
-removals (migration 420). A build below the derived release serves a thread title, a
-link, a facet or a derivation record that carries removals to every reader of its
-namespace; a build below the block release reads a block under its namespace alone; a
-build below the writing release stores a bot's write without the label its reads call
-for; a build below the reading release serves labelled rows to every reader of the
-namespace. Before any rollback, run the check on the build you roll back from, with the
-target build's schema version (its `loom doctor --json` prints `schema_version`):
+working-memory block in a shadow (migration 408), the release whose derived rows carry
+removals (migration 420) and the release that checks a label's per-item entries
+(migration 427). A build below the per-item release serves a row whose label carries
+items to every reader its other entries admit; a build below the derived release serves a
+thread title, a link, a facet or a derivation record that carries removals to every
+reader of its namespace; a build below the block release reads a block under its
+namespace alone; a build below the writing release stores a bot's write without the label
+its reads call for; a build below the reading release serves labelled rows to every
+reader of the namespace. Before any rollback, run the check on the build you roll back
+from, with the target build's schema version (its `loom doctor --json` prints
+`schema_version`):
 
 ```bash
 loom doctor --rollback-to 340
@@ -3785,14 +3854,19 @@ Follow its lines:
   those threads again with `conversation.update`, which stores a title with no removals,
   declassify or erase the documents the other rows came from, or roll forward instead. Its
   ClickHouse read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
+- `rollback_per_item_rows`, below the per-item release, fails while a shadow row's label
+  set carries per-item entries. Under the Postgres memory authority it fails while any
+  label set carries them, read from Postgres, since ClickHouse may not yet hold every row
+  Postgres committed. Its ClickHouse reads wait up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S`
+  too. Erase those rows first, or roll forward instead.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.
 
-Ledger rows for private namespaces may be absent; the audit rows of `memory.set` and
-`knowledge.upsert` cover those writes, and the registered-bot warning lists every bot that
-could still write. On a build at or above the reading release, labelled rows stay hidden
-from every read until the roll-forward.
+Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
+`knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
+the registered-bot warning lists every bot that could still write. On a build at or above
+the reading release, labelled rows stay hidden from every read until the roll-forward.
 
 A `namespace.snapshot` payload taken once every live process ran migration 420 holds each
 labelled memory with its label fields. A build below the derived release ignores them: its

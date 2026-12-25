@@ -11,15 +11,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, NamedTuple, cast
 
 from server.core import ch, label_scope
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.datetimes import naive_utc_now_ms
+from server.core.label_scope import SUMMARY_COLUMNS, RemovalRule, SummaryEntry
 
 SETS: Final = "loom.label_sets"
 REMOVALS: Final = "loom.label_removals"
-# A waited insert: a majority of the replicas hold it before the row that needs it is written.
-_WRITE_SETTINGS: Final = {"insert_quorum": "auto", "insert_quorum_parallel": 0, "async_insert": 0}
+# Every column of a summary row a write sets; `version` is its insert time.
+REMOVAL_COLUMNS: Final = ("org", *SUMMARY_COLUMNS)
 # One removal entry of a target: (removed namespace, its incarnation, the rule).
 RemovalKey = tuple[str, int, str]
 # not a setting: the entries one write's label may carry is far below it
@@ -70,11 +72,17 @@ async def insert_set(
     *,
     actor: str,
     held: Mapping[str, Any] | None,
+    item_set_id: int = 0,
+    item_count: int = 0,
 ) -> None:
-    """Store one label set of `shadow`, live, with every column but the table's version. A
-    set made live again keeps the `first_at` and `actor` of the row it replaces (`held`),
-    as the Postgres authority keeps them. Two writers that store a new set at once each
-    stamp their own, and the newer row stays: the set is the same."""
+    """Store one label set of `shadow`, live, with every column but the table's version:
+    the entries `label_set_id` stands for and the item set it carries with its size (0 for
+    none, `label_item_sets`). A set made live again keeps the `first_at` and `actor` of the
+    row it replaces (`held`), as the Postgres authority keeps them. Two writers that store a
+    new set at once each stamp their own, and the newer row stays: the set is the same.
+    Raises ValueError for a set that carries items under another id than its label's
+    (`label_scope.refuse_misnamed_set`)."""
+    label_scope.refuse_misnamed_set(label_set_id, entries, item_set_id)
     row = {
         "org": org,
         "namespace": shadow,
@@ -83,8 +91,10 @@ async def insert_set(
         "first_at": held["first_at"] if held else naive_utc_now_ms(),
         "actor": held["actor"] if held else actor,
         "removed": 0,
+        "item_set_id": item_set_id,
+        "item_count": item_count,
     }
-    await ch.get_client().insert(SETS, [row], settings=dict(_WRITE_SETTINGS))
+    await ch.get_client().insert(SETS, [row], settings=sequential_quorum_insert_settings())
 
 
 async def removal_entries(
@@ -110,6 +120,22 @@ async def removal_entries(
     }
 
 
+def removal_row(org: str, entry: SummaryEntry) -> dict[str, Any]:
+    """The summary row of `entry`, every column of `REMOVAL_COLUMNS`: the one row every
+    writer of the summary builds, a labelled write's and the recount's."""
+    return {
+        "org": org,
+        "namespace": entry.target,
+        "removed_namespace": entry.namespace,
+        "incarnation": entry.incarnation,
+        "rule": entry.rule,
+        "est_rows": entry.est_rows,
+        "counted_at": entry.counted_at,
+        "cleared": int(entry.cleared),
+        "actor": entry.actor,
+    }
+
+
 async def insert_removals(
     org: str, target: str, entries: Sequence[tuple[RemovalKey, HeldRemoval | None]], *, actor: str
 ) -> None:
@@ -117,35 +143,36 @@ async def insert_removals(
     An entry made live again keeps the estimate, count time and actor of the row it
     replaces, as the Postgres authority keeps them; a new one has no estimate yet."""
     now = naive_utc_now_ms()
-    rows: list[dict[str, Any]] = [
-        {
-            "org": org,
-            "namespace": target,
-            "removed_namespace": namespace,
-            "incarnation": incarnation,
-            "rule": rule,
-            "est_rows": held.est_rows if held else 0,
-            "counted_at": held.counted_at if held else now,
-            "cleared": 0,
-            "actor": held.actor if held else actor,
-        }
+    rows = [
+        removal_row(
+            org,
+            SummaryEntry(
+                target,
+                namespace,
+                incarnation,
+                cast("RemovalRule", rule),
+                held.est_rows if held else 0,
+                counted_at=held.counted_at if held else now,
+                actor=held.actor if held else actor,
+            ),
+        )
         for (namespace, incarnation, rule), held in entries
     ]
     if rows:
-        await ch.get_client().insert(REMOVALS, rows, settings=dict(_WRITE_SETTINGS))
+        await ch.get_client().insert(REMOVALS, rows, settings=sequential_quorum_insert_settings())
 
 
-def _carrying_tables() -> list[str]:
-    """Every table whose rows carry removal entries: the heads, their versions, the rows
-    beside them and the derived rows."""
-    return sorted(
-        {
-            *label_scope.LABELLED_TABLES,
-            *label_scope.LABELLED_HISTORY,
-            *label_scope.DEPENDENT_TABLES,
-            *label_scope.CARRYING_DERIVED,
-        }
-    )
+# Every table whose rows carry removal entries: the heads, their versions, the rows beside
+# them and the derived rows. `loom reconcile` reads them all, and the label upkeep's count
+# all but those it names (`label_removals.counted_tables`).
+CARRYING_TABLES: Final = frozenset(
+    {
+        *label_scope.LABELLED_TABLES,
+        *label_scope.LABELLED_HISTORY,
+        *label_scope.DEPENDENT_TABLES,
+        *label_scope.CARRYING_DERIVED,
+    }
+)
 
 
 async def carried_removals() -> list[tuple[str, str, str]]:
@@ -157,7 +184,7 @@ async def carried_removals() -> list[tuple[str, str, str]]:
     rows = " UNION DISTINCT ".join(
         f"SELECT org, namespace, arrayJoin(reach_removed) AS entry FROM {t} "
         "WHERE notEmpty(reach_removed)"
-        for t in _carrying_tables()
+        for t in sorted(CARRYING_TABLES)
     )
     with ch.query_tag("labels.carried_removals"), ch.sequential_reads():
         found: Iterable[dict[str, Any]] = await ch.get_client().query_all(

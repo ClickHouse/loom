@@ -13,9 +13,13 @@ the target, so it also refuses while a shadow row, a row with removal entries or
 namespace default label exists. Below the release whose derived rows carry removals
 (`label_scope.DERIVED_LABEL_MIGRATION`) a build reads those rows with no label condition,
 so the check refuses while a thread title, a link, a facet or a derivation record carries
-removals. Every line reads with the deployment's credentials: ClickHouse, and the
-registered bots, the working-memory blocks and the thread heads from Postgres under the
-Postgres authority, which holds them there. It needs no running server
+removals. Below the release that checks a label's per-item entries
+(`label_scope.PER_ITEM_LABEL_MIGRATION`) a build would serve a row whose label carries
+items to every reader its other entries admit, so the check refuses while a shadow row's
+label set carries items, and under the Postgres memory authority while any label set
+carries items. Every line reads with the deployment's credentials: ClickHouse, and the
+registered bots, the working-memory blocks, the thread heads and the label sets from
+Postgres under the Postgres authority, which holds them there. It needs no running server
 (docs/operations/upgrades.md).
 """
 
@@ -28,7 +32,7 @@ from typing import Any
 
 from server.auth.machines import TOKEN_TTL
 from server.cli.doctor import FAIL, PASS, WARN, _doctor_ch_query, _doctor_pg_read
-from server.core import instances, naming, pg
+from server.core import instances, naming, pg, set_ids
 from server.core.ch import decision_reads, sequential_reads
 from server.core.label_scope import (
     CARRYING_DERIVED,
@@ -36,6 +40,7 @@ from server.core.label_scope import (
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
+    PER_ITEM_LABEL_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
 from server.knowledge.domain.item_links import ENDS_TABLE
@@ -123,16 +128,17 @@ LIMIT {_READ_MAX}"""
 
 # Writers under the bot rule, from the audit rows of the writes that compute a label,
 # which the ledger's private-namespace rule never drops: a point write's, a bulk write's
-# (its own, and one per entry written alone), and a source upload's or batch's. Grouped
-# by the `actor` column, the writer's subject with its kind's prefix (`trust.actor_for`):
-# the alias is `writer`.
+# (its own, and one per entry written alone), a source upload's or batch's and a copy's.
+# Grouped by the `actor` column, the writer's subject with its kind's prefix
+# (`trust.actor_for`): the alias is `writer`.
 _AUDIT_WRITERS = f"""
 SELECT org, actor AS writer,
        toUnixTimestamp64Milli(now64(3)) - toUnixTimestamp64Milli(max(ts)) AS age_ms
 FROM loom.audit_log
 WHERE event_type IN ('memory.set', 'memory.bulk_set', 'memory.import', 'knowledge.upsert',
                      'knowledge.bulk_add', 'knowledge.source.worker.put',
-                     'knowledge.source.worker.put_batch')
+                     'knowledge.source.worker.put_batch', 'memory.copy_to',
+                     'memory.cross_promote')
   AND ts >= now64(3) - toIntervalSecond({{window:UInt32}})
   AND JSONExtractString(subject, 'writer_rule') = 'bot'
 GROUP BY org, actor
@@ -173,6 +179,19 @@ FROM loom.working_memory
 WHERE right(namespace, length($1)) = $1
 ORDER BY org, namespace, agent, block_key
 LIMIT {_READ_MAX}"""
+
+# The label sets that carry items. A label's items take part in its id, so the id alone
+# tells a row that carries them.
+_ITEM_LABEL_SETS = "SELECT DISTINCT label_set_id FROM loom.label_sets WHERE item_set_id != 0"
+# Whether a label set carries items, in the Postgres twin.
+_PG_ITEM_LABEL_SET = "SELECT 1 FROM loom.label_sets WHERE item_set_id != 0 LIMIT 1"
+
+# The shadow rows of one labelled table by label set: row metadata alone.
+_SHADOW_ROWS_BY_SET = """
+SELECT label_set_id, count() AS n
+FROM {table}
+WHERE endsWith(namespace, {suffix:String})
+GROUP BY label_set_id"""
 
 
 def _names(names: Sequence[str], total: int = 0) -> str:
@@ -415,6 +434,56 @@ def _derived_state_line(query: Query, heads: Callable[[], int] | None) -> Line:
     return ("rollback_derived_state", PASS, "no derived row carries removals")
 
 
+def _pg_label_sets(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """`sql` on the Postgres twin, where the label sets live under its authority."""
+
+    async def read(conn: Any) -> list[dict[str, Any]]:
+        return [dict(r) for r in await conn.fetch(sql)]
+
+    return _doctor_pg_read(read)
+
+
+def _per_item_rows(query: Query) -> int:
+    """The shadow rows whose label set carries items, both read on ClickHouse: an item set
+    no row names any more holds no rollback back."""
+    carrying = {set_ids.u64(int(r["label_set_id"])) for r in query(_ITEM_LABEL_SETS, {})}
+    rows = 0
+    if carrying:
+        for table in sorted(LABELLED_TABLES):
+            by_set = query(
+                _SHADOW_ROWS_BY_SET.replace("{table}", table), {"suffix": naming.SHADOW_SUFFIX}
+            )
+            rows += sum(
+                int(r["n"]) for r in by_set if set_ids.u64(int(r["label_set_id"])) in carrying
+            )
+    return rows
+
+
+def _per_item_line(query: Query, pg_query: Query | None) -> Line:
+    """FAIL while a shadow row's label set carries items. Under the Postgres memory
+    authority (`pg_query`) ClickHouse may not yet hold a row Postgres committed, so the
+    line FAILs while any label set carries items."""
+    try:
+        if pg_query is None:
+            rows = _per_item_rows(query)
+            found = f"{rows} shadow row(s) carry per-item entries" if rows else ""
+        elif pg_query(_PG_ITEM_LABEL_SET, {}):
+            found = "label sets carry per-item entries, and the rows that carry them"
+        else:
+            found = ""
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("rollback_per_item_rows", FAIL, f"could not read the per-item labels: {e}")
+    if not found:
+        return ("rollback_per_item_rows", PASS, "no row carries per-item entries")
+    return (
+        "rollback_per_item_rows",
+        FAIL,
+        f"{found} an older build would serve by namespace alone; a build below migration "
+        f"{PER_ITEM_LABEL_MIGRATION} runs no item's check. Erase those rows first, or roll "
+        "forward instead.",
+    )
+
+
 def _pg_thread_heads() -> int:
     from server.knowledge.store import pg_threads
 
@@ -436,20 +505,23 @@ def rollback_checks(
     query: Query | None = None,
     bots: Bots | None = None,
     pg_heads: Callable[[], int] | None = None,
+    pg_query: Query | None = None,
 ) -> list[Line]:
     """The `rollback_*` doctor lines for a rollback to a build at `target_schema`. Each
     statement is a decision read with sequential consistency; a line whose read fails
     FAILs (the registered bots' WARN says it could not read them and lists none), so the
     check never passes on an unread store. The bot writers', the labelled state's and the
     derived rows' reads wait up to `doctor_rollback_scan_timeout_s` seconds, as does the
-    working-memory blocks' read on ClickHouse. `query`, `bots` and `pg_heads` (the Postgres
-    thread heads that carry removals) stand in for ClickHouse, the bot registry and
+    working-memory blocks' read on ClickHouse, and the per-item rows'. `query`, `bots`,
+    `pg_heads` (the Postgres thread heads that carry removals) and `pg_query` (the label
+    sets under the Postgres authority) stand in for ClickHouse, the bot registry and
     Postgres in tests."""
     lines = [_target_line(target_schema)]
-    if lines[0][1] == FAIL or target_schema >= DERIVED_LABEL_MIGRATION:
+    if lines[0][1] == FAIL or target_schema >= PER_ITEM_LABEL_MIGRATION:
         return lines
     if pg_heads is None and pg.enabled():
         pg_heads = _pg_thread_heads
+    pg_read = (pg_query or _pg_label_sets) if pg.enabled() else None
     scan: Query = query or _reads(settings.doctor_rollback_scan_timeout_s)
     with sequential_reads(), decision_reads():
         if target_schema < WRITE_LABELS_MIGRATION:
@@ -460,5 +532,7 @@ def rollback_checks(
             lines.append(_label_state_line(scan))
         if target_schema < LABELLED_BLOCKS_MIGRATION:
             lines.append(_labelled_blocks_line(scan))
-        lines.append(_derived_state_line(scan, pg_heads))
+        if target_schema < DERIVED_LABEL_MIGRATION:
+            lines.append(_derived_state_line(scan, pg_heads))
+        lines.append(_per_item_line(scan, pg_read))
     return lines

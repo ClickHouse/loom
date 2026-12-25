@@ -18,6 +18,7 @@ from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
@@ -55,6 +56,7 @@ TRANSIENT_TABLES = {
     "instance_transfer_orgs": "the orgs a transfer names, kept a day past its ledger row",
     "events": "the raw event stream; the per-event views copy what is kept",
     "knowledge_source_stats": "catalogue counts and clocks per refresh generation, rebuilt",
+    "knowledge_source_passes": "per-pass counts, codes and times, no content, kept 90 days",
     "search_trace_log": "a per-search trace for tuning, not a record anyone wrote",
     "search_misses": "the searches that found nothing, kept to group into knowledge gaps",
     "knowledge_gaps": "the gaps grouped from the misses, rebuilt daily",
@@ -522,7 +524,13 @@ def test_the_journal_files() -> None:
         "421_source_controls_backfill.sql",
         "422_memory_webhook_tag.sql",
         "423_owner_notice_gate.sql",
-        "424_person_address_history.sql",
+        "424_knowledge_source_tier.sql",
+        "425_worker_originals_gate.sql",
+        "426_knowledge_source_passes.sql",
+        "427_label_item_sets.sql",
+        "428_entity_catalog_gate.sql",
+        "429_live_source_tier.sql",
+        "430_person_address_history.sql",
     ]
 
 
@@ -553,6 +561,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
     assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
+    assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
 
 

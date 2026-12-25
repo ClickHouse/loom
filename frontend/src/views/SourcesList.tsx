@@ -107,6 +107,7 @@ import {
 import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
+import { SET_THE_TIER, tierLine } from "../lib/environmentTiers";
 import { hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -233,6 +234,8 @@ type State =
       selfService: boolean;
       /** A slack source may read private channels of a restricted place here. */
       slackPrivateChannels: boolean;
+      /** Such a source may keep its private channels for each channel's members here. */
+      slackPrivateChannelMembers: boolean;
       /** A tracker source may keep its private teams for each team's members here. */
       linearPrivateTeamMembers: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
@@ -325,14 +328,22 @@ function SourceRow({
   const turn = typeof s.worker?.status === "string" ? s.worker : null;
   // Its copies are stored and no read serves them: how many, since when, and when they go.
   const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld);
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, Date.now(), s.tier_check);
   // Its last full listing dropped more copies than one turn may retire: they stay in
   // search until someone accepts the loss.
   const held = assigned ? absentHeldLine(s.sync) : "";
+  // Its sync stopped because Loom couldn't read what governs its documents, or for its tier.
+  const reason = s.sync.status === "blocked" ? (s.sync.reason ?? "") : "";
+  const stopped = BLOCKED_ACTION.get(reason);
   // What an assigned source waits for, in words: its badge alone would hide the remedy.
-  // The withheld line and the held line are shown below whatever the badge says.
+  // The withheld line, the held line and the stopped line, which reads as the badge's tip,
+  // are shown below whatever the badge says.
   const waits =
-    assigned && (badge.tone === "warn" || badge.tone === "danger") && badge.tip !== withheld && badge.tip !== held
+    assigned &&
+    !stopped &&
+    (badge.tone === "warn" || badge.tone === "danger") &&
+    badge.tip !== withheld &&
+    badge.tip !== held
       ? badge.tip
       : "";
   const expired = assigned ? copiesExpired(s.sync, s.created_at) : "";
@@ -380,9 +391,6 @@ function SourceRow({
   const daysLine = retentionLine(s);
   const retention = daysLine || retentionSummary(s);
   const undated = daysLine ? (s.retention_unknown_time ?? 0) : 0;
-  // Its sync stopped because Loom couldn't read what governs its documents.
-  const reason = s.sync.status === "blocked" ? (s.sync.reason ?? "") : "";
-  const stopped = BLOCKED_ACTION.get(reason);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
@@ -564,7 +572,7 @@ function SourceRow({
         )}
         {stopped && (
           <div className="text-xs text-text-muted break-words">
-            {BLOCKED_LINE[reason]}
+            {(stopped === "tier" && tierLine(s.tier_check)) || BLOCKED_LINE[reason]}
             {admin && (
               <>
                 {" "}
@@ -573,13 +581,23 @@ function SourceRow({
                   type="button"
                   size="sm"
                   disabled={!idle}
-                  onClick={stopped === "retention" ? onSaveRetention : stopped === "rules" ? onSaveRules : onCheckAgain}
+                  onClick={
+                    stopped === "retention"
+                      ? onSaveRetention
+                      : stopped === "rules"
+                        ? onSaveRules
+                        : stopped === "tier"
+                          ? onOpen
+                          : onCheckAgain
+                  }
                 >
                   {stopped === "retention"
                     ? "Save the retention settings again"
                     : stopped === "rules"
                       ? RULE_WORDS.saveAgain
-                      : "Check again"}
+                      : stopped === "tier"
+                        ? SET_THE_TIER
+                        : "Check again"}
                 </Link>
               </>
             )}
@@ -819,6 +837,7 @@ function ScopedSourcesList({
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
           slackPrivateChannels: r.slack_private_channels === true,
+          slackPrivateChannelMembers: r.slack_private_channel_members === true,
           linearPrivateTeamMembers: r.linear_private_team_members === true,
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
@@ -1315,6 +1334,7 @@ function ScopedSourcesList({
             noun={place.noun}
             allowShared={manageable}
             slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
+            slackPrivateChannelMembers={state.kind === "ready" && state.slackPrivateChannelMembers}
             linearPrivateTeamMembers={state.kind === "ready" && state.linearPrivateTeamMembers}
             onOpenChange={(v) => {
               if (!v) setAdding(false);

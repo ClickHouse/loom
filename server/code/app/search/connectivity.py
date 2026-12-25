@@ -12,20 +12,22 @@ from typing import Any, Literal
 from starlette.exceptions import HTTPException
 
 from server.code.api.models_common import _safe_path
-from server.code.app import fan_in
+from server.code.app import fan_in, shipments
 from server.code.app.index.denylist import default_denylist, denylist_for, takes_path
 from server.code.app.search.priors import asks_for_tests, is_generated_file, query_names_file
 from server.code.app.search.state import _SearchState
 from server.code.app.spans import code_span
-from server.code.app.stable_head import at_stable_head
 from server.code.app.symbol.resolve import _indexed_commit
 from server.code.domain.connectivity import Neighborhood, blend, connections, personalized, support
 from server.code.domain.extract.tokenize import code_tokens
+from server.code.domain.index.graph_stamp import STAMP_KEYS
 from server.code.domain.index.repos import repo_for_namespace
+from server.code.domain.index.state import REPAIR_KEYS, IndexState
 from server.code.domain.index.test_gate import is_test_path
 from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core import ch
+from server.core.background import gather_or_cancel
 from server.core.errors import BackendUnavailableError, LoomServerError, OverloadedError
 from server.observability import degradations
 
@@ -50,6 +52,7 @@ _GapReason = Literal[
     "incomplete graph",
     "index changed",
     "node limit",
+    "repair pending",
     "read limit",
     "stale call",
     "stale compiler index",
@@ -92,27 +95,49 @@ def _roots(
     # A compound identifier contributes one concept, even when several definitions
     # match its parts. Two overloads of a spelling cannot start a walk.
     terms = [word for word in re.findall(r"[A-Za-z_]\w+", query) if len(word) >= 3]
-    concepts = {token: word.lower() for word in terms for token in code_tokens(word)}
+    # A subtoken can belong to several terms. An exact match may have already
+    # claimed one of them when a partial name needs the other.
+    concepts: dict[str, list[str]] = {}
+    for word in sorted(set(terms), key=lambda w: (len(w), w)):
+        for token in code_tokens(word):
+            concepts.setdefault(token, []).append(word.lower())
     whole = {word.lower() for word in terms}
     exact: set[str] = set()
     used: set[str] = set()
     names: set[str] = set()
     seeds: dict[str, CodeUnit] = {}
+    # Reserve an explicit name before a leading partial match can spend its concept.
+    literal: list[tuple[str, str, CodeUnit]] = []
+    partial: list[tuple[str, str, CodeUnit]] = []
     for unit in ranked:
         name = unit.symbol.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
-        if name.lower() in whole:
+        named = name.lower() in whole
+        if named:
             exact.add(unit.unit_id)
         sid = ids.get(unit.unit_id)
-        if not sid or sid in seeds or unit.kind != "function" or name.lower() in names:
+        if sid and unit.kind == "function":
+            (literal if named else partial).append((name, sid, unit))
+    for name, sid, unit in literal + partial:
+        if len(seeds) == _MAX_SEEDS:
+            break
+        if sid in seeds or name.lower() in names or not allowed(unit.path):
             continue
-        if len(seeds) == _MAX_SEEDS or not allowed(unit.path):
-            continue
-        matches = [
-            concepts[t] for t in code_tokens(name) if t in concepts and concepts[t] not in used
-        ]
-        if matches:
+        concept = (
+            name.lower()
+            if name.lower() in whole
+            else next(
+                (
+                    term
+                    for token in code_tokens(name)
+                    for term in concepts.get(token, [])
+                    if term not in used
+                ),
+                "",
+            )
+        )
+        if concept and concept not in used:
             seeds[sid] = unit
-            used.add(matches[0])
+            used.add(concept)
             names.add(name.lower())
     return seeds, exact
 
@@ -120,8 +145,9 @@ def _roots(
 async def _edges(
     repo: CodeRepo, org: str, ns: str, frontier: list[str], remaining: int
 ) -> list[_Row]:
-    rows = []
-    for direction, key in (("callers", "to_symbol_id"), ("callees", "from_symbol_id")):
+    per_symbol = _MAX_NEIGHBORS + 1
+
+    async def fetch(direction: str, key: str, room: int) -> list[_Row]:
         # One spare site makes a truncated read distinguishable from a complete one.
         batch = await repo.edges_for_symbols(
             org,
@@ -131,16 +157,27 @@ async def _edges(
             edge_kinds=["calls"],
             with_revision=True,
             min_confidence=0.8,
-            per_match=_MAX_NEIGHBORS + 1,
-            limit=remaining + 1,
+            per_match=per_symbol,
+            limit=room + 1,
         )
-        if len(batch) > remaining or any(
+        if len(batch) > room or any(
             n > _MAX_NEIGHBORS for n in Counter(r[key] for r in batch).values()
         ):
             raise _Gap("edge limit")
-        rows.extend(batch)
-        remaining -= len(batch)
-    return rows
+        return batch
+
+    # Only overlap reads when even both per-symbol limits fit. On a wide
+    # frontier the first read decides how much room remains for the second.
+    if len(frontier) * per_symbol * 2 <= remaining:
+        room = len(frontier) * per_symbol
+        incoming, outgoing = await gather_or_cancel(
+            fetch("callers", "to_symbol_id", room),
+            fetch("callees", "from_symbol_id", room),
+        )
+    else:
+        incoming = await fetch("callers", "to_symbol_id", remaining)
+        outgoing = await fetch("callees", "from_symbol_id", remaining - len(incoming))
+    return incoming + outgoing
 
 
 async def _definitions(
@@ -202,7 +239,8 @@ async def _walk(
         if len(seen) > _MAX_NODES:
             raise _Gap("node limit")
         new = sorted(seen - nodes.keys())
-        nodes.update(await _definitions(repo, org, ns, new, allowed))
+        if new:
+            nodes.update(await _definitions(repo, org, ns, new, allowed))
         _record(rows, nodes, calls)
         graph = connections(list(seeds), calls, limit=_MAX_NEIGHBORS)
         frontier = sorted(set(new).intersection(graph.adjacent) - seeds.keys())
@@ -314,16 +352,7 @@ async def rank_connected(
     exact.update(str(row["chunk_id"]) for row in st.definition_rows)
     work["connectivity_seeds"] = len(seeds)
 
-    attempted = False
-
-    async def build(head: str) -> _Order:
-        nonlocal attempted
-        # The query matches came from one search. A new head needs new matches too.
-        if attempted:
-            raise _Gap("index changed")
-        attempted = True
-        if not head:
-            raise _Gap("unknown index head")
+    async def build() -> _Order:
         nodes, calls, graph = await _walk(repo, org, ns, seeds, allowed)
         if graph.partial:
             work["connectivity_sampled"] = 1
@@ -350,6 +379,45 @@ async def rank_connected(
     return await _bounded_ranking(repo, org, ns, st, ranked, method, build)
 
 
+def _pin(state: IndexState | None) -> IndexState:
+    if not state or not state.get("git_head", {}).get("value"):
+        raise _Gap("unknown index head")
+    if any(state.get(k, {}).get("value", "") not in ("", "0") for k in REPAIR_KEYS):
+        raise _Gap("repair pending")
+    # Include the row versions. A repair can restore the same value in the same second.
+    return {key: state[key] for key in STAMP_KEYS if key in state}
+
+
+async def _stable_walk(
+    repo: CodeRepo, org: str, ns: str, build: Callable[[], Awaitable[_Order]]
+) -> _Order:
+    """A moved publication needs new search matches. Never retry just the walk."""
+    rnd = await shipments.begin(repo, org, [ns]) if shipments.external(org, ns) else None
+    if rnd is not None:
+        before = rnd.before[ns]
+        if rnd.watch(ns).unfinished:
+            raise _Gap("incomplete graph")
+    else:
+        before = (await repo.state_with_clock(org, [ns]))[0].get(ns)
+    pin = _pin(before)
+    with degradations.scoped() as noted:
+        order = await build()
+        kept = degradations.keepable()
+    if not kept:
+        degradations.restore(noted)
+        raise _Gap("incomplete graph")
+    if rnd is not None:
+        await rnd.settle([ns])
+        after = rnd.after[ns]
+        if rnd.watch(ns).moved(shipments.watch_of(after)):
+            raise _Gap("index changed")
+    else:
+        after = (await repo.state_with_clock(org, [ns]))[0].get(ns)
+    if _pin(after) != pin:
+        raise _Gap("index changed")
+    return order
+
+
 async def _bounded_ranking(
     repo: CodeRepo,
     org: str,
@@ -357,7 +425,7 @@ async def _bounded_ranking(
     st: _SearchState,
     ranked: list[CodeUnit],
     method: str,
-    build: Callable[[str], Awaitable[_Order]],
+    build: Callable[[], Awaitable[_Order]],
 ) -> list[CodeUnit]:
     result, work = st.result, st.work
     seconds = _MAX_SECONDS
@@ -376,6 +444,7 @@ async def _bounded_ranking(
         with (
             code_span("search.connectivity"),
             ch.stops_when_cut(),
+            ch.sequential_reads(),
             ch.checked_read_attempts(check),
             ch.statement_timeout(seconds),
             ch.statement_ceilings(
@@ -386,11 +455,9 @@ async def _bounded_ranking(
             ),
         ):
             async with asyncio.timeout(seconds):
-                (order, protected), _, kept = await at_stable_head(
-                    repo, org, ns, build, what="ranking code connections"
-                )
-        if not kept or time.monotonic() - started >= seconds:
-            raise _Gap("incomplete graph" if not kept else "deadline")
+                order, protected = await _stable_walk(repo, org, ns, build)
+        if time.monotonic() - started >= seconds:
+            raise _Gap("deadline")
         # File saturation re-sorts by fusion score. A graph-only hit has no such score.
         st.reranked = protected
         work[f"connectivity_{method}"] = 1

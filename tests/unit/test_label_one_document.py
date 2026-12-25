@@ -627,7 +627,9 @@ async def test_a_capped_shadow_serves_the_document_its_request_holds(
     does not hold stays unserved."""
     held = "c#1"
     world.put(_doc(NS, 1))
-    labelled = _doc(SHADOW, 2).model_copy(update={"input_namespaces": [held]})
+    labelled = _doc(SHADOW, 2).model_copy(
+        update={"input_namespaces": [held], "label_set_id": label_scope.label_identity([held], 0)}
+    )
     world.put(labelled)
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
@@ -636,7 +638,12 @@ async def test_a_capped_shadow_serves_the_document_its_request_holds(
 
     monkeypatch.setattr(label_scope, "_loader", loader)
     assert await source_claims.served_document(ORG, NS, URI) == labelled
-    world.put(labelled.model_copy(update={"input_namespaces": [held, "other#1"]}))
+    other = [held, "other#1"]
+    world.put(
+        labelled.model_copy(
+            update={"input_namespaces": other, "label_set_id": label_scope.label_identity(other, 0)}
+        )
+    )
     assert await source_claims.served_document(ORG, NS, URI) == world.live[NS]
 
 

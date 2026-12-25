@@ -10,7 +10,7 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 from server.code.api.models_symbol import CodeEdgeWire
-from server.code.domain.connectivity import Neighborhood
+from server.code.domain.connectivity import Neighborhood, directed_bridges
 from server.code.domain.symbol_body import retained_source_lines
 from server.code.domain.units import CodeUnit, estimate_json_tokens
 
@@ -313,15 +313,6 @@ def neighborhood(g: Graph, ranked: list[str]) -> Neighborhood:
                 adjacent[u][v] = adjacent[v][u] = neighbors[v]
                 count += 1
         frontier = following
-    # A shared sink (a logger) has two supporters too. Reward a directed bridge.
-    bridges = {
-        u
-        for u in adjacent
-        if any(
-            a != b and u in g.forward[a] and b in g.forward[u]
-            for a in seeds
-            for b in seeds
-            if a in adjacent[u] and b in adjacent[u]
-        )
-    }
+    calls = {(u, v) for u in adjacent for v in adjacent[u] if v in g.forward[u]}
+    bridges = directed_bridges(seeds, adjacent, calls)
     return Neighborhood(adjacent, seeds, degree, bridges, partial)

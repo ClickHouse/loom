@@ -1240,6 +1240,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` | `int` | `67108864` | live | Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused with 413 before any of it is stored. A replica holds about five times this in memory at once. |
+| `LOOM_KNOWLEDGE_SOURCE_WORKER_MAX_ORIGINAL_BYTES` | `int` | `268435456` | live | Largest original a source worker uploads under its turn's claim (POST /v1/knowledge.upload with X-Loom-Source-Claim), in bytes; a larger body is refused with 413, and a put naming a larger file answers `too_large` before any upload. A replica holds about five times this in memory while a worker uploads one or a put reads a transcript original back, apart from the plain uploads: lower it on a small pod. |
 | `LOOM_KNOWLEDGE_UPLOAD_TTL_SECONDS` | `int` | `86400` |  | Seconds an upload stays ingestible; the originals sweep keeps its bytes until then, and knowledge.ingest refuses it after. |
 | `LOOM_KNOWLEDGE_INGEST_ENABLED` | `bool` | `True` |  | The worker that runs ingestion jobs: extract, chunk, embed, publish. |
 | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | `int` | `0` |  | Seconds between ingestion passes while jobs wait; 0 takes the next job as soon as one ends, so the queue drains at the speed of its jobs. |
@@ -1401,6 +1402,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_LINKS_TRAVERSE_MAX_NODES` | `int` | `2500` | live | The most nodes one links read answers, the items read included, 100 to 20,000; past it the graph is cut with reason `nodes` and a `next` that reads on. |
 | `LOOM_KNOWLEDGE_LINKS_EXPAND_MAX` | `int` | `10` | live | The most linked items one search hit carries under `expand.links`, 0 to 100; a larger request `limit` is served at this value and named in `applied`, and 0 turns expansion off. |
 | `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS` | `int` | `180` | live | Days a retired entity record still resolves its address, 1 to 3,650; a record retired longer ago reads as absent. |
+| `LOOM_KNOWLEDGE_ENTITY_CATALOG_REFRESH_S` | `int` | `3600` | live | Seconds between refreshes of each entity catalogue a live source's approved spec declares, 300 to 86,400. The worker checks every minute which catalogues are due, so a change applies at the next check; a failed run also waits this long. |
 | `LOOM_KNOWLEDGE_ENTITY_SUGGESTIONS_MAX` | `int` | `10000` | live | Open entity suggestions kept per namespace, 100 to 1,000,000; past it the oldest open suggestion is dropped and counted. |
 | `LOOM_KNOWLEDGE_ENTITY_NAME_CANDIDATES_MAX` | `int` | `4` | live | Suggestions a name-only entity mention gets at most, 1 to 10, best name score first. |
 | `LOOM_KNOWLEDGE_ENTITY_RESOLUTION_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between entity suggestion passes, 60 to 86,400. |
@@ -2351,6 +2353,7 @@ Process shape, deployment, event stream and cost budgets.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_BUILD_COMMIT` | `str` | `''` |  | Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and shown in /v1/health. Empty in a source run. |
+| `LOOM_ENVIRONMENT_TIER` | `'' \| 'production' \| 'staging' \| 'development'` | `''` | live | This deployment's environment tier. A document source or a live source of another tier needs a namespace admin's override reason to be added; a document source does not sync, and a live source serves no call, while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers). |
 | `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` | `float` | `1.0` |  | Flush cadence of the loom.events queue (budget violations); also the visibility delay of those rows and the loss window on a process crash. |
 | `LOOM_EVENTS_STREAM_FLUSH_BATCH` | `int` | `500` |  | Queued telemetry rows that trigger a flush before the interval elapses. |
 | `LOOM_TRAFFIC_CLASS_REGISTRY_TTL_SECONDS` | `int` | `300` |  | How long a namespace's registry class is kept in the process cache. |

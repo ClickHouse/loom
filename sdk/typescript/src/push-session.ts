@@ -34,7 +34,7 @@
 import type { Agent } from "./agent.js";
 import type { OpInput } from "./client.js";
 import { sha256Hex } from "./digest.js";
-import { classed, LoomError, NotAppliedError } from "./errors.js";
+import { classed, LoomError, NEVER_RETRIED, NotAppliedError } from "./errors.js";
 import type { OpName } from "./generated/ops.js";
 
 /** The profile digest a push source is assigned with: SHA-256 of `loom push contract 1`. */
@@ -151,7 +151,9 @@ export interface PushErrorOptions {
  * A push turn that cannot go on. `code` names why (the server's code, such as `CLAIM_LOST`
  * or `PROVIDER_UNAVAILABLE`); `retryAfterS` is the wait before running the session again,
  * 0 for none; `documents` counts the documents the server answered before it, which a
- * session run again finds stored.
+ * session run again finds stored. A failure with a wait is a `dependency` one; one with
+ * none has the category of a code the SDK never resends, such as `configuration` for
+ * `MODEL_ENDPOINT_INSECURE`, and is `internal` for any other code.
  */
 export class PushError extends LoomError {
   readonly retryAfterS: number;
@@ -161,7 +163,8 @@ export class PushError extends LoomError {
     super(message, { code: opts.code || fallbackCode, requestId: opts.requestId, cause: opts.cause });
     this.retryAfterS = opts.retryAfterS ?? 0;
     this.documents = opts.documents ?? 0;
-    classed(this, this.retryAfterS ? "dependency" : "internal", this.retryAfterS > 0);
+    const category = this.retryAfterS ? "dependency" : (NEVER_RETRIED.get(this.code) ?? "internal");
+    classed(this, category, this.retryAfterS > 0);
   }
 }
 

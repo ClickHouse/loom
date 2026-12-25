@@ -119,6 +119,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `field_classes` in `ignored_args`, so a caller never believes a grant lists classes
     # an older replica dropped.
     "grants.create": {"field_classes": ""},
+    # A server a release behind refuses `dry_run` (`arg_check.DRY_RUN_KEYS`) and revokes
+    # nothing. Only a server without that guard would revoke the grant; its answer then
+    # carries no `dry_run`, which the SDKs report as not applied.
+    "grants.revoke": {"dry_run": "dry_run"},
     # A server a release behind runs the statement without the document sets, so a
     # statement that reads one fails, and names `doc_sets` in `ignored_args`; a current
     # one answers `doc_sets`.
@@ -176,7 +180,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},
     # A server that stores a source's card answers it in `card`. A server a release behind
     # stores no `discover_org_wide` and names it in `ignored_args`, and so for `profile`,
-    # which a dry run answers no `profile` for.
+    # which a dry run answers no `profile` for. A server that checks a source's tier
+    # answers `tier_check`.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -192,6 +197,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
         "discover_org_wide": "",
         "profile": "",
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
     },
     # A server a release behind answers the list without the unresolved-reference reports
     # and names `unresolved` in `ignored_args`; a current one answers a report on each
@@ -235,6 +242,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "reads_as": "reads_as",
         "profile": "",
         "dry_run": "",
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
     },
     # A server a release behind answers the sources of every state and kind, with an
     # unfiltered `next`, and names `states` and `kinds` in `ignored_args`.
@@ -418,6 +427,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # shape; it names `vector_class` and `scope` in `ignored_args`.
     "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
     "knowledge.vector_search_status": {"vector_class": ""},
+    # A server that checks a live source's tier answers `tier_check` on every add; one a
+    # release behind stores the source with no tier and names both fields in
+    # `ignored_args`.
+    "live.source.add": {"tier": "tier_check", "tier_override_reason": "tier_check"},
     # A server a release behind lists every author's links, as though each were the
     # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
     "memory.export_evidence": {"own": "own"},

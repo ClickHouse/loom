@@ -54,7 +54,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"exclude_data_source": []}
     base |= {"example_json": [], "clear_examples": False}
     base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
-    base |= {"recheck_after_s": None}
+    base |= {"recheck_after_s": None, "tier": None, "tier_override_reason": None}
     base |= {"profile_file": None, "apply": False, "json": False, "derivation": None}
     base |= {"mailbox": None, "attest_mailbox": [], "withdraw_attestation": []}
     base |= {"acknowledge_wide_credential": None}
@@ -206,7 +206,9 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (status, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None, org="acme", namespace="docs", server_url="http://x", progress=False
+    )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
 
@@ -225,7 +227,9 @@ def test_list_prints_the_rule_the_server_answered(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None, org="acme", namespace="docs", server_url="http://x", progress=False
+    )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
     assert json.loads(capsys.readouterr().out)["sources"][0]["access_rule"] == rule
@@ -879,6 +883,68 @@ def test_each_answer_prints_its_sentences(
     assert printed.out.splitlines() == lines and printed.err == ""
 
 
+def test_list_progress_prints_a_row_a_source(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source's complete listings, its progress, its rate or its newest good
+    pass leaves its row, a listing that ended reads as running, a mirrored source's
+    admitted documents read as the listing's, or an older server's answer is printed as a
+    table of dashes."""
+    progress = {
+        "engine": "table",
+        "scope": "all",
+        "pages_listed": 2,
+        "documents_done": 40,
+        "documents_total_estimate": 120000,
+        "rate_per_hour": 1210,
+        "listing_ended_at": "",
+    }
+    good = [{"ended_at": "2026-03-01T11:00:00+00:00"}, {"ended_at": "2026-03-01T12:00:00+00:00"}]
+    sync = {
+        "first_full_at": "2026-02-01T08:00:00+00:00",
+        "last_full_at": "2026-02-27T08:00:00+00:00",
+    }
+    orders = {"name": "orders", "sync": sync, "progress": progress, "last_good_pass": good}
+    private = {
+        "name": "private",
+        "progress": {"engine": "native", "scope": "admitted", "documents_done": 7},
+    }
+    ended = {"engine": "native", "documents_done": 1204, "listing_ended_at": sync["last_full_at"]}
+    wiki = {"name": "wiki", "sync": sync, "progress": ended}
+    _answers(monkeypatch, 200, {"sources": [orders, private, wiki]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines() == [
+        "SOURCE   ENGINE  FIRST COMPLETE             LAST COMPLETE              "
+        "PROGRESS                                  WRITTEN/H  LAST GOOD PASS",
+        "orders   table   2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
+        "40 of ~120,000 documents, 2 pages so far  1,210      2026-03-01T12:00:00+00:00",
+        "private  native  —                          —                          "
+        "7 documents you can read                  —          —",
+        "wiki     native  2026-02-01T08:00:00+00:00  2026-02-27T08:00:00+00:00  "
+        "1,204 documents                           —          —",
+    ]
+    _answers(monkeypatch, 200, {"sources": [{"name": "older", "sync": {"status": "ok"}}]})
+    assert _run(["list", "--namespace", "docs", "--org", "acme", "--progress"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err.splitlines() == [cli._NO_PROGRESS]
+
+
+def test_progress_words_take_the_singular_for_one() -> None:
+    """Fails when a count of one reads as plural, which the dashboard's words do not, or a
+    finished listing reads as running once later passes, which list only what changed,
+    wrote."""
+    one = {"items_done": 1, "items_total": 1, "documents_done": 1, "pages_listed": 1}
+    assert cli._progress_words(one) == "1 of 1 item, 1 document, 1 page so far"
+    estimated = {"documents_done": 0, "documents_total_estimate": 1}
+    assert cli._progress_words(estimated) == "0 of ~1 document so far"
+    admitted = {"scope": "admitted", "documents_done": 1}
+    assert cli._progress_words(admitted) == "1 document you can read"
+    finished = {"documents_done": 5000, "listing_ended_at": "2026-03-01T12:30:00+00:00"}
+    assert cli._progress_words(finished | {"rate_per_hour": 12}) == "5,000 documents"
+
+
 SUITE_LIST = ["list", "--namespace", "docs", "--org", "acme"]
 RECORD_RESULTS = (
     "record passing results for a hash with: loom call knowledge.suites.submit_results "
@@ -1095,6 +1161,89 @@ def test_a_held_line_escapes_the_name_the_server_answered(
     assert _run(["list", "--namespace", "docs", "--org", "acme"]) == 0
     [line] = capsys.readouterr().err.splitlines()
     assert line.startswith("HELD wiki [31m: 5 of 9 documents") and "\x1b" not in line
+
+
+def test_the_tier_flags_send_the_tier_and_its_reason_and_update_sends_inherit_as_empty(
+    tmp_path: Path, calls: list[Any]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert _run(add) == 0 and "tier" not in calls[-1][1]
+    assert _run([*add, "--tier", "staging", "--tier-override-reason", "drill"]) == 0
+    assert (calls[-1][1]["tier"], calls[-1][1]["tier_override_reason"]) == ("staging", "drill")
+    update = ["update", "--namespace", "docs", "--name", "decks"]
+    assert _run([*update, "--tier", "inherit"]) == 0
+    assert calls[-1] == ("knowledge.source.update", {"name": "decks", "tier": ""})
+    with pytest.raises(SystemExit):
+        _run([*add, "--tier", "inherit"])  # an add takes no `inherit`: none is the default
+
+
+def test_a_tier_is_given_alone(calls: list[Any], capsys: pytest.CaptureFixture[str]) -> None:
+    update = ["update", "--namespace", "docs", "--name", "decks", "--tier", "staging"]
+    assert _run([*update, "--link", LINK]) == 2 and calls == []
+    assert _run([*update, "--pause"]) == 2 and calls == []
+    assert "--tier and --tier-override-reason are given alone" in capsys.readouterr().err
+
+
+def test_an_add_refused_for_its_tier_says_how_to_add_it_anyway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    message = "source 'decks' has tier 'staging' and this deployment's tier is 'production'."
+    refusal = {
+        "detail": {
+            "code": "VALIDATION_FAILED",
+            "message": message,
+            "reason": "tier_mismatch",
+            "tier": "staging",
+            "deployment_tier": "production",
+        }
+    }
+    _answers(monkeypatch, 422, refusal)
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--link", LINK, "--credential-file", str(key), "--tier", "staging"]
+    assert _run(add) == 1
+    err = capsys.readouterr().err.splitlines()
+    assert message in err[0] and err[1] == cli._TIER_OVERRIDE_HINT
+
+
+def _tier_check(state: str) -> dict[str, Any]:
+    return {"state": state, "tier": "staging", "deployment_tier": "production"}
+
+
+def test_a_mismatch_prints_the_commands_that_resolve_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a source whose sync stopped for its tier is listed with no line, or the
+    line names a command that does not act on that namespace's source."""
+    sources = [
+        {"name": "decks", "sync": {"status": "blocked"}, "tier_check": _tier_check("mismatch")},
+        {"name": "wiki", "sync": {"status": "ok"}, "tier_check": _tier_check("override")},
+        {"name": "notes", "sync": {"status": "ok"}},
+    ]
+    _answers(monkeypatch, 200, {"sources": sources})
+    assert _run(["list", "--namespace", "docs", "--org", "acme"]) == 0
+    err = capsys.readouterr().err.splitlines()
+    tier = [line for line in err if line.startswith("TIER ")]
+    assert tier == [
+        "TIER decks: tier staging does not match this production deployment; sync stopped. "
+        "Set the tier: loom knowledge source update --namespace docs --name decks --tier "
+        "inherit --server-url http://x --org acme (or loom knowledge source update "
+        "--namespace docs --name decks --tier staging --tier-override-reason '<why>' "
+        "--server-url http://x --org acme, a namespace admin)."
+    ]
+    assert "wiki: tier staging, override recorded for this production deployment" in err
+    assert not any("notes" in line for line in err)
+    sent = _answers(monkeypatch, 200, {"name": "decks", "tier_check": _tier_check("mismatch")})
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    assert _run([*update, "--tier", "staging"]) == 0
+    assert [(b["op"], b["name"], b["tier"]) for b in sent] == [
+        ("knowledge.source.update", "decks", "staging")
+    ]
+    assert capsys.readouterr().err.startswith("TIER decks: tier staging does not match")
 
 
 SLACK_LINK = "https://acme.slack.com/archives/C0123ABCD"

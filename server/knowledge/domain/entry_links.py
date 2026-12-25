@@ -16,6 +16,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, Final
 
+from server.identity.domain.relations import ADDRESS_CHARS, NAME_CHARS
+from server.knowledge.domain.addresses import ADDRESS_CHARS_MAX
+from server.settings.catalog import RELATION_ATTRIBUTES_CEILING
+
 # The copy's metadata keys of the kept entries.
 ENTRY_LINKS_KEY: Final = "entry_links"
 ENTRY_FACETS_KEY: Final = "entry_facets"
@@ -25,13 +29,16 @@ ENTRY_FACETS_KEY: Final = "entry_facets"
 ENTRY_LINKS_MAX: Final = 200  # not a setting: the put wire's bound, in links
 ENTRY_FACETS_MAX: Final = 32  # not a setting: the same bound, in fields an upload names
 ENTRY_FACET_VALUES_MAX: Final = 50  # not a setting: the same bound, in values a field keeps
-RELATION_CHARS_MAX: Final = 64  # not a setting: the same bound, in a relation's characters
-TARGET_CHARS_MAX: Final = 2048  # not a setting: the same bound, in a target's characters
-ATTRIBUTES_MAX: Final = 16  # not a setting: the same bound, in attributes of one link
-ATTRIBUTE_KEY_CHARS_MAX: Final = 64  # not a setting: the same bound, in a key's characters
-ATTRIBUTE_VALUE_CHARS_MAX: Final = 512  # not a setting: the same bound, in a value's characters
 FACET_NAME_CHARS_MAX: Final = 64  # not a setting: the same bound, in a field name's characters
 FACET_VALUE_CHARS_MAX: Final = 256  # not a setting: the same bound, in a value's characters
+# A link's bounds are the largest the relation registry takes, so the put drops no link for
+# a field bound; ENTRY_LINKS_CHARS_MAX still caps the total. The write checks each link
+# against the registry.
+RELATION_CHARS_MAX: Final = NAME_CHARS  # `relations.NAME_RE`'s bound on a relation name
+TARGET_CHARS_MAX: Final = ADDRESS_CHARS_MAX  # the longest address a link may target
+ATTRIBUTES_MAX: Final = RELATION_ATTRIBUTES_CEILING  # the most a relation may ever declare
+ATTRIBUTE_KEY_CHARS_MAX: Final = NAME_CHARS  # the same bound on an attribute's name
+ATTRIBUTE_VALUE_CHARS_MAX: Final = ADDRESS_CHARS  # the longest value: an address attribute's
 # The characters a copy's kept links, and its kept facets, take as its metadata stores
 # them (ASCII JSON), each entry's text counted, so the entries stay small beside the row's
 # own fields. The entries past them, in order, are not kept.
@@ -96,8 +103,10 @@ def _chars(value: Any) -> int:
 def clean_links(raw: Sequence[object]) -> tuple[list[EntryLink], int]:
     """The links of `raw` to keep, in order, and how many were not: each object with a
     relation and a target within their bounds and string attributes within theirs is
-    kept while the kept ones take at most ENTRY_LINKS_CHARS_MAX. A link is not checked
-    against the relation registry."""
+    kept while the kept ones take at most ENTRY_LINKS_CHARS_MAX. As for facet values,
+    the first well-formed link that would pass that total is not kept, and neither is
+    any link after it, a smaller one included. A link is not checked against the
+    relation registry."""
     kept: list[EntryLink] = []
     spent = 0
     for link in map(_link, raw):
