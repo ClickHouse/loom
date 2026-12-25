@@ -3156,6 +3156,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("code_refs", ""),
             ("if_match_sha256", ""),
+            ("parent_type", ""),
             ("transitive", ""),
             ("usage_notes", ""),
             ("audience", "audience"),
@@ -120360,6 +120361,8 @@ pub struct OntologyEntry {
     pub delivered: bool,
     #[serde(default = "default_ontology_entry_entity")]
     pub entity: Option<EntitySpec>,
+    #[serde(default = "default_ontology_entry_parent_type")]
+    pub parent_type: String,
     #[serde(default = "default_ontology_entry_derived")]
     pub derived: Option<OntologyDerivedRule>,
     #[serde(default = "default_ontology_entry_sha256")]
@@ -122826,6 +122829,12 @@ pub struct NamespaceRegisterOntologyInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub parent_type: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub derived: Option<Option<DerivedIn>>,
     #[serde(
         default,
@@ -122862,6 +122871,7 @@ impl NamespaceRegisterOntologyInput {
             attributes: None,
             aliases: None,
             entity: None,
+            parent_type: None,
             derived: None,
             if_match_sha256: None,
             include_per_item: None,
@@ -122984,6 +122994,14 @@ impl NamespaceRegisterOntologyInput {
     }
     pub fn entity_null(mut self) -> Self {
         self.entity = Some(None);
+        self
+    }
+    pub fn parent_type(mut self, parent_type: impl Into<String>) -> Self {
+        self.parent_type = Some(Some(parent_type.into()));
+        self
+    }
+    pub fn parent_type_null(mut self) -> Self {
+        self.parent_type = Some(None);
         self
     }
     pub fn derived(mut self, derived: DerivedIn) -> Self {
@@ -125327,6 +125345,12 @@ pub struct TryEntry {
         deserialize_with = "present_nullable"
     )]
     pub aliases: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub parent_type: Option<Option<String>>,
 }
 impl TryEntry {
     pub fn new(kind: TryEntryKind, name: impl Into<String>) -> Self {
@@ -125346,6 +125370,7 @@ impl TryEntry {
             to_types: None,
             attributes: None,
             aliases: None,
+            parent_type: None,
         }
     }
     pub fn status(mut self, status: TryEntryStatus) -> Self {
@@ -125450,6 +125475,14 @@ impl TryEntry {
     }
     pub fn aliases_null(mut self) -> Self {
         self.aliases = Some(None);
+        self
+    }
+    pub fn parent_type(mut self, parent_type: impl Into<String>) -> Self {
+        self.parent_type = Some(Some(parent_type.into()));
+        self
+    }
+    pub fn parent_type_null(mut self) -> Self {
+        self.parent_type = Some(None);
         self
     }
 }
@@ -172748,6 +172781,9 @@ fn default_entity_spec_person() -> bool {
 }
 fn default_ontology_entry_entity() -> Option<EntitySpec> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_ontology_entry_parent_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_ontology_derived_step_optional() -> bool {
     serde_json::from_str("false").expect("schema default")

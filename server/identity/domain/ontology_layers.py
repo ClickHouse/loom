@@ -45,7 +45,7 @@ from server.identity.domain import relation_map, relations, type_tree
 from server.identity.domain.relation_map import RelationMap
 from server.identity.domain.relation_seed import SEED
 from server.identity.domain.relations import RelationDef, RelationIndex
-from server.identity.domain.type_tree import TypeEntry, TypeTree
+from server.identity.domain.type_tree import MAX_ABOVE, TypeEntry, TypeTree
 from server.identity.domain.vocabulary_fold import key_text
 from server.memory.domain.entity_kinds import EntitySpec, stored_spec
 
@@ -310,15 +310,25 @@ def derive(base: OrgBase, rows: Iterable[Mapping[str, Any]]) -> OntologySnapshot
     # A derived rule is no memory verb: its state says nothing of a fact's verb.
     stated = [relations.inherited(d) for d in links if not d.derived]
     kinds, unread = _entity_kinds(terms)
+    types = type_tree.build(
+        TypeEntry(
+            t.name,
+            t.status,
+            tuple(t.row.get("aliases") or ()),
+            str(t.row.get("parent_type") or ""),
+        )
+        for t in terms.by_key.values()
+        if t.kind == "entity_type" and t.row is not None
+    )
+    index = relations.index(links, unreadable=terms.unreadable)
+    if types.subtypes:
+        # A link's `entity:<type>` end passes an endpoint list naming a type above it.
+        index = replace(index, subtypes=type_tree.endpoint_subtypes(types))
     return OntologySnapshot(
         terms=terms,
-        relations=relations.index(links, unreadable=terms.unreadable),
+        relations=index,
         relation_map=relation_map.build(terms.memory_fact_defs()),
-        types=type_tree.build(
-            TypeEntry(t.name, t.status, tuple(t.row.get("aliases") or ()))
-            for t in terms.by_key.values()
-            if t.kind == "entity_type" and t.row is not None
-        ),
+        types=types,
         entity_kinds=MappingProxyType(kinds),
         unread_specs=unread,
         entries=tuple(
@@ -491,12 +501,41 @@ def folds(rel: RelationDef) -> list[tuple[str, bool]]:
 OFFERED_TYPES: Final = 20
 
 
+# What a cut chain of parent types says, by why it is cut (`type_tree.Broken`).
+_BROKEN: Final = {
+    "parent": (
+        "{name}'s parent type {parent} is not an accepted entity type, so {name} reads as a "
+        "top-level type, and relations whose endpoint types name {parent} leave it out. "
+        "Accept or restore {parent}, or choose another parent type."
+    ),
+    "cycle": (
+        "{name}'s parent types lead back to {name} through {parent}, so {name} reads as a "
+        "top-level type. Choose another parent type for one of the types on that loop."
+    ),
+    "deep": (
+        "{chain} puts more than 3 parent types above {name}, so relations whose endpoint "
+        "types name a type above {top} leave it out. Choose another parent type."
+    ),
+}
+
+
 def term_warnings(snap: OntologySnapshot) -> dict[tuple[str, str], list[tuple[str, str]]]:
     """(code, text) of each problem of a term, by key, read from the snapshot's structures
     and folding nothing: verbs whose spellings are stored as one verb
-    (`relation_lemma_collision`), and entity types that share a spelling
-    (`alias_ambiguous`)."""
+    (`relation_lemma_collision`), entity types that share a spelling (`alias_ambiguous`),
+    and entity types whose chain of parent types is cut (`parent_type_chain_broken`)."""
     out: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for name, why in sorted(snap.types.broken.items()):
+        term = snap.terms.get("entity_type", name)
+        chain = snap.types.chain(name)
+        text = _BROKEN[why].format(
+            name=name,
+            parent=str((term.row or {}).get("parent_type") or "") if term else "",
+            chain=" > ".join(reversed(chain)),
+            # the highest type the tree still counts it below (`expand`)
+            top=chain[: MAX_ABOVE + 1][-1],
+        )
+        out.setdefault(("entity_type", name), []).append(("parent_type_chain_broken", text))
     for stored, names in sorted(snap.relation_map.collisions.items()):
         for name in dict.fromkeys(names):
             others = [n for n in names if n != name]

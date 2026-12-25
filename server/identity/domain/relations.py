@@ -28,10 +28,12 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from functools import cache
+from functools import cache, lru_cache
+from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from server.core.datetimes import iso_utc_ms
+from server.identity.domain.vocabulary_fold import key_text
 
 log = logging.getLogger(__name__)
 
@@ -166,6 +168,10 @@ class RelationIndex:
     # the names of its derived rules, sorted: a link read reads no row stored under one,
     # since a relation tombstoned before its name became a rule keeps its rows
     derived_names: tuple[str, ...] = ()
+    # key_text of an entity type's name or alias -> the keys of the types below it
+    # (`type_tree.endpoint_subtypes`), for each type with a subtype: an `entity:<type>` end
+    # passes a list naming a type above it
+    subtypes: Mapping[str, frozenset[str]] = MappingProxyType({})
 
     def get(self, name: str) -> RelationDef | None:
         return self.relations.get(name)
@@ -257,13 +263,31 @@ def direction_text(direction: tuple[str, str] | None) -> str:
     return f"{direction[0]}->{direction[1]}" if direction[1] else direction[0]
 
 
-def allowed(end: str, types: Iterable[str]) -> bool:
+# An endpoint token's type in the space the type tree keys types in (`key_text`): a token
+# names a type in lower case, as `entity:sales_order` names `Sales Order`. The few kinds a
+# namespace links recur on every link, so each is folded once.
+_type_key = lru_cache(maxsize=1024)(key_text)
+
+
+def allowed(
+    end: str, types: Iterable[str], subtypes: Mapping[str, Collection[str]] | None = None
+) -> bool:
     """Whether an endpoint token passes a type list: an empty list, the token listed, its
-    class (`item` or `entity`) listed, or an `item` end of unknown kind against a list
-    naming some item kind. An entity end never passes an item-only list."""
+    class (`item` or `entity`) listed, an `entity:<type>` end of a type below one the list
+    names (`subtypes`: `RelationIndex.subtypes`, which finds both types by `key_text`), or
+    an `item` end of unknown kind against a list naming some item kind. An end of the
+    listed type itself passes only as listed. An entity end never passes an item-only
+    list."""
     types = tuple(types)
     if not types or end in types or end.partition(":")[0] in types:
         return True
+    if subtypes and end.startswith("entity:"):
+        kind = _type_key(end[len("entity:") :])
+        return any(
+            kind in subtypes.get(_type_key(t[len("entity:") :]), ())
+            for t in types
+            if t.startswith("entity:")
+        )
     return end == "item" and any(t.startswith("item:") for t in types)
 
 
@@ -554,7 +578,8 @@ def normalise(
     """A stated link in its stored form. `from_end` and `to_end` are endpoint tokens:
     `item:<kind>`, `item` when the kind is unknown, `item:decision` for a decision, or
     `entity:<kind>`. An inverse spelling swaps the ends, and so does a forward spelling
-    whose ends fit the relation's direction only reversed. A decision relation is
+    whose ends fit the relation's direction only reversed. An `entity:<type>` end fits a
+    type above it as well (`RelationIndex.subtypes`). A decision relation is
     refused `relation_reserved` unless decision lineage writes it (`lineage`). A derived
     rule is computed at read and never stored, so a link under one is refused
     `derived_relation`."""
@@ -571,19 +596,20 @@ def normalise(
     if rel.status != "accepted":
         return Refusal("relation_unknown", "relation", spelling)
     swapped = hit[1]
+    below = ix.subtypes
     if not swapped and rel.direction is not None:
         start, end = rel.direction
-        swapped = not (allowed(from_end, (start,)) and allowed(to_end, (end,))) and (
-            allowed(to_end, (start,)) and allowed(from_end, (end,))
+        swapped = not (allowed(from_end, (start,), below) and allowed(to_end, (end,), below)) and (
+            allowed(to_end, (start,), below) and allowed(from_end, (end,), below)
         )
     if swapped:
         from_end, to_end = to_end, from_end
         from_address, to_address = to_address, from_address
     if from_address == to_address:
         return Refusal("self_link", "to", to_address)
-    if not allowed(from_end, rel.from_types):
+    if not allowed(from_end, rel.from_types, below):
         return Refusal("endpoint_type", "from", from_end)
-    if not allowed(to_end, rel.to_types):
+    if not allowed(to_end, rel.to_types, below):
         return Refusal("endpoint_type", "to", to_end)
     return Normalised(rel.name, from_address, to_address, swapped, rel)
 

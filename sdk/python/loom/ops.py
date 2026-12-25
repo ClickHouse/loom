@@ -8797,6 +8797,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.register_ontology": {
         "code_refs": "",
         "if_match_sha256": "",
+        "parent_type": "",
         "transitive": "",
         "usage_notes": "",
         "audience": "audience",
@@ -40629,6 +40630,7 @@ class OntologyEntry(TypedDict, total=False):
     rejected: NotRequired[bool]
     delivered: NotRequired[bool]
     entity: NotRequired[Optional["EntitySpec"]]
+    parent_type: NotRequired[str]
     derived: NotRequired[Optional["OntologyDerivedRule"]]
     sha256: NotRequired[str]
     reserved: NotRequired[bool]
@@ -40976,6 +40978,7 @@ class NamespaceRegisterOntologyInput(TypedDict, total=False):
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
     entity: NotRequired[Optional["EntitySpec"]]
+    parent_type: NotRequired[Optional[str]]
     derived: NotRequired[Optional["DerivedIn"]]
     if_match_sha256: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -41025,6 +41028,7 @@ class NamespaceRegisterOntologyBody(TypedDict, total=False):
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
     entity: NotRequired[Optional["EntitySpec"]]
+    parent_type: NotRequired[Optional[str]]
     derived: NotRequired[Optional["DerivedIn"]]
     if_match_sha256: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -41496,6 +41500,7 @@ class TryEntry(TypedDict, total=False):
     to_types: NotRequired[Optional[list[str]]]
     attributes: NotRequired[Optional[list["RelationAttributeIn"]]]
     aliases: NotRequired[Optional[list[str]]]
+    parent_type: NotRequired[Optional[str]]
 
 
 class NamespaceTryOntologyBody(TypedDict, total=False):
