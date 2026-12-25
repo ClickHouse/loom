@@ -20548,8 +20548,80 @@ in ClickHouse as before.
      `source_worker/tests/test_api_version.py` the worker's choice of error, and the
      mixed-version gate N-1's answer to the commit a worker sends it.
 
-850. **A document source's environment tier is stored once every process runs the
-     migration that adds it** (`421_knowledge_source_tier.sql`, and under the Postgres
+850. **A source assigned to a worker takes retention and a first-run window once every
+     process reads them** (`421_source_controls_backfill.sql`;
+     `source_controls.SOURCE_BACKFILL_MIGRATION`). The migration adds
+     `knowledge_source_controls.backfill_days`, `Nullable(UInt16)` and null by default,
+     which reads every item. N applies retention to such a source whose copies live in
+     the namespace: its claim answers `item_floor`, its put and each `put_batch` entry
+     answer `unchanged` for an upload past retention or before the window, and its
+     governance pass visits the source. N-1 does none of this: it neither selects nor
+     writes `backfill_days`, its decoder reads a retention above 0 on such a source as
+     unreadable, and its put reads the source's controls for the secret policy. So N
+     answers `set_retention` on such a source, except a dry run, with 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live process runs migration 421, and no retention or window exists on one
+     while N-1 serves. `backfill_days` and `backfill_all` are request fields N-1 does
+     not know: it names them in `ignored_args` on a source it serves, and the SDK CLI
+     reports them as not applied; on an assigned source it answers `not_governable`
+     before applying anything, so the dashboard, which sends a window for an assigned
+     source only, never meets an ignored one. The claim's `item_floor`, the answer's
+     `backfill_days` and the upload's `moved_from` are additive. A worker that does not
+     know the floor fetches every item and the put keeps it out; it sends no
+     `moved_from` either, so it reports gone the listed copy of a document it finds
+     moved before the window, whose upload answers `unchanged`. N-1 keeps nothing out by
+     a window, names `moved_from` in a put's `ignored_args` and ignores it in a
+     `put_batch` entry. An N-1 write of the source's controls row (its secret policy)
+     writes no `backfill_days` and so clears the window; none happens once the gate
+     passes. Rolled back to N-1 with retention set on such a source, N-1's put of it
+     fails on the unreadable controls and stores nothing, and N-1 refuses
+     `set_retention` on it (`not_governable`), so a namespace admin turns the retention
+     off on N before the rollback; a window alone is ignored.
+     `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
+     gate checks N's refusal and its dry run, N-1's `not_governable` and that neither
+     build lists a window while N-1 serves.
+
+851. **A webhook limited to one tag** (`422_memory_webhook_tag.sql`): the new columns
+     `required_tag` and `tagged_events` default to the empty string and an empty list.
+     A registration without a tag uses `events` as before. One with a tag leaves
+     `events` empty, so an older writer cannot announce an unrelated memory to it.
+     N-1 rejects the object form of `events` on registration. N waits for every live
+     replica to run migration 422 before accepting that form (`machines.require_fleet`).
+     Until then a registration with a tag returns 503 `rollout_incomplete`. An older
+     server could replace a subscription at the same URL without its tag. Remove
+     filtered registrations before rolling back.
+     `tests/unit/test_memory_webhooks.py` checks both the empty `events` list and
+     the refusal during an upgrade. The mixed-version gate does not check this rule.
+
+852. **An erasure tells a table or push source's owner webhook once every process sends
+     its notice as one** (`423_owner_notice_gate.sql`, no statement;
+     `owner_notices.OWNER_NOTICE_MIGRATION`). N's namespace and person erasure sagas run
+     `source_owner.capture` and `source_owner.notify`, which record the notices to the
+     owners of the table and push sources they reach in the ledger row's `detail`
+     (`owner_notices`, and `owner_notices_cut` past 1000) and enqueue a
+     `source.erasure_notice` for each owner webhook. N-1's delivery worker reads such an
+     event as a memory event: under the ClickHouse authority it finds no history for the
+     key column, which holds the source's name, and gives the event up as erased; under
+     the Postgres authority N files the job in namespace '' with the source's name as the
+     payload's `memory_key`, which N-1 does not read, so N-1 would POST it with an empty
+     `source`. So N leaves a webhook notice `pending` until `machines.fleet_at` says every
+     live process runs migration 423, and N's `erasure_recovery` pass sends the pending
+     notices of completed erasures then; N sends an email notice at once, since no other
+     build takes part in it. N-1 knows neither step: a saga N captured that N-1 resumes
+     completes without the notify step, its notices left `pending` for N's recovery pass to
+     send (two passes that overlap during the deploy may both send such an email, as a
+     crash just after the send may; a webhook notice keeps its event id and reaches the
+     receiver once), and a saga N-1 started records none, as before. N-1 reads the
+     receipt by its own keys and ignores these, and the status fields `owner_notices` and
+     `owner_notices_cut` are additions an N-1 client ignores. After a rollback, N-1 gives
+     up or sends without a source name each notice still in the outbox or the job table,
+     as above, and settles none: their receipts read `enqueued` until N's recovery pass,
+     after a new upgrade, settles them from their deliveries, or `webhook_unknown` once
+     the delivery records are gone. `tests/unit/test_owner_notices.py` checks the gate;
+     the mixed-version gate does not check this rule.
+
+853. **A document source's environment tier is stored once every process runs the
+     migration that adds it** (`424_knowledge_source_tier.sql`, and under the Postgres
      authority `168_knowledge_source_tier.sql`; `sources.TIER_MIGRATION`). N's
      `knowledge.source.add` and `.update` take `tier` and `tier_override_reason`, and N
      holds a source whose tier differs from `LOOM_ENVIRONMENT_TIER` with no override for
@@ -20559,7 +20631,7 @@ in ClickHouse as before.
      re-registration) resets the two columns: either would let a held source sync. So N
      answers an add that stores a tier, and every tier update (`tier` or
      `tier_override_reason`), with 503 `OVERLOADED` (`reason: "rollout_incomplete"`) and
-     writes nothing until `machines.fleet_at` says every live process runs migration 421;
+     writes nothing until `machines.fleet_at` says every live process runs migration 424;
      an add without a tier and a dry run wait for nothing, and no tier or override exists
      while an N-1 process runs. N-1 serves
      the two fields as fields it does not know and names them in `ignored_args`, so an

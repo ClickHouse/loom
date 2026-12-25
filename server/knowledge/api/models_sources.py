@@ -15,6 +15,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
@@ -316,12 +317,34 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
         description="Recording sources: start a store check, or answer the one running; "
         "writes nothing else; default false.",
     )
+    backfill_days: int | None = Field(
+        None,
+        ge=0,
+        le=MAX_RETENTION_DAYS,
+        description="Worker, mapped, table, push and feed sources: how many days before the "
+        "source was added its items are also read on the first run, 0-36,500; 0 reads only "
+        "items from after it was added, as a slack source's 0 does; unset keeps the stored "
+        "window. It deletes nothing already stored.",
+    )
+    backfill_all: bool = Field(
+        False,
+        description="Worker, mapped, table, push and feed sources: true reads every item on "
+        "the first run, clearing a stored backfill_days; the default for a source never "
+        "given a window.",
+    )
+
+    @model_validator(mode="after")
+    def _one_window(self) -> KnowledgeSourceSetRetentionInput:
+        if self.backfill_days is not None and self.backfill_all:
+            raise ValueError("Send backfill_days or backfill_all, not both.")
+        return self
 
 
 class RetentionValues(BaseModel):
     retention_days: int
     retention_scope: str
     follow_store: bool = False
+    backfill_days: int | None = None
 
 
 _FOLLOW_STORE = (
@@ -450,7 +473,8 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
     )
     previous: RetentionValues | None = Field(
         None,
-        description="The values in force before a call that changed them at once; null otherwise.",
+        description="The values in force before a call that changed them at once, a first-run "
+        "window included; null otherwise.",
     )
     restored: str = Field("", description="What a cancel kept, as a sentence.")
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
@@ -461,6 +485,12 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
         None,
         description="The source's Zoom check, answered to a call that starts one or turns "
         "follow_store on; null otherwise.",
+    )
+    backfill_days: int | None = Field(
+        None,
+        description="Worker, mapped, table, push and feed sources: how many days before the "
+        "source was added its first run also reads items, 0 for none; null when it reads "
+        "every item, and on every other source.",
     )
 
 
@@ -2135,12 +2165,18 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="The links the last sync pass did not store because an attribute, an "
         "address or the validity was not of its type, or their asserter was outside the "
-        "writer's classes or of no known kind.",
+        "writer's classes or of no known kind. For a source assigned to a worker subject, "
+        "also the links its uploads declared that were malformed or past a bound, and "
+        "those its copies' derives held back: a target that holds a contact, a person's "
+        "while the profile's person_edges is off, or a value that names no link; 0 for one "
+        "whose copies are in a mirror.",
     )
     links_capped: int = Field(
         default=0,
         description="The links the last sync pass did not store because their item already "
-        "states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first.",
+        "states LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX links; strong links are kept first. For a "
+        "source assigned to a worker subject, as its last turn's uploads counted them; 0 "
+        "for one whose copies are in a mirror.",
     )
     links_refused: dict[str, int] = Field(
         default_factory=dict,
@@ -2148,7 +2184,8 @@ class KnowledgeSourceSync(BaseModel):
         "relation registry refused them, by reason: relation_unknown, relation_retired, "
         "derived_relation (a derived rule's name, under which no link is stored), "
         "relation_reserved (a decision relation, which only decision lineage writes), "
-        "endpoint_type or self_link. Empty when none was.",
+        "endpoint_type or self_link. Empty when none was, and for a source assigned to a "
+        "worker subject whose copies are in a mirror.",
     )
     facets_written: int = Field(
         default=0,
@@ -2159,7 +2196,9 @@ class KnowledgeSourceSync(BaseModel):
         default=0,
         description="The facet values the last sync pass's facet rules dropped: a value "
         "that did not parse to its type, one past a rule that keeps one value, and one past "
-        "LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX.",
+        "LOOM_KNOWLEDGE_FACETS_PER_ITEM_MAX. For a source assigned to a worker subject, also "
+        "the values its uploads declared that were malformed or past a bound, or under a "
+        "field no facet rule's id names; 0 for one whose copies are in a mirror.",
     )
     facet_rules: dict[str, dict[str, int]] = Field(
         default_factory=dict,
@@ -2435,6 +2474,40 @@ _CONTRACT = (
     "bounds, terms and credential mode, and to a namespace admin its qualification and why a "
     "word is unproven; null when its card could not be read."
 )
+_TABLE_CONTRACT = (
+    "The table contract a table or push source's reader declares, and what its last turn's "
+    "contract checks found, to a namespace admin with the failed check and its detail; "
+    "null for any other source, and until a turn on the source's current profile reports "
+    "one."
+)
+
+
+class KnowledgeSourceTableContract(BaseModel):
+    # The contract's version.
+    contract: int
+    # The reader's kind: `table` or `push`.
+    kind: str
+    # Who reads the copies: `namespace` (every reader of the namespace) or `per_document`
+    # (each copy's own access list).
+    access: str
+    # How a document goes: `column` (a row marked deleted), `snapshot` (a row no longer in
+    # the table) or `listing` (a document a complete listing no longer names).
+    deletion_mode: str
+    # With `per_document`: the seconds after a row's access list was read upstream that
+    # it is sent with it.
+    permission_lag_s: int | None = None
+    # When the turn that reported it ended, ISO 8601 UTC.
+    checked_at: str = ""
+    # Whether the turn's contract checks passed; None when they did not run.
+    kit_passed: bool | None = None
+    # The check that failed, such as `grants`: to a namespace admin alone, '' for anyone
+    # else and when every check passed.
+    kit_check: str = ""
+    # What the failed check found, naming a column, a type or a grant and never a value:
+    # to a namespace admin alone, '' for anyone else and when every check passed.
+    kit_detail: str = ""
+
+
 # `copies` on an answer that changes a source, a closed set: for a worker source `kept`
 # (the action removes no stored copy and starts no expiry), `retiring` (the stored copies
 # are being removed), `expiring` (the copies stay until two times pass, which the answer
@@ -2795,8 +2868,9 @@ class KnowledgeSourceEntry(BaseModel):
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
-    # Slack only, to a caller shown the items: how many days before each channel was added
-    # its threads are also read; None otherwise.
+    # Slack, to a caller shown the items, and assigned sources: how many days before each
+    # channel (slack) or the source (assigned) was added its items are also read; 0 reads
+    # nothing from before, null on an assigned source every item. None on other kinds.
     backfill_days: int | None = None
     # Slack only, to a caller shown the items: the backfill window in days, or the source
     # retention when shorter, which counts back from today, not from a channel's
@@ -2884,6 +2958,9 @@ class KnowledgeSourceEntry(BaseModel):
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
+    table_contract: KnowledgeSourceTableContract | None = Field(
+        default=None, description=_TABLE_CONTRACT
+    )
     rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     access_missing: int | None = Field(default=None, description=_ACCESS_MISSING)
     access_stale: int | None = Field(default=None, description=_ACCESS_STALE)
@@ -3425,7 +3502,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     goes on from its stored cursor. Beside `paused`, a worker source takes only its card
     and its secret policy and allow patterns (`secret_policy`, `secret_allow_patterns`),
     and one assigned to a worker subject also `rate_budget`, `discover_org_wide`,
-    `group_evidence` and, where it is mirrored, `reads_as`. A source worker's
+    `group_evidence`, `profile`, which each copy takes when it is next written, and,
+    where it is mirrored, `reads_as`. A source worker's
     registration is paused or resumed by its owner, with writer, or by a namespace
     admin, and a source assigned to a worker subject by the subject that assigned it
     (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin and
@@ -4154,8 +4232,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
-    # Slack only, to a caller shown the items: how many days before each channel was added
-    # its threads are also read; None otherwise.
+    # Slack, to a caller shown the items, and assigned sources: how many days before each
+    # channel (slack) or the source (assigned) was added its items are also read; 0 reads
+    # nothing from before, null on an assigned source every item. None on other kinds.
     backfill_days: int | None = None
     # Slack only, to a caller shown the items: the backfill window in days, or the source
     # retention when shorter, which counts back from today, not from a channel's
@@ -4256,6 +4335,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
     contract: ContractView | None = Field(default=None, description=_CONTRACT)
+    table_contract: KnowledgeSourceTableContract | None = Field(
+        default=None, description=_TABLE_CONTRACT
+    )
     rate_budget: KnowledgeSourceRateBudget | None = Field(
         default=None,
         description="The source's declared upstream rate as stored, with nulls for none, "
@@ -4277,8 +4359,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         exclude_if=lambda value: value is None,
         description="The source's stored link profile, every key of this server's profile "
         "with its defaults, in the form `profile` on knowledge.source.update takes; absent "
-        "for a worker source, and when a stored profile could not be read (`degraded` names "
-        "profile_unread).",
+        "for a source worker's own registration, and when a stored profile could not be "
+        "read (`degraded` names profile_unread).",
     )
     profile_version: int | None = Field(
         default=None,

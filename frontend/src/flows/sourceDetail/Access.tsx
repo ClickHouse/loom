@@ -27,7 +27,8 @@ import {
   retentionSummary,
   ruleCountLine,
   ruleLabel,
-  takesControls,
+  takesRetention,
+  windowLine,
   type AccessRuleWords,
   type KnowledgeSourceDetail,
   type KnowledgeSourceExclusion,
@@ -44,11 +45,13 @@ import { RecheckAge } from "./RecheckAge";
 import { Retirements } from "./Retirements";
 import { TierSetting } from "./TierSetting";
 
-/** A served source's retention, read-only: what keeps or deletes its copies, the deletions
- *  that wait, what removals did to the decisions mined from them, and the way to change it. */
+/** A served source's retention, read-only: what keeps or deletes its copies, an assigned
+ *  source's first-run window, the deletions that wait, what removals did to the decisions
+ *  mined from them, and the way to change it. */
 function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onEdit: () => void }) {
   const pending = detail.pending_changes ?? [];
   const summary = retentionSummary(detail);
+  const firstRun = windowLine(detail);
   const effective = effectiveRetentionLine(detail.effective_retention);
   const cascade = cascadeLine(detail.cascade);
   return (
@@ -56,6 +59,7 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
       <SectionHeading label={PRIVACY_WORDS.title} level={4} />
       <div className="space-y-1 text-sm">
         {detail.retention_unreadable ? <p>{BLOCKED_LINE.retention_unreadable}</p> : summary && <p>{summary}</p>}
+        {firstRun && <p>{firstRun}</p>}
         {effective && <p className="text-text-muted">{effective}</p>}
         {pending.map((c) => (
           <p key={c.id}>{pendingChangeLine(c, detail.kind)}</p>
@@ -231,7 +235,7 @@ export function Access({
         />
       )}
       <ExplainAccess place={{ org, namespace }} caller={caller} />
-      {takesControls(detail) ? (
+      {takesRetention(detail) ? (
         <PrivacySummary detail={detail} onEdit={onEditPrivacy} />
       ) : (
         cascade && <p className="text-sm text-text-muted">{cascade}</p>

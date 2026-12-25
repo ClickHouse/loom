@@ -51,6 +51,8 @@ from collections.abc import (
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
+import pydantic
+
 from server.auth import authz, machines, reach
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
@@ -144,6 +146,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
+    KnowledgeSourceTableContract,
     KnowledgeSourceTranscription,
     KnowledgeSourceUnshare,
     KnowledgeSourceUpdateInput,
@@ -1143,6 +1146,43 @@ def _participants(detail: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _table_contract(
+    src: KnowledgeSource,
+    assignment: AssignedSourceConfig | None,
+    detail: dict[str, Any],
+    viewer: _WorkerViewer,
+) -> KnowledgeSourceTableContract | None:
+    """The table contract the source's last turn reported, from its sync-state `detail`,
+    while the source is assigned (`assignment`, `_assignment`) on the profile that turn
+    ran: None for any other source, for a report of an earlier profile and before the
+    first. A failed check and its detail name the owner's columns and grants, so only a
+    namespace admin is shown them."""
+    stored = detail.get("table_contract")
+    if (
+        assignment is None
+        or not isinstance(stored, dict)
+        or stored.get("profile_digest") != assignment.profile_digest
+    ):
+        return None
+    kit = stored.get("kit")
+    kit = kit if isinstance(kit, dict) else {}
+    shown = bool(kit) and not kit.get("passed") and await viewer.admin(src)
+    try:
+        return KnowledgeSourceTableContract(
+            contract=stored["contract"],
+            kind=stored["kind"],
+            access=stored["access"],
+            deletion_mode=stored["deletion_mode"],
+            permission_lag_s=stored.get("permission_lag_s"),
+            checked_at=stored.get("at", ""),
+            kit_passed=kit.get("passed") if kit else None,
+            kit_check=kit.get("check", "") if shown else "",
+            kit_detail=kit.get("detail", "") if shown else "",
+        )
+    except (KeyError, pydantic.ValidationError):
+        return None
+
+
 def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
     """`shown`, a sync block's fields, with its held files as the request may read them.
     A token narrowed below the namespace reads their addresses, suites and hashes, never
@@ -1280,6 +1320,10 @@ _MIRRORED_COUNTS = (
     "reader_stats",
     "dropped_elements",
     "fields",
+    "links_invalid",
+    "links_capped",
+    "links_refused",
+    "facets_dropped",
 )
 
 
@@ -1942,6 +1986,7 @@ async def handle_knowledge_source_list(
                 excluded=len(_shown_exclusions(s, excluded)),
                 card=cards.summaries.get(s.name),
                 contract=contracts.get(s.name),
+                table_contract=await _table_contract(s, assignment, detail, viewer),
                 **_participants(detail),
                 **shown,
             )
@@ -2159,13 +2204,14 @@ async def _governance(
     found: list[KnowledgeSource],
     syncs: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, GovernanceView]:
-    """Each served source's governance view, from its controls, acting changes,
-    governance row, rules and sync state (`syncs`, the caller's read; read here when
-    None): four statements and the namespace's retention, whatever the count. One admin
-    check: every pending change field and the rules show to an admin only."""
+    """The governance view of each source that takes retention
+    (`domain.retention_governed`), from its controls, acting changes, governance row, rules
+    and sync state (`syncs`, the caller's read; read here when None): four statements and
+    the namespace's retention, whatever the count. One admin check: every pending change
+    field and the rules show to an admin only."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    if not any(domain.served(s) for s in found):
+    if not any(domain.retention_governed(s) for s in found):
         return {}
     admin = await source_controls.is_admin(org, namespace)
     return await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
@@ -2177,8 +2223,8 @@ async def _fill_governance(
     views: Mapping[str, GovernanceView],
     viewer: _WorkerViewer,
 ) -> None:
-    """Each served source's retention, reaction and exclusion rule fields from its view,
-    and a recording source's held store deletions in its sync block; a source whose
+    """The retention, window, reaction and exclusion rule fields of each source with a
+    view, and a recording source's held store deletions in its sync block; a source whose
     retention or rules cannot be read shows blocked. Then each source's tier
     (`_fill_tiers`), whose `tier_mismatch` heads those blocked reasons."""
     for src, entry in zip(found, entries, strict=True):
@@ -2404,6 +2450,7 @@ async def handle_knowledge_source_inspect(
             ],
             card=cards.summaries.get(src.name),
             contract=contracts.get(src.name),
+            table_contract=await _table_contract(src, assignment, detail, viewer),
             **_participants(detail),
             **shown,
         )
@@ -2505,10 +2552,12 @@ async def _fill_profile(
 ) -> None:
     """The source's stored link profile and its version, as the profile file of
     `update --profile-file` holds it, and its re-derivation, with the lap's counts where
-    `counts`; none for a worker source, which takes no profile (`_set_profile`). A stored
-    row that does not decode, or a read that fails, leaves them out and is noted: the
-    rest of the answer stands."""
-    if domain.is_worker_source(src):
+    `counts`; none for a source worker's own registration, which takes no profile, and
+    no re-derivation for a source assigned to a worker subject, whose copies take its
+    profile at their next upload (`_set_profile`). A stored row that does not decode, or
+    a read that fails, leaves them out and is noted: the rest of the answer stands."""
+    assigned = domain.is_assigned(src)
+    if domain.is_worker_source(src) and not assigned:
         return
     # Imported here: the re-derivation imports the mirrors, which import this module.
     from server.knowledge.app import item_derive
@@ -2519,6 +2568,8 @@ async def _fill_profile(
         degradations.partial("knowledge.source.inspect", "profile_unread", e)
         return
     output.profile, output.profile_version = stored.profile, stored.version
+    if assigned:
+        return
     try:
         output.derivation = await item_derive.shown_derivation(src, stored, counts=counts)
     except Exception as e:  # noqa: BLE001 — the re-derivation must not fail the source's inspect
@@ -3794,15 +3845,18 @@ async def _set_derivation(
 async def _set_profile(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, sent: profiles.SourceProfile
 ) -> KnowledgeSourceUpdateOutput:
-    """Preview (`dry_run`) or apply a profile change of a source this server syncs. A
-    worker source's items are its worker's: it takes no profile. A preview answers the
-    text of the items it lists, so it leaves a read receipt of each, at the revision it
-    read, as a read of the items would (`records_receipts`), and it masks none of it, so
-    it is refused where a field class is hidden from the caller. An apply that changed the
-    profile of a source this build re-derives answers the backfill it starts, which runs
-    only where its copies live: none for a mirrored source in a namespace with no live
-    mirror."""
-    _require_native(src)
+    """Preview (`dry_run`) or apply a profile change of a source this server syncs, or of
+    one assigned to a worker subject, whose copies take it at their next upload, with the
+    links and facets their rows declare (`item_links_write._worker_profile`). A source
+    worker's own registration takes none: its items are its worker's. A preview answers
+    the text of the items it lists, so it leaves a read receipt of each, at the revision
+    it read, as a read of the items would (`records_receipts`), and it masks none of it,
+    so it is refused where a field class is hidden from the caller. An apply that changed
+    the profile of a source this build re-derives answers the backfill it starts, which
+    runs only where its copies live: none for a mirrored source in a namespace with no
+    live mirror, nor for an assigned one."""
+    if not domain.is_assigned(src):
+        _require_native(src)
     registration = await card_update_registration(src)
     if input.dry_run:
         await field_masking.refuse_hidden(
@@ -5551,7 +5605,8 @@ async def _drop_governance(
     is written empty, and its follow-mode id, its check's id and the id of the check that
     one replaced join those ids. Answers {name: ids cancelled}, whose candidates the
     caller cancels after the lease. The caller holds the sources lease."""
-    governed = [s for s in srcs if domain.governed(s)]  # a mirrored source's rules go too
+    # A mirrored source's rules go too, and an assigned source's retention.
+    governed = [s for s in srcs if domain.governed(s) or domain.retention_governed(s)]
     if not governed:
         return {}
     names = [s.name for s in governed]

@@ -1,0 +1,21 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/",
+    "query": {
+      "max_execution_time": "30",
+      "timeout_overflow_mode": "throw",
+      "max_result_rows": "1000",
+      "max_result_bytes": "67108864",
+      "result_overflow_mode": "throw"
+    },
+    "body": "SHOW GRANTS FINAL FORMAT JSON"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": "{\"meta\":[],\"data\":[{\"GRANTS FOR reader\":\"GRANT SELECT ON feed.documents TO reader\"}],\"rows\":1}"
+  }
+}

@@ -101,6 +101,7 @@ from server.knowledge.app import (
     contract_view,
     copy_freshness,
     mirrors,
+    source_controls,
     source_push_turns,
 )
 from server.knowledge.app import sources as source_ops
@@ -760,9 +761,12 @@ async def _switch_from(held: KnowledgeSource, row: KnowledgeSource) -> None:
     row so it names that home, and ask for a full turn, which starts once the entry is
     cleared and sends every document to the new home. Written first, so a row write
     that fails leaves copies retired and sent again to the home they had, never copies a
-    narrowing left in the namespace with no entry that withholds them."""
+    narrowing left in the namespace with no entry that withholds them. A narrowing also
+    cancels the pending retention change of a source that takes retention no more."""
     await source_ops._queue_retirement(held, reason=ACCESS_CHANGED)
     await source_ops.request_full_turn(row)
+    if domain.retention_governed(held) and not domain.retention_governed(row):
+        await source_controls.cancel_pending_retention(held)
 
 
 async def handle_knowledge_source_worker_assign_preview(

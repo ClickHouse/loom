@@ -361,6 +361,7 @@ export function SourceDetailsDialog({
                   org={org}
                   namespace={namespace}
                   name={name}
+                  contract={detail.table_contract}
                   rolling={isRolling(detail)}
                   headingId={`${sectionsId}-contract`}
                   onChanged={() => {

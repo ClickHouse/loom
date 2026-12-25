@@ -774,6 +774,12 @@ The server authorizes each call, and a refusal is shown as it came back:
 | A source assigned to a worker subject | A platform admin                                                    | Retire                                                                                                                                  |
 | A source assigned to a worker subject | Every reader, while the source holds a retirement ([turns](#turns)) | Accept the loss…, which the subject that assigned the source or a platform admin can choose; anyone else sees it listed with the reason |
 
+A namespace admin also gets **Privacy and retention…** before Retire on every worker
+source, which opens on a source assigned to a worker subject whose copies live in the
+namespace ([retention of a source](#retention-of-a-source)) and, on any other, stays
+listed with the reason that retention applies to a source whose copies live in the
+namespace.
+
 The owner of a source worker's registration, with the writer role, also gets **Edit
 selection**, first in the menu, when the list entry carries `worker.source_id`
 ([changing a source worker's selection](#changing-a-source-workers-selection)). A
@@ -1589,6 +1595,14 @@ prints "This server cannot preview; nothing was written." and exits 2.
 - Another `access` switches a held source
   ([switching who reads a source](#switching-who-reads-a-source)); an assignment that
   leaves `access` out keeps the source's access and bound.
+- A `table` source answers `table_contract` in `knowledge.source.list` and `inspect`,
+  as the last turn on the assignment's profile reported it: the contract, its `access`,
+  `deletion_mode` and `permission_lag_s`, `checked_at`, and `kit_passed`, whether the
+  turn's contract checks passed. The failed check and what it found (`kit_check`,
+  `kit_detail`) are answered to a namespace admin alone, and the source's Contract
+  section in the dashboard shows them. It is null before the first such turn, once the
+  profile changes and for any other source
+  ([check the table](../guides/document-worker-as-a-service.md#check-the-table)).
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -1728,7 +1742,8 @@ Beside `paused`, `update` takes an assigned source's [card](#source-cards), its
 [secret policy and allow patterns](#secret-screening), its
 [`rate_budget`](#a-sources-upstream-rate), its
 [`discover_org_wide`](#org-wide-and-link-shared-copies-in-search), its
-[`group_evidence`](#org-identity-source) and, on a mirrored source, its `reads_as`. A
+[`group_evidence`](#org-identity-source), its [link profile](#link-profiles) and, on a
+mirrored source, its `reads_as`. A
 source worker's own registration takes only `paused`, its card and its secret policy and
 allow patterns. Any other change is refused: with the field's own refusal where one
 answers first (`BAD_CONFIG` for `mine_decisions: true`, for example), and otherwise with
@@ -1816,6 +1831,24 @@ first entry that fails: that entry answers `failed` with its error code and ever
 one `not_attempted`. A call sent again with its idempotency key answers what the first
 answered and writes nothing
 ([a worker subject's turn](../architecture/document-sources.md#a-worker-subjects-turn)).
+
+A `put` or a `put_batch` entry may carry the links the document declares, up to 200
+objects of a `relation`, a `target` and optional string `attributes`, and its facets, up
+to 32 fields of string values. The copy's document row keeps each well-formed link and
+up to 50 values a field in its metadata, as `entry_links` and `entry_facets`, within 64
+KiB of links and 16 KiB of facets; its chunk rows keep neither. The answer counts what
+was left out in `links_invalid` and `facets_invalid`, and the document is stored either
+way; an answer that stores no copy, such as `too_large`, counts none. Under the source's
+profile, the copy's derive states each link as a `declared` link (asserter
+`field:links`, trust origin `entry` and field `links`), checked against the relation
+registry, and reads each facet field by the facet rule of its id. The answer counts what
+that derive did not store too: `links_invalid` adds the links it held back, for a target
+that holds a contact, a person while `person_edges` is off or an entry that names no
+link, and those of a mistyped attribute or address; `links_refused` counts by reason the
+links the registry refused, `links_capped` those past the item's link cap, and
+`facets_dropped` the facet values it dropped. The worker adds them to its turn's counts,
+and the source's sync block shows them
+([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)).
 
 A `put` of new text under an address a
 [required regression suite](regression-suites.md#a-document) covers answers 409
@@ -2254,11 +2287,25 @@ namespace, an assigned source's copies are queued the same way.
 A namespace admin sets how many days a source keeps each document after the item's own
 time: a meeting's start on a `recording` source, a file's or page's last change on
 `gdrive`, `notion` and `linear`, a thread's last message on `slack`, an issue's last
-change (`updated_at`) on `github`, so an old issue with a new comment is kept. A
-document past it is deleted for good with the decisions mined only from it (a decision
-a person kept stays, marked 'Source gone'), cannot be restored, and is never fetched
-again. A document with no item time is never deleted by retention. Retention applies to
-a shared source, whose copies live in the namespace.
+change (`updated_at`) on `github`, so an old issue with a new comment is kept, and the
+upload's `modified_at` on a source assigned to a worker subject. A document past it is
+deleted for good with the decisions mined only from it (a decision a person kept stays,
+marked 'Source gone'), cannot be restored, and is never fetched again. A document with no
+item time is never deleted by retention. Retention applies to a source whose copies live
+in the namespace: a shared source, and a source assigned to a worker subject with
+namespace access (a worker, mapped, table, push or feed source), whose retention reaches
+every document.
+
+A source assigned to a worker subject also takes a first-run window: how many days
+before the source was added its worker reads items. An item older than that, with no
+copy stored, is neither fetched nor stored; `0` reads only items from after the source
+was added, and no window, the default, reads every item. The window deletes nothing
+already stored and is in force at once. It is set with `loom sources retention
+--backfill-days N` or `--backfill-all`, `backfill_days` and `backfill_all` on
+`knowledge.source.set_retention`, or **First run reads back (days)** in **Privacy and
+retention…**, where an empty field reads every item. How the floor, the gate at upload
+and the retirement work is in
+[source governance](../architecture/source-governance.md#assigned-sources).
 
 What it reaches is its scope: `discussions` (meeting transcripts; the default on
 `gdrive`, where it reaches Meet transcripts and leaves other files) or `all` (every
@@ -3287,11 +3334,16 @@ profile that fails once the source is stored leaves `profile` out of the answer,
 `knowledge.source.inspect` answers the stored `profile` with every default and its
 `profile_version`, the form `--profile-file` takes; a stored row it cannot decode, or a
 read that fails, leaves both out, and `degraded` names `profile_unread`. A dry run or an
-apply over a stored row it cannot decode is refused (409 `profile_unreadable`). A worker
-source takes no profile. The dashboard edits
-it in a source's details → **Content** → **Link profile**, and the server CLI with
-`loom knowledge source update --profile-file <file>` (a dry run unless `--apply`). The
-rules, the preview and recipes are in [source profiles](../guides/source-profiles.md).
+apply over a stored row it cannot decode is refused (409 `profile_unreadable`). A source
+worker's own registration takes no profile; a source assigned to a worker subject does,
+with no backfill: each copy takes it when it is next written, with the links and facets
+its row declares. Its put stores the text it was sent, so such a profile refuses strip
+rules and extractors with a key output (`worker_source_rule`)
+([links and facets](../guides/document-worker-as-a-service.md#links-and-facets)). The
+dashboard edits a profile in a source's details → **Content** → **Link profile**, and
+the server CLI with `loom knowledge source update --profile-file <file>` (a dry run
+unless `--apply`). The rules, the preview and recipes are in
+[source profiles](../guides/source-profiles.md).
 
 A profile's `facets` are rules that read typed field values of each item (a keyword,
 enum, number, version, datetime, duration, boolean, person or address) from a metadata

@@ -223,6 +223,25 @@ async def read_cards(
     }
 
 
+async def owner_webhooks(
+    org: str, keys: Sequence[tuple[str, str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], str]:
+    """{(namespace, card_key, source_id): owner webhook id} of the cards among `keys` that
+    name one, read across the org's namespaces."""
+    rows = await _select(
+        ("namespace", "card_key", "source_id", "owner_webhook"),
+        "org = {org:String} AND (namespace, card_key, source_id) "
+        "IN {keys:Array(Tuple(String, String, String))} AND owner_webhook != ''",
+        {"org": org},
+        keys,
+        ch,
+    )
+    return {
+        (str(r["namespace"]), str(r["card_key"]), str(r["source_id"])): str(r["owner_webhook"])
+        for r in rows
+    }
+
+
 async def read_card_tags(
     keys: Sequence[tuple[str, str, str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str, str, str], dict[str, Any]]:

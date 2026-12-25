@@ -1429,7 +1429,7 @@ ASSIGNED_SOURCE_MIGRATION = 124
 # The migration that adds a source's `tier` and `tier_override`: a source takes a tier
 # only once every live process runs it, since an older build's rewrite of the row drops
 # both and would let a held source sync.
-TIER_MIGRATION: Final = 421
+TIER_MIGRATION: Final = 424
 # The fields that name the source an update addresses, not a change of it.
 SOURCE_KEY_FIELDS: Final = frozenset({"org", "namespace", "name"})
 
@@ -1549,6 +1549,14 @@ def governed(src: KnowledgeSource) -> bool:
     mirrored source the sync worker writes into its namespace's mirror (`mirror_synced`).
     Its copies live at `home(src)`."""
     return served(src) or mirror_synced(src)
+
+
+def retention_governed(src: KnowledgeSource) -> bool:
+    """Whether a source takes retention: one this build serves, or one assigned to a worker
+    subject whose copies live in the namespace itself, which also takes the first-run
+    backfill window. A mirrored source takes neither: the governance pass reads the
+    source's namespace."""
+    return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
 
 
 def mines(src: KnowledgeSource) -> bool:

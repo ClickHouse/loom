@@ -163,8 +163,8 @@ _SOURCE_PAUSE_SINCE: Final = 365
 _LABELS = "loom.namespace_label_settings"
 # schemas/migrations/416_grant_expiry.sql, which adds a grant's expiry.
 _GRANT_EXPIRY_SINCE: Final = 416
-# schemas/migrations/421_knowledge_source_tier.sql, which adds a source's tier columns.
-_SOURCE_TIER_SINCE: Final = 421
+# schemas/migrations/424_knowledge_source_tier.sql, which adds a source's tier columns.
+_SOURCE_TIER_SINCE: Final = 424
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}

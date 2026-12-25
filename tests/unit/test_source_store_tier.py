@@ -63,7 +63,7 @@ def test_a_row_writes_its_tier_and_reads_it_back() -> None:
 
 
 def test_both_authorities_add_the_same_columns() -> None:
-    clickhouse = (SCHEMAS / "migrations" / "421_knowledge_source_tier.sql").read_text()
+    clickhouse = (SCHEMAS / "migrations" / "424_knowledge_source_tier.sql").read_text()
     postgres = (SCHEMAS / "pg_migrations" / "168_knowledge_source_tier.sql").read_text()
     for column in ("tier", "tier_override"):
         assert f"ADD COLUMN IF NOT EXISTS `{column}` " in clickhouse

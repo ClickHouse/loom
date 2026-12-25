@@ -3302,6 +3302,9 @@ type KnowledgeSourceSyncNowInput = wire.KnowledgeSourceSyncNowInput
 // KnowledgeSourceSyncNowOutput is the response from knowledge.source.sync_now.
 type KnowledgeSourceSyncNowOutput = wire.KnowledgeSourceSyncNowOutput
 
+// KnowledgeSourceTableContract is a model used by Loom operations.
+type KnowledgeSourceTableContract = wire.KnowledgeSourceTableContract
+
 // KnowledgeSourceTeam is a model used by Loom operations.
 type KnowledgeSourceTeam = wire.KnowledgeSourceTeam
 
@@ -3487,6 +3490,12 @@ type KnowledgeSourceWorkerStoredItem = wire.KnowledgeSourceWorkerStoredItem
 
 // KnowledgeSourceWorkerStoredOutput is the response from knowledge.source.worker.stored.
 type KnowledgeSourceWorkerStoredOutput = wire.KnowledgeSourceWorkerStoredOutput
+
+// KnowledgeSourceWorkerTableContract is a model used by Loom operations.
+type KnowledgeSourceWorkerTableContract = wire.KnowledgeSourceWorkerTableContract
+
+// KnowledgeSourceWorkerTableKit is a model used by Loom operations.
+type KnowledgeSourceWorkerTableKit = wire.KnowledgeSourceWorkerTableKit
 
 // KnowledgeSourceWorkerTurn is a model used by Loom operations.
 type KnowledgeSourceWorkerTurn = wire.KnowledgeSourceWorkerTurn
@@ -5258,6 +5267,9 @@ type OverlayChangeWire = wire.OverlayChangeWire
 // OverlayUnused is a model used by Loom operations.
 type OverlayUnused = wire.OverlayUnused
 
+// OwnerNotice is a model used by Loom operations.
+type OwnerNotice = wire.OwnerNotice
+
 // OwnerReadsRow is a model used by Loom operations.
 type OwnerReadsRow = wire.OwnerReadsRow
 
@@ -6634,6 +6646,9 @@ type SyncedFrom = wire.SyncedFrom
 
 // SynthesizeCalculation is a model used by Loom operations.
 type SynthesizeCalculation = wire.SynthesizeCalculation
+
+// TaggedEvents is a model used by Loom operations.
+type TaggedEvents = wire.TaggedEvents
 
 // TargetCoverage is a model used by Loom operations.
 type TargetCoverage = wire.TargetCoverage

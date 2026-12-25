@@ -442,6 +442,14 @@ async def kinds_of(
     ]
 
 
+async def by_ids(org: str, source_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """Every column of the rows that hold one of `source_ids`, by namespace and name."""
+    ids = _names(source_ids)
+    if not ids or not _held(org):
+        return []
+    return await rows("org = $1 AND source_id::text = ANY($2::text[])", org, ids)
+
+
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
     ids = _names(connection_ids)
     if not ids or not _held(org, namespace):

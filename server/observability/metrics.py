@@ -3377,10 +3377,11 @@ def record_governance_removals(
 ) -> None:
     """Add one privacy_remove answer of source governance, or its chat threads rewritten
     without their messages past retention. `kind`: the source kind (recording, gdrive,
-    notion, linear, slack); `cause`: retention, rule, store_deleted, source_removed, or
-    retention_shortened for the rewrites; `reason`: why a person asked the removal, a
-    `document` rule's or a source's removal for good (privacy, legal, quality or other),
-    '' otherwise. No org, namespace, source name or address. Never raises."""
+    notion, linear, slack, or mcp for a source assigned to a worker); `cause`: retention,
+    rule, store_deleted, source_removed, or retention_shortened for the rewrites;
+    `reason`: why a person asked the removal, a `document` rule's or a source's removal
+    for good (privacy, legal, quality or other), '' otherwise. No org, namespace, source
+    name or address. Never raises."""
     try:
         attributes = {"kind": kind, "cause": cause, "reason": reason}
         if _governance_removed is not None and removed > 0:

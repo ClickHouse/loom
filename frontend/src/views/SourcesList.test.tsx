@@ -1232,6 +1232,11 @@ describe("SourcesList", () => {
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
     ).toEqual(["Edit assignment", "Sync now", "Privacy and retention…", "Retire"]);
+    // Its copies live in the namespace: it takes retention and a first-run window.
+    expect(within(mine).getByRole("menuitem", { name: "Privacy and retention…" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
     // Its copies always go with it: the dialog says so and offers no choice.
     await userEvent.click(within(mine).getByRole("menuitem", { name: "Retire" }));
     expect(await screen.findByText(/removes the copies it wrote/)).toBeInTheDocument();
