@@ -23,10 +23,11 @@ read stays inside the request's read scope, like `served_duplicates`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any, TypedDict
 
+from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.memory.domain.search_types import hit_row_key, names_row, record_row_key
 from server.observability import degradations
@@ -86,6 +87,41 @@ def superseded_label(m: Any) -> str:
     if by:
         parts.append(f"replaced by {by}")
     return "[" + "; ".join(parts) + "]"
+
+
+def with_replaced[RowT](
+    rows: Sequence[RowT], keep: Callable[[RowT], bool], beside: Sequence[Any] = ()
+) -> list[RowT]:
+    """The `rows` a similarity step passes (`keep`) and each replaced fact it would drop
+    whose successor stays, in their order; `beside` are the page's rows the step does not
+    judge. A question that names only the new value is far from the old one, and the stored
+    link says the old one is about it. A fact kept this way keeps the one it replaced in
+    turn. The successor is a row of the key `superseded_by` names, in the fact's namespace
+    and, for a fact of one user, of that user. `rows` are hits or their dumps. A chain needs
+    no bound of its own: `top_k` cut the rows, and no step refills a place it empties."""
+    kept = {id(h) for h in rows if keep(h)}
+    behind: dict[tuple[str, str], list[RowT]] = {}
+    for h in rows:
+        if id(h) not in kept and (successor := _text(h, "superseded_by")):
+            behind.setdefault((_text(h, "namespace"), successor), []).append(h)
+    if behind:
+        staying: list[Any] = [*beside, *(h for h in rows if id(h) in kept)]
+        for h in staying:  # grows as it is read: a fact kept below may have replaced another
+            for old in behind.get((_text(h, "namespace"), _text(h, "memory_key")), ()):
+                if id(old) not in kept and named(_user(old)) in (None, _user(h)):
+                    kept.add(id(old))
+                    staying.append(old)
+    return [h for h in rows if id(h) in kept]
+
+
+def _text(row: Any, name: str) -> str:
+    value = row.get(name) if isinstance(row, Mapping) else getattr(row, name, None)
+    return str(value or "")
+
+
+def _user(row: Any) -> str:
+    """The user a hit's row, or its dump's, is kept for; '' when it was not read."""
+    return hit_row_key(row).user_id or _text(row, "user_id")
 
 
 async def annotate_pool_superseded(ctx: Any) -> None:

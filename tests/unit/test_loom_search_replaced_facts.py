@@ -1,9 +1,11 @@
 """`include_superseded` on `search.query` (`loom_search`): every memory search it runs is
 sent the field, a fact a later write replaced says so in the text and in the lean result,
-and such a fact neither stands in for a current one nor takes a hit out of the answer."""
+such a fact neither stands in for a current one nor takes a hit out of the answer, and no
+similarity floor takes it off a page that holds the fact that replaced it."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -19,8 +21,14 @@ from server.memory.api.models_search import (
 from server.memory.app.ask.reader_render import reader_block
 from server.memory.app.loom_search import fanout, repo_decisions
 from server.memory.app.loom_search import plan as loom_plan
-from server.memory.app.loom_search.answer_first import answer_first, cap_chunks_behind_fact
-from server.memory.app.search import pg_validation
+from server.memory.app.loom_search.answer_first import (
+    HELD_BACK,
+    answer_first,
+    apply_precision_floor,
+    cap_chunks_behind_fact,
+)
+from server.memory.app.search import computed, pg_validation
+from server.memory.app.search.evidence import _apply_min_similarity_floor
 from server.memory.app.search.scoring import one_per_key
 from server.memory.app.search_pages import split_tail
 from server.memory.domain.context_block import (
@@ -316,3 +324,131 @@ async def test_a_stale_rows_place_goes_to_the_row_that_holds_not_to_the_one_it_r
         )
         assert await pg_validation.validate(ctx) == served
         assert ctx.page_tail == later
+
+
+def _wire_hits(rows: list[dict[str, Any]]) -> list[_MemorySearchHit]:
+    """`rows` as the memory search hands them on: each names its writer and its distance."""
+    hits = [_MemorySearchHit(**{**h, "distance": 1 - h["similarity"]}) for h in rows]
+    for hit in hits:
+        hit._row_identity = ("a", hit.user_id or "-", "-")
+    return hits
+
+
+# Each step takes a page and gives the keys it keeps and how many rows it dropped. A row at
+# 0.5 is too weak for each of them beside one at 0.77.
+_Step = Callable[[list[dict[str, Any]]], tuple[set[str], int]]
+
+
+def _search_step(rows: list[dict[str, Any]]) -> tuple[set[str], int]:
+    kept = _apply_min_similarity_floor(_wire_hits(rows), 0.6, top_k=5, mode="drop")
+    return {h.memory_key for h in kept}, len(rows) - len(kept)
+
+
+def _flagged_step(rows: list[dict[str, Any]]) -> tuple[set[str], int]:
+    flagged = [{**h, "below_threshold": h["similarity"] < 0.65 or None} for h in rows]
+    out = fanout.drop_flagged_hits({"results": [h.model_dump() for h in _wire_hits(flagged)]})
+    return {h["memory_key"] for h in out["results"]}, out.get("below_threshold_dropped", 0)
+
+
+def _precision_step(rows: list[dict[str, Any]]) -> tuple[set[str], int]:
+    payload: dict[str, Any] = {"memory": {"results": rows}}
+    dropped = apply_precision_floor(payload, HOME, floor=0.6)
+    return {h["memory_key"] for h in payload["memory"]["results"]}, dropped
+
+
+def _lead_step(rows: list[dict[str, Any]]) -> tuple[set[str], int]:
+    payload: dict[str, Any] = {"memory": {"results": rows}}
+    answer_first(payload, HOME)
+    held = payload.get(HELD_BACK, {}).get("memory", {})
+    return {h["memory_key"] for h in payload["memory"]["results"]}, sum(held.values())
+
+
+@pytest.fixture(params=[_search_step, _flagged_step, _precision_step, _lead_step])
+def step(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> _Step:
+    """Each step from the memory search's own floor to the reply that drops by similarity."""
+    monkeypatch.setattr(settings, "mcp_loom_search_precision_floor", 0.3)
+    return request.param  # type: ignore[no-any-return]
+
+
+LEAD = _hit("lead", "chDB runs in the process", 0.77)
+
+
+@pytest.mark.parametrize(
+    "replaced",
+    [
+        [_replaced(0.5)],
+        # The one before it ranks first, and only the row it names keeps it.
+        [_replaced(0.5, memory_key="engine/first", superseded_by="engine/old"), _replaced(0.5)],
+        [_replaced(0.5, user_id="-")],
+    ],
+    ids=["one", "chain", "a-team-row-one-user-replaced"],
+)
+def test_a_replaced_fact_stays_with_the_fact_that_replaced_it(
+    step: _Step, replaced: list[dict[str, Any]]
+) -> None:
+    """Fails when "what did we use before switching to chDB?" loses the value it asks for:
+    the question names only the new value, so the old one is under a floor. A weak row that
+    was not replaced is still dropped, and alone counted."""
+    page = [_current(0.77, user_id="alice"), *replaced, _hit("weak", "Lunch is at noon", 0.5)]
+    assert step(page) == ({"engine/new", *(h["memory_key"] for h in replaced)}, 1)
+
+
+@pytest.mark.parametrize(
+    ("rest", "dropped"),
+    [
+        ([_replaced(0.5)], {"engine/old"}),
+        ([_current(0.77), _replaced(0.5, superseded_by=None)], {"engine/old"}),
+        ([_current(0.5), _replaced(0.5)], {"engine/new", "engine/old"}),
+        ([_current(0.77, namespace=TEAM), _replaced(0.5)], {"engine/old"}),
+        ([_current(0.77, user_id="bob"), _replaced(0.5, user_id="alice")], {"engine/old"}),
+        ([_current(0.5)], {"engine/new"}),
+    ],
+    ids=["absent", "unnamed", "dropped-too", "other-namespace", "other-user", "none-replaced"],
+)
+def test_a_replaced_fact_leaves_without_the_fact_that_replaced_it(
+    step: _Step, rest: list[dict[str, Any]], dropped: set[str]
+) -> None:
+    """Fails when a floor lets in a replaced fact nothing on the page speaks for. A page with
+    no replaced fact, as every search that did not ask for them has, is judged by similarity
+    alone."""
+    page = [LEAD, *rest]
+    assert step(page) == ({h["memory_key"] for h in page} - dropped, len(dropped))
+
+
+def test_a_governed_definition_keeps_the_fact_it_replaced() -> None:
+    """Fails when the definition that leads the section, which no floor reads, does not count
+    as the successor on the page."""
+    governed = _current(0.0, governed=True, memory_type="definition")
+    rows = [governed, LEAD, _replaced(0.1)]
+    payload: dict[str, Any] = {"memory": {"results": list(rows)}}
+    assert answer_first(payload, HOME).row is LEAD
+    assert payload == {"memory": {"results": rows}}
+
+
+@pytest.mark.parametrize(("sent", "kept"), [(None, True), (0.6, False)])
+async def test_the_searchs_own_floor_keeps_a_replaced_fact_last_and_a_floor_sent_is_a_bound(
+    monkeypatch: pytest.MonkeyPatch, sent: float | None, kept: bool
+) -> None:
+    """Fails when a replaced fact under the calibrated floor is dropped, or keeps a rank above
+    the rows that cleared it, whose first the confidence is read from, or is served under a
+    `min_similarity` the request sent."""
+
+    async def none(*_: Any) -> int:
+        return 0
+
+    for leg in ("_maybe_temporal_diff", "_maybe_derived_aggregate", "_evidence_support_count"):
+        monkeypatch.setattr(computed, leg, none)
+    asked = MemorySearchInput(
+        org="o",
+        namespace=HOME,
+        query="engine",
+        floor_mode="drop",
+        include_superseded=True,
+        min_similarity=sent,
+    )
+    ctx: Any = SimpleNamespace(input=asked, clock=SimpleNamespace(mark=lambda *_: None))
+    run: Any = SimpleNamespace(ns_calibration=SimpleNamespace(noise_floor=0.6))
+    page = _wire_hits([_replaced(0.5), _current(0.77)])
+    hits, _, _ = await computed._floor_and_computed_evidence(ctx, run, page)
+    assert hits == ([page[1], page[0]] if kept else [page[1]])
+    assert page[0].score_components == ({"below_floor": 1.0} if kept else {})

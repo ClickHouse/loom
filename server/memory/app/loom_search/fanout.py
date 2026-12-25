@@ -117,6 +117,7 @@ from server.memory.app.loom_search.tracker_leg import tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.serve_line import drop_off_line_search_hits
+from server.memory.app.served_superseded import with_replaced
 from server.memory.domain import code_change
 from server.memory.domain.assistant_rules import serves_agent
 from server.memory.domain.context_block import keeps_served_place
@@ -293,7 +294,8 @@ def floor_mode() -> _FloorMode:
 
 def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
     """The memory section without the rows the calibration flagged `below_threshold`,
-    when at least one row is not flagged. The floor (`floor_mode`) and the abstain
+    when at least one row is not flagged; a flagged replaced fact stays with the row that
+    replaced it (`with_replaced`). The floor (`floor_mode`) and the abstain
     calibration are two thresholds: `drop` removes rows under the similarity floor,
     while the calibration flags rows under its own, higher bar — the reader is told to
     ignore those, so the agent surface does not serve them. The reader block loses their
@@ -303,11 +305,10 @@ def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
     hits = memory.get("results")
     if not isinstance(hits, list) or not hits:
         return memory
-    flagged = [h for h in hits if isinstance(h, dict) and h.get("below_threshold")]
-    if not flagged or len(flagged) == len(hits):
+    kept = with_replaced(hits, lambda h: not (isinstance(h, dict) and h.get("below_threshold")))
+    if not kept or len(kept) == len(hits):
         return memory
-    kept = [h for h in hits if not (isinstance(h, dict) and h.get("below_threshold"))]
-    return {**memory, "results": kept, "below_threshold_dropped": len(flagged)}
+    return {**memory, "results": kept, "below_threshold_dropped": len(hits) - len(kept)}
 
 
 def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -> dict[str, Any]:
