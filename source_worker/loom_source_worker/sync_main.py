@@ -28,7 +28,7 @@ from pydantic import Field
 
 from . import spec_check
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots
-from ._syntax import canonical, https_origin, loads_once, visible_ascii
+from ._syntax import ProfileRefused, canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
 from .field_profile import FieldsSpec
 from .loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
@@ -131,10 +131,15 @@ def parse_settings(raw: bytes) -> _Settings:
 
 def _backend(settings: _Settings) -> tuple[dict[str, Profile], ServiceBackend]:
     """The profiles of the settings' directory and their backend. A file that is no
-    profile, and a profile its reader does not admit, stop the process."""
+    profile, and a profile its reader does not admit, stop the process; one that breaks
+    its table contract names its file, the rule's keys and the rule's code."""
     try:
         profiles = load_profiles(Path(settings.profiles_dir))
         return profiles, ServiceBackend(profiles.values())
+    except ProfileRefused as refused:
+        if refused.code is None:
+            raise StartupError("invalid reader profile") from None
+        raise StartupError(f"invalid reader profile {refused} ({refused.code})") from None
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         raise StartupError("invalid reader profile") from None
 

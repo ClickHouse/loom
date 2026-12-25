@@ -639,7 +639,8 @@ is fake; then re-bench after an embedder change.
 
 A namespace (`retrieval_defaults`) or request may set `min_similarity` and `floor_mode`:
 `readmit` keeps sub-floor hits labelled `below_threshold`, `ids_only` returns them
-without bodies, `drop` removes them.
+without bodies, `drop` removes them. Under `drop` with no `min_similarity` set, a
+[replaced fact](#replaced-facts) stays when the fact that replaced it clears the floor.
 
 When the best hit is not good enough, the response says `abstain=true`:
 

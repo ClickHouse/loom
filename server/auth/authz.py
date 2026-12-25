@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
-from server.auth import namespace_labels, org_host, reach, sharing
+from server.auth import namespace_labels, org_host, reach, sharing, working
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import (
     marks_unverified,
@@ -45,7 +45,7 @@ from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
-from server.core.principals import USER, principal_id
+from server.core.principals import SERVICE_ACCOUNT, USER, bot_of, principal_id
 from server.core.ttl_cache import TtlCache
 
 # Re-export from operations.base so there's one canonical Role definition.
@@ -381,9 +381,8 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
     if acting_org not in ("", "*"):
         spellings.update((await grant_cache.grant_map(acting_org, auth.subject)).held)
     folded = auth.subject.lower()  # bot names are lower-case; grants are read case-folded
-    service_account = folded.startswith("sa:")
-    bot = folded.removeprefix("sa:").partition(":")[0] if service_account else ""
-    if service_account and not bot:
+    bot = bot_of(folded)
+    if folded.startswith(SERVICE_ACCOUNT) and not bot:
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
     if bot:
         spellings.add(machines.subject(bot))  # a revoked bot refuses its agents, as their mint does
@@ -595,13 +594,15 @@ async def _check_authorized_claims(
     namespace: str | None = None,
     **kw: Any,
 ) -> None:
-    """The one decision on `auth`'s access to (org, namespace) at `required_role`: the
-    caller's own (`_check_caller`), then the request's audience (`_audience_step`), then
-    the namespace's default label (`namespace_labels.filter_reach`), always last. Every
-    request form reaches it, auth off too; an authority Loom keeps (`claims_reach`) takes
-    the caller's alone."""
-    await _check_caller(auth, required_role, org, namespace, **kw)
-    await _audience_step(auth, required_role, org, namespace)
+    """The one decision on `auth`'s access to (org, namespace) at `required_role`: a
+    bot's working namespace in its delegated or strict run, at the bot's own role
+    (`working.working_admits`), or else the caller's own (`_check_caller`) and then the
+    request's audience (`_audience_step`); then, on both paths, the namespace's default
+    label (`namespace_labels.filter_reach`), always last. Every request form reaches it,
+    auth off too; an authority Loom keeps (`claims_reach`) takes the caller's alone."""
+    if not await working.working_admits(auth, required_role, org, namespace):
+        await _check_caller(auth, required_role, org, namespace, **kw)
+        await _audience_step(auth, required_role, org, namespace)
     await namespace_labels.filter_reach(auth, org, namespace, required_role)
 
 
@@ -713,33 +714,9 @@ async def _check_branch_claims(
     in `org` and is decided there. `known_grant` (the grant the gate would read, the
     creator's for a delegated token) and `grants` (the subject's cached grant map, for
     the restricted check): what a caller that already read them hands in."""
-    from server.auth.jwt import AuthorizationClaims  # circular import sidestep
-
-    # A mirror, a code store or a derived shadow opens to no token, with auth off too: only
-    # Loom's own workers and writers reach one.
-    if namespace is not None and is_reserved_name(namespace):
-        raise PermissionError(RESERVED_REFUSED)
-    # Nor does a name past its bound (`sent_name_refusal`), for any caller: this is the one
-    # check a route outside the op registry and a handler that authorizes a namespace
-    # itself both reach, before tenancy, a grant or the restricted set is read by the name.
-    if org is not None and (reason := sent_name_refusal("org", org)):
-        raise PermissionError(reason)
-    if namespace is not None and (reason := sent_name_refusal("namespace", namespace)):
-        raise PermissionError(reason)
+    await check_preamble(auth, required_role, org, namespace)
     if auth is None:
         return
-
-    if not isinstance(auth, AuthorizationClaims):  # defensive
-        raise PermissionError("invalid auth principal")
-
-    # A cell serves only the orgs it holds: the routes outside the op registry
-    # authorize here (the op gate checked before it got this far).
-    from server.auth import tenancy
-
-    await tenancy.acted_for_and_held(org, auth)
-
-    if auth.creator:
-        await _check_creator(auth, required_role, org, namespace)
 
     # A scoped token carries its authority in ns_roles keyed by
     # (org, namespace). A request that omits either leaves it unaddressable:
@@ -859,6 +836,44 @@ async def _check_branch_claims(
         covered=covered,
         member_write=member_write,
     )
+
+
+async def check_preamble(
+    auth: AuthorizationClaims | None,
+    required_role: Role,
+    org: str | None,
+    namespace: str | None,
+) -> None:
+    """The checks that precede every role decision, the working rule's included: a
+    reserved or over-long name refuses any caller, auth off too; then the token, the org
+    it may act in and the cell that holds it, and a delegated token's creator account."""
+    from server.auth.jwt import AuthorizationClaims  # circular import sidestep
+
+    # A mirror, a code store or a derived shadow opens to no token, with auth off too: only
+    # Loom's own workers and writers reach one.
+    if namespace is not None and is_reserved_name(namespace):
+        raise PermissionError(RESERVED_REFUSED)
+    # Nor does a name past its bound (`sent_name_refusal`), for any caller: this is the one
+    # check a route outside the op registry and a handler that authorizes a namespace
+    # itself both reach, before tenancy, a grant or the restricted set is read by the name.
+    if org is not None and (reason := sent_name_refusal("org", org)):
+        raise PermissionError(reason)
+    if namespace is not None and (reason := sent_name_refusal("namespace", namespace)):
+        raise PermissionError(reason)
+    if auth is None:
+        return
+
+    if not isinstance(auth, AuthorizationClaims):  # defensive
+        raise PermissionError("invalid auth principal")
+
+    # A cell serves only the orgs it holds: the routes outside the op registry
+    # authorize here (the op gate checked before it got this far).
+    from server.auth import tenancy
+
+    await tenancy.acted_for_and_held(org, auth)
+
+    if auth.creator:
+        await _check_creator(auth, required_role, org, namespace)
 
 
 def _denied_message(auth: AuthorizationClaims, org: str, namespace: str) -> str:
@@ -2213,6 +2228,7 @@ __all__ = [
     "Role",
     "audience_withholds",
     "check_authorized",
+    "check_preamble",
     "claim_cap",
     "claims_reach",
     "creator_grant",

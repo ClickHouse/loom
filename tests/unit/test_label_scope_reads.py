@@ -456,7 +456,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:namespace_vector_rows",
             "server.memory.store.entity_identity:taxonomy_versions",
             "server.memory.store.reads:namespace_version",
-            "server.memory.store.record_query:active_record_tally",
             "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
         ),

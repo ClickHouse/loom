@@ -440,6 +440,11 @@
               "minimum": 0,
               "type": "integer"
             },
+            "acl_stale": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            },
             "failed": {
               "default": 0,
               "minimum": 0,
@@ -798,6 +803,10 @@
         },
         "absence_cut": {
           "default": false,
+          "type": "boolean"
+        },
+        "absence_retires": {
+          "default": true,
           "type": "boolean"
         },
         "budget_want_rps": {

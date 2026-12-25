@@ -167,9 +167,11 @@ def _passed(result: CapabilityResult) -> bool:
     return result.declared_proven() and (check is None or check.outcome == "passed")
 
 
-def _binding(args: argparse.Namespace, reader: str, spec_digest: str) -> SyncBinding:
+def _binding(
+    args: argparse.Namespace, reader: str, spec_digest: str, *, mirrored: bool = False
+) -> SyncBinding:
     """A turn's binding names its source; one qualified here names only the namespace
-    and item its assignment will."""
+    and item its assignment will, and whether that assignment is `mirrored`."""
     return SyncBinding(
         org="",
         namespace=args.namespace,
@@ -182,6 +184,7 @@ def _binding(args: argparse.Namespace, reader: str, spec_digest: str) -> SyncBin
         selection="listed",
         changed_since=False,
         items=(args.item,) if args.item else (),
+        access="mirrored" if mirrored else "namespace",
     )
 
 
@@ -317,7 +320,10 @@ async def _profile_report(args: argparse.Namespace, stage: Stage) -> _Report | l
         return findings
     backend = ServiceBackend([profile])
     try:
-        subject = backend.qualification_plan(_binding(args, profile.reader, profile.digest))
+        # A table whose rows carry their own access lists is assigned mirrored.
+        mirrored = profile.config.get("access") == "per_document"
+        binding = _binding(args, profile.reader, profile.digest, mirrored=mirrored)
+        subject = backend.qualification_plan(binding)
         if subject is None:
             return "the profile holds no conformance block"
         return await _report(subject, stage, leaving=stage == "offline" and not args.json)

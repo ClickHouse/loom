@@ -634,6 +634,8 @@ class SitemapReader:
     """One turn of one sitemap source. What it listed and read is its evidence."""
 
     budgeted: ClassVar[bool] = True
+    # A page a whole sitemap no longer names is gone from the site.
+    absence_retires = True
 
     def __init__(
         self, config: _Config, origin: _Origin, *, files_per_call: int = FILES_PER_CALL

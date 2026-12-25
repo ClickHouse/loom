@@ -28,15 +28,18 @@ org-wide set makes. Within one request a namespace keeps its first label, under 
 work too: every task of the request shares its lookups
 (`request_work.audience_label_lookups`), and one in flight is awaited, not made again.
 
-Under a named audience the gate serves a namespace only when the audience reads it, so a
-label the namespace's grants decide (`members`, `labelled`, `restricted:<namespace>`)
-reads as that audience (`refine`): `group:<id>` or `user:<person>` as the request spelled
-it, `internal` for everyone, `public` for the public. That names only the audience the
-answer already echoes, and only for a namespace of the request's org the gate read for
-the audience: every one under an audience that narrows nothing (`Reach.narrowed`: the
-person the caller reads as by the person's own token, a delegation or a strict trusted
-caller, never by attribution), and under one that narrows, one the audience reads (a
-shadow by its target). `public` and `internal` already say who reads; `personal`,
+Under a named audience the gate serves a namespace only when the audience reads it, but
+for a bot's working namespace (below), so a label the namespace's grants decide
+(`members`, `labelled`, `restricted:<namespace>`) reads as that audience (`refine`):
+`group:<id>` or `user:<person>` as the request spelled it, `internal` for everyone,
+`public` for the public. That names only the audience the answer already echoes, and only
+for a namespace of the request's org the gate read for the audience: every one under an
+audience that narrows nothing (`Reach.narrowed`: the person the caller reads as by the
+person's own token, a delegation or a strict trusted caller, never by attribution), and
+under one that narrows, one the audience reads (a shadow by its target). A bot's runs for
+a person read its working namespace under an audience that does not read it, which only
+the namespace's label admits (docs/architecture/labels.md, "A bot's runs for people"), so
+it keeps `labelled` there. `public` and `internal` already say who reads; `personal`,
 `item_access` and `unknown` stay as they are, since a narrowed read leaves such items out
 and one that arrives must stay refusable.
 

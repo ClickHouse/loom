@@ -382,13 +382,14 @@ async def record_heads(
 async def active_record_tally(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
-    """Active records of the namespace (a rewritten record's earlier version is a
-    `superseded` row), and the newest write among them."""
+    """Active records of the namespace under the request's label scope (a rewritten
+    record's earlier version is a `superseded` row), and the newest write among them."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace}
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest "
-        "FROM loom.memory_records FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        f"FROM loom.memory_records FINAL WHERE org = {{org:String}} AND {names} "
         f"AND {_live_record()}",
         params,
     )

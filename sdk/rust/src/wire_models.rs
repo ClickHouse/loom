@@ -37991,6 +37991,14 @@ pub struct LabelPreview {
     pub admins_losing_total: Integer,
     #[serde(default = "default_label_preview_caller_keeps")]
     pub caller_keeps: bool,
+    #[serde(default = "default_label_preview_working_for_rows")]
+    pub working_for_rows: Option<Integer>,
+    #[serde(default = "default_label_preview_working_for_rows_not_by_named_bots")]
+    pub working_for_rows_not_by_named_bots: Option<Integer>,
+    #[serde(default = "default_label_preview_working_for_delegators_without_grant")]
+    pub working_for_delegators_without_grant: Option<Integer>,
+    #[serde(default = "default_label_preview_working_for_delegators_capped")]
+    pub working_for_delegators_capped: bool,
     #[serde(default = "default_label_preview_preview_sha256")]
     pub preview_sha256: String,
 }
@@ -80004,6 +80012,12 @@ pub struct KnowledgeSourceWorkerCounts {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub acl_stale: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub withheld_n1: Option<Integer>,
     #[serde(
         default,
@@ -80054,6 +80068,7 @@ impl KnowledgeSourceWorkerCounts {
             over_budget: None,
             absent: None,
             access_missing: None,
+            acl_stale: None,
             withheld_n1: None,
             fields_dropped: None,
             redactions_domain: None,
@@ -80100,6 +80115,10 @@ impl KnowledgeSourceWorkerCounts {
     }
     pub fn access_missing(mut self, access_missing: impl Into<Integer>) -> Self {
         self.access_missing = Some(access_missing.into());
+        self
+    }
+    pub fn acl_stale(mut self, acl_stale: impl Into<Integer>) -> Self {
+        self.acl_stale = Some(acl_stale.into());
         self
     }
     pub fn withheld_n1(mut self, withheld_n1: impl Into<Integer>) -> Self {
@@ -80655,6 +80674,12 @@ pub struct KnowledgeSourceWorkerCommitInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub absence_retires: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub fields_digest: Option<Option<String>>,
@@ -80743,6 +80768,7 @@ impl KnowledgeSourceWorkerCommitInput {
             observations: None,
             absence_cut: None,
             absence_checked: None,
+            absence_retires: None,
             fields_digest: None,
             reader_options: None,
             reader_stats: None,
@@ -80798,6 +80824,10 @@ impl KnowledgeSourceWorkerCommitInput {
     }
     pub fn absence_checked(mut self, absence_checked: bool) -> Self {
         self.absence_checked = Some(absence_checked);
+        self
+    }
+    pub fn absence_retires(mut self, absence_retires: bool) -> Self {
+        self.absence_retires = Some(absence_retires);
         self
     }
     pub fn fields_digest(mut self, fields_digest: impl Into<String>) -> Self {
@@ -160879,6 +160909,18 @@ fn default_label_preview_admins_losing_total() -> Integer {
 }
 fn default_label_preview_caller_keeps() -> bool {
     serde_json::from_str("true").expect("schema default")
+}
+fn default_label_preview_working_for_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_label_preview_working_for_rows_not_by_named_bots() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_label_preview_working_for_delegators_without_grant() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_label_preview_working_for_delegators_capped() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_label_preview_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
