@@ -1115,6 +1115,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerStoredItem.revision": "version",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerTurn.checkpoint": "cursor",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerTurn.excluded": "id",
+    "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerTurn.item_floor": "time",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerTurn.reader": "config",
     "server.knowledge.api.models_source_worker:KnowledgeSourceWorkerTurn.selection": "enum",
     "server.knowledge.api.models_sources:DependencyHoldOut.dependency": "enum",

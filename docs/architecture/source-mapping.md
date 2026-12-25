@@ -1194,10 +1194,13 @@ A turn, in order:
    `put_batch` when the claim answer lists `put_batch`, and with `put` otherwise or once
    the server answered `put_batch` 404. A document the reader fetched under another id,
    a page that redirected, is compared with the copy at that id and never with the
-   listed id's; once the source holds it at its revision, the listed id's copy is
-   reported `gone`, and the full listing's absence check counts the new id as listed. A
-   new id on the exclusion list is not uploaded, and the listed id's copy is reported
-   `gone` at once. A text over 64 KiB is sent as one gzip member. An upload declares the
+   listed id's; its upload names the listed id as `moved_from` while the source holds a
+   copy there, so a first-run window keeps out only a document the source holds nowhere
+   ([assigned sources](source-governance.md#assigned-sources)). Once the source holds it
+   at its revision, the listed id's copy is reported `gone`, and the full listing's
+   absence check counts the new id as listed. A new id on the exclusion list is not
+   uploaded, and the listed id's copy is reported `gone` at once. A text over 64 KiB is
+   sent as one gzip member. An upload declares the
    document's `mime_type`, `text/plain` unless the reader set `text/markdown`, and
    carries the document's `tags`. An upload the server refuses for the one document, as
    for a tag it does not store, is counted `failed`. Before each upload the engine asks

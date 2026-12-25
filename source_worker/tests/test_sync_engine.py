@@ -20,6 +20,7 @@ import logging
 import os
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -77,6 +78,14 @@ _OUTPUT = {name: jsonschema.Draft202012Validator(op["output"]) for name, op in _
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _before(at: str, floor: str | None) -> bool:
+    """Whether a time `at` is before the claim's `floor`; a time that does not read is not."""
+    try:
+        return bool(at and floor) and datetime.fromisoformat(at) < datetime.fromisoformat(floor)
+    except ValueError:
+        return False
 
 
 def _ok(answer: dict[str, Any]) -> ToolResult:
@@ -181,6 +190,10 @@ class _Server:
         # checkpoint gives all of them back.
         self.proven: list[str] | None = None
         self.hold_left: int | None = None
+        # The turn's `item_floor`: None leaves it out, as a build before it does. A put
+        # before it stores nothing unless the source holds a copy at its id, or at the
+        # listed id it names as `moved_from`.
+        self.item_floor: str | None = None
         self.copies: dict[str, dict[str, Any]] = {}
         # How many times each (document id, revision) was written.
         self.writes: Counter[tuple[str, str]] = Counter()
@@ -311,6 +324,8 @@ class _Server:
             source["proven"] = list(self.proven)
         if self.hold_left is not None:
             source["cursor_hold_left"] = self.hold_left
+        if self.item_floor is not None:
+            source["item_floor"] = self.item_floor
         answer = {
             "status": "claimed",
             "claim": self.claim,
@@ -366,8 +381,20 @@ class _Server:
         if listed is None and self.access == "mirrored":
             return _ok({"status": "access_missing", "reason": "absent"})
         checked_at = listed["checked_at"] if listed is not None else ""
-        if key in self.excluded or (
-            held is not None and held["searchable"] and same and not (whole and listed is not None)
+        kept_out = (
+            held is None
+            and arguments.get("moved_from", "") not in self.copies
+            and _before(arguments["modified_at"], self.item_floor)
+        )
+        if (
+            key in self.excluded
+            or kept_out
+            or (
+                held is not None
+                and held["searchable"]
+                and same
+                and not (whole and listed is not None)
+            )
         ):
             if held is not None and listed is not None:
                 held["checked_at"] = checked_at  # the list is written to the copy alone
@@ -469,6 +496,8 @@ class _Upstream:
         # The ids the listing's first page reports removed.
         self.listed_gone: list[str] = []
         self.titles: dict[str, str] = {}
+        # The time a document is listed as last changed at; '' for one not named.
+        self.modified: dict[str, str] = {}
         # The tags and the access list a document is fetched with, and what every
         # fetched text is.
         self.tags: dict[str, tuple[str, ...]] = {}
@@ -509,7 +538,13 @@ class _Upstream:
             start += len(chunk)
             last = start >= len(ids)
             items = [
-                Listed(key, self.revision(key) if self.revisions else "", "", "Title of " + key, "")
+                Listed(
+                    key,
+                    self.revision(key) if self.revisions else "",
+                    self.modified.get(key, ""),
+                    "Title of " + key,
+                    "",
+                )
                 for key in chunk
             ]
             gone = self.listed_gone if start <= self.page_size else []
@@ -687,6 +722,41 @@ async def test_the_reader_is_bound_to_the_page_step_the_claim_names(
     report = await _turn(server, backend)
     assert report.outcome == "done"
     assert [binding.page_step for binding in backend.bindings] == [step]
+
+
+async def test_a_document_before_the_item_floor_with_no_copy_is_not_fetched() -> None:
+    """Fails when the engine fetches or sends a listed document older than the floor the
+    claim named that holds no copy, counts it as anything but kept out, or skips one that
+    holds a copy, one with no time, one at the floor or one whose time does not read."""
+    upstream, server = _four(), _Server()
+    upstream.documents["e"] = "text e"
+    upstream.modified = {
+        "a": "2026-01-01T00:59:59+01:00",  # before the floor, no copy
+        "b": "2025-06-01T00:00:00+00:00",  # before the floor, a changed copy
+        "c": "2026-01-01T00:00:00Z",  # at the floor
+        "e": "last tuesday",
+    }
+    server.item_floor = "2026-01-01T00:00:00.000Z"
+    server.hold("b", "r-before", "text b")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["b", "c", "d", "e"]
+    assert [put["document_id"] for put in server.sent("put")] == ["b", "c", "d", "e"]
+    assert report.kept_out == 1 and report.counts["listed"] == 5
+    assert report.listing == "complete" and server.observed() == []
+    assert "a" not in server.copies
+
+
+async def test_a_claim_without_an_item_floor_fetches_every_document() -> None:
+    """Fails when a server that names no floor, a build before it, has a document kept
+    out by its listed time."""
+    upstream, server = _four(), _Server()
+    upstream.modified = dict.fromkeys(upstream.documents, "1999-01-01T00:00:00+00:00")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["a", "b", "c", "d"] and report.kept_out == 0
 
 
 async def test_a_listing_without_revisions_fetches_and_uploads_only_what_changed() -> None:
@@ -2083,6 +2153,101 @@ async def test_a_source_at_its_cap_still_learns_where_its_listed_documents_moved
     assert (report.counts["uploaded"], report.counts["over_cap"]) == (1, 2)
     assert report.counts["over_cap_moved"] == 1
     assert upstream.located == ["later", "old", "old"] and report.listing == "complete"
+
+
+async def test_a_document_the_floor_keeps_out_keeps_the_copy_it_moved_to() -> None:
+    """Fails when a full listing reports absent the copy at the id a listed document
+    moved to while the claim's floor kept that document out: the turn sends it no put, so
+    the copy it lives at would be retired. Fails too when such a document is fetched."""
+    upstream = _Reporting({"fresh": "text fresh", "old": "text moved"})
+    upstream.moved = {"old": "new"}
+    upstream.modified = {"old": "2025-06-01T00:00:00+00:00"}
+    server = _Server()
+    server.item_floor = "2026-01-01T00:00:00.000Z"
+    server.hold("new", "r-1", "text moved")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["fresh"] and upstream.located == ["old"]
+    assert server.observed() == [] and sorted(server.copies) == ["fresh", "new"]
+    assert (report.kept_out, report.listing) == (1, "complete")
+
+
+async def test_a_held_document_that_moved_before_the_floor_is_stored_where_it_moved() -> None:
+    """Fails when a document held at its listed id that moved to an id with no copy, its
+    time before the claim's floor, is not sent there naming the listed id, or keeps its
+    listed copy once stored: the server stores nothing before the window of a document it
+    holds nowhere, so the listed copy would stay stale and be fetched again every turn.
+    Fails too when a moved document the source holds nowhere is sent, or the put of one
+    not moved names a listed id."""
+    upstream = _Reporting({"old": "text moved", "other": "text other", "same": "text same"})
+    upstream.moved = {"old": "new", "other": "elsewhere"}
+    server = _Server()
+    server.item_floor = "2026-06-01T00:00:00.000Z"  # after the time every fetch answers
+    server.hold("old", "r-before", "text before the move")
+    server.hold("same", "r-before", "text same before")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["old", "other", "same"]
+    sent = [(put["document_id"], put.get("moved_from")) for put in server.sent("put")]
+    assert sent == [("new", "old"), ("same", None)]
+    assert server.observed() == [("old", "gone")] and sorted(server.copies) == ["new", "same"]
+    assert (report.kept_out, report.listing) == (1, "complete")
+
+
+async def test_a_copy_gone_upstream_is_absent_with_no_question_about_kept_out_documents() -> None:
+    """Fails when a full listing asks where each document the floor kept out lives while
+    the only copy it does not name is one the upstream reports gone: over a large source
+    every full turn would spend its time on those questions, cut its absence check and
+    never report the removed page's copy. Fails too when that copy is not reported
+    absent, or a copy the upstream may still have is not looked for among them."""
+    old = {f"old-{n:03d}": f"text {n}" for n in range(120)}
+    upstream = _Reporting({"fresh": "text fresh", **old})
+    upstream.page_size = 50
+    upstream.modified = dict.fromkeys(old, "2025-06-01T00:00:00+00:00")
+    upstream.gone = {"removed"}
+    server = _Server()
+    server.item_floor = "2026-01-01T00:00:00.000Z"
+    server.hold("removed", "r-1", "text of a removed page")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["fresh"] and upstream.asked == ["removed"]
+    assert upstream.located == [] and server.observed() == [("removed", "absent")]
+    assert (report.kept_out, report.listing) == (120, "complete")
+    assert "absence_cut" not in server.commits[-1]
+
+    # A copy the upstream does not report gone may be where a kept-out document moved.
+    upstream.gone, upstream.moved = set(), {"old-007": "moved"}
+    server.hold("moved", "r-2", "text 7")
+    await _turn(server, upstream)
+    assert upstream.asked[1:] == ["moved"]
+    assert upstream.located == [f"old-{n:03d}" for n in range(8)]
+    assert ("moved", "absent") not in server.observed()
+
+
+async def test_copies_gone_upstream_beside_one_kept_out_document_cost_one_question() -> None:
+    """Fails when a full listing asks whether each copy it does not name is gone while
+    fewer documents were kept out than copies left unnamed: a site that removed many
+    pages would spend every full turn on those questions, cut its absence check and
+    never report their copies. Fails too when those copies are not reported absent."""
+    upstream = _Reporting({"fresh": "text fresh", "old": "text old"})
+    upstream.modified = {"old": "2025-06-01T00:00:00+00:00"}
+    removed = [f"removed-{n:03d}" for n in range(50)]
+    upstream.gone = set(removed)
+    server = _Server()
+    server.item_floor = "2026-01-01T00:00:00.000Z"
+    for held in removed:
+        server.hold(held, "r-1", "text of a removed page")
+
+    report = await _turn(server, upstream)
+
+    assert upstream.fetched == ["fresh"] and upstream.asked == []
+    assert upstream.located == ["old"]
+    assert server.observed() == [(held, "absent") for held in removed]
+    assert (report.kept_out, report.listing) == (1, "complete")
+    assert "absence_cut" not in server.commits[-1]
 
 
 async def test_a_document_over_budget_found_at_a_copy_counts_only_over_budget() -> None:

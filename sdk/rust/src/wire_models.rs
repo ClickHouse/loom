@@ -77658,6 +77658,8 @@ pub struct RetentionValues {
     pub retention_scope: String,
     #[serde(default = "default_retention_values_follow_store")]
     pub follow_store: bool,
+    #[serde(default = "default_retention_values_backfill_days")]
+    pub backfill_days: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -77683,6 +77685,8 @@ pub struct KnowledgeSourceSetRetentionOutput {
     pub follow_store: bool,
     #[serde(default = "default_knowledge_source_set_retention_output_store_check")]
     pub store_check: Option<StoreCheck>,
+    #[serde(default = "default_knowledge_source_set_retention_output_backfill_days")]
+    pub backfill_days: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77758,6 +77762,18 @@ pub struct KnowledgeSourceSetRetentionInput {
         deserialize_with = "present_value"
     )]
     pub start_store_check: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub backfill_days: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub backfill_all: Option<bool>,
 }
 impl KnowledgeSourceSetRetentionInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -77773,6 +77789,8 @@ impl KnowledgeSourceSetRetentionInput {
             preview_sha256: None,
             follow_store: None,
             start_store_check: None,
+            backfill_days: None,
+            backfill_all: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -77828,6 +77846,18 @@ impl KnowledgeSourceSetRetentionInput {
     }
     pub fn start_store_check(mut self, start_store_check: bool) -> Self {
         self.start_store_check = Some(start_store_check);
+        self
+    }
+    pub fn backfill_days(mut self, backfill_days: impl Into<Integer>) -> Self {
+        self.backfill_days = Some(Some(backfill_days.into()));
+        self
+    }
+    pub fn backfill_days_null(mut self) -> Self {
+        self.backfill_days = Some(None);
+        self
+    }
+    pub fn backfill_all(mut self, backfill_all: bool) -> Self {
+        self.backfill_all = Some(backfill_all);
         self
     }
     pub async fn send(
@@ -80087,6 +80117,8 @@ pub struct KnowledgeSourceWorkerTurn {
     pub proven: Vec<KnowledgeSourceWorkerTurnProvenItem>,
     #[serde(default = "default_knowledge_source_worker_turn_cursor_hold_left")]
     pub cursor_hold_left: Integer,
+    #[serde(default = "default_knowledge_source_worker_turn_item_floor")]
+    pub item_floor: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -81676,6 +81708,12 @@ pub struct KnowledgeSourceWorkerPutInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub moved_from: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub budget_want_rps: Option<Option<f64>>,
@@ -81710,6 +81748,7 @@ impl KnowledgeSourceWorkerPutInput {
             derived_from_run: None,
             links: None,
             facets: None,
+            moved_from: None,
             budget_want_rps: None,
             rate_limit_answers: None,
         }
@@ -81775,6 +81814,10 @@ impl KnowledgeSourceWorkerPutInput {
     }
     pub fn facets(mut self, facets: std::collections::HashMap<String, Value>) -> Self {
         self.facets = Some(facets);
+        self
+    }
+    pub fn moved_from(mut self, moved_from: impl Into<String>) -> Self {
+        self.moved_from = Some(moved_from.into());
         self
     }
     pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
@@ -81920,6 +81963,12 @@ pub struct KnowledgeSourceWorkerBatchEntry {
         deserialize_with = "present_value"
     )]
     pub facets: Option<std::collections::HashMap<String, Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub moved_from: Option<String>,
 }
 impl KnowledgeSourceWorkerBatchEntry {
     pub fn new(
@@ -81948,6 +81997,7 @@ impl KnowledgeSourceWorkerBatchEntry {
             derived_from_run: None,
             links: None,
             facets: None,
+            moved_from: None,
         }
     }
     pub fn source_link(mut self, source_link: impl Into<String>) -> Self {
@@ -82003,6 +82053,10 @@ impl KnowledgeSourceWorkerBatchEntry {
     }
     pub fn facets(mut self, facets: std::collections::HashMap<String, Value>) -> Self {
         self.facets = Some(facets);
+        self
+    }
+    pub fn moved_from(mut self, moved_from: impl Into<String>) -> Self {
+        self.moved_from = Some(moved_from.into());
         self
     }
 }
@@ -168799,6 +168853,9 @@ fn default_knowledge_source_set_retention_output_pending_change() -> Option<Pend
 fn default_retention_values_follow_store() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_retention_values_backfill_days() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_set_retention_output_previous() -> Option<RetentionValues> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -168812,6 +168869,9 @@ fn default_knowledge_source_set_retention_output_follow_store() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_set_retention_output_store_check() -> Option<StoreCheck> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_set_retention_output_backfill_days() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_set_rules_output_audience() -> Option<String> {
@@ -169159,6 +169219,9 @@ fn default_knowledge_source_worker_turn_proven() -> Vec<KnowledgeSourceWorkerTur
 }
 fn default_knowledge_source_worker_turn_cursor_hold_left() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_turn_item_floor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_source() -> Option<KnowledgeSourceWorkerTurn> {
     serde_json::from_str("null").expect("schema default")

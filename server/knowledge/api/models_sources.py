@@ -15,6 +15,7 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from server.code.domain.index.remote import OptionalRepoReference, RepoReference
@@ -315,12 +316,34 @@ class KnowledgeSourceSetRetentionInput(BaseModel):
         description="Recording sources: start a store check, or answer the one running; "
         "writes nothing else; default false.",
     )
+    backfill_days: int | None = Field(
+        None,
+        ge=0,
+        le=MAX_RETENTION_DAYS,
+        description="Worker, mapped, table, push and feed sources: how many days before the "
+        "source was added its items are also read on the first run, 0-36,500; 0 reads only "
+        "items from after it was added, as a slack source's 0 does; unset keeps the stored "
+        "window. It deletes nothing already stored.",
+    )
+    backfill_all: bool = Field(
+        False,
+        description="Worker, mapped, table, push and feed sources: true reads every item on "
+        "the first run, clearing a stored backfill_days; the default for a source never "
+        "given a window.",
+    )
+
+    @model_validator(mode="after")
+    def _one_window(self) -> KnowledgeSourceSetRetentionInput:
+        if self.backfill_days is not None and self.backfill_all:
+            raise ValueError("Send backfill_days or backfill_all, not both.")
+        return self
 
 
 class RetentionValues(BaseModel):
     retention_days: int
     retention_scope: str
     follow_store: bool = False
+    backfill_days: int | None = None
 
 
 _FOLLOW_STORE = (
@@ -425,7 +448,8 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
     )
     previous: RetentionValues | None = Field(
         None,
-        description="The values in force before a call that changed them at once; null otherwise.",
+        description="The values in force before a call that changed them at once, a first-run "
+        "window included; null otherwise.",
     )
     restored: str = Field("", description="What a cancel kept, as a sentence.")
     retention_unreadable: bool = Field(False, description=_RETENTION_UNREADABLE)
@@ -436,6 +460,12 @@ class KnowledgeSourceSetRetentionOutput(BaseModel):
         None,
         description="The source's Zoom check, answered to a call that starts one or turns "
         "follow_store on; null otherwise.",
+    )
+    backfill_days: int | None = Field(
+        None,
+        description="Worker, mapped, table, push and feed sources: how many days before the "
+        "source was added its first run also reads items, 0 for none; null when it reads "
+        "every item, and on every other source.",
     )
 
 
@@ -2813,8 +2843,9 @@ class KnowledgeSourceEntry(BaseModel):
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
-    # Slack only, to a caller shown the items: how many days before each channel was added
-    # its threads are also read; None otherwise.
+    # Slack, to a caller shown the items, and assigned sources: how many days before each
+    # channel (slack) or the source (assigned) was added its items are also read; 0 reads
+    # nothing from before, null on an assigned source every item. None on other kinds.
     backfill_days: int | None = None
     # Slack only, to a caller shown the items: the backfill window in days, or the source
     # retention when shorter, which counts back from today, not from a channel's
@@ -4147,8 +4178,9 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     teams: list[KnowledgeSourceTeam] = Field(default_factory=list)
     # How many teams the caller is shown, of which `teams` lists the first 500.
     teams_total: int = 0
-    # Slack only, to a caller shown the items: how many days before each channel was added
-    # its threads are also read; None otherwise.
+    # Slack, to a caller shown the items, and assigned sources: how many days before each
+    # channel (slack) or the source (assigned) was added its items are also read; 0 reads
+    # nothing from before, null on an assigned source every item. None on other kinds.
     backfill_days: int | None = None
     # Slack only, to a caller shown the items: the backfill window in days, or the source
     # retention when shorter, which counts back from today, not from a channel's

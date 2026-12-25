@@ -328,6 +328,136 @@ def test_a_batch_sent_again_is_unchanged_and_writes_nothing(
     assert lane.embedder.calls == calls + 1
 
 
+def test_the_sources_retention_and_window_keep_entries_out_as_a_put_does(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry past retention, or before the first-run window with no copy, is
+    written, or one with a copy or with no item time is kept out: each is answered as
+    its put would be, and the batch goes on."""
+    src = world.assign()
+    claim = ops._claim().claim
+
+    def days(n: int) -> str:
+        return (ops.START - timedelta(days=n)).isoformat()
+
+    assert _statuses(_batch(claim, _entry("page-1", modified_at=days(100)))) == ["stored"]
+
+    async def controls_of(s: Any) -> Controls:
+        return Controls(s.source_id, 365, "all", backfill_days=10)
+
+    monkeypatch.setattr(turns.source_controls, "controls_of", controls_of)
+    turns._turn_controls.clear()
+    try:
+        answer = _batch(
+            claim,
+            _entry("page-1", "# page-1\n\nA new text.", modified_at=days(100)),
+            _entry("page-2", modified_at=days(100)),
+            _entry("page-3", modified_at=days(400)),
+            _entry("page-4", modified_at=""),
+            _entry("page-5", modified_at=days(5)),
+        )
+    finally:
+        turns._turn_controls.clear()
+    assert _statuses(answer) == ["stored", "unchanged", "unchanged", "stored", "stored"]
+    assert lane.copies(src.source_id) == [
+        assigned_uri(src.source_id, page) for page in ("page-1", "page-4", "page-5")
+    ]
+
+
+def test_a_moved_entry_is_held_for_the_window_by_its_listed_copy(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry before the window at an id with no copy is kept out although it
+    names as `moved_from` a listed id the source holds its copy at, as a put of it is
+    stored, or when one naming an id with no copy, or with a document another writer
+    made, is stored; the listed copies are read in the batch's one read."""
+    src = world.assign()
+    claim = ops._claim().claim
+    old = (ops.START - timedelta(days=100)).isoformat()
+    assert _statuses(_batch(claim, _entry("page-1", modified_at=old))) == ["stored"]
+    theirs = documents_repo.build_document_row(
+        prior=None,
+        org=ops.ORG,
+        namespace=ops.HOME,
+        source_uri=assigned_uri(src.source_id, "page-9"),
+        content="A member's own.",
+        actor="human:wes",
+        version=1,
+    )
+    lane.docs[theirs["source_uri"]] = dict(theirs)
+
+    async def controls_of(s: Any) -> Controls:
+        return Controls(s.source_id, backfill_days=10)
+
+    monkeypatch.setattr(turns.source_controls, "controls_of", controls_of)
+    turns._turn_controls.clear()
+    lane.stored_at_reads.clear()
+    try:
+        answer = _batch(
+            claim,
+            _entry("page-2", modified_at=old, moved_from="page-8"),
+            _entry("page-3", modified_at=old, moved_from="page-9"),
+            _entry("page-4", modified_at=old, moved_from="page-1"),
+        )
+    finally:
+        turns._turn_controls.clear()
+    assert _statuses(answer) == ["unchanged", "unchanged", "stored"]
+    assert lane.copies(src.source_id) == [
+        assigned_uri(src.source_id, page) for page in ("page-1", "page-4")
+    ]
+    pages = ("page-1", "page-2", "page-3", "page-4", "page-8", "page-9")
+    assert [read for read in lane.stored_at_reads if read[0] == "batch"] == [
+        ("batch", sorted(assigned_uri(src.source_id, page) for page in pages))
+    ]
+
+
+def test_an_entry_past_retention_is_answered_as_its_put_before_any_screen(
+    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when put and put_batch decide in different orders: an upload past retention
+    whose address another writer holds, or whose text the source's policy refuses, is
+    answered `unchanged` by both, and neither screens it."""
+    src = world.assign()
+    claim = ops._claim().claim
+    taken = assigned_uri(src.source_id, "page-1")
+    theirs = documents_repo.build_document_row(
+        prior=None,
+        org=ops.ORG,
+        namespace=ops.HOME,
+        source_uri=taken,
+        content="A member's own.",
+        actor="human:wes",
+        version=1,
+    )
+    lane.docs[taken] = dict(theirs)
+    screened: list[str] = []
+
+    async def screen_text(**kw: Any) -> Any:
+        screened.append("put")
+        raise AssertionError("an upload kept out is screened")
+
+    async def screen_until_refused(*_: Any, **__: Any) -> Any:
+        screened.append("batch")
+        raise AssertionError("an entry kept out is screened")
+
+    async def controls_of(s: Any) -> Controls:
+        return Controls(s.source_id, 30, "all", secret_policy="refuse")
+
+    monkeypatch.setattr(screening, "screen_text", screen_text)
+    monkeypatch.setattr(screening, "screen_until_refused", screen_until_refused)
+    monkeypatch.setattr(turns.source_controls, "controls_of", controls_of)
+    old = (ops.START - timedelta(days=40)).isoformat()
+    entries = (_entry("page-1", modified_at=old), _entry("page-2", f"key {CLOUD}", modified_at=old))
+    turns._turn_controls.clear()
+    try:
+        batch = _statuses(_batch(claim, *entries))
+        puts = [ops._put(claim, entry).status for entry in entries]
+    finally:
+        turns._turn_controls.clear()
+    assert batch == puts == ["unchanged", "unchanged"]
+    assert screened == [] and lane.docs[taken] == dict(theirs)
+
+
 def test_the_batch_stops_at_the_first_entry_that_fails(
     world: ops._World, lane: ops._Library
 ) -> None:
@@ -658,11 +788,11 @@ def test_an_entry_its_policy_refuses_ends_the_batch_as_its_put_answers(
         return Controls(s.source_id, secret_policy="refuse")
 
     monkeypatch.setattr(turns.source_controls, "controls_of", refusing)
-    turns._turn_policies.clear()
+    turns._turn_controls.clear()
     try:
         answer = _batch(claim, _entry("page-1"), _entry("page-2", f"key {CLOUD}"), _entry("page-3"))
     finally:
-        turns._turn_policies.clear()
+        turns._turn_controls.clear()
     assert _statuses(answer) == ["stored", "failed", "not_attempted"]
     failed = answer.results[1]
     assert (failed.error_code, failed.reason) == ("VALIDATION_FAILED", "secret_refused")
@@ -1224,7 +1354,7 @@ def test_a_list_withheld_after_the_entry_that_ended_the_batch_is_not_counted(
         return Controls(s.source_id, secret_policy="refuse")
 
     monkeypatch.setattr(turns.source_controls, "controls_of", refusing)
-    turns._turn_policies.clear()
+    turns._turn_controls.clear()
     try:
         answer = _batch(
             claim,
@@ -1233,7 +1363,7 @@ def test_a_list_withheld_after_the_entry_that_ended_the_batch_is_not_counted(
             _entry("page-3"),
         )
     finally:
-        turns._turn_policies.clear()
+        turns._turn_controls.clear()
     assert _statuses(answer) == ["stored", "failed", "not_attempted"]
     assert counted == []
 
@@ -1375,13 +1505,13 @@ def test_no_value_the_screen_takes_out_reaches_the_embedder(
     monkeypatch.setattr(knowledge_repo, "insert_chunks", inserted)
     monkeypatch.setattr(held_items, "insert_held", insert_held)
     monkeypatch.setattr(held_items, "stored_rows", stored_rows)
-    turns._turn_policies.clear()
+    turns._turn_controls.clear()
     try:
         answer = _batch(
             claim, _entry("page-1"), _entry("page-2", f"Moorings.\n\nkey {CLOUD}"), _entry("page-3")
         )
     finally:
-        turns._turn_policies.clear()
+        turns._turn_controls.clear()
     assert _statuses(answer) == ["stored"] * 3
     uri = assigned_uri(src.source_id, "page-2")
     assert sent and not any(CLOUD in text for text in sent)

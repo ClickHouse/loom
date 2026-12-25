@@ -419,9 +419,10 @@ class FollowsMoves(Protocol):
     was listed at, when `follows_moves` answers True. A listing names where a document
     was, so the id it moved to is known only from the upstream. A fetch that failed
     after the move still names the id through `moved_to`. A listed document that holds
-    no copy and gets no put, after `over_cap` or `over_budget`, is not fetched: when a
-    full listing leaves a copy unnamed, the engine asks `locate` where such documents
-    live instead."""
+    no copy and gets no put, after `over_cap` or `over_budget`, or older than the turn's
+    item floor, is not fetched: when a full listing leaves a copy unnamed, the engine
+    asks `locate` where such documents live instead, about those the floor kept out
+    only while `removed` does not report the unnamed copy gone."""
 
     def follows_moves(self) -> bool: ...
 

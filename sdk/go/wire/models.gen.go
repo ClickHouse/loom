@@ -14367,6 +14367,8 @@ type KnowledgeSourceSetRetentionInput struct {
 	PreviewSHA256   *string          `json:"preview_sha256,omitempty"`
 	FollowStore     Optional[bool]   `json:"follow_store,omitempty"`
 	StartStoreCheck *bool            `json:"start_store_check,omitempty"`
+	BackfillDays    Optional[int64]  `json:"backfill_days,omitempty"`
+	BackfillAll     *bool            `json:"backfill_all,omitempty"`
 }
 
 // KnowledgeSourceSetRetentionOutput is the response from knowledge.source.set_retention.
@@ -14387,6 +14389,7 @@ type KnowledgeSourceSetRetentionOutput struct {
 	RetentionUnreadable *bool                        `json:"retention_unreadable,omitempty"`
 	FollowStore         *bool                        `json:"follow_store,omitempty"`
 	StoreCheck          Optional[StoreCheck]         `json:"store_check,omitempty"`
+	BackfillDays        Optional[int64]              `json:"backfill_days,omitempty"`
 }
 
 // KnowledgeSourceSetRulesInput is the request to knowledge.source.set_rules.
@@ -14890,6 +14893,7 @@ type KnowledgeSourceWorkerBatchEntry struct {
 	DerivedFromRun  *string                       `json:"derived_from_run,omitempty"`
 	Links           *[]map[string]json.RawMessage `json:"links,omitempty"`
 	Facets          *map[string]json.RawMessage   `json:"facets,omitempty"`
+	MovedFrom       *string                       `json:"moved_from,omitempty"`
 }
 
 // KnowledgeSourceWorkerBatchResult is a model used by Loom operations.
@@ -15184,6 +15188,7 @@ type KnowledgeSourceWorkerPutInput struct {
 	DerivedFromRun   *string                                 `json:"derived_from_run,omitempty"`
 	Links            *[]map[string]json.RawMessage           `json:"links,omitempty"`
 	Facets           *map[string]json.RawMessage             `json:"facets,omitempty"`
+	MovedFrom        *string                                 `json:"moved_from,omitempty"`
 	BudgetWantRps    Optional[float64]                       `json:"budget_want_rps,omitempty"`
 	RateLimitAnswers *[]KnowledgeSourceWorkerRateLimitAnswer `json:"rate_limit_answers,omitempty"`
 }
@@ -15333,6 +15338,7 @@ type KnowledgeSourceWorkerTurn struct {
 	Qualify             Optional[KnowledgeSourceWorkerQualify] `json:"qualify,omitempty"`
 	Proven              *[]string                              `json:"proven,omitempty"`
 	CursorHoldLeft      *int64                                 `json:"cursor_hold_left,omitempty"`
+	ItemFloor           *string                                `json:"item_floor,omitempty"`
 }
 
 // KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
@@ -25699,9 +25705,10 @@ type RetentionByType struct {
 
 // RetentionValues is a model used by Loom operations.
 type RetentionValues struct {
-	RetentionDays  int64  `json:"retention_days"`
-	RetentionScope string `json:"retention_scope"`
-	FollowStore    *bool  `json:"follow_store,omitempty"`
+	RetentionDays  int64           `json:"retention_days"`
+	RetentionScope string          `json:"retention_scope"`
+	FollowStore    *bool           `json:"follow_store,omitempty"`
+	BackfillDays   Optional[int64] `json:"backfill_days,omitempty"`
 }
 
 // RetirementCount is a model used by Loom operations.

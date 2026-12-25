@@ -3,14 +3,15 @@ carrying a removal entry naming it, at every earlier incarnation, and erases tho
 requester's plan admits, counting the rest.
 
 A defect this fails on: a reach that misses an earlier incarnation or takes a later one, a
-plan that admits a namespace its requester does not administer or a set it cannot read, a
-step that erases a row outside its plan or forgets its documents, deletes a key's reached
-version and leaves an older one to be served again, keeps a reached older version of a
-document whose latest version stays, runs its ClickHouse deletes before the Postgres heads',
-deletes a thread whole for its title, marks its Postgres half in the ledger row, decides
-what it takes from a read that is not sequentially consistent, drops a held document with
-no wait row, a release that takes a version written during the hold, or a request that
-starts a saga an older build would complete without the step.
+plan that admits a namespace its requester does not administer or a set it cannot read, or
+leaves out one whose admin check could not be read, a step that erases a row outside its
+plan or forgets its documents, deletes a key's reached version and leaves an older one to
+be served again, keeps a reached older version of a document whose latest version stays,
+runs its ClickHouse deletes before the Postgres heads', deletes a thread whole for its
+title, marks its Postgres half in the ledger row, decides what it takes from a read that is
+not sequentially consistent, drops a held document with no wait row, a release that takes a
+version written during the hold, or a request that starts a saga an older build would
+complete without the step.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import pytest
 from server.auth import authz, machines
 from server.auth import context as auth_context
 from server.core import label_scope, pg
-from server.core.errors import OverloadedError
+from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.label_scope import LabelScope
 from server.erasure.app import hold_waits, label_reach, saga_steps
 from server.erasure.store import steps_labels
@@ -36,6 +37,7 @@ from server.knowledge.app import legal_holds
 from server.memory.app import labels
 from server.memory.app.labels import Reached
 from server.memory.store import label_sets
+from server.operations.base import Role
 from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE
 
@@ -78,18 +80,25 @@ async def test_the_reach_takes_every_earlier_incarnation_and_never_the_erased_na
 @pytest.fixture
 def caller(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A namespace admin of `c` and `d` with no org-wide view, whose label scope reads set
-    7 of c's shadow and none of d's."""
-    who: dict[str, Any] = {"admin_of": {"c", "d"}, "org_wide": False, "auth": object()}
+    7 of c's shadow and none of d's, and whose admin check of each namespace of `unread`
+    could not be read."""
+    who: dict[str, Any] = {
+        "admin_of": {"c", "d"},
+        "unread": set(),
+        "org_wide": False,
+        "auth": object(),
+    }
 
-    async def row_in_scope(org: str, ns: str, role: Any, **_: Any) -> bool:
-        return ns in who["admin_of"]
+    async def row_reach(org: str, ns: str, role: Any) -> bool | None:
+        assert role == Role.ADMIN
+        return None if ns in who["unread"] else ns in who["admin_of"]
 
     async def scope(org: str, targets: Any) -> LabelScope:
         return LabelScope(targets=tuple(targets), shadows={"c~derived": (7, 11)})
 
     monkeypatch.setattr(auth_context, "current_auth", lambda: who["auth"])
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: who["org_wide"])
-    monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(label_scope, "scope", scope)
     return who
 
@@ -117,6 +126,28 @@ async def test_a_namespace_admin_erases_only_what_it_administers_and_reads(
     # c's shadow: the reached set it reads; d: its unlabelled rows; d's shadow: no set it
     # reads; e: not administered.
     assert plan == {"label_reach": {"c~derived": [7], "d": [0], "d~derived": []}}
+
+
+@pytest.mark.parametrize("unread", ["d", "e"])
+async def test_an_admin_check_that_could_not_be_read_refuses_the_erasure(
+    stored: dict[str, Any], caller: dict[str, Any], monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """The saga keeps its plan for every run and replay: a target whose admin check could
+    not be read, one the caller administers or not, refuses a retryable 503 before any
+    saga starts, never a plan that leaves its rows out as outside the caller's scope."""
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    caller["unread"] = {unread}
+    with pytest.raises(BackendUnavailableError) as refused:
+        await labels.reach_plan("acme", REACHED)
+    detail = refused.value.to_detail()
+    assert (detail["reason"], detail["retryable"]) == ("grants_unread", True)
+    assert refused.value.message == labels.REACH_ADMIN_UNREAD_TEXT
+    with pytest.raises(BackendUnavailableError):
+        await label_reach.plan_detail("acme", ["r"])
 
 
 async def test_a_plan_holds_at_most_the_removal_bound_of_ids(
