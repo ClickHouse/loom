@@ -176,20 +176,21 @@ async def history_for_numbers(
     number, the PR row for a PR number, the merged PRs closing an issue
     number (newest first), each PR row with the issues it closes. Three small
     reads run together, then the ledger rows of the closing PRs, then their
-    closed issues."""
+    closed issues, the two closure reads under one reach."""
     nums = [int(n) for n in numbers if int(n) > 0][:_MAX_NUMBERS]
     if not nums:
         return NumberedHistory({}, "")
+    reach = closing.Reach()
     items, own, closers = await asyncio.gather(
         repo.items_by_number(org, ns, nums),
         repo.prs_by_number(org, ns, nums),
-        closing.closing_changes(org, ns, nums),
+        closing.closing_changes(org, ns, nums, reach=reach),
     )
     among = sorted({c for changes in closers.values() for c in changes})
     linking = (
         await repo.prs_among(org, ns, among, limit=max(max_prs, 1) * len(nums)) if among else []
     )
-    await closing.attach(org, ns, [*own.values(), *linking])
+    await closing.attach(org, ns, [*own.values(), *linking], reach=reach)
     prs: list[dict[str, Any]] = []
     seen: set[int] = set()
     for n in nums:

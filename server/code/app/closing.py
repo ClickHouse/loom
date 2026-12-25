@@ -15,6 +15,7 @@ caller cannot read is dropped and counted nowhere. `attach` sets each ledger row
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -100,7 +101,7 @@ async def record(cfg: Any, rows: Sequence[Mapping[str, Any]], bodies: Mapping[in
     descriptions it fetched (`bodies`, by number), else from a row's excerpt (`_text`).
     Never raises: the ledger write stands, and `catch_up` derives what this did not
     write."""
-    if not rows or not await item_links_write.links_open():
+    if not rows or not pr_links.closable(cfg.repo) or not await item_links_write.links_open():
         return
     try:
         await _assert([_owned(cfg, r, _text(r, bodies)) for r in rows])
@@ -134,7 +135,7 @@ async def catch_up(
     all the text there is. Once nothing is left the ledger's generation is kept: an
     unchanged ledger costs one aggregate read a pass, and one whose every row `record`
     derived costs a second over the records. How many changes it derived."""
-    if "/" not in cfg.repo:
+    if not pr_links.closable(cfg.repo):
         return 0
     with query_step_tag("closing_catch_up"):
         if not await item_links_write.links_open():
@@ -239,20 +240,56 @@ def _for_caller() -> bool:
     return current_auth() is not None
 
 
+def _unread(e: Exception) -> None:
+    degradations.partial("knowledge", "closing_links_dropped", e)
+    logger.info("code closure: a source's links unread (%s)", type(e).__name__)
+
+
+async def _scope(org: str, ns: str) -> item_links_read.LinkScope | None:
+    """The scope of the caller's links read addressed to `ns`; None with no caller
+    (`_for_caller`), before every replica reads the link tables, and when the read fails,
+    which is noted."""
+    if not _for_caller() or not await fleet_at_cached(LINK_STORE_MIGRATION):
+        return None
+    try:
+        with plain_reads():
+            return await item_links_read.scope_for(org, ns)
+    except Exception as e:  # noqa: BLE001 — a source's links add to the code plane's own
+        _unread(e)
+        return None
+
+
+class Reach:
+    """A request's reach into the links the sources it reads state (`_readable`): the
+    scope of its links read addressed to each namespace, read by the first closure read
+    that needs it and reused by the request's later ones. The caller's: one a request,
+    never kept past it."""
+
+    __slots__ = ("_scopes",)
+
+    def __init__(self) -> None:
+        self._scopes: dict[tuple[str, str], item_links_read.LinkScope | None] = {}
+
+    async def scope(self, org: str, ns: str) -> item_links_read.LinkScope | None:
+        """The scope of the caller's links read addressed to `ns` (`_scope`)."""
+        if (org, ns) not in self._scopes:
+            self._scopes[org, ns] = await _scope(org, ns)
+        return self._scopes[org, ns]
+
+
 async def _readable(
-    org: str, ns: str, addresses: Sequence[str], direction: Literal["out", "in"]
+    org: str, ns: str, addresses: Sequence[str], direction: Literal["out", "in"], reach: Reach
 ) -> dict[str, list[str]]:
     """The other end, as stored, of each strong `fixes` link at each of `addresses` in
     `direction` that the caller reads: in the scope of a links read addressed to `ns`,
     under the one authority rule, whose owner the caller may read, the seeds
-    `knowledge_links_traverse_max_seeds` a read. {} with no caller (`_for_caller`), before
-    every replica reads the link tables, and when the read fails, which is noted."""
-    if not _for_caller() or not addresses or not await fleet_at_cached(LINK_STORE_MIGRATION):
+    `knowledge_links_traverse_max_seeds` a read. {} with no scope (`Reach.scope`) and
+    when the read fails, which is noted."""
+    if not addresses or (scope := await reach.scope(org, ns)) is None:
         return {}
     pairs = ((pr_links.CLOSING_RELATION, direction),)
     try:
         with plain_reads():
-            scope = await item_links_read.scope_for(org, ns)
             terms = item_links_read.authority_terms(scope, "strong")
             skip = (await load_relations(org, ns)).derived_names
             refs = [item_links_read.SeedRef(ns, a, a, ns, ()) for a in addresses]
@@ -275,36 +312,42 @@ async def _readable(
                     ends="stored",
                 )
     except Exception as e:  # noqa: BLE001 — a source's links add to the code plane's own
-        degradations.partial("knowledge", "closing_links_dropped", e)
-        logger.info("code closure: a source's links unread (%s)", type(e).__name__)
+        _unread(e)
         return {}
     return {seed.address: [link.other_address for link in nl.links] for seed, nl in got.items()}
 
 
 async def _closure(
-    org: str, ns: str, numbers: Sequence[int], direction: Literal["out", "in"]
+    org: str,
+    ns: str,
+    numbers: Sequence[int],
+    direction: Literal["out", "in"],
+    reach: Reach | None,
 ) -> dict[int, list[int]]:
     """number -> the sorted numbers at the other end of the strong `fixes` links at the
     namespace repository's issue `number` (`in`: the changes that close it) or change
     `number` (`out`: the issues it closes): the code plane's own links, and for a caller
-    a source's it reads. Empty lists for a namespace with no repository."""
+    a source's it reads, the two read together. Empty lists for a namespace with no
+    repository."""
     wanted = list(dict.fromkeys(int(n) for n in numbers if int(n) > 0))
     entry = repo_for_namespace(org, ns)
-    if not wanted or entry is None or "/" not in entry.repo:
+    if not wanted or entry is None or not pr_links.closable(entry.repo):
         return {n: [] for n in wanted}
     at_issue = direction == "in"
     address = pr_links.issue_address if at_issue else pr_links.change_address
     ends = {address(entry.repo, n): n for n in wanted}
-    own = await item_links_read.owned_ends(
-        org,
-        ns,
-        list(ends),
-        relation=pr_links.CLOSING_RELATION,
-        direction=direction,
-        asserters=pr_links.ASSERTER_CLASS,
-        authority=Authority.STRONG,
+    own, theirs = await asyncio.gather(
+        item_links_read.owned_ends(
+            org,
+            ns,
+            list(ends),
+            relation=pr_links.CLOSING_RELATION,
+            direction=direction,
+            asserters=pr_links.ASSERTER_CLASS,
+            authority=Authority.STRONG,
+        ),
+        _readable(org, ns, list(ends), direction, Reach() if reach is None else reach),
     )
-    theirs = await _readable(org, ns, list(ends), direction)
     out: dict[int, list[int]] = {}
     for end, n in ends.items():
         others = [e.other_address for e in own.get(end, ())] + theirs.get(end, [])
@@ -312,27 +355,35 @@ async def _closure(
     return out
 
 
-async def closing_changes(org: str, ns: str, issues: Sequence[int]) -> dict[int, list[int]]:
+async def closing_changes(
+    org: str, ns: str, issues: Sequence[int], *, reach: Reach | None = None
+) -> dict[int, list[int]]:
     """issue -> the numbers of the namespace repository's changes with a strong `fixes`
-    link to it, sorted."""
-    return await _closure(org, ns, issues, "in")
+    link to it, sorted. `reach` shares the caller's scope with the request's other
+    closure reads."""
+    return await _closure(org, ns, issues, "in", reach)
 
 
-async def closed_issues(org: str, ns: str, changes: Sequence[int]) -> dict[int, list[int]]:
+async def closed_issues(
+    org: str, ns: str, changes: Sequence[int], *, reach: Reach | None = None
+) -> dict[int, list[int]]:
     """change -> the numbers of the namespace repository's issues it closes by a strong
-    `fixes` link, sorted."""
-    return await _closure(org, ns, changes, "out")
+    `fixes` link, sorted. `reach` as for `closing_changes`."""
+    return await _closure(org, ns, changes, "out", reach)
 
 
-async def attach(org: str, ns: str, rows: Iterable[dict[str, Any]]) -> bool:
+async def attach(
+    org: str, ns: str, rows: Iterable[dict[str, Any]], *, reach: Reach | None = None
+) -> bool:
     """Set `linked_issues` on each ledger row of `rows` (by `pr_number`) to the issues it
-    closes (`closed_issues`), in one read for them all. Whether that read was a caller's,
-    whose reach added a source's links (`_for_caller`): a response holding the rows is
-    then that caller's alone, never one to replay to another. A failed read leaves every
-    list empty and is noted."""
+    closes (`closed_issues`, under `reach`), in one read for them all. Whether that read
+    was a caller's, whose reach added a source's links (`_for_caller`): a response
+    holding the rows is then that caller's alone, never one to replay to another. A
+    failed read leaves every list empty and is noted."""
     rows = list(rows)
     try:
-        closed = await closed_issues(org, ns, [int(r.get("pr_number") or 0) for r in rows])
+        numbers = [int(r.get("pr_number") or 0) for r in rows]
+        closed = await closed_issues(org, ns, numbers, reach=reach)
     except Exception as e:  # noqa: BLE001 — closure adds to a ledger row and never gates it
         degradations.partial("code_index", "closure_dropped", e)
         logger.info("code closure: unread (%s)", type(e).__name__)

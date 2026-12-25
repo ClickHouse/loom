@@ -122,17 +122,26 @@ _CLOSERS = {117585: [117590, 117600]}
 
 
 @pytest.fixture(autouse=True)
-def _closure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The closing links as `closing` reads them, without a link store."""
+def _closure(monkeypatch: pytest.MonkeyPatch) -> list[closing.Reach | None]:
+    """The closing links as `closing` reads them, without a link store; the reach each
+    read was given, in order."""
+    reaches: list[closing.Reach | None] = []
 
-    async def changes(org: str, ns: str, issues: list[int]) -> dict[int, list[int]]:
+    async def changes(
+        org: str, ns: str, issues: list[int], *, reach: closing.Reach | None = None
+    ) -> dict[int, list[int]]:
+        reaches.append(reach)
         return {n: _CLOSERS.get(n, []) for n in issues}
 
-    async def closed(org: str, ns: str, prs: list[int]) -> dict[int, list[int]]:
+    async def closed(
+        org: str, ns: str, prs: list[int], *, reach: closing.Reach | None = None
+    ) -> dict[int, list[int]]:
+        reaches.append(reach)
         return {p: [i for i, by in _CLOSERS.items() if p in by] for p in prs}
 
     monkeypatch.setattr(closing, "closing_changes", changes)
     monkeypatch.setattr(closing, "closed_issues", closed)
+    return reaches
 
 
 class _Repo:
@@ -260,6 +269,16 @@ def test_number_section_lists_items_then_own_pr_then_closing_prs_newest_first() 
     assert prs[0]["role"] == "pr" and prs[1]["role"] == "fixes #117585"
     assert prs[2]["is_revert"] is True and "body_excerpt" not in prs[0]
     assert prs[0]["files_total"] == 2
+
+
+def test_the_closure_reads_of_a_number_section_share_one_reach(
+    _closure: list[closing.Reach | None],
+) -> None:
+    """The changes closing an issue and the issues each listed change closes are read
+    under one reach: the caller's scope of a source's links is read once a section."""
+    asyncio.run(ch.history_for_numbers(_Repo(), "o", "n", [117585, 114783], max_prs=3))
+    first, second = _closure
+    assert isinstance(first, closing.Reach) and second is first
 
 
 def test_a_change_absent_from_the_ledger_is_listed_nowhere() -> None:

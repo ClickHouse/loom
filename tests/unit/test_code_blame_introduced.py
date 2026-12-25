@@ -451,7 +451,7 @@ def wired(monkeypatch, tmp_path):
 
     monkeypatch.setattr(binding, "authorized_tracker_namespace", _unbound)
 
-    async def _closed(org: str, ns: str, prs: list[int]) -> dict[int, list[int]]:
+    async def _closed(org: str, ns: str, prs: list[int], **_: Any) -> dict[int, list[int]]:
         return {p: repo.closes.get(p, []) for p in prs}
 
     monkeypatch.setattr(closing, "closed_issues", _closed)

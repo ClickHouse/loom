@@ -312,6 +312,22 @@ async def test_merged_pr_none_when_not_merged() -> None:
 
 
 @pytest.mark.asyncio
+async def test_merged_pr_body_is_one_read_of_the_pr() -> None:
+    pulls = FIXTURE["pulls_closed_recentupdate"]
+    merged = next(p for p in pulls if p["number"] == 2231)
+    closed = next(p for p in pulls if p["number"] == 2277)
+    routes = {"/pulls/2231": merged, "/pulls/2277": closed}
+    calls: list[httpx.Request] = []
+    with patch.object(forgejo, "get_client", return_value=_replay(routes, calls)):
+        assert await forgejo.merged_pr_body(API, "tok", 2231) == merged["body"]
+        assert await forgejo.merged_pr_body(API, "tok", 2277) is None
+    assert [c.url.path.removeprefix("/api/v1/repos/acme/widgets") for c in calls] == [
+        "/pulls/2231",
+        "/pulls/2277",
+    ]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("status", "limited"),
     [(429, True), (403, False), (404, False)],

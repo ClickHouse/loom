@@ -26,10 +26,10 @@ from server.code.domain.index.git_history import (
 )
 from server.code.domain.index.remote import pr_web_url
 from server.memory.app.pr_block import _forge
+from tests.unit.code_closing_fakes import REPO, World, issue, ledger_row
+from tests.unit.code_closing_fakes import world as world  # the fixture
 from tests.unit.code_fixtures import repo_config
 from tests.unit.git_repo import git
-from tests.unit.test_code_closing import REPO, World, _issue, _row
-from tests.unit.test_code_closing import world as world  # the fixture
 
 REMOTE = "https://git.example.org/acme/widgets.git"
 GITLAB = "https://gitlab.com/acme/w.git"
@@ -575,11 +575,11 @@ async def test_a_cut_description_is_read_again_from_the_mirror_after_a_rules_cha
     assert refetch is not None
     assert await refetch({"merge_commit_sha": "f" * 40}) is None
     entry = SimpleNamespace(org="acme", namespace="code-widgets", repo=REPO, label="widgets")
-    world.rows = {12: {**_row(12, cut), "merge_commit_sha": sha}}
+    world.rows = {12: {**ledger_row(12, cut), "merge_commit_sha": sha}}
     await closing.record(entry, [world.rows[12]], {12: f"{cut}\nCloses #7"})
     monkeypatch.setattr(pr_links, "rules_digest", lambda: "0123456789abcdef")
     assert await closing.catch_up(entry, world, refetch) == 1
-    assert [a.to_address for a in world.batches[-1][0].assertions] == [_issue(7)]
+    assert [a.to_address for a in world.batches[-1][0].assertions] == [issue(7)]
     # with no mirror on this host the change keeps the links it was derived with
     assert await w._refetch(_cfg(tmp_path / "gone")) is None
 

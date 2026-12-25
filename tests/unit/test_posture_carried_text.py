@@ -1454,7 +1454,7 @@ async def test_a_phrase_search_whose_closure_a_callers_reach_read_is_not_replaye
             }
         ]
 
-    async def closed(org: str, ns: str, prs: list[int]) -> dict[int, list[int]]:
+    async def closed(org: str, ns: str, prs: list[int], **_: Any) -> dict[int, list[int]]:
         # the link a source states in a namespace alice reads and bob does not
         auth = current_auth()
         return {p: [12] if auth is not None and auth.subject == "alice" else [] for p in prs}

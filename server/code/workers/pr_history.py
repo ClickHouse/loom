@@ -501,9 +501,11 @@ async def _refetch(cfg: Any) -> closing.Refetch | None:
 
 
 async def _forge_description(cfg: Any, row: Mapping[str, Any]) -> str | None:
-    """The description of the merged PR a ledger row records, from the entry's forge."""
-    pr = await merged_pr(cfg, int(row["pr_number"]))
-    return pr.body if pr is not None else None
+    """The description of the merged PR a ledger row records, from the entry's forge in
+    one read, its files unread. Raises the client's `GitHubError`."""
+    client, repo = _forge_repo(cfg)
+    body: str | None = await client.merged_pr_body(repo, cfg.github_token, int(row["pr_number"]))
+    return body
 
 
 async def _git_description(git_dir: str, row: Mapping[str, Any]) -> str | None:

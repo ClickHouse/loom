@@ -37,7 +37,7 @@ def closes(monkeypatch: pytest.MonkeyPatch) -> dict[int, list[int]]:
     """change -> the issues its closing links name, as `closing` reads them."""
     by: dict[int, list[int]] = {}
 
-    async def closed(org: str, ns: str, prs: list[int]) -> dict[int, list[int]]:
+    async def closed(org: str, ns: str, prs: list[int], **_: Any) -> dict[int, list[int]]:
         return {p: by.get(p, []) for p in prs}
 
     monkeypatch.setattr(closing, "closed_issues", closed)

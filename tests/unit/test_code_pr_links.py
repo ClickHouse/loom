@@ -116,6 +116,24 @@ def test_owners_and_addresses_are_no_documents() -> None:
     assert pr_links.owner_of(CHANGE).startswith(pr_links.change_prefix("ACME/widgets"))
 
 
+@pytest.mark.parametrize(
+    ("repository", "closable"),
+    [
+        ("Acme/Widgets", True),
+        ("git.example.org/acme/widgets", True),
+        ("widgets", False),
+        ("", False),
+        ("acme/", False),
+        ("/widgets", False),
+    ],
+)
+def test_only_a_repository_named_with_its_owner_states_closure(
+    repository: str, closable: bool
+) -> None:
+    """A bare name gives its changes and issues no address that names the repository."""
+    assert pr_links.closable(repository) is closable
+
+
 def test_numbers_are_read_from_the_repositorys_own_addresses() -> None:
     addresses = [
         "github://acme/widgets/issues/12",

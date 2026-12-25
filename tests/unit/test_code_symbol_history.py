@@ -421,7 +421,7 @@ class _Source:
 def wired(monkeypatch):
     monkeypatch.setattr(h, "CodeRepo", lambda: _Repo())
 
-    async def _closed(org, ns, prs):
+    async def _closed(org, ns, prs, **_):
         links = {int(p["pr_number"]): p["linked_issues"] for p in PRS}
         return {n: links.get(n, []) for n in prs}
 

@@ -309,10 +309,10 @@ _CLOSES = {600: [120]}
 def _closure(monkeypatch: pytest.MonkeyPatch) -> None:
     """The closing links as `closing` reads them, without a link store."""
 
-    async def changes(org: str, ns: str, issues: list[int]) -> dict[int, list[int]]:
+    async def changes(org: str, ns: str, issues: list[int], **_: Any) -> dict[int, list[int]]:
         return {i: [c for c, closed in _CLOSES.items() if i in closed] for i in issues}
 
-    async def closed(org: str, ns: str, prs: list[int]) -> dict[int, list[int]]:
+    async def closed(org: str, ns: str, prs: list[int], **_: Any) -> dict[int, list[int]]:
         return {p: _CLOSES.get(p, []) for p in prs}
 
     monkeypatch.setattr(closing, "closing_changes", changes)
@@ -374,14 +374,36 @@ async def test_the_merged_issue_leg_reads_the_first_sixteen_issues(stub, monkeyp
     asked: list[list[int]] = []
     changes = closing.closing_changes
 
-    async def recorded(org: str, ns: str, issues: list[int]) -> dict[int, list[int]]:
+    async def recorded(org: str, ns: str, issues: list[int], **kw: Any) -> dict[int, list[int]]:
         asked.append(list(issues))
-        return await changes(org, ns, issues)
+        return await changes(org, ns, issues, **kw)
 
     monkeypatch.setattr(closing, "closing_changes", recorded)
     body = "Fixes #120\n\n" + " ".join(f"#{n}" for n in range(1000, 1040))
     out = await h.handle_code_pr_check(_input(body=body))
     assert asked == [[120, *range(1000, 1015)]] and out.legs["merged_issues"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_merged_issue_leg_and_the_hydration_share_one_reach(stub, monkeypatch) -> None:
+    """The caller's scope of a source's links is read once a check: the merged-issue leg
+    and the hydration of the merged candidates read closure under one reach."""
+    reaches: list[Any] = []
+    changes, closed = closing.closing_changes, closing.closed_issues
+
+    async def leg(org: str, ns: str, issues: list[int], **kw: Any) -> dict[int, list[int]]:
+        reaches.append(kw["reach"])
+        return await changes(org, ns, issues, **kw)
+
+    async def hydration(org: str, ns: str, prs: list[int], **kw: Any) -> dict[int, list[int]]:
+        reaches.append(kw["reach"])
+        return await closed(org, ns, prs, **kw)
+
+    monkeypatch.setattr(closing, "closing_changes", leg)
+    monkeypatch.setattr(closing, "closed_issues", hydration)
+    await h.handle_code_pr_check(_input())
+    first, second = reaches
+    assert isinstance(first, closing.Reach) and second is first
 
 
 @pytest.mark.asyncio

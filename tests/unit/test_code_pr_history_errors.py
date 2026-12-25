@@ -180,6 +180,21 @@ async def test_merged_pr_none_when_not_merged() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_description_read_again_is_one_read_of_the_pr() -> None:
+    """The closing links' catch-up reads a cut description again from the PR alone, never
+    its files; a PR not merged gives none."""
+    from server.clients import github as gh
+
+    urls: list[str] = []
+    cfg = repo_config(repo="o/r", git_remote="https://github.com/o/r.git", github_token="tok")
+    with patch.object(gh, "_get", _pr_get(_PR, urls)):
+        assert await w._forge_description(cfg, {"pr_number": 7}) == _PR["body"]
+    assert urls == ["https://api.github.com/repos/o/r/pulls/7"]
+    with patch.object(gh, "_get", _pr_get({**_PR, "merged_at": None}, [])):
+        assert await gh.merged_pr_body("o/r", "tok", 7) is None
+
+
+@pytest.mark.asyncio
 async def test_hydrate_reads_author_association() -> None:
     from server.clients import github as gh
 

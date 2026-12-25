@@ -110,7 +110,8 @@ reference closes nothing when it:
 
 `#123` names an issue of the entry's own `repo`, and only a reference into that repository
 closes one of its issues: it is a strong link. `Fixes other/name#123` is a lead to that
-repository's issue 123, never closure of issue 123 of this one.
+repository's issue 123, never closure of issue 123 of this one. An entry whose `repo` is a
+bare name, with no owner, gets no closing links: its PRs close nothing.
 
 `code.history` with `numbers`, the history section of `code.search`, `code.pr_check`,
 `code.symbol_history`, the `introduced` stage of `code.blame_range` and the PR records
@@ -129,8 +130,9 @@ another version of the rule, newest first, at most 500 per entry: rows an earlie
 wrote, rows a backfill or an erasure rewrote, and a removed PR, whose links it retracts.
 The ledger keeps the first 2,000 characters of a description; when that excerpt was cut,
 the pass reads the full description again, at most 50 per entry and within the pass's
-time, and the rest wait for the next pass: from the forge with the entry's token, or for an
-entry read from its mirror's history, from the merge commit's message in the mirror on the
+time, and the rest wait for the next pass: from the forge with the entry's token, in one
+request for the pull request that reads none of its files, or for an entry read from its
+mirror's history, from the merge commit's message in the mirror on the
 host that runs the pass. An entry Loom cannot read a description from again (a forge entry
 without a token, or a mirror on another host) derives a PR it holds no links for from the
 stored text, and keeps the links of one it already derived when only the rule changed,

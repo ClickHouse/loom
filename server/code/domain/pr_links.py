@@ -85,6 +85,14 @@ def issue_address(repository: str, number: int) -> str:
     return github.address(repository.lower(), number)
 
 
+def closable(repository: str) -> bool:
+    """Whether `repository` names its owner (`owner/name`, or `host/owner/name` off
+    GitHub), so its changes' and issues' addresses name it: closure is written and read
+    for such an entry alone, never for one with a bare name."""
+    parts = repository.split("/")
+    return len(parts) > 1 and all(parts)
+
+
 def _prefix(address: str) -> str:
     """`address` up to its number."""
     return address.rpartition("/")[0] + "/"
@@ -196,6 +204,7 @@ __all__ = [
     "asserter",
     "change_address",
     "change_prefix",
+    "closable",
     "closing_numbers",
     "closing_refs",
     "issue_address",

@@ -311,6 +311,13 @@ async def merged_pr(repo: str, token: str, number: int) -> MergedPR | None:
     return await _hydrate_pr(repo, token, pr, merged, _parse_dt(pr.get("updated_at")))
 
 
+async def merged_pr_body(repo: str, token: str, number: int) -> str | None:
+    """The description of PR `number` of `repo` (owner/name), or None when it is not
+    merged: one read, with none of the files `merged_pr` reads."""
+    pr = await _get_object(f"{_API}/repos/{repo}/pulls/{int(number)}", token)
+    return str(pr.get("body") or "") if _parse_dt(pr.get("merged_at")) else None
+
+
 def pr_base_ref(pr: dict[str, Any]) -> str:
     """`base.ref` of a REST pull-request object, '' when absent."""
     base = pr.get("base") or {}
