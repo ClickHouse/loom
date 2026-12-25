@@ -716,21 +716,24 @@ def clickhouse_run_args(name: str, port: int) -> list[str]:
     return cmd
 
 
+def wait_clickhouse(port: int) -> None:
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        with contextlib.suppress(httpx.HTTPError):
+            if httpx.get(f"http://127.0.0.1:{port}/ping", timeout=2).status_code == 200:
+                return
+        time.sleep(1)
+    raise RuntimeError("ClickHouse did not start")
+
+
 @contextlib.contextmanager
-def clickhouse(keep: bool, *, run_options: tuple[str, ...] = ()) -> Iterator[int]:
+def clickhouse(keep: bool, *, run_options: tuple[str, ...] = (), name: str = "") -> Iterator[int]:
     port = _free_port()
-    name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
+    name = name or os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
     cmd = clickhouse_run_args(name, port)
     subprocess.run([*cmd, *run_options, CH_IMAGE], check=True, capture_output=True)
     try:
-        deadline = time.monotonic() + 90
-        while time.monotonic() < deadline:
-            with contextlib.suppress(httpx.HTTPError):
-                if httpx.get(f"http://127.0.0.1:{port}/ping", timeout=2).status_code == 200:
-                    break
-            time.sleep(1)
-        else:
-            raise RuntimeError("ClickHouse did not start")
+        wait_clickhouse(port)
         yield port
     finally:
         if not keep:

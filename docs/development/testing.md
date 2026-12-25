@@ -425,6 +425,79 @@ limited to three CPUs and 2400 MiB. It removes both on exit. It uses fake provid
   refusals and the quiet reader's p50, p95 and p99 HTTP latency alone and under load.
   `--samples` sets the quiet reads per condition, from 1 to 30 (default 10).
 
+### Code reads during a node outage
+
+The failover drill requires Docker and the code extra.
+
+```bash
+LOOM_ENV_FILE= .venv/bin/python -m scripts.gates.code_failover --samples 20 --output failover.json
+```
+
+This simulates two nodes on one physical host. Each node has a Loom process, its own
+ClickHouse container limited to one CPU and 1408 MiB, and a separate data volume. Only
+edges and revoked tokens replicate. The other tables start from the same fixture.
+The standby's embedded Keeper coordinates the two replicated tables.
+
+The drill pauses edge replication without queuing a repair. The standby knows the
+requested symbol but returns no caller. Its answer must be a lower bound. A missing
+`repair_pending` cause does not establish that a replica is current. The drill resumes
+replication and verifies every edge field before using that replica for failover.
+
+The test client keeps reading as the primary server stops. On connection loss it reads
+from the standby. With the primary container stopped, the standby serves reads,
+revokes a second reader and writes a different confidence for the same edge. On
+restart, the drill waits for both replicated tables to match before serving from the
+primary. Both servers must refuse both revoked readers.
+
+`--samples` sets the reads per phase, from 1 to 20 (default 10). The optional
+`--output` file records each attempt and the local HTTP p50 and p95 before the outage,
+during it and after recovery. The drill measures client-directed switching on a small
+fixture. Testing router policy, Keeper quorum loss or a physical host outage requires
+a separate deployment.
+
+#### Check recorded failover evidence offline
+
+Use the first command for the local simulation. Use the second for an independently
+provisioned pair of isolated physical hosts. Neither command starts or contacts a server.
+
+```bash
+.venv/bin/python -m scripts.gates.code_failover --verify failover.json
+.venv/bin/python -m scripts.gates.code_failover --verify external.json --placement placement.json
+```
+
+For a separate deployment, use the local report as the field reference. Record fresh
+observations for each run. Set `single_host` to `false` only after confirming physical
+placement against inventory. Use unique nonzero 32-digit lowercase hexadecimal
+identifiers for the run and each attempt. Record positive `start_ms` offsets and
+`elapsed_ms` on one monotonic client clock. Keep the failed connection, every
+revocation poll and every successful read. Keep credentials, host names, paths and
+response bodies out of the report.
+
+1. On both nodes publish the same fixture with no queued repairs. Pause edge replication
+   before copying the primary's edges into the replicated table. Record the positive
+   replication queue size, the primary's caller and the standby's empty lower bound
+   for the same symbol. Resume and compare the complete live edge rows.
+2. Warm the two identities on both nodes. Revoke the first on the primary and confirm
+   both servers reach 401. Record the baseline, the primary connection loss and the
+   first standby answer. Confirm the first denial again. Record the outage sample
+   with the primary stopped.
+3. Revoke the second reader on the standby and check its denial. Change the live
+   edge's confidence from 1 to 0.875 and verify the replacement before restarting
+   the primary. Wait for both tables to match, check both denials on both nodes and
+   sample the returning primary. Use the same sample count for all three phases.
+   Set `passed` only when the checks and cleanup succeeded.
+
+Obtain the separate placement record from the controller that observed the outage.
+Authenticate that record independently. Its `run_id` must match the report, and
+`report_sha256` is the lowercase SHA-256 digest of the exact report bytes. Each of
+`primary` and `standby` holds a `host` and a `volume` alias in the same 32-digit
+format. Derive the aliases from stable physical inventory and storage identities.
+Two containers or VMs on the same physical host must share a host alias.
+`stopped_ms` and `restart_ms` bound the confirmed downtime on the client's time
+axis. The checker verifies consistency, sample order, access decisions, edge versions
+and recalculated percentiles. Authenticity of the inventory and controller events
+requires independent evidence.
+
 ### Against Loom Lite
 
 `make test-integration-lite` runs the suite against [Loom Lite](../architecture/loom-lite.md)
