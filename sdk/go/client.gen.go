@@ -2087,6 +2087,9 @@ type ExperimentRecordOutput = wire.ExperimentRecordOutput
 // ExportMatchedID is a model used by Loom operations.
 type ExportMatchedID = wire.ExportMatchedID
 
+// ExportPartial is a model used by Loom operations.
+type ExportPartial = wire.ExportPartial
+
 // ExportPersonScope is a model used by Loom operations.
 type ExportPersonScope = wire.ExportPersonScope
 
@@ -4687,6 +4690,12 @@ type NamespaceDeleteOutput = wire.NamespaceDeleteOutput
 
 // NamespaceEntry is a model used by Loom operations.
 type NamespaceEntry = wire.NamespaceEntry
+
+// NamespaceExportOntologyInput is the request to namespace.export_ontology.
+type NamespaceExportOntologyInput = wire.NamespaceExportOntologyInput
+
+// NamespaceExportOntologyOutput is the response from namespace.export_ontology.
+type NamespaceExportOntologyOutput = wire.NamespaceExportOntologyOutput
 
 // NamespaceFindingsHistoryInput is the request to namespace.findings_history.
 type NamespaceFindingsHistoryInput = wire.NamespaceFindingsHistoryInput
@@ -13408,6 +13417,19 @@ func (s NamespaceService) Delete(ctx context.Context, namespace string, opts ...
 	return callOperation[NamespaceDeleteOutput](s.client, ctx, "namespace.delete", in)
 }
 
+// ExportOntology calls namespace.export_ontology.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) ExportOntology(ctx context.Context, opts ...Option[NamespaceExportOntologyInput]) (*NamespaceExportOntologyOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceExportOntologyOutput](s.client, ctx, "namespace.export_ontology", in)
+}
+
 // FindingsHistory calls namespace.findings_history.
 // Use WithInput to supply additional request fields.
 func (s NamespaceService) FindingsHistory(ctx context.Context, opts ...Option[NamespaceFindingsHistoryInput]) (*NamespaceFindingsHistoryOutput, error) {
@@ -16192,6 +16214,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.cancel_request":               {idempotent: true, readOnly: false, replays: true},
 	"namespace.confirm_ontology":             {idempotent: true, readOnly: false, replays: true},
 	"namespace.delete":                       {idempotent: true, readOnly: false, replays: true},
+	"namespace.export_ontology":              {idempotent: true, readOnly: true, replays: true},
 	"namespace.findings_history":             {idempotent: true, readOnly: true, replays: true},
 	"namespace.get":                          {idempotent: true, readOnly: true, replays: true},
 	"namespace.guide_get":                    {idempotent: true, readOnly: true, replays: true},
@@ -16740,6 +16763,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.audit":                        {{"reply_offset", ""}},
 	"namespace.browse":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.confirm_ontology":             {{"audience", "audience"}},
+	"namespace.export_ontology":              {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.findings_history":             {{"reply_offset", ""}},
 	"namespace.get":                          {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.guide_get":                    {{"reply_offset", ""}, {"audience", "audience"}},

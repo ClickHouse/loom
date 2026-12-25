@@ -250,7 +250,7 @@ Fields for every `code` op: [operations/code.md](operations/code.md).
 | [`code.paths_ingest`](operations/code.md#codepaths_ingest) | Accept one part of an index that another Loom instance built and ships for an entry. | writer | idempotent | hidden | yes |
 | [`code.paths_status`](operations/code.md#codepaths_status) | Report a shipped index: a batch's parts and how far it is applied, and, asked with no batch id, the entry it ships to and its newest batch. | viewer | read | hidden |  |
 | [`code.pr_check`](operations/code.md#codepr_check) | A PR draft asks whether a PR like it already exists. | viewer | read | no |  |
-| [`code.read`](operations/code.md#coderead) | Read indexed lines. | viewer | read | no |  |
+| [`code.read`](operations/code.md#coderead) | Read path:start-end or path + [[start,end]]. | viewer | read | no |  |
 | [`code.recent_commits`](operations/code.md#coderecent_commits) | List the most recently indexed commits of a repository, decorated with subject and time from the clone. | viewer | read | yes |  |
 | [`code.refresh`](operations/code.md#coderefresh) | CI calls this right after a merge lands: run one ingest pass now instead of waiting for the poll interval. | writer | write | hidden | yes |
 | [`code.reindex`](operations/code.md#codereindex) | Operator repair: move the git watermark (e.g. back N commits after a bad pass, or to a specific sha). | admin | write | hidden | yes |
@@ -846,6 +846,7 @@ Fields for every `namespace` op: [operations/namespace.md](operations/namespace.
 | [`namespace.cancel_request`](operations/namespace.md#namespacecancel_request) | Withdraw the caller's own pending elevation request. | viewer | idempotent | no | yes |
 | [`namespace.confirm_ontology`](operations/namespace.md#namespaceconfirm_ontology) | Record that a possibly stale vocabulary entry still matches its code: its changed refs are re-baselined at the commits you read, and the entry stops being flagged. | admin | idempotent | hidden | yes |
 | [`namespace.delete`](operations/namespace.md#namespacedelete) | Tombstone a namespace and stop accepting writes against it; the document sources it retires are named in `sources_retired`, also when `deleted` is false. | admin | idempotent | no | yes |
+| [`namespace.export_ontology`](operations/namespace.md#namespaceexport_ontology) | Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs you cannot read are counted, never named. | viewer | read | no |  |
 | [`namespace.findings_history`](operations/namespace.md#namespacefindings_history) | Read a namespace's stored finding counts by day, newest first: how many findings each rule of the usage report, the integrity report and the worklist counted, with the codes that rose against the… | viewer | read | no |  |
 | [`namespace.get`](operations/namespace.md#namespaceget) | Fetch one namespace's metadata + settings (owner, visibility, feature flags, retention). | viewer | read | yes |  |
 | [`namespace.guide_get`](operations/namespace.md#namespaceguide_get) | The namespace's guide: Markdown its writers keep on what it holds, its key layout and what its tags mean. | viewer | read | no |  |

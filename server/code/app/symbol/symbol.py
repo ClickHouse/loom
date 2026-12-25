@@ -899,7 +899,7 @@ def _with_row(rows: list[Any], index: int, row: Any) -> list[Any]:
 def _attach_calls(budgeted: list[Any], calls: dict[str, Any]) -> int:
     """Put an edit read's calls on the definition served first (they are read for one
     declaration, whose tiers can be served as several rows) and answer their tokens.
-    An edit read takes no `token_budget`, so nothing is cut for them."""
+    A single edit with an allowance prices these calls again with the final result."""
     from server.code.domain.units import estimate_json_tokens
 
     if not (budgeted and calls):
@@ -918,13 +918,22 @@ async def handle_code_edit_context(input: CodeEditContextInput) -> CodeSymbolOut
             raise ValidationError("code.edit_context names cannot be combined with name or clues")
     elif not input.name and not input.clues:
         raise ValidationError("code.edit_context requires a name or literal clues")
-    elif input.token_budget:
-        raise ValidationError(
-            "code.edit_context token_budget caps the answer of a diff or names; send one of them"
-        )
     if input.at_commit:
-        return await _edit_context_at_commit(input)
-    return await (_batched_edit_context(input) if input.names else _single_edit_context(input))
+        answer = await _edit_context_at_commit(input)
+    elif input.names:
+        return await _batched_edit_context(input)
+    else:
+        answer = await _single_edit_context(input)
+    if input.token_budget and not input.names:
+        from server.code.app.symbol.edit_budget import pack_edit
+
+        budget = input.token_budget
+        if input.reply_chars:
+            budget = min(budget, max(1, (input.reply_chars - 3) // 4))
+        packed = pack_edit(answer, input.name, budget)
+        set_code_span_attributes(tokens_returned=packed.tokens_returned)
+        return packed
+    return answer
 
 
 async def _edit_context_for_diff(input: CodeEditContextInput) -> CodeSymbolOutput:
@@ -1128,7 +1137,13 @@ async def _edit_context_at_commit(input: CodeEditContextInput) -> CodeSymbolOutp
             input.model_copy(update={"names": list(dict.fromkeys(kept))})
         )
     elif kept:
-        out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
+        try:
+            out = await _single_edit_context(input.model_copy(update={"name": kept[0]}))
+        except ValidationError:
+            if input.token_budget:
+                # A shipment can explain the mismatch. Return its retry before a 422.
+                await _confirm_at(at)
+            raise
     await _confirm_at(at)
     if input.names:
         out.edit_targets = _caller_targets(out.edit_targets, input.names, at_head)
@@ -1163,10 +1178,24 @@ async def _single_edit_context(input: CodeEditContextInput) -> CodeSymbolOutput:
         started = time.monotonic()
         target = await locate_edit_target(input)
         if target.declarations:
-            return await _batched_edit_context(input, located=target, started=started)
+            return await _batched_edit_context(
+                input.model_copy(update={"token_budget": 0}), located=target, started=started
+            )
     else:
         target = EditTarget(name=input.name)
-    return await _edit_context_for_target(input, target)
+    answer = await _edit_context_for_target(input, target)
+    if (
+        input.token_budget
+        and len(answer.definitions) == 1
+        and not answer.ambiguous
+        and not answer.edit_targets
+    ):
+        from server.code.app.symbol.edit_budget import pin_source
+
+        # The file revision is an index read. It must precede the shipment check.
+        org, ns = resolve_code_identity(input.org, input.namespace)
+        await pin_source(answer, CodeRepo(), org, ns)
+    return answer
 
 
 async def _edit_context_for_target(
@@ -1207,6 +1236,11 @@ async def _edit_context_for_target(
         standalone_edit=not in_batch,
         include_related_source=input.include_related_source,
     )
+    if input.token_budget and not in_batch and len(out.definitions) == 1:
+        for match in target.matches:
+            if _matches_source(out.definitions[0], [match]):
+                out.edit_budget["match_line"] = match["line"]
+                break
     if target.picked_by:
         out.picked_by, out.candidates = target.picked_by, target.candidates
     if target.revision is not None:

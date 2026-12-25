@@ -28,14 +28,19 @@ pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary no
 
 
 def _row(
-    session: str, key: str = "user_task_worktree", scope: str = "private", *, verified: int = 0
+    session: str,
+    key: str = "user_task_worktree",
+    scope: str = "private",
+    *,
+    verified: int = 0,
+    status: str = "active",
 ) -> str:
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
         " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
-        " embedding_model, embedding_dim, version, verified) VALUES ('o', 'n', 'a', 'u',"
+        " embedding_model, embedding_dim, version, verified, status) VALUES ('o', 'n', 'a', 'u',"
         f" '{session}', '{key}', 'semantic', '{scope}', 'the worktree', {VECTOR},"
-        f" {VECTOR}, 'm', 3072, 1, {verified})"
+        f" {VECTOR}, 'm', 3072, 1, {verified}, '{status}')"
     )
 
 
@@ -62,6 +67,17 @@ def test_rows_of_one_key_that_tie_keep_one_order() -> None:
     setup = _setup(*(_row(s) for s in ("s4", "s2", "s3", "s1")))
     rows = run(setup, _SQL, _params(per_key=3, limit=10))
     assert [r["session_id"] for r in rows] == ["s1", "s2", "s3"]
+
+
+def test_the_replaced_rows_of_a_key_are_bounded_apart() -> None:
+    """Fails when the replaced rows of a key, first in the order, fill its places and the
+    row that holds never reaches the pool."""
+    setup = _setup(_row("s1", status="superseded"), _row("s2", status="superseded"), _row("s3"))
+    rows = run(setup, _SQL, _params(per_key=1, limit=10))
+    assert [(r["session_id"], r["status"]) for r in rows] == [
+        ("s1", "superseded"),
+        ("s3", "active"),
+    ]
 
 
 def test_two_keys_that_tie_keep_one_order_at_the_limit() -> None:
