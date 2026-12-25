@@ -262,8 +262,8 @@ while the others are served, and the answer's degradations name `loom_health_unr
 gets every family, column and edge type at 0. `health` itself is null when the caller's
 reach over the binding cannot be read, for example with no signed-in caller where auth is
 required, and while `LOOM_TRACKER_LIVE_SERVE` is off, which refuses every tracker read.
-`loom tracker-contract-check` has no caller, so it prints where to read them:
-`loom call tracker.source.check name=<name>`.
+`loom tracker-contract-check` has no caller, so it prints the call that reads them in the
+binding's org: `loom call tracker.source.check name=<name> --org <org>`.
 
 `tracker.source.list` shows its row with `store: loom` and `mode: loom`, a closed breaker,
 no freshness counts and no feed, and its `store_spec` to an admin of every one of its

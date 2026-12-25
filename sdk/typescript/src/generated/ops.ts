@@ -17209,6 +17209,7 @@ export interface MemoryAggregateInput {
 export interface AggregateRow {
   group?: Record<string, string>;
   metric: number;
+  source_class?: string;
 }
 
 export interface MemoryAggregateOutput {
@@ -17648,6 +17649,7 @@ export interface UpstreamFlag {
 export interface MemoryAskOutput {
   audience?: string | null;
   answer?: string;
+  source_class?: string;
   coverage?: Coverage | null;
   source?: "synthesized" | "retrieval_only" | "abstained" | "record" | "precedent";
   abstain?: boolean;
@@ -17862,6 +17864,7 @@ export interface MemoryBriefOutput {
   audience?: string | null;
   query?: string;
   answer?: string;
+  source_class?: string;
   abstained?: boolean;
   grounding?: string;
   evidence?: BriefEvidence[];
@@ -18420,6 +18423,7 @@ export interface MemoryConsolidateInput {
 export interface MemoryConsolidateResult {
   canonical_key: string;
   canonical_value: string;
+  source_class?: string;
   merged_keys: string[];
   cluster_size: number;
   cluster_hash?: string;
@@ -18432,6 +18436,7 @@ export interface ConsolidateMember {
   content_sha256: string;
   value: string;
   value_truncated?: boolean;
+  source_class?: string;
 }
 
 export interface MemoryConsolidateOutput {
@@ -18453,7 +18458,7 @@ export interface ConsolidateApplyCluster {
   cluster_hash: string;
   /** The previewed `canonical_key`, unchanged. */
   canonical_key: string;
-  /** The previewed `canonical_value`, unchanged: an edited text is skipped. */
+  /** The previewed `canonical_value`, unchanged, or as a fenced reply served it: an edited text is skipped. */
   canonical_value: string;
   /** The previewed `members`, each with its key, id and content hash. */
   members: ConsolidateApplyMember[];
