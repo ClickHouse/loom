@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 from math import sqrt
+from time import perf_counter
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
@@ -224,11 +225,20 @@ def bundle(c: Capture, budget: int) -> Row:
     """Site evidence fits as a unit. Only complete physical lines can supply a body."""
     if c.route is None:
         raise ValueError("two endpoints required")
-    if c.search_ms + c.graph_ms >= c.latency_ms:
+    remaining_ms = c.latency_ms - c.search_ms - c.graph_ms
+    if remaining_ms <= 0:
         return dict(state="deadline")
+    started = perf_counter()
+    result = _render_bundle(c, c.route, budget)
+    if 1000 * (perf_counter() - started) > remaining_ms:
+        return dict(state="deadline")
+    return result
+
+
+def _render_bundle(c: Capture, route: tuple[str, str], budget: int) -> Row:
     g = project(c)
-    path = witness(g, *c.route)
-    ids = [c.route[0], *(s["callee"] for s in path.get("sites", []))]
+    path = witness(g, *route)
+    ids = [route[0], *(s["callee"] for s in path.get("sites", []))]
     nodes = [g.nodes[u] for u in ids] if path["state"] == "found" else []
     entries = [node.outline_row() | {"body": ""} for node in nodes]
     reply: Row = dict(
@@ -279,7 +289,7 @@ def neighborhood(g: Graph, ranked: list[str]) -> Neighborhood:
             roots.setdefault(term, u)
     seeds = list(roots.values())[:8]
     adjacent: dict[str, dict[str, float]] = {u: {} for u in seeds}
-    partial = g.partial
+    partial = g.partial or len(roots) > len(seeds)
     count = 0
     frontier = seeds
     degree = {u: len(g.neighbors(u)) for u in g.nodes}

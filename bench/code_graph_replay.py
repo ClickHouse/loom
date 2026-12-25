@@ -70,18 +70,18 @@ def rank(
 ) -> tuple[list[str], Row]:
     if arm not in ARMS:
         raise ValueError("invalid arm")
-    info: Row = dict(partial=False, graph_used=False, candidates=0, discounted=0)
+    info: Row = dict(
+        partial=False, graph_attempted=False, graph_used=False, candidates=0, discounted=0
+    )
     if arm == "baseline" or c.abstain:
         return base, info
     if arm == "baseline_delivery":
-        order = blend(c, nodes, base, {}, info, delivery=True)
-        return order if info["discounted"] else base, info
+        return blend(c, nodes, base, {}, info, delivery=True), info
     if len({nodes[u].concept for u in base} - {""}) < 2:
         return base, info
     info["graph_attempted"] = True
     if c.search_ms + c.graph_ms >= c.latency_ms:
         return base, info | dict(partial=True, deadline=True)
-    info["graph_used"] = True
     n = neighborhood(project(c), base)
     values = support(n)
     info.update(
@@ -92,6 +92,7 @@ def rank(
     )
     if not values:
         return base, info
+    info["graph_used"] = True
     if arm in ("ppr", "weighted"):
         walk = personalized(n, weighted=arm == "weighted")
         values = {u: walk[u] for u in values}
@@ -117,7 +118,12 @@ def blend(
             if fraction := overlap(c, nodes[u]):
                 scores[u] *= 1 - 0.3 * fraction
                 info["discounted"] += 1
-    return exact + sorted(candidates, key=lambda u: (-scores[u], -weights.get(u, 0), u))
+    ordered = sorted(candidates, key=lambda u: (-scores[u], -weights.get(u, 0), u))
+    if not values:
+        # The delivery-only arm changes only the relative order of non-exact hits.
+        remaining = iter(ordered)
+        return [u if nodes[u].exact else next(remaining) for u in base]
+    return exact + ordered
 
 
 def pack(nodes: dict[str, Definition], order: list[str], budget: int) -> tuple[list[Row], int]:
@@ -173,11 +179,11 @@ def evaluate(c: Capture, arm: str, budget: int) -> Row:
     nodes = c.visible()
     base = list(dict.fromkeys(u for u in c.ranked if u in nodes))
     order, info = rank(c, nodes, base, arm)
-    recorded = c.search_ms + (c.graph_ms if info.get("graph_attempted") else 0)
+    recorded = c.search_ms + (c.graph_ms if info["graph_attempted"] else 0)
     kept, spent = pack(nodes, order, budget)
     elapsed = 1000 * (perf_counter() - started)
     if recorded + elapsed > c.latency_ms:
-        info.update(partial=True, deadline=True, graph_used=False)
+        info.update(partial=True, deadline=True, graph_used=False, discounted=0)
         kept, spent = pack(nodes, base, budget) if c.search_ms <= c.latency_ms else ([], 0)
         elapsed = 1000 * (perf_counter() - started)
     return dict(

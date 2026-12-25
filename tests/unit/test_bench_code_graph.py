@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from bench import code_graph, code_graph_replay
 from bench.code_graph import (
     Capture,
+    Definition,
     bundle,
     neighborhood,
     personalized,
@@ -20,6 +22,7 @@ from bench.code_graph import (
 )
 from bench.code_graph_replay import ARMS, evaluate, main, overlap
 from server.code.domain.units import estimate_json_tokens
+from tests.unit.clock_fake import ManualClock
 
 FIXTURE = Path(__file__).parents[2] / "bench/fixtures/code_graph.jsonl"
 
@@ -150,7 +153,13 @@ def test_disconnected_and_dangling_seeds(capture: Capture) -> None:
     for weighted in (True, False):
         assert sum(personalized(n, weighted=weighted).values()) == pytest.approx(1)
     for arm in ARMS:
-        assert evaluate(capture, arm, 400)["ids"] == capture.ranked
+        row = evaluate(capture, arm, 400)
+        assert row["ids"] == capture.ranked and not row["graph_used"]
+        if arm not in ("baseline", "baseline_delivery"):
+            assert (
+                row["graph_attempted"]
+                and row["recorded_ms"] == capture.search_ms + capture.graph_ms
+            )
 
 
 def test_hub_degree_before_clipping_and_order_independence(capture: Capture) -> None:
@@ -282,3 +291,46 @@ def test_late_search_cannot_score_or_claim_budget_overflow(capture: Capture) -> 
     result = evaluate(capture, "connections", 400)
     assert result["deadline"] and not result["graph_used"] and not result["exact_overflow"]
     assert result["line_recall"] == 0 and not result["ids"]
+
+
+def test_delivery_only_keeps_exact_slots(capture: Capture) -> None:
+    capture.ranked = ["write_request", "handler", "writer", "check"]
+    row = evaluate(capture, "baseline_delivery", 400)
+    assert row["discounted"] == 1 and row["ids"] == capture.ranked
+    capture.ranked += ["log"]
+    row = evaluate(capture, "baseline_delivery", 400)
+    assert row["ids"] == ["write_request", "handler", "writer", "log", "check"]
+
+
+def test_flow_and_ranking_include_render_time(
+    capture: Capture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = ManualClock()
+    monkeypatch.setattr(code_graph, "perf_counter", clock)
+    monkeypatch.setattr(code_graph_replay, "perf_counter", clock)
+    numbered = Definition.numbered
+
+    def slow_body(d: Definition) -> str:
+        clock.advance(0.001)
+        return numbered(d)
+
+    monkeypatch.setattr(Definition, "numbered", slow_body)
+    capture.latency_ms = capture.search_ms + capture.graph_ms + 2.5
+    assert bundle(capture, 400) == {"state": "deadline"}
+    row = evaluate(capture, "connections_delivery", 400)
+    assert row["deadline"] and row["partial"] and row["ids"] == capture.ranked
+    assert row["graph_attempted"] and not row["graph_used"] and row["discounted"] == 0
+
+
+def test_seed_cap_marks_only_clipped_capture_partial(capture: Capture) -> None:
+    for i in range(7):
+        key = f"concept{i}"
+        capture.definitions.append(
+            capture.definitions[2].model_copy(update={"unit_id": key, "concept": key})
+        )
+        capture.ranked.append(key)
+    eight = neighborhood(project(capture), capture.ranked[:-1])
+    nine = neighborhood(project(capture), capture.ranked)
+    assert len(eight.seeds) == 8 and nine.seeds == eight.seeds
+    assert not eight.partial and nine.partial
+    assert evaluate(capture, "connections", 400)["partial"]
