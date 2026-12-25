@@ -210,6 +210,11 @@ async def test_three_calls_beat_an_immediate_shared_sink_but_do_not_change_plain
         repo.sites.reverse()
 
 
+def test_shortest_route_can_pass_through_a_third_seed() -> None:
+    edges = dict.fromkeys([("a", "b"), ("b", "c"), ("a", "x"), ("x", "y"), ("y", "c")], "scip")
+    assert connections(["a", "b", "c"], edges, limit=32).bridges == set()
+
+
 def test_only_shortest_simple_directed_connectors_get_priority() -> None:
     pairs = [
         ("a", "x"),

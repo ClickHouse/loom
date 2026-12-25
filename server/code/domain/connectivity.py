@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Container
 from dataclasses import dataclass
 from math import sqrt
 
@@ -72,7 +73,7 @@ def connections(seeds: list[str], calls: dict[tuple[str, str], str], *, limit: i
         weight = 1.0 if tier == "scip" else 0.65
         a[v] = b[u] = max(a.get(v, 0), weight)
     degree = {u: len(v) for u, v in neighbors.items()}
-    bridges = _bridges(seeds, neighbors, calls)
+    bridges = directed_bridges(seeds, neighbors, calls)
     if all(n <= limit for n in degree.values()):
         return Neighborhood(neighbors, seeds, degree, bridges)
 
@@ -97,18 +98,20 @@ def connections(seeds: list[str], calls: dict[tuple[str, str], str], *, limit: i
                     following.append(v)
                 adjacent[u][v] = adjacent[v][u] = weights[v]
         frontier = following
-    return Neighborhood(adjacent, seeds, degree, _bridges(seeds, adjacent, calls), partial=True)
+    return Neighborhood(
+        adjacent, seeds, degree, directed_bridges(seeds, adjacent, calls), partial=True
+    )
 
 
-def _bridges(
-    seeds: list[str], adjacent: dict[str, dict[str, float]], calls: dict[tuple[str, str], str]
+def directed_bridges(
+    seeds: list[str], adjacent: dict[str, dict[str, float]], calls: Container[tuple[str, str]]
 ) -> set[str]:
     """Interior nodes of shortest directed routes in the two-hop neighborhoods."""
     roots = set(seeds)
     bridges: set[str] = set()
     for root in seeds:
-        # Record all equal-length predecessors. A cycle cannot earn credit
-        # by returning to its seed, or extend a path beyond a nearer match.
+        # Traverse through other matches. A route through a third seed can be
+        # shorter than a detour through two candidate functions.
         parents: dict[str, set[str]] = defaultdict(set)
         seen = {root}
         frontier = {root}
@@ -122,13 +125,13 @@ def _bridges(
                         following.add(v)
             ends.update(following & roots)
             seen.update(following)
-            frontier = following - roots
+            frontier = following
             if not frontier:
                 break
         # Traverse the predecessor DAG once, without enumerating paths.
         while ends:
             ends = {u for v in ends for u in parents[v] if u != root}
-            bridges.update(ends)
+            bridges.update(ends - roots)
     return bridges
 
 
