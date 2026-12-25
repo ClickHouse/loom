@@ -239,7 +239,8 @@ class MemoryDedupCollapseOutput(BaseModel):
     pairs: int = 0
     # ... whose canonical is a live active row.
     canonical_live: int = 0
-    # ... whose canonical is gone: memory.resolve_orphan_duplicates re-activates them.
+    # ... whose canonical is not a live active row: gone, conflicted or itself a duplicate.
+    # memory.resolve_orphan_duplicates re-activates those that lead to no served row.
     orphans: int = 0
     # Mirror rows of live pairs still carrying a status other than `duplicate`.
     mirror_stale: int = 0

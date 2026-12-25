@@ -824,7 +824,8 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
     )
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
-    await M.find_orphan_duplicates(ORG, NS, ch=ch)
+    await M.chained_duplicates(ORG, NS, ch=ch)
+    await M.find_orphan_duplicates(ORG, NS, rings=[], ch=ch)
     # The served-duplicate truth read, the canonical read, the collapse worklist
     # The user_id axis drives both forms: a read bounded to one user and the whole namespace.
     dup_scope = (

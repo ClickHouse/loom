@@ -10,7 +10,7 @@ the rows a search pooled, or of the ids they name, scopes each namespace by its 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -37,7 +37,7 @@ def _s(row: Mapping[str, Any], name: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class OrphanDuplicate:
-    """A live `duplicate` head whose canonical is gone."""
+    """A live `duplicate` head that defers to no served row (`find_orphan_duplicates`)."""
 
     memory_id: str
     memory_key: str
@@ -219,30 +219,55 @@ class DuplicatePair:
         )
 
 
+async def chained_duplicates(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """The live duplicates of a namespace whose canonical is itself a live duplicate, each
+    memory_id with its `duplicate_of`: the links `dedup.duplicate_rings` follows."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org}
+    in_label = await label_scope.where(params, org=org, targets=[namespace])
+    live = f"""FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND {in_label} AND {DUPLICATE_SQL} AND tombstoned_at IS NULL"""
+    rows = await ch.query_all(
+        f"""
+        SELECT toString(memory_id) AS mid, duplicate_of
+        {live} AND duplicate_of IN (SELECT toString(memory_id) {live})
+        """,
+        params=params,
+    )
+    return {str(r["mid"]): str(r["duplicate_of"]) for r in rows}
+
+
 async def find_orphan_duplicates(
     org: str,
     namespace: str,
     *,
+    rings: Sequence[str],
     batch_size: int = 500,
     ch: _CHClient | None = None,
 ) -> list[OrphanDuplicate]:
-    """Active-head rows stuck at status='duplicate' whose canonical is gone.
+    """Active-head rows stuck at status='duplicate' whose canonical is gone, or that are
+    among `rings` (`dedup.duplicate_rings`).
 
     A row lands status='duplicate' + duplicate_of=<peer> from
     conflicts.check_on_commit when it's a same-fact/different-words match of a
     LIVE peer (see memory/app/conflicts.py). It's kept in recall but treated as
     non-canonical, deferring to that peer. When the peer later disappears —
     duplicate_of never got set, or the pointed-at memory is now tombstoned /
-    superseded / otherwise not a live served head — the row is an ORPHAN
-    duplicate: there is no canonical left to defer to, yet nothing flips it
-    back. This scan finds those so the caller can re-activate them.
+    superseded — the row is an ORPHAN duplicate: there is no canonical left to
+    defer to, yet nothing flips it back. This scan finds those so the caller can
+    re-activate them.
 
     "Orphan" predicate (evaluated on the argMax latest-version HEAD per identity
     key): live (tombstoned_at IS NULL) AND status='duplicate' AND
-    (duplicate_of='' OR duplicate_of is NOT the memory_id of a live active or
-    conflicted head in the same org+namespace). A duplicate whose duplicate_of
-    still points at one is a REAL duplicate and is left alone: reads serve a
-    conflicted canonical too.
+    (duplicate_of='' OR duplicate_of is NOT the memory_id of a live active,
+    conflicted or duplicate head in the same org+namespace). A duplicate whose
+    duplicate_of still points at one is a REAL duplicate and is left alone: reads
+    serve a conflicted canonical too, and one that is itself a duplicate (a key
+    moved twice) leads on to the row that replaced both texts. When the last row
+    of such a chain goes, only the row that names it is an orphan. A ring leads to
+    no served row and none of its rows is gone, so its rows come in by id.
 
     Aggregations are kept FLAT and alias-safe:
     the freshness input is exposed as `max_version`, NOT aliased `version` —
@@ -250,7 +275,7 @@ async def find_orphan_duplicates(
     argMax(x, max(version)), the aggregate-inside-aggregate (ILLEGAL_AGGREGATION)
     trap. The HAVING clause references the aggregate ALIASES
     (post-aggregation), so `status`/`duplicate_of`/`live` there are the argMax
-    results, not bare columns. The live-active id set is a self-contained
+    results, not bare columns. The live id set is a self-contained
     subquery over the same table (its own argMax head-collapse, same alias
     discipline — no `max(version) AS version` shadow). No FINAL: argMax gives the
     latest state and re-activation is idempotent (a re-activated row is no longer
@@ -272,20 +297,21 @@ async def find_orphan_duplicates(
         HAVING live = 1
            AND status = 'duplicate'
            AND (
-               duplicate_of = ''
+               memory_id IN {rings:Array(String)}
+               OR duplicate_of = ''
                OR duplicate_of NOT IN (
                    SELECT toString(argMax(memory_id, version))
                    FROM loom.memory
                    WHERE org = {org:String} AND namespace = {ns:String}
                    GROUP BY org, namespace, agent, user_id, session_id, memory_key
                    HAVING argMax(tombstoned_at IS NULL, version) = 1
-                      AND argMax(status, version) IN ('active', 'conflicted')
+                      AND argMax(status, version) IN ('active', 'conflicted', 'duplicate')
                )
            )
         ORDER BY org, namespace, agent, user_id, memory_key
         LIMIT {lim:UInt32}
         """,
-        params={"org": org, "ns": namespace, "lim": int(batch_size)},
+        params={"org": org, "ns": namespace, "rings": list(rings), "lim": int(batch_size)},
     )
     return [OrphanDuplicate.from_row(r) for r in rows]
 

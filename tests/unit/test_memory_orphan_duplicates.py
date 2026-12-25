@@ -1,16 +1,20 @@
 """Unit tests for the orphaned-duplicate resolver.
 
 An "orphan duplicate" is a live active-head row stuck at status='duplicate'
-whose `duplicate_of` is empty OR points at a memory that is no longer a live
-active head in the namespace (tombstoned / superseded / gone). Nothing in the
-existing surface re-activates these (conflicts.resolve handles 'conflicted';
-knowledge.dedup_resolve is the knowledge plane; both reject an empty canonical),
-so `memory.resolve_orphan_duplicates` flips them back to 'active'.
+whose `duplicate_of` is empty, points at a memory that is gone (tombstoned /
+superseded / never stored), or leads back to the row itself. A canonical that is
+itself a duplicate leads on to the row that is served, so the row naming it is no
+orphan. Nothing in the existing surface re-activates these (conflicts.resolve
+handles 'conflicted'; knowledge.dedup_resolve is the knowledge plane; both reject
+an empty canonical), so `memory.resolve_orphan_duplicates` flips them back to
+'active'.
 
-Two layers are covered:
+Three layers are covered:
   * the repository scan SQL shape (predicate + the argMax-nesting alias guard);
   * the handler behaviour against a faked in-memory repo that implements the
-    orphan predicate, for cases (a)-(d) in the spec.
+    orphan predicate, for cases (a)-(d) in the spec, chains and rings;
+  * the scan and `namespace.validate`'s statement over the same rows on
+    clickhouse-local: the report names what the repair would re-activate.
 """
 
 from __future__ import annotations
@@ -19,8 +23,12 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.identity.app import namespace_validate
+from server.memory.app.dedup import duplicate_rings
 from server.memory.store import find_orphan_duplicates
 from server.memory.store.dedup import OrphanDuplicate
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 # --------------------------------------------------------------------------- #
 # Repository scan — SQL shape / argMax-nesting guard
@@ -41,16 +49,18 @@ class StubCH:
 async def test_find_orphan_duplicates_scan_predicate_and_alias_safety() -> None:
     ch = StubCH()
     ch.query_all_returns.append([])
-    await find_orphan_duplicates("clickhouse", "ns", batch_size=250, ch=ch)
+    await find_orphan_duplicates("clickhouse", "ns", rings=["id-r"], batch_size=250, ch=ch)
     sql, params = ch.query_all_calls[0]
 
     # The orphan predicate.
     assert "status = 'duplicate'" in sql
     assert "duplicate_of = ''" in sql
     assert "duplicate_of NOT IN (" in sql
-    # The live-active canonical set filters on live AND active heads.
+    # The canonical set holds live heads: served, or a duplicate that leads on.
     assert "argMax(tombstoned_at IS NULL, version) = 1" in sql
-    assert "argMax(status, version) IN ('active', 'conflicted')" in sql
+    assert "argMax(status, version) IN ('active', 'conflicted', 'duplicate')" in sql
+    # A ring's rows are named by id.
+    assert "memory_id IN {rings:Array(String)}" in sql
     # Head liveness gate on the outer scan.
     assert "HAVING live = 1" in sql
 
@@ -63,6 +73,7 @@ async def test_find_orphan_duplicates_scan_predicate_and_alias_safety() -> None:
 
     assert params["org"] == "clickhouse"
     assert params["ns"] == "ns"
+    assert params["rings"] == ["id-r"]
     assert params["lim"] == 250
 
 
@@ -90,17 +101,31 @@ class FakeMemoryTable:
                 by_key[k] = r
         return list(by_key.values())
 
+    def _live(self, org: str, namespace: str) -> dict[str, dict[str, Any]]:
+        """The live heads a duplicate may defer to, by memory_id."""
+        return {
+            h["memory_id"]: h
+            for h in self._heads()
+            if (h["org"], h["namespace"], h["live"]) == (org, namespace, True)
+            and h["status"] in ("active", "conflicted", "duplicate")
+        }
+
+    async def chained_duplicates(self, org: str, namespace: str, *, ch: Any = None) -> Any:
+        dups = {
+            mid: h["duplicate_of"]
+            for mid, h in self._live(org, namespace).items()
+            if h["status"] == "duplicate"
+        }
+        return {mid: canonical for mid, canonical in dups.items() if canonical in dups}
+
     async def find_orphan_duplicates(
-        self, org: str, namespace: str, *, batch_size: int = 500, ch: Any = None
+        self, org: str, namespace: str, *, rings: Any, batch_size: int = 500, ch: Any = None
     ) -> list[OrphanDuplicate]:
-        heads = [h for h in self._heads() if h["org"] == org and h["namespace"] == namespace]
-        live_active_ids = {h["memory_id"] for h in heads if h["live"] and h["status"] == "active"}
+        live = self._live(org, namespace)
         out = [
-            {"memory_id": h["memory_id"], "memory_key": h["memory_key"]}
-            for h in heads
-            if h["live"]
-            and h["status"] == "duplicate"
-            and (h["duplicate_of"] == "" or h["duplicate_of"] not in live_active_ids)
+            {"memory_id": mid, "memory_key": h["memory_key"]}
+            for mid, h in live.items()
+            if h["status"] == "duplicate" and (mid in rings or h["duplicate_of"] not in live)
         ]
         return [OrphanDuplicate.from_row(x) for x in out[:batch_size]]
 
@@ -160,6 +185,7 @@ def _patch(monkeypatch: pytest.MonkeyPatch, fake: FakeMemoryTable) -> None:
     from server.memory import store as memory_repo
     from server.memory.store import conflicts as conflicts_repo
 
+    monkeypatch.setattr(memory_repo, "chained_duplicates", fake.chained_duplicates)
     monkeypatch.setattr(memory_repo, "find_orphan_duplicates", fake.find_orphan_duplicates)
     monkeypatch.setattr(conflicts_repo, "mark_active_by_ids", fake.mark_active_by_ids)
 
@@ -225,3 +251,114 @@ async def test_dry_run_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     assert set(out.memory_ids) == {"id-a", "id-c", "id-d"}
     # No write path invocation at all under dry_run.
     assert fake.mark_active_calls == []
+
+
+@pytest.mark.parametrize(
+    ("last", "orphans"),
+    [
+        ({"status": "active"}, []),
+        ({"status": "conflicted"}, []),
+        ({"status": "active", "live": False}, ["id-c"]),
+        ({"status": "superseded"}, ["id-c"]),
+    ],
+    ids=["served", "conflicted", "deleted", "superseded"],
+)
+async def test_only_the_row_that_names_the_missing_end_of_a_chain_comes_back(
+    monkeypatch: pytest.MonkeyPatch, last: dict[str, Any], orphans: list[str]
+) -> None:
+    """a -> b -> c -> d. Fails when a row whose canonical is itself a duplicate is brought
+    back: its text was replaced twice, and the chain still leads to a served row."""
+    fake = FakeMemoryTable(
+        [
+            _row("a", "id-a", status="duplicate", duplicate_of="id-b"),
+            _row("b", "id-b", status="duplicate", duplicate_of="id-c"),
+            _row("c", "id-c", status="duplicate", duplicate_of="id-d"),
+            _row("d", "id-d", **last),
+        ]
+    )
+    _patch(monkeypatch, fake)
+    assert (await _run(dry_run=False)).memory_ids == orphans
+    # The row brought back is served, so the rows before it lead to one again.
+    assert (await _run(dry_run=False)).memory_ids == []
+
+
+@pytest.mark.parametrize("size", [1, 2, 3])
+async def test_a_ring_of_duplicates_comes_back_and_the_rows_leading_into_it_stay(
+    monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    """No row of a ring is served and none is gone. Fails when its rows stay hidden, or
+    when a row that only leads into the ring comes back with them."""
+    ring = [
+        _row(f"r{i}", f"id-r{i}", status="duplicate", duplicate_of=f"id-r{(i + 1) % size}")
+        for i in range(size)
+    ]
+    tail = [
+        _row("t0", "id-t0", status="duplicate", duplicate_of="id-t1"),
+        _row("t1", "id-t1", status="duplicate", duplicate_of="id-r0"),
+    ]
+    fake = FakeMemoryTable([*tail, *ring])
+    _patch(monkeypatch, fake)
+    assert (await _run(dry_run=False)).memory_ids == [r["memory_id"] for r in ring]
+    assert (await _run(dry_run=False)).memory_ids == []
+
+
+# --------------------------------------------------------------------------- #
+# The scan and the report's statement over the same rows
+# --------------------------------------------------------------------------- #
+
+# key -> (status, the key its `duplicate_of` names, live)
+_CHAINS: dict[str, tuple[str, str, bool]] = {
+    "moved": ("duplicate", "moved-again", True),
+    "moved-again": ("duplicate", "served", True),
+    "served": ("active", "", True),
+    "far": ("duplicate", "near", True),
+    "near": ("duplicate", "deleted", True),
+    "deleted": ("active", "", False),
+    "of-superseded": ("duplicate", "superseded", True),
+    "superseded": ("superseded", "", True),
+    "of-conflicted": ("duplicate", "conflicted", True),
+    "conflicted": ("conflicted", "", True),
+    "of-none": ("duplicate", "", True),
+    "pair-1": ("duplicate", "pair-2", True),
+    "pair-2": ("duplicate", "pair-1", True),
+    "into-pair": ("duplicate", "pair-1", True),
+    "trio-1": ("duplicate", "trio-2", True),
+    "trio-2": ("duplicate", "trio-3", True),
+    "trio-3": ("duplicate", "trio-1", True),
+}
+_ORPHANS = ["near", "of-none", "of-superseded", "pair-1", "pair-2", "trio-1", "trio-2", "trio-3"]
+
+
+def _chains() -> LocalCH:
+    ids = {key: f"00000000-0000-0000-0000-{n:012d}" for n, key in enumerate(_CHAINS, 1)}
+    rows = ", ".join(
+        f"('o', 'n', 'a', '-', '-', '{key}', '{ids[key]}', 1, '{status}', "
+        f"'{ids.get(canonical, '')}', {'NULL' if live else 'now()'}, 'v')"
+        for key, (status, canonical, live) in _CHAINS.items()
+    )
+    return LocalCH(
+        ddl("memory"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        f"memory_id, version, status, duplicate_of, tombstoned_at, value) VALUES {rows}",
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_report_names_the_rows_the_repair_brings_back() -> None:
+    ch = _chains()
+    rings = await duplicate_rings("o", "n", ch=ch)
+    found = await find_orphan_duplicates("o", "n", rings=rings, ch=ch)
+    assert [r.memory_key for r in found] == _ORPHANS
+
+    async def reported(*keys: str) -> list[str]:
+        params: dict[str, Any] = {"org": "o", "lim": 50, "keys": list(keys), "rings": rings}
+        statement = namespace_validate._CHECKS["orphan_duplicates"][2]
+        sql = label_scope.fill(statement, await label_scope.scope("o", ["n"]), params)
+        rows = await ch.query_all(sql, params)
+        assert all(int(r["total"]) == len(rows) for r in rows)
+        return [r["memory_key"] for r in rows]
+
+    assert await reported() == _ORPHANS
+    # The canonical is a key the caller did not name, and it is there all the same.
+    assert await reported("moved", "moved-again", "of-conflicted", "into-pair") == []
+    assert await reported("far", "near", "pair-1") == ["near", "pair-1"]

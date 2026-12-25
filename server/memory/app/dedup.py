@@ -290,6 +290,28 @@ async def handle_memory_lineage(input: MemoryLineageInput) -> MemoryLineageOutpu
     )
 
 
+async def duplicate_rings(org: str, namespace: str, *, ch: Any = None) -> list[str]:
+    """The memory_ids of the live duplicates whose chain of canonicals comes back to them
+    (a names b, b names a), as many as one bound parameter carries. Updates that exchange
+    texts at once leave one, each judged against the text the other is replacing, and so
+    does a rollback of one key of a move and its way back. No row of a ring is served and
+    none is gone, so a test of each row's canonical alone does not find it."""
+    import server.memory.store as memory_repo
+
+    canonical_of = await memory_repo.chained_duplicates(org, namespace, ch=ch)
+    rings: list[str] = []
+    walked: set[str] = set()
+    for at in canonical_of:
+        path: list[str] = []
+        while at in canonical_of and at not in walked:
+            walked.add(at)
+            path.append(at)
+            at = canonical_of[at]
+        if at in path:  # what comes before it on the path leads into the ring
+            rings += path[path.index(at) :]
+    return fitting(rings)
+
+
 async def handle_memory_dedup_list(input: MemoryDedupListInput) -> MemoryDedupListOutput:
     """List status='duplicate' clusters under a namespace.
 
@@ -598,9 +620,9 @@ async def handle_memory_dedup_collapse(
     vector sort. Re-emitting those mirror rows with `status='duplicate'` (a
     versioned insert, the `supersede_duplicates` pattern) lets the leg's own
     predicate skip them before the sort. `dry_run` (the default) reports the
-    pairs, the orphans (canonical no longer active — see
-    `memory.resolve_orphan_duplicates`) and the stale mirror rows without
-    writing. WRITER-callable: it changes no value, key or lifecycle state.
+    pairs, the orphans (canonical not active: gone, conflicted or itself a duplicate)
+    and the stale mirror rows without writing. WRITER-callable: it changes no value,
+    key or lifecycle state.
     """
     import server.memory.store as memory_repo
 
