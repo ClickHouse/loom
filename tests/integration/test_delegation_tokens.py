@@ -458,7 +458,9 @@ async def test_an_ended_consent_bot_person_or_setting_refuses_the_next_request_a
     try:
         if ending == "revoke":
             cid = pyjwt.decode(token, options={"verify_signature": False})["delegation_id"]
-            await consent.revoke(w.org, cid, by=w.ada, reason="test")
+            await consent.revoke(
+                w.org, consent.ConsentKey(bot, w.ada, cid), by=w.ada, reason="test"
+            )
         elif ending == "disable":
             r = await w.client.post(
                 "/v1/admin/bots.disable",
@@ -483,7 +485,7 @@ async def test_an_ended_consent_bot_person_or_setting_refuses_the_next_request_a
         # then. A SCIM deactivation revokes the person, or provisioning refuses them, which
         # the wire names `invalid`.
         reasons = {
-            "revoke": {"revoked"},
+            "revoke": {"delegation_required"},
             "disable": {"revoked", "delegation_inactive"},
             "scim": {"revoked", "invalid"},
             "setting": {"delegation_inactive"},

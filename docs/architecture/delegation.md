@@ -190,9 +190,9 @@ session.
 
 A public client reads for the person who signed in to it alone: `reach.resolve` refuses a
 content read under `user:<another person>` with 403 `AUTH_INSUFFICIENT`, `reason`
-`audience_not_permitted`, from the bot's row (`bot_flags.for_subject`). `/v1/whoami` names
-a delegation token's `client_kind`: `public` for such a bot, `confidential` for one that
-holds a key.
+`audience_not_permitted`, from the bot's row (`bot_flags.is_public_client`). `/v1/whoami`
+names a delegation token's `client_kind` from the same read: `public` for such a bot,
+`confidential` for one that holds a key, and 503 when the row cannot be read.
 
 ### Why `act` and not `impersonated_by`
 
@@ -327,12 +327,12 @@ store; an unreadable row answers 503.
 `authenticate_token` checks a token that carries `act` in this order, each refusal a 401
 `AUTH_INVALID` with its own `reason`:
 
-1. The revocation list (loaded, as for every token) refuses a disabled or replaced bot
-   (a parent subject), a person SCIM deactivated (the subject) and a public client's ended
-   session (a parent) with `revoked`, and then a revoked consent (the `delegation_id`, also
-   a parent) with `delegation_required`, the person to approve the bot again, on every
-   replica within its poll. A disable revokes the bot and its consents, so its tokens are
-   refused `revoked`.
+1. The revocation list (loaded, as for every token) refuses, on every replica within its
+   poll, a person SCIM deactivated (the subject) and a disabled or replaced bot (a parent
+   subject) with `revoked`; then a revoked consent (the `delegation_id`) with
+   `delegation_required`, the person to approve the bot again; then any other revoked
+   parent, a public client's ended session among them, with `revoked`. A disable revokes
+   the bot and its consents, so its tokens are refused `revoked`.
 2. SCIM provisioning (`scim.refuses_auth`) refuses a person the identity provider
    deactivated: `invalid`, its message saying the person is not actively provisioned.
 3. `consent.verify`, after the bot flags, refuses every delegation token while
@@ -422,7 +422,7 @@ before. The older build reports a revoked consent's token as `revoked` rather th
 narrowed to that person's reach as for any bot. `consent_id`, which the newer build writes
 on these grants alone, defaults to '' and is read by no older build. A rollback leaves the
 grants unread: no older build refreshes one, each lapses within 30 days, and the clients
-sign in again.
+sign in again ([rolling upgrades](rolling-upgrades.md), rule 825).
 
 ## Rejected alternatives
 

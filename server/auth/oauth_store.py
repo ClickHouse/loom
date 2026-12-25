@@ -35,6 +35,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Literal, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
 from server.auth import claims, pg_oauth_store
+from server.auth.pg_oauth_store import PUBLIC_DELEGATION_REFRESH, SESSION_REFRESH
 from server.core import mode_steps, pg
 from server.core.secrets_at_rest import seal, unseal_or_lost
 
@@ -259,20 +260,14 @@ def _device(r: dict[str, Any]) -> Device:
     )
 
 
-# Not `refresh`, the type a build without sign-in sessions keeps its refresh
-# tokens under: that build would find these and take a spent one as live.
-_REFRESH_TYPE = "session_refresh"
-# A public client's refresh tokens. Not `session_refresh`: a build that knows only sign-in
-# sessions reads that type alone, so it answers these invalid_grant instead of minting
-# the person's own token from one.
-_DELEGATION_REFRESH_TYPE = "public_delegation_refresh"
+# Both refresh grant types, as the Array(String) a statement binds.
 _REFRESH_TYPES = list(pg_oauth_store.REFRESH_TYPES)
 # How long an owed revocation stands in for the revocation, the longest a session's lasts.
 _OWED_S = 30 * 86400  # not a setting: a refresh token's lifetime (oauth._REFRESH_TTL)
 
 
 def _type_of(g: Grant) -> str:
-    return _DELEGATION_REFRESH_TYPE if g.get("kind") == "delegation" else _REFRESH_TYPE
+    return PUBLIC_DELEGATION_REFRESH if g.get("kind") == "delegation" else SESSION_REFRESH
 
 
 def _refresh_row(rid: str, g: Grant, version: int) -> dict[str, Any]:
@@ -309,7 +304,7 @@ async def session_families(subject: str, *, org: str = "") -> dict[str, int]:
         f"SELECT family, toUnixTimestamp(max(created_at)) AS at FROM {_T} FINAL "
         "WHERE record_type = {t:String} AND subject = {s:String} AND family != '' "
         f"AND expires_at > toUInt32(now()){in_org} GROUP BY family",
-        params={"t": _REFRESH_TYPE, "s": subject, **({"o": org} if org else {})},
+        params={"t": SESSION_REFRESH, "s": subject, **({"o": org} if org else {})},
     )
     return {str(r["family"]): int(r["at"]) for r in rows}
 
@@ -389,7 +384,7 @@ def _grant(row: dict[str, Any]) -> Grant:
         "connection_id": row.get("connection_id", ""),
         "connection_issuer": row.get("connection_issuer", ""),
     }
-    if row.get("record_type") == _DELEGATION_REFRESH_TYPE:
+    if row.get("record_type") == PUBLIC_DELEGATION_REFRESH:
         grant["kind"] = "delegation"
         grant["consent_id"] = row["consent_id"]
     return grant

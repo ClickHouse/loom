@@ -362,11 +362,12 @@ connect by browser sign-in instead of a pasted token (`server/auth/oauth.py`):
   `loom bot create --public-client` ([public clients](../operations/sso.md#public-clients)).
   A URL that no org registers is answered `invalid_client` and never fetched.
   After sign-in, the person approves what the bot reads as them. The code answers
-  an access token and a rotating refresh token, which the client refreshes with its
-  `client_id` alone while that consent is live; once it lapses or is revoked, a
-  refresh answers `invalid_grant` with `reason` `delegation_required`, and the
-  client signs in again. A tool call that names `user:<another person>` as its
-  audience is refused `audience_not_permitted`.
+  an access token and, once every replica runs a build that reads one, a rotating
+  refresh token, which the client refreshes with its `client_id` alone while that
+  consent is live; once it lapses or is revoked, a refresh answers `invalid_grant`
+  with `reason` `delegation_required`, and the client signs in again. A tool call
+  that names `user:<another person>` as its audience is refused
+  `audience_not_permitted`.
 - `/oauth/authorize` and `/oauth/token` issue an access token plus a rotating
   refresh token. A refresh succeeds only when the request names the
   `client_id` the token was issued to.

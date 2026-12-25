@@ -23,7 +23,6 @@ from server.auth.context import reads_past_claims
 from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, authenticate_token
 from server.core.datetimes import iso_utc_ms
-from server.core.errors import LoomServerError
 from server.observability.metrics import record_auth_refusal
 from server.settings import settings
 
@@ -268,7 +267,11 @@ async def whoami(request: Request, ceiling_access: bool = False) -> dict[str, ob
     if read_as.mode == "delegated":  # the person's consent the bot reads under
         body.update(
             delegation_id=info.delegation_id,
-            client_kind=await _client_kind(info.org, read_as.bot),
+            client_kind=(
+                "public"
+                if await bot_flags.is_public_client(info.org, read_as.bot)
+                else "confidential"
+            ),
             **_consent_expiry(info, unverified_claims.get("consent_exp")),
         )
     if acting.ns_roles and (info.subject.startswith("sa:") or acting.ceiling_bound):
@@ -318,16 +321,6 @@ async def _ceiling_access(info: AuthInfo) -> list[dict[str, object]]:
         log.warning("whoami: the ceiling's grants were not read (%s)", type(e).__name__)
         raise auth_unavailable(AuthUnavailable("the ceiling's grants cannot be read")) from e
     return [{"namespace": a.namespace, "open": a.open, "granted": a.granted} for a in found]
-
-
-async def _client_kind(org: str, bot: str) -> str:
-    """The kind of client a delegation token's bot is, from its row (`bot_flags.for_subject`),
-    never the token. An unread row is no answer: 503, never either kind."""
-    try:
-        flags = await bot_flags.for_subject(org, bot)
-    except LoomServerError as e:
-        raise auth_unavailable(AuthUnavailable("the bot's row cannot be read")) from e
-    return "public" if flags.public_client else "confidential"
 
 
 def _consent_expiry(info: AuthInfo, claim: object) -> dict[str, object]:

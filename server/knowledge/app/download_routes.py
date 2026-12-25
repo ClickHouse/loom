@@ -180,7 +180,8 @@ async def _reach(request: Request, auth: AuthInfo | None, org: str) -> reach.Rea
     `user:<the person it reads as>`, spelled as the request names that person, and one
     that reads as no person under no audience, as on every content read: any other is
     refused `audience_user_rows` before it is looked up (`reach.resolve`). An
-    `audience_bound` refusal, and a bot's missing audience (`audience_required`), are
+    `audience_bound` refusal, a public client reading for another person
+    (`audience_not_permitted`) and a bot's missing audience (`audience_required`) are
     counted in `loom.auth.refusals`, as the op endpoint counts them."""
     header = request.headers.get(reach.AUDIENCE_HEADER)
     try:

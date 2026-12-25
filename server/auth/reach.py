@@ -351,25 +351,14 @@ async def resolve(
         words = _PINNED_REFUSED if _reads_as_a_person(base) else _PINNED_REFUSED_NO_PERSON
         raise _refused(AuthInsufficientError(words, reason="audience_user_rows"))
     resolved = await _resolved(base, requested)
-    if (
-        resolved.mode == "delegated"
-        and resolved.audience.kind == "user"
-        and resolved.narrowed
-        and await _public_client(org, resolved.bot)
-    ):
-        raise _refused(
-            AuthInsufficientError(_PUBLIC_CLIENT_REFUSED, reason="audience_not_permitted")
-        )
+    if resolved.mode == "delegated" and resolved.audience.kind == "user" and resolved.narrowed:
+        from server.auth import bot_flags
+
+        if await bot_flags.is_public_client(org, resolved.bot):
+            raise _refused(
+                AuthInsufficientError(_PUBLIC_CLIENT_REFUSED, reason="audience_not_permitted")
+            )
     return resolved
-
-
-async def _public_client(org: str, bot: str) -> bool:
-    """Whether `bot` of `org` is a public client, from its row (`bot_flags.for_subject`),
-    never a token: a token minted from a delegation token keeps its `act` but not its
-    kind. BackendUnavailableError (503) when the row is unread."""
-    from server.auth import bot_flags
-
-    return (await bot_flags.for_subject(org, bot)).public_client
 
 
 def _reads_as_a_person(base: Reach) -> bool:

@@ -4,10 +4,10 @@ compare-and-set in Keeper and the copy's drop of its keys, the signing keyring's
 copy and its delete, the JIT registry reads, SCIM's user, subject and
 revocation reads, the ClickHouse statements of the Postgres authority's paths for the
 tokens and bots, the bots listing's read of each bot's use on the ledger, and the label
-state of the namespaces a request names (their settings and incarnations), and the bot a
-public client's URL is registered to. The OAuth
-exchange and grant change claims are leases (`server.core.leases`), whose statements are
-recorded with the leases."""
+state of the namespaces a request names (their settings and incarnations), the bot a
+public client's URL is registered to, the refresh grant a refresh and a logout read, and
+the pages of `loom cell scim`'s provisioning census. The OAuth exchange and grant change
+claims are leases (`server.core.leases`), whose statements are recorded with the leases."""
 
 from __future__ import annotations
 
@@ -133,6 +133,25 @@ async def _public_clients(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await machines.client_id_url_registered(url)
 
 
+async def _refresh_grant(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The grant of a refresh token, a sign-in session's or a public client's."""
+    from server.auth.oauth_store import ClickHouseStore
+
+    await ClickHouseStore().refresh_grant("rid")
+
+
+async def _scim_census(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A page of each source the census reads before a cell requires SCIM, after a cursor:
+    the accounts, the refresh grants' sessions of either type and the service tokens."""
+    import time
+
+    from server.cli import cell_scim
+
+    cursor = {"bytes": 4096, "started": 1, "after0": "", "after1": "r1"}
+    for kind in cell_scim._SOURCES:
+        await cell_scim._page(ch, kind, cursor, time.monotonic() + 60)
+
+
 def _scim_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     # The one-row answers a count and `next_version` read, and one live token
     # the person made, so its name's re-read under the claim runs too.
@@ -159,4 +178,6 @@ def cases() -> list[Case]:
         Case("bots_listing_use", "server.identity.store.bot_use", _bots_use, {}),
         Case("namespace_label_facts", "server.auth.namespace_labels", _label_facts, {}),
         Case("public_client_reads", "server.auth.machines", _public_clients, {}),
+        Case("oauth_refresh_grant", "server.auth.oauth_store", _refresh_grant, {}),
+        Case("scim_census_pages", "server.cli.cell_scim", _scim_census, {}),
     ]

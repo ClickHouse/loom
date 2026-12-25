@@ -507,6 +507,14 @@ async def for_subject(org: str, name: str) -> BotFlags:
     return flags if row_org == org else NO_FLAGS
 
 
+async def is_public_client(org: str, name: str) -> bool:
+    """Whether bot `name` of `org` is a public client, a client on a person's device that
+    holds no key, from its row (`for_subject`), never a token: a token minted from a
+    delegation token keeps its bot but takes the kind its minter names.
+    BackendUnavailableError (503) when the row is unread."""
+    return (await for_subject(org, name)).public_client
+
+
 async def _row_flags(name: str) -> tuple[str, BotFlags]:
     m = await authz.bot_row(name)
     return ("", NO_FLAGS) if m is None else (m["org"], from_row(m))

@@ -1,5 +1,6 @@
 """The token-introspection routes: the JWKS an RS256 verifier reads and
-`/v1/whoami`. Characterized on a bare app with only these routes attached."""
+`/v1/whoami`. Characterized on a bare app with only these routes and Loom's error handler
+attached."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from starlette.testclient import TestClient
 import server.auth.revocation as rev
 from server.auth import keyring, routes
 from server.auth.jwt import AuthUnavailable, RevocationUnavailable, mint_token
+from server.core.errors import register_exception_handler
 from server.settings import settings
 from tests import end_user_issuer
 from tests.unit.delegation_tokens import CONSENT, delegation_token
@@ -22,6 +24,7 @@ from tests.unit.delegation_tokens import CONSENT, delegation_token
 
 def _client() -> TestClient:
     app = FastAPI()
+    register_exception_handler(app)
     routes.attach(app)
     return TestClient(app)
 
@@ -395,9 +398,11 @@ def test_whoami_names_a_delegation_tokens_bot_and_consent(
     )
     public = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
     assert public.json()["client_kind"] == "public"
+    # An unread row answers the read's own 503, as a content read under an audience does.
     row.side_effect = BackendUnavailableError("registry away", operation="bots")
     unread = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {token}"})
-    assert unread.status_code == 503
+    assert unread.status_code == 503, unread.text
+    assert unread.json()["detail"]["code"] == "BACKEND_UNAVAILABLE"
     person = mint_token(subject="ada", org="o", namespaces=["n"], roles=["viewer"])
     alone = _client().get("/v1/whoami", headers={"Authorization": f"Bearer {person}"}).json()
     assert (alone["act"], alone["acting_for_mode"]) == ("", "own")

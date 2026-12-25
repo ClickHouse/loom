@@ -39,9 +39,15 @@ _GRANT_COLUMNS = (
     "connection_issuer",
     "consent_id",
 )
-# The refresh grants: a sign-in session's, and a public client's, which reads as the person
-# under the consent it names.
-REFRESH_TYPES = ("session_refresh", "public_delegation_refresh")
+# A sign-in session's refresh grants. Not `refresh`, the type a build without sign-in
+# sessions keeps its refresh tokens under: that build would find these and take a spent one
+# as live.
+SESSION_REFRESH = "session_refresh"
+# A public client's, which reads as the person under the consent it names. Not
+# `session_refresh`: a build that knows only sign-in sessions reads that type alone, so it
+# answers these invalid_grant instead of minting the person's own token from one.
+PUBLIC_DELEGATION_REFRESH = "public_delegation_refresh"
+REFRESH_TYPES = (SESSION_REFRESH, PUBLIC_DELEGATION_REFRESH)
 # The same as an SQL list, spelled out for the planner, on either store.
 REFRESH_TYPES_SQL = ", ".join(f"'{t}'" for t in REFRESH_TYPES)
 # Every column the copy writes.
@@ -164,8 +170,8 @@ async def owe_revocation(family: str, reason: str, until: int) -> None:
 
 
 async def session_families(subject: str, *, org: str = "") -> dict[str, int]:
-    """Each session of `subject` in `org` ('' for any org) that holds an unexpired refresh
-    token, and when its newest grant was written (epoch seconds)."""
+    """Each sign-in session of `subject` in `org` ('' for any org) that holds an unexpired
+    refresh token, and when its newest grant was written (epoch seconds)."""
     if pg.unstorable(subject) or pg.unstorable(org):
         return {}
     in_org = " AND org = $2" if org else ""

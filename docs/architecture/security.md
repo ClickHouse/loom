@@ -138,8 +138,8 @@ refresh: `jwt` refuses a token whose `delegation_id` is revoked with
 `delegation_required`, and with `revoked` when its bot or person is revoked too. A public
 client reads for the person who signed in to it and no other: `reach.resolve` refuses a
 content read under `user:<another person>` with 403 `audience_not_permitted`, reading the
-bot's row (`bot_flags.for_subject`) rather than the token, since a token minted from a
-delegation token keeps its bot but names its own kind; a row that cannot be read
+bot's row (`bot_flags.is_public_client`) rather than the token, since a token minted from
+a delegation token keeps its bot but names its own kind; a row that cannot be read
 answers 503. A public client has no `client_credentials` grant.
 
 **Mirrored reader identity.** `server/auth/reader_identity.py` selects the person a
