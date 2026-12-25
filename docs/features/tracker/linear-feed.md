@@ -58,6 +58,10 @@ Schedule `sync` as for the GitHub feed. Each turn has two streams, issues and co
 each reading at most `--max-pages` pages of 50 rows newest first, paced half a second
 apart, within the same 120-second turn limit and response size bounds.
 
+A team can follow the retention and first-run window of the knowledge table source that
+reads its documents, as a GitHub repository can: run
+[`retention`](github-feed.md#retention) with `--repo acme/ENG`.
+
 ## What is copied
 
 | Contract column       | From Linear                                                                                             |

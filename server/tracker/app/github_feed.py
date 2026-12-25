@@ -17,6 +17,7 @@ from server.core.ch import decision_reads
 from server.core.datetimes import iso_utc_ms, utc_now
 from server.core.lease_writes import fenced
 from server.core.repo_base import _CHClient
+from server.core.schema.preflight import version_key
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.knowledge.app import legal_holds, read_item, source_controls
 from server.knowledge.domain.assigned_source import copy_uri
@@ -55,6 +56,10 @@ DOCUMENT_BATCH = 500
 # not a setting: the items one run retires at most, so a first retention over years of
 # history spreads over several runs, each inside TURN_TIMEOUT_S.
 RETIRE_PER_TURN = 5_000
+# not a setting: the ClickHouse release that has the query condition cache, which the reads
+# deciding a bound repository's scans and deletes turn off (`decision_reads`); an earlier
+# server refuses the setting as unknown.
+_DECISION_READS_RELEASE = (25, 3)
 # not a setting: the repository rows one read of a list change takes.
 REPOSITORY_BATCH = 500
 _GITHUB_ACTOR = "process:tracker-github-feed"
@@ -573,9 +578,10 @@ async def _scan(
     retention: FeedRetention | None = None,
 ) -> tuple[_Observation, domain.Scan]:
     """Observe the repository, then scan one stream from its stored cursor. Under a
-    `retention`, a stream with no cursor scans from the floor and keeps no row from before
-    it, and one with a cursor keeps every row but those past the cut-off: a row it reads
-    between its cursor and the floor may be the latest version of a stored item."""
+    `retention`, a stream with no cursor scans from its floor (`FeedRetention.floor_of`)
+    and keeps no row from before it, and one with a cursor keeps every row but those past
+    the cut-off: a row it reads between its cursor and the floor may be the latest
+    version of a stored item."""
     proof = None
     try:
         while True:
@@ -588,8 +594,8 @@ async def _scan(
                 if row["is_private"] and not proof.private:
                     state = None
                 since = retention.cutoff if retention else None
-                if retention and retention.floor is not None and state is None:
-                    state, since = spec.start(retention.floor), retention.floor
+                if retention and state is None and (floor := retention.floor_of(stream)):
+                    state, since = spec.start(floor), floor
                 scan = await spec.fetch(row, stream, state, access.token, proof.context)
                 if since is not None:
                     scan = scan._replace(records=domain.within(scan.records, since))
@@ -619,7 +625,7 @@ async def sync(
 ) -> dict[str, int]:
     """Scan every stream of the repository and publish it. A repository that follows a
     source's retention (`follow`) scans a stream with no cursor from its floor
-    (`FeedRetention`), writes no row past the retention (`_scan`), then retires the stored
+    (`FeedRetention.floor_of`), writes no row past the retention (`_scan`), then retires the stored
     items past it, which takes the writer's `ALTER DELETE` (`deletes`); its counts add
     `retired`."""
     if repo.lower() not in {name.lower() for name in allowed_repos}:
@@ -881,10 +887,19 @@ class FeedRetention:
 
     source: KnowledgeSource
     cutoff: datetime | None  # item times strictly before it are past retention
-    # Where a stream with no cursor starts, keeping no row from before it. For a repository
-    # that holds no row, the later of the cut-off and the first-run window's start; for one
-    # that does, the cut-off, since an item it holds may have changed before the window.
-    floor: datetime | None
+    floor: datetime | None  # the later of the cut-off and the first-run window's start
+    # The streams whose rows the repository held at the run's start, read only for a
+    # window that starts after the cut-off.
+    stored: frozenset[str] = frozenset()
+
+    def floor_of(self, stream: str) -> datetime | None:
+        """Where `stream` starts with no cursor, keeping no row from before it: the floor,
+        so a first scan reads nothing from before the window, or, under a retention, the
+        cut-off for a stream whose rows the repository holds, as after a private
+        repository is seen public: an item it holds may have changed between its last
+        scan and the window's start, and a scan from the window would leave that earlier
+        version for retirement to judge."""
+        return self.cutoff if self.cutoff is not None and stream in self.stored else self.floor
 
 
 async def _controls(src: KnowledgeSource) -> Controls:
@@ -905,13 +920,22 @@ async def _holds(org: str, namespace: str) -> HeldSet:
         raise domain.FeedInputError("the retention source's holds could not be read") from e
 
 
+async def _require_decision_reads(ch: _CHClient) -> None:
+    """Refuse a record server older than `_DECISION_READS_RELEASE`: the reads that decide
+    a bound repository's scans and deletes send the decision settings."""
+    if version_key(await store.server_version(ch))[:2] < _DECISION_READS_RELEASE:
+        raise domain.FeedInputError(
+            "following a source needs ClickHouse 25.3 or later on the record"
+        )
+
+
 async def _retention(
     ch: _CHClient, org: str, repo: str, version: int, *, deletes: bool
 ) -> FeedRetention | None:
     """The retention of the source the repository `repo` follows, or None for one that
     follows none and keeps its whole history. A source gone, no longer a table source of
-    the repository, controls or holds that cannot be read, and a writer that cannot
-    delete refuse the run."""
+    the repository, controls or holds that cannot be read, a writer that cannot delete
+    and a record server older than the decision settings refuse the run."""
     if version < _RETENTION_VERSION:
         return None
     # A plain read, so a repository that follows no source sends no decision setting: no
@@ -922,6 +946,7 @@ async def _retention(
         return None
     if not deletes:
         raise domain.FeedInputError(_NO_DELETE)
+    await _require_decision_reads(ch)
     src = await read_item.source(org, binding["source_namespace"], binding["source_name"])
     if (
         src is None
@@ -941,16 +966,14 @@ async def _retention(
     now = utc_instant(utc_now())
     anchor = utc_instant(window_anchor(src.created_at, now))
     cutoff, floor = controls.cutoff(now), controls.upload_floor(anchor, now)
-    if floor is not None:
-        # The window bounds a first run. A repository that holds rows starts a stream with
-        # no cursor, as after a private repository is seen public, at the cut-off: an item
-        # it holds may have changed between its last scan and the window's start. A decision
-        # read, as the retirement's are, so a record server without the decision settings
-        # refuses a bound run here, before any request.
+    stored: frozenset[str] = frozenset()
+    if cutoff is not None and floor is not None and floor > cutoff:
+        # A stream whose own rows the repository holds starts at the cut-off (`floor_of`);
+        # one that stored none, such as one whose first scan was cut or found nothing,
+        # holds no earlier version and starts at the window.
         with decision_reads():
-            if await store.has_rows(ch, org, repo):
-                floor = cutoff
-    return FeedRetention(src, cutoff, floor)
+            stored = await store.stored_streams(ch, org, repo)
+    return FeedRetention(src, cutoff, floor, stored)
 
 
 async def _configured(ch: _CHClient, org: str, owner_uuid: str, repo: str) -> tuple[int, str]:
@@ -977,7 +1000,8 @@ async def follow(
     source of the feed's organization assigned to a worker subject that reads the
     repository's documents (`domain.follows_retention`): each `sync` of the repository
     then follows its retention and first-run window. The writer must hold `ALTER DELETE`
-    on the record (`deletes`)."""
+    on the record (`deletes`), and the record server must have the decision settings
+    (`_require_decision_reads`)."""
     if repo.lower() not in {allowed.lower() for allowed in allowed_repos}:
         raise domain.FeedInputError("repository is outside the registered source allowlist")
     version, repo = await _configured(ch, org, owner_uuid, repo)
@@ -985,6 +1009,7 @@ async def follow(
         raise domain.FeedInputError("record predates retention; rerun init")
     if not deletes:
         raise domain.FeedInputError(_NO_DELETE)
+    await _require_decision_reads(ch)
     src = await read_item.source(org, namespace, normalize_name(name))
     if src is None or not domain.follows_retention(src, repo):
         raise domain.FeedInputError(
@@ -993,10 +1018,6 @@ async def follow(
         )
     async with fenced(_key(await store.database_uuid(ch))) as uncertain:
         await require_owner(ch, org, owner_uuid)
-        # A decision read, as a bound run's are: a record server without the decision
-        # settings refuses the binding here, with nothing written.
-        with decision_reads():
-            await store.retention_binding(ch, org, repo)
         row = identity(org) | dict(
             repository=repo,
             source_namespace=src.namespace,

@@ -467,11 +467,8 @@ then read upstream or written. From the controls the run takes two times:
 
 - The cut-off, `retention_days` before now: an item whose time is before it is past
   retention. A source with no retention has none and retires nothing.
-- The floor: for a repository that holds no row yet, the later of the cut-off and the
-  start of the source's first-run window, `backfill_days` before the source's creation.
-  For one that holds rows, the cut-off: the window bounds a first run, and an item the
-  record holds may have changed between its last scan and the window's start, so a scan
-  from the window would leave its earlier version for retirement to judge.
+- The floor: the later of the cut-off and the start of the source's first-run window,
+  `backfill_days` before the source's creation.
 
 Both are cut to the millisecond, the precision of the record's `DateTime64(3)` rows and
 of a provider's `since`, so a row updated in the floor's own millisecond is inside it.
@@ -479,10 +476,17 @@ of a provider's `since`, so a row updated in the floor's own millisecond is insi
 A stream with no cursor, such as that of a new repository or one a private
 observation reset, starts at the floor instead of at the start of the repository's
 history, and the run writes no item or comment it returns that was last updated before
-the floor. A stream with a cursor scans from its cursor and writes every row but those
-before the cut-off: when the cursor is older than the floor, as after a paused job or
-for a source created since the last run, a row between the two can be the latest
-version of an item the record holds.
+where it started. Under a source with a retention, a stream whose own rows the
+repository holds starts at the cut-off instead: an item the record holds may have
+changed between its last scan and the window's start, and a scan from the window would
+leave its earlier version for retirement to judge. The run reads which streams hold
+rows before its first request: `items` holds the issue and pull request rows,
+`comments` and `review_comments` the comment rows of each kind. A stream that stored
+none, such as one whose first scan was cut or found nothing, starts at the floor again,
+and with no retention every stream starts at the floor. A stream with a cursor scans
+from its cursor and writes every row but those before the cut-off: when the cursor is
+older than the floor, as after a paused job or for a source created since the last
+run, a row between the two can be the latest version of an item the record holds.
 
 An item's time is the latest `updated_at` of its row and its comments, which is the
 document's `updated_at` and so the copy's date when the profile maps `date` to the
@@ -494,10 +498,11 @@ comment row of the repository, since `updated_at` is outside their sort keys, so
 run first asks, with no merge and no grouping, whether any version of any of those rows
 is older than the cut-off; it reads their `updated_at` alone and stops at the first one
 it finds. Every row of an item past the cut-off is older than it, so with none the run
-lists nothing. One such row of any item, such as a kept issue's early comment, makes the
-run list, so the check spares only a repository none of whose rows is that old. A page takes `DOCUMENT_BATCH` (500) items and a run `RETIRE_PER_TURN`
-(5,000), and a run starts no page once the turn's time is up; the next run takes the
-rest. Each page, under the writer lease:
+lists nothing. One such row of any item, such as a kept issue's early comment, makes
+the run list, so the check spares only a repository none of whose rows is that old. A
+page takes `DOCUMENT_BATCH` (500) items and a run `RETIRE_PER_TURN` (5,000), and a run
+starts no page once the turn's time is up; the next run takes the rest. Each page,
+under the writer lease:
 
 1. Reads the binding, the source's controls in force and the legal holds again. A
    binding that `--clear` ended, or that now follows another source, ends the run. So
@@ -530,17 +535,19 @@ pages go on past it. A hold on the whole source stops retirement. A pull request
 no document, so no copy of its own to hold. The checks and the reads of each page take
 no body and run as decision reads, with the query condition cache off. That setting
 exists from ClickHouse 25.3, and an earlier server refuses it as unknown, so following
-a source needs a record server of 25.3 or later. `follow` reads the binding as a
-decision read before it writes, and a run of a repository bound to a source with a
-retention or a window checks for the repository's rows as one before its first
-request, so such a server refuses either with nothing read upstream or written. The
-binding a run reads first is a plain read: no statement with a JOIN reads
-`feed_retention`, so the condition cache holds no wrong entry for its condition, and a
-record none of whose repositories follows a source sends no such setting.
+a source needs a record server of 25.3 or later. `follow`, and each run of a bound
+repository before its first request, read the server's version and refuse an earlier
+one with `following a source needs ClickHouse 25.3 or later on the record`, with
+nothing read upstream or written. The binding a run reads first is a plain read: no
+statement with a JOIN reads `feed_retention`, so the condition cache holds no wrong
+entry for its condition, and a record none of whose repositories follows a source
+sends no such setting.
 
-Retirement runs in a `sync` of the repository. A bound repository that is no longer
-synced, because it left the source allowlist or its job stopped, keeps its rows past
-retention until a `sync` runs again or the team erases them.
+Retirement runs in a `sync` of the repository, after every stream succeeds, since an
+item is judged only after a complete scan. A bound repository that is no longer
+synced, because it left the source allowlist or its job stopped, or whose runs fail
+before the streams finish, as with a revoked token or a repository deleted or renamed
+upstream, keeps its rows past retention until a run completes or the team erases them.
 
 Deletes take `ALTER DELETE` on the record. The CLI reads it from the writer's grants:
 `retention --follow` and every `sync` of a bound repository refuse a writer without it.

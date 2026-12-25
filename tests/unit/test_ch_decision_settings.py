@@ -3175,21 +3175,23 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
 async def test_the_feed_retention_binding_a_run_reads_first_keeps_the_condition_cache() -> None:
     """No statement with a JOIN reads `feed_retention`, so the binding a run reads first is
     a plain read, and a repository that follows no source sends no setting a record server
-    older than the condition cache refuses. A repository that follows a source with a
-    retention then reads the record as a decision before any request, so such a server
-    refuses its run before anything is read upstream or written."""
+    older than the condition cache refuses. A repository that follows a source reads the
+    server's version, also a plain read, and with a window that starts after the cut-off
+    reads which of its streams hold rows as a decision, before any request."""
     client = _SettingsRecorder()
     binding: dict[str, Any] = {}
 
     async def query_one(sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
         await client.query_all(sql, params)  # recorded
-        return (binding or None) if "FROM feed_retention" in sql else {"found": 0}
+        if "AS version" in sql:
+            return {"version": "25.3.1.1"}
+        return (binding or None) if "FROM feed_retention" in sql else None
 
     async def retention() -> tracker_feed.FeedRetention | None:
         return await tracker_feed._retention(client, "acme", "acme/widgets", 8, deletes=True)  # type: ignore[arg-type]
 
     source = KnowledgeSource(org="acme", namespace="docs", name="notes", kind="mcp", source_id="s1")
-    controls = Controls("s1", retention_days=365)
+    controls = Controls("s1", retention_days=365, backfill_days=30)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_one", query_one)
         assert await retention() is None
@@ -3204,54 +3206,9 @@ async def test_the_feed_retention_binding_a_run_reads_first_keeps_the_condition_
         patch.setattr(tracker_feed.legal_holds, "held_set", AsyncMock(return_value=EMPTY))
         bound = await retention()
     assert bound is not None and bound.cutoff is not None
-    (_, first), (sql, sent) = client.sent[1:]
-    assert "use_query_condition_cache" not in first
-    assert "AS found" in sql and sent.get("use_query_condition_cache") == 0
-
-
-async def test_follow_reads_the_binding_as_a_decision_before_it_binds() -> None:
-    """A record server older than the condition cache refuses `follow` with nothing
-    written, rather than every later run of the repository."""
-    client = _SettingsRecorder()
-
-    async def query_one(sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
-        await client.query_all(sql, params)  # recorded
-        return {"repository": "acme/widgets"} if "FROM feed_repositories" in sql else None
-
-    @asynccontextmanager
-    async def lease(name: str, **_: Any) -> AsyncIterator[Callable[[bool], None]]:
-        yield lambda uncertain: None
-
-    source = KnowledgeSource(
-        org="acme",
-        namespace="docs",
-        name="notes",
-        kind="mcp",
-        source_id="22222222-2222-4333-8444-555555555555",
-    )
-    put = AsyncMock()
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(client, "query_one", query_one)
-        patch.setattr(tracker_feed, "fenced", lease)
-        patch.setattr(tracker_feed, "require_owner", AsyncMock(return_value=8))
-        patch.setattr(tracker_feed.store, "database_uuid", AsyncMock(return_value="target"))
-        patch.setattr(tracker_feed.store, "put_retention", put)
-        patch.setattr(tracker_feed.read_item, "source", AsyncMock(return_value=source))
-        patch.setattr(tracker_feed.domain, "follows_retention", lambda src, repo: True)
-        await tracker_feed.follow(
-            client,  # type: ignore[arg-type]
-            org="acme",
-            owner_uuid="owner",
-            repo="acme/widgets",
-            allowed_repos={"acme/widgets"},
-            namespace="docs",
-            name="notes",
-            deletes=True,
-        )
-    put.assert_awaited_once()
-    (_, configured), (sql, sent) = client.sent
-    assert "use_query_condition_cache" not in configured
-    assert "FROM feed_retention" in sql and sent.get("use_query_condition_cache") == 0
+    (_, first), (_, version), (sql, sent) = client.sent[1:]
+    assert "use_query_condition_cache" not in first and "use_query_condition_cache" not in version
+    assert "DISTINCT stream" in sql and sent.get("use_query_condition_cache") == 0
 
 
 async def test_the_mirror_candidate_stream_keeps_the_condition_cache(

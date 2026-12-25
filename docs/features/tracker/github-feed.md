@@ -301,9 +301,8 @@ sets every repository's rebuild cursor to its first issue, so each repository's 
 ### Retention
 
 A knowledge table source can read the `documents` view into Loom, one source for each
-repository when its profile maps the view's `repository` to `container`. When that
-source has a
-[retention or a first-run window](../../architecture/source-governance.md#retention-and-its-scope),
+repository when its profile maps the view's `repository` to `container`. When that source
+has a [retention or a first-run window](../../architecture/source-governance.md#retention-and-its-scope),
 the repository can follow them, so the team's copy of it keeps no more than the source
 does. Map the profile's `date` to the view's `updated_at`, as the
 [example profile](../../guides/document-worker-as-a-service.md#the-table-profile) does,
@@ -311,10 +310,10 @@ so the copies and the record's rows share one cut-off.
 
 Following a source needs a record server of ClickHouse 25.3 or later: the reads that
 decide a bound repository's scans and deletes send the `use_query_condition_cache`
-setting, which an earlier server refuses as unknown, so `--follow` refuses such a
-server. Grant
-the writer `ALTER DELETE` on the record, then bind the repository, or clear its
-binding:
+setting, which an earlier server refuses as unknown. `--follow` and each `sync` of a
+bound repository read the server's version and refuse an earlier one with
+`following a source needs ClickHouse 25.3 or later on the record`. Grant the writer
+`ALTER DELETE` on the record, then bind the repository, or clear its binding:
 
 ```sql
 GRANT ALTER DELETE ON team_feed.* TO feed_writer;
@@ -338,12 +337,13 @@ loom tracker-feed retention --org acme --source widgets --writer-user feed_write
   refuses the run with nothing written. Each page of retirement reads the binding, the
   retention and the holds again, so a `--clear`, a longer retention or a hold that
   lands during a run counts from the next page.
-- In a repository that holds no rows yet, a stream with no cursor starts at the later
-  of the retention's cut-off and the window's start, and the run stores nothing older.
-  In one that holds rows, such a stream, as after a private repository is seen public,
-  starts at the cut-off, and a stream with a cursor goes on from it; both store
+- A stream with no cursor starts at the later of the retention's cut-off and the
+  window's start, and the run stores nothing older. Under a retention, such a stream
+  whose own rows the repository holds, as after a private repository is seen public,
+  starts at the cut-off instead, and a stream with a cursor goes on from it; both store
   everything but what is past the cut-off, so an issue changed since its last scan
-  reads its latest version.
+  reads its latest version. A stream that stored nothing yet, such as the comments of
+  a first run that was cut or found none, starts at the window's start again.
 - The run then retires the issues and pull requests whose latest update, their own or
   a comment's, is before the cut-off, with their comments, and the comments whose issue
   the record does not hold once they are as old. It first writes a
@@ -356,8 +356,11 @@ loom tracker-feed retention --org acme --source widgets --writer-user feed_write
   would for an issue deleted upstream, whatever its own retention: a source of the
   whole table in another namespace, with a longer retention or none, loses the copies
   that the source a repository follows retires.
-- Retirement runs in a `sync` of the repository: one no longer synced, because it left
-  the allowlist or its job stopped, keeps its rows until it is synced again or erased.
+- Retirement runs in a `sync` of the repository, once every stream succeeded, since an
+  issue is judged only after a complete scan. A repository no longer synced, because
+  it left the allowlist or its job stopped, or whose runs fail before the streams
+  finish, as with a revoked token or a repository deleted or renamed upstream, keeps
+  its rows until a run completes or the team erases them.
 - The writer needs `ALTER DELETE`. Without it, `retention --follow` and every `sync` of
   a bound repository refuse with
   `a bound repository needs ALTER DELETE on the feed database; grant it to the writer`.

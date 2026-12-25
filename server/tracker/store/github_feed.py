@@ -228,6 +228,12 @@ async def clock(ch: _CHClient) -> datetime:
     return datetime.fromtimestamp(int(row["ms"]) / 1000, UTC)
 
 
+async def server_version(ch: _CHClient) -> str:
+    """The record server's ClickHouse version, empty when it is not answered."""
+    row = await ch.query_one("SELECT version() AS version")
+    return str(row["version"]) if row else ""
+
+
 async def database_uuid(ch: _CHClient) -> str:
     row = await ch.query_one(
         "SELECT toString(uuid) AS id FROM system.databases WHERE name = currentDatabase() LIMIT 1"
@@ -645,29 +651,52 @@ async def put_retention(ch: _CHClient, row: dict[str, Any]) -> None:
     )
 
 
-async def has_rows(ch: _CHClient, org: str, repo: str, before: datetime | None = None) -> bool:
-    """Whether the repository holds a version of an item, change request or comment row,
-    or, with `before`, one last updated before it. It merges nothing and stops at the
-    first row it finds in each table. Every row of an item past a cut-off is older than
-    it, so with no row before the cut-off no item is past it and the merging read of
-    `expired_items` can be skipped. One older row of any item makes the answer true, such
-    as a kept issue's early comment, a held item's row or a version no merge has dropped
-    yet, so only a repository none of whose rows, comments included, is that old is
-    spared the listing."""
-    older = "" if before is None else "AND updated_at < {before:DateTime64(3, 'UTC')}"
-    row = await ch.query_one(
-        f"""SELECT count() AS found FROM (
-    SELECT 1 FROM feed_issues WHERE org = {{org:String}} AND repository = {{repo:String}}
-        {older} LIMIT 1
+async def stored_streams(ch: _CHClient, org: str, repo: str) -> frozenset[str]:
+    """The streams whose rows the repository holds a version of: `items` for an item or
+    change request row, `comments` and `review_comments` for a comment row of each kind.
+    It merges nothing and stops at the first row of each."""
+    rows = await ch.query_all(
+        """SELECT DISTINCT stream FROM (
+    SELECT 'items' AS stream FROM feed_issues
+    WHERE org = {org:String} AND repository = {repo:String} LIMIT 1
     UNION ALL
-    SELECT 1 FROM feed_prs WHERE org = {{org:String}} AND repository = {{repo:String}}
-        {older} LIMIT 1
+    SELECT 'items' AS stream FROM feed_prs
+    WHERE org = {org:String} AND repository = {repo:String} LIMIT 1
     UNION ALL
-    SELECT 1 FROM feed_comments WHERE org = {{org:String}} AND repository = {{repo:String}}
-        {older} LIMIT 1
+    SELECT 'comments' AS stream FROM feed_comments
+    WHERE org = {org:String} AND repository = {repo:String} AND review = 0 LIMIT 1
+    UNION ALL
+    SELECT 'review_comments' AS stream FROM feed_comments
+    WHERE org = {org:String} AND repository = {repo:String} AND review = 1 LIMIT 1
 )
 SETTINGS select_sequential_consistency = 1""",
-        {"org": org, "repo": repo} | ({} if before is None else {"before": before}),
+        {"org": org, "repo": repo},
+    )
+    return frozenset(str(row["stream"]) for row in rows)
+
+
+async def has_rows(ch: _CHClient, org: str, repo: str, before: datetime) -> bool:
+    """Whether the repository holds a version of an item, change request or comment row
+    last updated before `before`. It merges nothing and stops at the first row it finds
+    in each table. Every row of an item past a cut-off is older than it, so with no row
+    before the cut-off no item is past it and the merging read of `expired_items` can be
+    skipped. One older row of any item makes the answer true, such as a kept issue's
+    early comment, a held item's row or a version no merge has dropped yet, so only a
+    repository none of whose rows, comments included, is that old is spared the
+    listing."""
+    row = await ch.query_one(
+        """SELECT count() AS found FROM (
+    SELECT 1 FROM feed_issues WHERE org = {org:String} AND repository = {repo:String}
+        AND updated_at < {before:DateTime64(3, 'UTC')} LIMIT 1
+    UNION ALL
+    SELECT 1 FROM feed_prs WHERE org = {org:String} AND repository = {repo:String}
+        AND updated_at < {before:DateTime64(3, 'UTC')} LIMIT 1
+    UNION ALL
+    SELECT 1 FROM feed_comments WHERE org = {org:String} AND repository = {repo:String}
+        AND updated_at < {before:DateTime64(3, 'UTC')} LIMIT 1
+)
+SETTINGS select_sequential_consistency = 1""",
+        {"org": org, "repo": repo, "before": before},
     )
     return bool(row and int(row["found"]))
 

@@ -29,6 +29,7 @@ from server.knowledge.domain.source_controls import Controls, ControlsUnreadable
 from server.knowledge.domain.sources import NAMESPACE_ACCESS
 from server.tracker.app import github_feed as app
 from server.tracker.domain import github_feed as domain
+from server.tracker.domain import linear_feed as linear_domain
 from server.tracker.store import github_feed as store
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_feed_documents import (
@@ -45,6 +46,9 @@ from tests.unit.test_feed_documents import local as local
 REPO = "widgets/repo"
 # A second repository of the record, read by a source of its own.
 OTHER = "widgets/other"
+# A Linear team of the record.
+TEAM, TEAM_ID = "acme/ENG", "6f1d3c1e-2b9a-4c47-9a2e-0d6f2f1b8a11"
+ALLOWED = {REPO, OTHER, TEAM}
 STREAMS = ("items", "comments", "review_comments")
 # Item times: past retention, inside it but before the first-run window, and recent.
 OLD, MID, NEW = NOW - timedelta(days=400), NOW - timedelta(days=200), NOW - timedelta(days=1)
@@ -87,6 +91,8 @@ def _source(
 
 SOURCE = _source()
 CONTROLS = Controls(SOURCE.source_id, retention_days=365, backfill_days=100)
+# The same window with no retention: the floor is the window's start, and nothing retires.
+WINDOW_ONLY = Controls(SOURCE.source_id, backfill_days=100)
 # A legal hold on the copy of issue 4.
 HELD = HeldSet({}, {assigned_uri(SOURCE.source_id, f"{REPO}#4"): (1,)})
 
@@ -170,6 +176,8 @@ async def world(local, monkeypatch):
 
     async def pages(repo, token, stream, since, *, max_pages):
         state.since[stream] = since
+        if isinstance(state.pages[stream], Exception):
+            raise state.pages[stream]
         return app.provider.Batch(state.pages[stream], True)
 
     async def pull_request(repo, token, number):
@@ -232,7 +240,7 @@ async def _follow(state, **changes):
         org="team",
         owner_uuid=OWNER,
         repo=REPO,
-        allowed_repos={REPO, OTHER},
+        allowed_repos=ALLOWED,
         namespace="docs",
         name="records",
         deletes=True,
@@ -246,7 +254,7 @@ async def _sync(state, deletes=True, repo=REPO):
         org="team",
         owner_uuid=OWNER,
         repo=repo,
-        allowed_repos={REPO, OTHER},
+        allowed_repos=ALLOWED,
         say=state.said.append,
         deletes=deletes,
     )
@@ -308,8 +316,9 @@ async def test_a_bound_sync_reads_from_the_cut_off_and_retires_what_is_past_rete
     }
     counts = await _sync(world)
     assert counts == dict(items=3, comments=3, review_comments=0, retired=2)
-    # Every stream had no cursor, and the record holds rows: each started at the cut-off,
-    # not the window's start, since an item it holds may have changed before the window.
+    # Every stream had no cursor, and the record holds rows of each: each started at the
+    # cut-off, not the window's start, since an item it holds may have changed before the
+    # window.
     assert world.since == dict.fromkeys(STREAMS, CUTOFF)
 
     # Issue 1 and change request 3 are retired with their comments; the held issue 4 stays.
@@ -422,9 +431,10 @@ async def test_a_stream_with_a_cursor_writes_what_it_reads_but_rows_past_the_cut
 @pytest.mark.asyncio
 async def test_a_replay_of_a_repository_that_holds_rows_reads_from_the_cut_off(world):
     """A private repository seen public scans every stream again with no cursor. It holds
-    rows, so each stream starts at the cut-off, not the window's start: an update made
+    issues, so `items` starts at the cut-off, not the window's start: an update made
     between its last scan and the window to an issue stored past retention is read, and
-    the issue is not retired for its earlier version."""
+    the issue is not retired for its earlier version. It holds no comment, so the comment
+    streams start at the window."""
     cursors = json.dumps(dict.fromkeys(STREAMS, OLD.isoformat()))
     await _stored_past_retention(world.record, is_private=1, cursors=cursors)
     await _follow(world)
@@ -435,8 +445,108 @@ async def test_a_replay_of_a_repository_that_holds_rows_reads_from_the_cut_off(w
     }
     counts = await _sync(world)
     assert counts == dict(items=1, comments=0, review_comments=0, retired=0)
-    assert world.since == dict.fromkeys(STREAMS, CUTOFF)
+    assert world.since == dict(items=CUTOFF, comments=FLOOR, review_comments=FLOOR)
     await _closed_at_mid(world)
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_replay_under_a_window_alone_starts_at_the_window(world):
+    """With no retention nothing retires, so a replayed repository that holds rows starts
+    each stream at the window's start, not at the start of its history."""
+    world.controls = WINDOW_ONLY
+    cursors = json.dumps(dict.fromkeys(STREAMS, OLD.isoformat()))
+    await _stored_past_retention(world.record, is_private=1, cursors=cursors)
+    await _follow(world)
+    counts = await _sync(world)
+    assert counts == dict(items=0, comments=0, review_comments=0, retired=0)
+    assert world.since == dict.fromkeys(STREAMS, FLOOR)
+    assert await _numbers(world.record, "feed_issues") == [7]
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("controls", [CONTROLS, WINDOW_ONLY], ids=["retention", "window"])
+async def test_a_stream_a_cut_first_run_left_without_rows_starts_at_the_floor(world, controls):
+    """A first run cut after `items` published leaves the comment streams with no cursor
+    and no row. The next run starts them at the floor, not at the cut-off or the start of
+    the history, though the repository now holds an issue."""
+    world.controls = controls
+    await _follow(world)
+    world.pages = {
+        "items": [_raw(6, NEW)],
+        "comments": app.provider.FeedProviderError("provider status 502"),
+        "review_comments": [],
+    }
+    with pytest.raises(app.provider.FeedProviderError):
+        await _sync(world)
+    assert world.since == dict(items=FLOOR, comments=FLOOR)
+    assert await _numbers(world.record, "feed_issues") == [6]
+    world.since = {}
+    world.pages = {
+        "items": [],
+        "comments": [_raw_comment(50, 5, OLD), _raw_comment(60, 6, NEW)],
+        "review_comments": [],
+    }
+    counts = await _sync(world)
+    assert counts == dict(items=0, comments=2, review_comments=0, retired=0)
+    # `items` goes on from its cursor.
+    assert world.since == dict(items=NEW, comments=FLOOR, review_comments=FLOOR)
+    assert await _numbers(world.record, "feed_comments", "comment_id") == [60]
+
+
+def _linear_issue(number, at):
+    """An issue of the Linear team TEAM as its provider lists it."""
+    stamp = at.isoformat()
+    return dict(
+        id=f"issue-{number}",
+        number=number,
+        title=f"Issue {number}",
+        createdAt=stamp,
+        updatedAt=stamp,
+        team={"id": TEAM_ID},
+    )
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+@pytest.mark.parametrize("controls", [CONTROLS, WINDOW_ONLY], ids=["retention", "window"])
+async def test_a_linear_stream_whose_scan_finds_nothing_starts_at_the_floor_again(
+    world, monkeypatch, controls
+):
+    """A Linear scan that finds nothing keeps no cursor. A team with an issue inside the
+    window and no comment there asks its comments from the floor at each run, though it
+    holds an issue from the first."""
+    configured = await store.repository(world.record, "team", REPO)
+    identity = app.identity("team", app._PROVIDERS["linear"].actor) | {"repository": TEAM}
+    await world.record.insert("feed_providers", [identity | {"provider": "linear"}])
+    team = configured | identity
+    team |= dict(
+        repository_id=linear_domain.folded_id("team", TEAM_ID),
+        is_private=1,
+        revision=uuid.uuid4(),
+        version=NOW + timedelta(seconds=2),
+    )
+    await world.record.insert("feed_repositories", [team])
+    nodes = [{"id": TEAM_ID, "key": "ENG", "archivedAt": None}]
+    found = {"organization": {"urlKey": "acme"}, "teams": {"nodes": nodes}}
+    monkeypatch.setattr(app.linear_feed.client, "team", AsyncMock(return_value=found))
+
+    async def pages(api_key, stream, team_id, since, until, *, max_pages):
+        world.since[stream] = since
+        return app.provider.Batch(world.pages[stream], True)
+
+    monkeypatch.setattr(app.linear_feed.client, "pages", pages)
+    world.controls = controls
+    team_source = "44444444-2222-4333-8444-555555555555"
+    world.sources["team"] = _source(source_id=team_source, name="team", item=TEAM)
+    await _follow(world, repo=TEAM, name="team")
+    world.pages = {"items": [_linear_issue(6, NEW)], "comments": []}
+    for since in (FLOOR, NEW):
+        world.since = {}
+        assert await _sync(world, repo=TEAM) == dict(items=1, comments=0, retired=0)
+        assert world.since == dict(items=since, comments=FLOOR)
+    assert await _numbers(world.record, "feed_issues") == [6]
 
 
 @needs_clickhouse
@@ -712,6 +822,27 @@ async def test_a_retention_that_cannot_be_applied_refuses_the_run_before_any_req
 
 @needs_clickhouse
 @pytest.mark.asyncio
+async def test_a_record_server_older_than_the_decision_settings_is_refused(world, monkeypatch):
+    """`follow`, and a bound run before its first request, name the release they need,
+    with nothing written; 25.3 is enough."""
+    await _seed(world.record)
+    await _follow(world)
+    before = await _versions(world.record)
+    refusal = "following a source needs ClickHouse 25.3 or later on the record"
+    for version in ("25.2.4.1", ""):
+        monkeypatch.setattr(store, "server_version", AsyncMock(return_value=version))
+        with pytest.raises(domain.FeedInputError, match=refusal):
+            await _sync(world)
+        with pytest.raises(domain.FeedInputError, match=refusal):
+            await _follow(world)
+    world.metadata.assert_not_awaited()
+    assert world.since == {} and await _versions(world.record) == before
+    monkeypatch.setattr(store, "server_version", AsyncMock(return_value="25.3.1.1"))
+    assert (await _follow(world))["follows"] == "docs/records"
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
 async def test_a_bound_record_whose_writer_cannot_delete_is_refused(world):
     await _follow(world)
     with pytest.raises(domain.FeedInputError, match="needs ALTER DELETE on the feed database"):
@@ -905,18 +1036,21 @@ async def test_each_repository_follows_the_source_of_its_own_container(world):
 @pytest.mark.asyncio
 async def test_the_retirement_statements_bind_typed_parameters_and_name_no_body():
     ch = RecordingCH()
+    ch.on("AS version", [{"version": "25.3.1.1"}])
+    ch.on("DISTINCT stream", [{"stream": "items"}, {"stream": "review_comments"}])
     ch.on("AS found", [{"found": 1}])
     ch.on("FROM feed_issues FINAL", [])
     ch.on("AS now_ms", [{"now_ms": 2_000, "prior_ms": 1_000}])
     ch.on("FROM feed_documents FINAL", [{"number": "4", "item_id": f"{REPO}#4", "deleted": 0}])
     after = (OLD, 3)
-    assert await store.has_rows(ch, "team", REPO)
-    assert await store.has_rows(ch, "team", REPO, before=CUTOFF)
+    assert await store.server_version(ch) == "25.3.1.1"
+    assert await store.stored_streams(ch, "team", REPO) == {"items", "review_comments"}
+    assert await store.has_rows(ch, "team", REPO, CUTOFF)
     await store.expired_items(ch, "team", REPO, CUTOFF, after, 500)
     assert await store.document_items(ch, "team", REPO, [4, 5]) == {4: (f"{REPO}#4", False)}
     await store.tombstone_documents(ch, "team", REPO, [4])
     await store.delete_items(ch, "team", REPO, [4], [6])
-    held, found, listed, documents, _clock, tombstone, *deletes = ch.calls
+    _version, held, found, listed, documents, _clock, tombstone, *deletes = ch.calls
     assert held.params == dict(org="team", repo=REPO) and "updated_at" not in held.sql
     assert found.params == dict(org="team", repo=REPO, before=CUTOFF)
     assert "{before:DateTime64(3, 'UTC')}" in found.sql
@@ -924,9 +1058,9 @@ async def test_the_retirement_statements_bind_typed_parameters_and_name_no_body(
     # The reads name no body; the callers run them as decision reads.
     for read in (held, found, listed, documents):
         assert "body" not in read.sql and "condition_cache" not in read.sql
-    # The checks merge nothing and stop at a row of each table.
-    for read in (held, found):
-        assert "FINAL" not in read.sql and read.sql.count("LIMIT 1") == 3
+    # The checks merge nothing and stop at a row of each table, and of each comment kind.
+    for read, tables in ((held, 4), (found, 3)):
+        assert "FINAL" not in read.sql and read.sql.count("LIMIT 1") == tables
     assert "{cutoff:DateTime64(3, 'UTC')}" in listed.sql
     assert "{number:UInt64}" in listed.sql
     # An item's time takes in its comments.
