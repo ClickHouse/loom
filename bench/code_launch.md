@@ -118,6 +118,13 @@ quota-limited credentials. Keep profiles, patches and reports private.
 - Use a separate study with `recall_holdout: true` in D to set
   `LOOM_RECALL_HOLDOUT=100`. F alone accepts `compact: true` to set
   `LOOM_PROMPT_PLAN=compact`. Use a build that implements the selected policy.
+  For a compact F profile, add `"ranking":{"connectivity":"support","focus":true}`
+  to set `LOOM_PROMPT_CONNECTIVITY` and `LOOM_PROMPT_FOCUS=on`. Choose
+  `off`, `support`, `pagerank` or `weighted`. The default leaves both settings
+  off. Only a structural question can request a graph walk. A fresh session
+  can have no eligible active paths. Freeze each policy in its own plan.
+  Capture [observed search work](code_verdict.md#candidate-search-evidence)
+  by attempt when either setting is on. A profile alone cannot prove use.
   Optional task field `candidate` sets a separate base URL for F. Check actual
   delivery before interpreting any contrast.
 

@@ -63,12 +63,25 @@ class Task(Frozen):
         return self
 
 
+Method = Literal["off", "support", "pagerank", "weighted"]
+
+
+class Ranking(Frozen):
+    connectivity: Method = "off"
+    focus: StrictBool = False
+
+    @property
+    def selected(self) -> bool:
+        return self.focus or self.connectivity != "off"
+
+
 class Profile(Frozen):
     version: str = Field(min_length=1)
     home: Path
     tool_prefix: str = Field(default="", pattern="^$|^mcp__[A-Za-z0-9_.-]+__$")
     read_only: StrictBool = False
     compact: StrictBool = False
+    ranking: Ranking = Field(default_factory=Ranking)
     recall_holdout: StrictBool = False
 
 
@@ -106,6 +119,8 @@ class Study(Frozen):
                 raise ValueError("a comparison needs an observed tool prefix")
             if arm == "E" and not profile.read_only:
                 raise ValueError("the comparator needs a read-only grant")
+            if profile.ranking.selected and not profile.compact:
+                raise ValueError("ranking needs the compact candidate")
             if profile.compact and arm != "F":
                 raise ValueError("compact is a candidate treatment")
             if profile.recall_holdout and arm != "D":
@@ -172,7 +187,10 @@ def freeze(study: Study) -> tuple[Row, dict[str, Row]]:
         for name in names:
             for arm in order:
                 attempt = digest([protocol, name, repeat, arm])
-                cells.append({"task": name, "arm": arm, "repetition": repeat, "attempt": attempt})
+                cell: Row = {"task": name, "arm": arm, "repetition": repeat, "attempt": attempt}
+                if arm == "F" and study.profiles[arm].ranking.selected:
+                    cell["candidate_search"] = study.profiles[arm].ranking.model_dump()
+                cells.append(cell)
             order = order[1:] + order[:1]
     return {
         "protocol": protocol,
@@ -236,6 +254,10 @@ def native(
             raise ValueError("client profile changed after approval")
         if profile.compact:
             env["LOOM_PROMPT_PLAN"] = "compact"
+            if profile.ranking.focus:
+                env["LOOM_PROMPT_FOCUS"] = "on"
+            if profile.ranking.connectivity != "off":
+                env["LOOM_PROMPT_CONNECTIVITY"] = profile.ranking.connectivity
         if profile.recall_holdout:
             env["LOOM_RECALL_HOLDOUT"] = "100"
     else:

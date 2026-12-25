@@ -226,3 +226,52 @@ def test_cli_reconciles_external_invoices(
     data = json.loads(capsys.readouterr().out)
     assert data["estimates"]["A"]["cost_per_solve"]["value"] == 1
     assert not data["criteria_met"]
+
+
+def test_candidate_search_needs_observed_work_and_keeps_unused_attempts():
+    p, d, rows, cards = study()
+    captures = []
+    for item in [*p["cells"], *rows]:
+        if item["arm"] == "F":
+            item["candidate_search"] = dict(focus=True, connectivity="pagerank")
+    d.plan_digest = digest(p)
+    for row in rows:
+        if row["arm"] == "F":
+            captures.append(
+                code_verdict.Capture(attempt=row["attempt"], complete=True, searches=[])
+            )
+    assert verdict(p, d, rows, cards, draws=100)["blocked"][
+        "missing candidate search capture"
+    ] == len(captures)
+
+    def grade():
+        return verdict(p, d, rows, cards, draws=100, captures=captures)
+
+    assert not grade()["criteria_met"]
+    graph = code_verdict.Search(
+        connectivity="pagerank",
+        focus_count=0,
+        work={"connectivity_pagerank": 1, "connectivity_candidates": 2},
+    )
+    focus = code_verdict.Search(
+        connectivity="off", focus_count=2, work={"focus_paths": 2, "focus_swaps": 0}
+    )
+    captures[0].searches.extend([graph, focus])
+    good = grade()
+    assert good["criteria_met"]
+    assert good["candidate_search"]["unused"] == len(captures) - 1
+    captures[-1].complete = False
+    assert "incomplete candidate search capture" in grade()["blocked"]
+    captures[-1].complete = True
+    graph.work["connectivity_sampled"] = 1
+    assert "no observed graph ranking with candidates" in grade()["blocked"]
+    graph.work["connectivity_support"] = 1
+    with pytest.raises(ValueError, match="ranking counters"):
+        grade()
+    graph.work.clear()
+    captures.append(captures[0])
+    with pytest.raises(ValueError, match="duplicate"):
+        grade()
+    captures[-1] = code_verdict.Capture(attempt="outside", complete=True, searches=[])
+    with pytest.raises(ValueError, match="foreign"):
+        grade()
