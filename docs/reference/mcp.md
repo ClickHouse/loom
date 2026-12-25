@@ -204,17 +204,100 @@ audience, namespace and user.
 Methods served: `initialize`, `notifications/initialized`,
 `notifications/cancelled`, `ping`, `tools/list`, `tools/call`, `prompts/list`,
 `prompts/get` (the `loom` prompt: the session primer), `resources/list`,
+`resources/templates/list` (always empty: Loom serves no resource template),
 `resources/read` (`loom://primer` and the files of a served [skill](#skills)),
-`skills/list`, `skills/get` and `server/discover`. List results carry
+`skills/list`, `skills/get`, `server/discover` and, on `2026-07-28`,
+`subscriptions/listen` ([listen streams](#listen-streams)). List results carry
 `ttlMs` and `cacheScope` hints so a client can cache them.
 
-**Protocol versions.** `2025-11-25`, `2025-06-18`, `2025-03-26` and
-`2024-11-05` (`MCP_SUPPORTED_PROTOCOL_VERSIONS`). `initialize` answers with the
-client's version when it is one of these, else `2025-11-25`. An
-`MCP-Protocol-Version` header naming another revision is HTTP 400 with JSON-RPC
-error `-32022`, whose `data.supported` lists the served ones. `server/discover`
-answers with the same list, the capabilities, the server identity and the
-instructions.
+### Revisions
+
+`/mcp` serves the protocol revisions `2026-07-28`, `2025-11-25`, `2025-06-18`,
+`2025-03-26` and `2024-11-05` on the same tools, prompts and resources: a client lists
+byte-equal tools and gets the same answer to the same call on each.
+`mcp_protocol_versions` ([configuration](./configuration.md)) narrows the set to a
+comma-separated list of them; empty, the default, serves every one. It is a live setting,
+adopted by every process within `runtime_overrides_refresh_seconds`. A value that names
+a revision this build does not speak, or one twice, is refused with the list it speaks.
+A process logs one warning when the set leaves out `2025-11-25`, the revision the
+coding-agent plugins and the SDK toolset helper speak, which are then refused.
+`server/discover` answers with the served list, the capabilities, the server identity
+and the instructions; the [server card](#endpoint) lists the same revisions.
+
+- **Session revisions** (`2025-11-25` and older). `initialize` answers with the client's
+  revision when it is served, else the newest served one, and opens a session
+  ([Sessions and identity](#sessions-and-identity)). With none served, `initialize` is
+  HTTP 400 with error `-32022`. An `MCP-Protocol-Version` header that names a revision
+  outside the served session revisions is HTTP 400 with error `-32022`; with no header,
+  the request is read as `2025-03-26`.
+- **The stateless revision** (`2026-07-28`). Every request stands alone, with no
+  `initialize` and no session: no `Mcp-Session-Id` is assigned or echoed, and one a
+  client sends is ignored. See [the stateless revision](#the-stateless-revision).
+
+Error `-32022` carries `data.supported`, every served revision, and `data.requested`,
+the one asked for when it can be listed.
+
+### The stateless revision
+
+A `2026-07-28` request names its revision and client in the request itself, and repeats
+what routes it in standard headers:
+
+| Where                         | What                                                                                                                                                                            |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `params._meta`                | `io.modelcontextprotocol/protocolVersion` and `io.modelcontextprotocol/clientCapabilities` on every request, `io.modelcontextprotocol/clientInfo` (`name`, `version`) optional. |
+| `MCP-Protocol-Version` header | The `_meta` revision.                                                                                                                                                           |
+| `Mcp-Method` header           | The method.                                                                                                                                                                     |
+| `Mcp-Name` header             | `params.name` of `tools/call` and `prompts/get`, `params.uri` of `resources/read`.                                                                                              |
+
+A header value that is not printable ASCII is sent as `=?base64?<Base64 of its UTF-8>?=`,
+decoded strictly. Before anything runs, a request without the two `_meta` fields is
+HTTP 400 with error `-32602`, a header that is missing or differs from the body HTTP 400
+with error `-32020`, and an unserved revision HTTP 400 with error `-32022`. A stateless
+request is not batched: a batch entry that names `2026-07-28` is refused `-32600`.
+
+- **Answers.** Every result carries `resultType: "complete"` and
+  `_meta["io.modelcontextprotocol/serverInfo"]`. `server/discover` declares `listChanged`
+  for tools, prompts and resources, which a [listen stream](#listen-streams) reports.
+  The session methods `initialize`, `notifications/initialized`, `ping` and
+  `logging/setLevel` were removed from the revision and answer `-32601` at HTTP 404.
+- **Who writes.** The agent a request writes as is the `clientInfo` name, read as
+  `initialize` reads it, or `unknown` without one. Its ledger row carries the revision
+  and the client's version in `args` (`mcp_revision`, `mcp_client_version`), and the
+  `loom.mcp.requests` counter counts it by revision
+  ([telemetry](../features/observability/telemetry.md)).
+- **Runs.** `_meta.loom.run_id` names the run the request reads and writes under, as
+  `X-Loom-Run-Id` does over HTTP; with both, the field wins, and with neither, the
+  request is under no run. As with the header, a run counts only when it is one the
+  caller's family began in its org: a run of another org or family is no run, so its
+  reads are not recorded under it ([runs](../features/runs.md)).
+- **Traces.** A `tools/call` links its span to the `traceparent` in `params._meta`, as on
+  the session revisions. A request refused before it runs opens no span.
+- **Skills.** The [skills extension](#skills) is negotiated per request: the client
+  names it under `extensions` in `io.modelcontextprotocol/clientCapabilities`.
+
+### Listen streams
+
+`subscriptions/listen`, on `2026-07-28` alone, holds a stream open to tell a stateless
+client when a list it watches changes. `params.notifications` is an object whose
+`toolsListChanged`, `promptsListChanged` and `resourcesListChanged` the client sets to
+`true`; another key is not agreed, and a value that is not an object is HTTP 400 with
+error `-32602`. The answer is a `text/event-stream`:
+
+1. `notifications/subscriptions/acknowledged`, whose `params.notifications` holds the
+   agreed keys.
+2. One `notifications/tools/list_changed`, `notifications/prompts/list_changed` or
+   `notifications/resources/list_changed` each time that list's answer for the
+   connection changes, as a change of `mcp_toolset` makes it. A notice holds its method
+   and `_meta["io.modelcontextprotocol/subscriptionId"]`, the listen request's id, and
+   nothing else: the client lists again with its own token.
+3. A `: keepalive` comment after 15 seconds without a frame.
+4. The final result, `{"resultType": "complete"}` with the subscription id, after 600
+   seconds, or once the token has expired, is revoked, or cannot be judged because the
+   revocation list is not loaded or is stale.
+
+A stream holds one of the process's held slots and one of its org's until its last
+frame; with either pool full the request is HTTP 429 with `Retry-After` and error
+`-32000` naming `retry_after_s`. A stream writes no ledger row.
 
 **What the connection serves.** The `initialize` result's `_meta.loom` names the toolset
 the connection lists (`toolset`), in canonical form: lower-cased, its parts joined with
@@ -309,14 +392,12 @@ question). Each is a `SKILL.md` and a `reference.md`.
 | `skills/get` with `uri`                         | `skill`: the same entry for one `SKILL.md` URI. Another URI is error `-32602`.                                                                                |
 | `resources/read` with a file's `skill://` `uri` | The file as `text/markdown`. Its UTF-8 bytes have the listed `size` and SHA-256 `digest`.                                                                     |
 
-- **Negotiation.** The extension is specified for protocol revision `2026-07-28`,
-  which this transport does not serve. On the revisions it serves, the extension is
-  negotiated in the handshake: the client lists it under `capabilities.extensions` in
-  `initialize` and the answer lists it back. `server/discover` reads the client's
-  capabilities from the request's `_meta`. To a client that does not name the
-  extension, `initialize`, `server/discover` and every list answer as they do with
-  skills off. A client that loads served skills only on a `2026-07-28` connection
-  loads none from Loom.
+- **Negotiation.** On a session revision the client lists the extension under
+  `capabilities.extensions` in `initialize` and the answer lists it back. On
+  `2026-07-28`, and in `server/discover`, the client names it in each request's
+  `io.modelcontextprotocol/clientCapabilities` (`_meta`). To a client that does not
+  name the extension, `initialize`, `server/discover` and every list answer as they do
+  with skills off.
 - **Which connection.** A skill is served where `tools/list` shows the tool it routes
   to: `loom-memory` with `loom_memory_set`, `loom-code` with `loom_code_search`. The
   default `core` toolset serves `loom-memory` and `coding` serves both. `readonly`
@@ -341,6 +422,10 @@ What a client gets with and without a plugin is in
 [MCP clients](../features/integrations/mcp-clients.md#skills-from-the-server).
 
 ## Sessions and identity
+
+A `2026-07-28` request has no session: what it writes is filed as
+[the stateless revision](#the-stateless-revision) says. The rest of this section is about
+the session revisions.
 
 - **Session id.** `initialize` assigns an `Mcp-Session-Id` and every response
   echoes it. A session id is 1 to 1,024 visible ASCII characters (`0x21` to `0x7E`):
@@ -1570,7 +1655,8 @@ arguments."` followed by each field error, every unknown key with the field
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported
-  protocol version `-32022`, and a server fault `-32000`. A handler fault
+  protocol version `-32022`, a standard header that differs from the body `-32020`
+  (`2026-07-28`), and a server fault `-32000`. A handler fault
   names the operation and request ID in its message. Its `error.data` carries
   `op`, `tool`, and `request_id`. A fault Loom names (`OVERLOADED`,
   `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
@@ -1602,6 +1688,19 @@ arguments."` followed by each field error, every unknown key with the field
   fixed words where the method stands:
   `The request 'params' must be an object` and
   `missing bearer token (the request requires auth …)`.
+
+The two eras answer some errors apart:
+
+| Error                                       | `2026-07-28`                     | Session revisions                |
+| ------------------------------------------- | -------------------------------- | -------------------------------- |
+| Unknown or removed method                   | `-32601` at HTTP 404             | `-32601` at HTTP 200             |
+| Missing `_meta` revision or capabilities    | `-32602` at HTTP 400             | not checked                      |
+| Standard header missing or differing        | `-32020` at HTTP 400             | not checked                      |
+| Revision not served                         | `-32022` at HTTP 400             | `-32022` at HTTP 400             |
+| `resources/read` of a URI that is not there | `-32602` at HTTP 400, `data.uri` | `-32002` at HTTP 200, `data.uri` |
+
+On both, a resource that is not there reads `Resource not found: '<uri>'`, and
+`data.uri` is left out when the URI cannot be listed.
 
 Every refusal body with a `code` and every fault's `error.data` also carries `category`
 and `retryable`, as the HTTP envelope does. A tool's refusal text ends with the same class

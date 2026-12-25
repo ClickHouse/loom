@@ -1,0 +1,179 @@
+name: MCP conformance
+
+# The MCP conformance suite, pinned by commit, against a server built from source: the
+# server scenarios at each revision `/mcp` serves, under that revision's baseline in
+# tests/conformance/mcp/, the header checks the suite keeps out of its default run, and
+# the OAuth issuer scenarios against tests/conformance/mcp/oauth_client.py.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main, "release/**"]
+    paths:
+      - server/transport/**
+      - server/auth/**
+      - tests/conformance/mcp/**
+      - .github/workflows/mcp-conformance.yml
+  push:
+    branches: [main]
+    paths:
+      - server/transport/**
+      - server/auth/**
+      - tests/conformance/mcp/**
+      - .github/workflows/mcp-conformance.yml
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: mcp-conformance-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The suite's commit (package version 0.2.0). tests/unit/test_mcp_conformance_baseline.py
+  # pins the same one beside the scenarios no baseline may excuse.
+  CONFORMANCE_SHA: 42652fa94e5797dab97380c765564ecb2d4ccbbe
+  UV_VERSION: "0.12.19"
+  NODE_VERSION: "22"
+
+jobs:
+  server:
+    name: Server scenarios at ${{ matrix.revision }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: ["2025-11-25", "2026-07-28"]
+    env:
+      LOOM_ENV_FILE: ""
+      LOOM_CH_HOST: 127.0.0.1
+      LOOM_CH_PORT: "8123"
+      LOOM_CH_USER: loom
+      LOOM_CH_PASSWORD: loomdev
+      LOOM_CH_DATABASE: loom
+      LOOM_CH_SECURE: "false"
+      LOOM_AUTH_REQUIRED: "false"
+      LOOM_MCP_AUTH_MODE: open
+      LOOM_LLM_PROVIDER: fake
+      LOOM_EMBEDDING_MODEL: fake-ngram-1024
+      LOOM_BACKGROUND_WORKERS: "off"
+      LOOM_WEB_WORKERS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the conformance suite at its pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: modelcontextprotocol/conformance
+          ref: ${{ env.CONFORMANCE_SHA }}
+          path: conformance-suite
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock
+        run: |
+          uv sync --locked --python 3.12 --extra code
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Start ClickHouse (loom config + lemmagen dictionary)
+        run: bash dev/ci_start_clickhouse.sh
+      - name: Apply migrations
+        run: python -m server.cli migrate
+      - name: Boot the server
+        run: |
+          nohup sh scripts/serve.sh > "$RUNNER_TEMP/server.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:7777/v1/health >/dev/null && exit 0
+            sleep 1
+          done
+          echo "the server never became healthy"
+          tail -100 "$RUNNER_TEMP/server.log"
+          exit 1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Build the conformance suite
+        working-directory: conformance-suite
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Server scenarios under the revision's baseline
+        env:
+          REVISION: ${{ matrix.revision }}
+        run: >-
+          node conformance-suite/dist/index.js server
+          --url http://127.0.0.1:7777/mcp
+          --spec-version "$REVISION"
+          --expected-failures "tests/conformance/mcp/expected-failures-$REVISION.yml"
+      # Pending in the suite's default run; Loom checks the standard headers, so it must pass.
+      - name: Standard header validation
+        if: matrix.revision == '2026-07-28'
+        run: >-
+          node conformance-suite/dist/index.js server
+          --url http://127.0.0.1:7777/mcp
+          --spec-version 2026-07-28
+          --scenario http-header-validation
+      - name: Server log
+        if: failure()
+        run: tail -200 "$RUNNER_TEMP/server.log"
+
+  client:
+    name: OAuth client ${{ matrix.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario:
+          - auth/iss-supported
+          - auth/iss-not-advertised
+          - auth/iss-supported-missing
+          - auth/iss-wrong-issuer
+          - auth/iss-unexpected
+          - auth/iss-normalized
+          - auth/metadata-issuer-mismatch
+    env:
+      LOOM_ENV_FILE: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the conformance suite at its pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: modelcontextprotocol/conformance
+          ref: ${{ env.CONFORMANCE_SHA }}
+          path: conformance-suite
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: false
+      - name: Install Loom from uv.lock
+        run: uv sync --locked --python 3.12
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Build the conformance suite
+        working-directory: conformance-suite
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Run the scenario against the client
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          PYTHONPATH: ${{ github.workspace }}
+        run: >-
+          node conformance-suite/dist/index.js client
+          --command "$PWD/.venv/bin/python tests/conformance/mcp/oauth_client.py"
+          --spec-version 2026-07-28
+          --scenario "$SCENARIO"

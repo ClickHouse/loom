@@ -1,0 +1,286 @@
+"""`subscriptions/listen`: a stateless client's list-changed stream.
+
+The stream acknowledges the notices it agreed to, sends one notice per change of an
+agreed list, a keep-alive comment when nothing was sent for a while, and ends with its
+final result after its bound or once its token would be refused. It holds a held slot,
+so a full pool refuses it 429. A session request does not have the method.
+
+Hermetic: a fake clock and sleep drive the stream, the listings are the real ones.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+import server.auth.revocation as rev
+import server.transport.mcp as mcp
+from server.core import admission
+from server.settings import settings
+from server.transport import mcp_listen
+from server.transport.mcp_config import (
+    INVALID_PARAMS,
+    META_SUBSCRIPTION_ID,
+    METHOD_NOT_FOUND,
+    SERVER_ERROR,
+)
+from server.transport.mcp_listen import (
+    KEEPALIVE_S,
+    LISTEN_MAX_S,
+    list_digest,
+    listen_frames,
+    open_stream,
+    token_ended,
+)
+from server.transport.request_scope import HTTPApplication
+from tests.unit.principals import principal
+
+MODERN = "2026-07-28"
+META = {
+    "io.modelcontextprotocol/protocolVersion": MODERN,
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+HEADERS = {"MCP-Protocol-Version": MODERN, "Mcp-Method": "subscriptions/listen"}
+_KEEPALIVE = ": keepalive\n\n"
+
+
+def _listen(notifications: Any, rid: Any = "sub-1") -> dict[str, Any]:
+    params = {"notifications": notifications, "_meta": META}
+    return {"jsonrpc": "2.0", "id": rid, "method": "subscriptions/listen", "params": params}
+
+
+def _decoded(frames: list[str]) -> list[Any]:
+    return [f if f == _KEEPALIVE else json.loads(f.removeprefix("data: ")) for f in frames]
+
+
+async def _no_primer(*_a: Any, **_k: Any) -> str:
+    return ""
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setattr(settings, "identity_provider", "single-user")
+    monkeypatch.setattr(mcp, "_initialize_instructions", _no_primer)
+    app = HTTPApplication()
+    mcp.attach(app)
+    return TestClient(app)
+
+
+class _Clock:
+    """A monotonic clock that a sleep moves, running `actions` one per tick; `ended`
+    holds once they have all run, or after `ticks` when given."""
+
+    def __init__(self, actions: list[Callable[[], None]] = (), ticks: int | None = None) -> None:
+        self.now = 0.0
+        self.actions = list(actions)
+        self.ticks = len(self.actions) if ticks is None else ticks
+        self.slept = 0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        if self.slept < len(self.actions):
+            self.actions[self.slept]()
+        self.slept += 1
+
+    def ended(self) -> bool:
+        return self.slept > self.ticks
+
+
+async def _not_gone() -> bool:
+    return False
+
+
+def _frames(
+    agreed: dict[str, bool],
+    clock: _Clock,
+    digest: Callable[[str], Any],
+    ended: Callable[[], bool] | None = None,
+) -> list[Any]:
+    async def collect() -> list[str]:
+        stream = listen_frames(
+            "sub-1",
+            agreed,
+            digest=digest,
+            ended=clock.ended if ended is None else ended,
+            disconnected=_not_gone,
+            clock=clock,
+            sleep=clock.sleep,
+        )
+        return [frame async for frame in stream]
+
+    return _decoded(asyncio.run(collect()))
+
+
+async def _tools_digest(name: str) -> str:
+    """The digest the stream takes of a connection that names no toolset."""
+    assert name == "toolsListChanged"
+    listed = await mcp._list_result("tools/list", None, None, record=False)
+    return list_digest(listed["tools"])
+
+
+def _notice(method: str) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": {"_meta": {META_SUBSCRIPTION_ID: "sub-1"}},
+    }
+
+
+_FINAL = {
+    "jsonrpc": "2.0",
+    "id": "sub-1",
+    "result": {"resultType": "complete", "_meta": {META_SUBSCRIPTION_ID: "sub-1"}},
+}
+
+
+# ---------------------------------------------------------------- the endpoint
+
+
+def test_the_stream_acknowledges_the_notices_it_serves_and_ends_with_its_result(
+    client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_listen, "LISTEN_MAX_S", 0)
+    monkeypatch.setattr(mcp_listen, "_tick_s", lambda: 0.0)
+    asked = {
+        "toolsListChanged": True,
+        "promptsListChanged": False,
+        "resourceSubscriptions": True,
+        "bogus": True,
+    }
+    answer = client.post("/mcp", json=_listen(asked), headers=HEADERS)
+    assert answer.status_code == 200
+    assert answer.headers["content-type"].startswith("text/event-stream")
+    assert "Mcp-Session-Id" not in answer.headers
+    frames = _decoded([f"{f}\n\n" for f in answer.text.split("\n\n") if f])
+    ack, final = frames
+    assert ack["method"] == "notifications/subscriptions/acknowledged"
+    assert ack["params"]["notifications"] == {"toolsListChanged": True}
+    assert ack["params"]["_meta"] == {META_SUBSCRIPTION_ID: "sub-1"}
+    assert final == _FINAL
+
+
+@pytest.mark.parametrize("notifications", [None, ["toolsListChanged"], "all"])
+def test_notifications_that_are_no_object_are_invalid_params(
+    client: Any, notifications: Any
+) -> None:
+    answer = client.post("/mcp", json=_listen(notifications), headers=HEADERS)
+    assert answer.status_code == 400
+    assert answer.json()["error"]["code"] == INVALID_PARAMS
+
+
+def test_a_session_request_has_no_listen_method(client: Any) -> None:
+    request = _listen({"toolsListChanged": True}, rid=3)
+    del request["params"]["_meta"]
+    answer = client.post("/mcp", json=request)
+    assert answer.status_code == 200
+    assert answer.json()["error"]["code"] == METHOD_NOT_FOUND
+
+
+def test_a_full_held_pool_refuses_the_stream_429(settings_override: Any) -> None:
+    settings_override(max_in_flight_held=1)
+    holder = admission.Admission()
+    holder.take(admission.HELD)
+    try:
+        with admission.admitted(admission.Admission()):
+            answer = asyncio.run(
+                open_stream(
+                    _listen({"toolsListChanged": True}),
+                    auth=None,
+                    listing={"toolset": None, "schema_profile": None},
+                    request=None,  # type: ignore[arg-type]
+                    lists=mcp._list_result,
+                )
+            )
+    finally:
+        holder.release()
+    assert answer.status_code == 429
+    assert int(answer.headers["Retry-After"]) >= 1
+    body = json.loads(answer.body)
+    assert body["id"] == "sub-1"
+    assert body["error"]["code"] == SERVER_ERROR
+    assert body["error"]["data"]["retry_after_s"] == int(answer.headers["Retry-After"])
+
+
+# ---------------------------------------------------------------- the frames
+
+
+def test_one_notice_per_toolset_change_and_none_for_the_same_value_or_another_setting(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
+) -> None:
+    monkeypatch.setattr(mcp_listen, "_tick_s", lambda: 1.0)
+    settings_override(mcp_toolset="core")
+    clock = _Clock(
+        [
+            lambda: None,
+            lambda: settings_override(mcp_toolset="core"),
+            lambda: settings_override(max_in_flight_held=7),
+            lambda: settings_override(mcp_toolset="readonly"),
+            lambda: None,
+            lambda: settings_override(mcp_toolset="core"),
+        ]
+    )
+    frames = _frames({"toolsListChanged": True}, clock, _tools_digest)
+    changed = _notice("notifications/tools/list_changed")
+    assert frames[1:] == [changed, changed, _FINAL]
+
+
+def test_a_quiet_stream_sends_a_keepalive_comment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mcp_listen, "_tick_s", lambda: 1.0)
+
+    async def same(_name: str) -> str:
+        return "same"
+
+    frames = _frames({"toolsListChanged": True}, _Clock(ticks=2 * KEEPALIVE_S), same)
+    assert frames[1:] == [_KEEPALIVE, _KEEPALIVE, _FINAL]
+
+
+def test_the_stream_ends_at_its_bound() -> None:
+    async def same(_name: str) -> str:
+        return "same"
+
+    clock = _Clock(ticks=10 * LISTEN_MAX_S)
+    frames = _frames({}, clock, same, ended=lambda: False)
+    assert frames[-1] == _FINAL
+    assert clock.now == LISTEN_MAX_S
+    assert frames[0]["params"]["notifications"] == {}
+
+
+# ---------------------------------------------------------------- the token
+
+
+def test_the_stream_ends_once_its_token_would_be_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    held = principal("viewer", token_id="tok-1", issued_at=1, expires_at=None)
+    assert not token_ended(None) and not token_ended(held)
+    assert token_ended(principal("viewer", token_id="tok-1", issued_at=1, expires_at=1))
+    monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"tok-1"}))
+    monkeypatch.setattr(rev, "_revoked_folded", frozenset({"tok-1"}))
+    assert token_ended(held)
+    monkeypatch.setattr(rev, "_revoked_jtis", frozenset())
+    monkeypatch.setattr(rev, "_revoked_folded", frozenset())
+    assert not token_ended(held)
+    monkeypatch.setattr(rev, "_loaded", False)
+    assert token_ended(held)
+
+
+def test_a_token_that_ends_mid_stream_ends_it_with_the_final_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    held = principal("viewer", token_id="tok-1", issued_at=1)
+
+    async def same(_name: str) -> str:
+        return "same"
+
+    def revoke() -> None:
+        monkeypatch.setattr(rev, "_revoked_jtis", frozenset({"tok-1"}))
+
+    clock = _Clock([lambda: None, revoke], ticks=100)
+    frames = _frames({"toolsListChanged": True}, clock, same, ended=lambda: token_ended(held))
+    assert frames[1:] == [_FINAL] and clock.slept == 2

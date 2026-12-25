@@ -1318,6 +1318,14 @@ def request_work_columns(work: Any) -> dict[str, str]:
     return out
 
 
+def mcp_request_columns(owner: Any) -> dict[str, str]:
+    """`mcp_revision`, the MCP revision the request spoke (a built revision or `other`),
+    and `mcp_client_version`, a stateless client's version, from the HTTP request's owner
+    bag (`request_work.note_mcp_request`); each absent when there is none."""
+    names = ("mcp_revision", "mcp_client_version")
+    return {n: v for n in names if isinstance(v := getattr(owner, n, ""), str) and v}
+
+
 def _answer_fact_columns(work: Any) -> dict[str, str]:
     """An assistant answer's facts (`RequestWork.answer_facts`), each `out_<key>`: a key
     that is an identifier with a string value that is not empty, cut at `_MAX_MAP_CHARS`,

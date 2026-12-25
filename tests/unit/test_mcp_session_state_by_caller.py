@@ -1478,7 +1478,7 @@ def test_one_function_hashes_a_sessions_run_id() -> None:
         ("transport/mcp_runs.py", "session_label", True),
     ]
     assert sorted(named) == [
-        ("transport/mcp.py", "mcp_session_end", True),
+        ("transport/mcp.py", "_session_end", True),
         ("transport/mcp_call.py", "_bind_session_run", True),
         ("transport/mcp_runs.py", "run_id_for", True),
     ]

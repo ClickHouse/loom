@@ -232,6 +232,7 @@ _embed_inputs_refused: Any = None
 _embed_reuse: Any = None
 _embed_calls_saved: Any = None
 _listing_tokens: Any = None
+_mcp_requests: Any = None
 _knowledge_windows: Any = None
 _mining_held: Any = None
 _tier_held: Any = None
@@ -1468,7 +1469,7 @@ def _init_cost_instruments(meter: Any) -> None:
     global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _tracker_not_provided
     global _llm_fallback
     global _llm_response_cache, _budget_backoff_served, _budget_unverified, _listing_tokens
-    global _provider_retries
+    global _provider_retries, _mcp_requests
     # --- Cost / tokens ------------------------------------------------
     # Authoritative spend stays in loom.agent_events; these put it in the
     # same store as latency and retrieval quality so a spend spike and a
@@ -1528,6 +1529,12 @@ def _init_cost_instruments(meter: Any) -> None:
         description="Estimated tokens of one tools/list answer, by toolset, profile and plane",
         unit="{token}",
         explicit_bucket_boundaries_advisory=_LISTING_TOKEN_BOUNDS,
+    )
+    # One per `POST /mcp`, by the protocol revision it spoke (`mcp_modern.request_revision`).
+    _mcp_requests = meter.create_counter(
+        name="loom.mcp.requests",
+        description="MCP requests by protocol revision: a built revision, or other",
+        unit="{request}",
     )
 
 
@@ -3210,6 +3217,17 @@ def record_listing_tokens(
             estimate_value(tools, item_kind="tool_definition"),
             attributes={"toolset": toolset, "profile": profile, "plane": plane},
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_mcp_request(revision: str) -> None:
+    """One tick of `loom.mcp.requests`: `revision` is a built revision or `other`."""
+    if _mcp_requests is None:
+        return
+    try:
+        _mcp_requests.add(1, attributes={"revision": revision})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

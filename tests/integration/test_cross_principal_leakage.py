@@ -82,11 +82,13 @@ from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
     eventually,
+    overrides_adopted,
     overrides_adopted_sync,
     registry_change_adopted,
     wait_until,
 )
 from tests.integration._links import HUB_DEGREE, LinkOrg, hops
+from tests.integration._mcp_revisions import modern_headers, modern_meta, stateless
 from tests.integration._older_notes import lapsed_removal, make_older
 from tests.integration._payloads import _post, _Seed, _synth_payload, unsent
 from tests.integration._proven import held_sources as held_sources  # the fixture
@@ -26401,3 +26403,117 @@ async def test_a_content_move_target_holding_another_orgs_ids_is_refused(
             await content_placement.check_target_shard(target, entry)
     with pytest.raises(ShardRefused, match="dedicated to another org"):
         await content_placement.check_target_shard(content_shards.dedicated, entry)
+
+
+def _run_rows(ch_client: Any, orgs: Sequence[str]) -> list[tuple[str, str, str]]:
+    """Each run read row of `orgs`: its org, run key and kind."""
+    rows = ch_client.query(
+        "SELECT org, run_key, kind FROM loom.run_reads WHERE org IN {orgs:Array(String)}"
+        " SETTINGS select_sequential_consistency = 1",
+        parameters={"orgs": list(orgs)},
+    ).result_rows
+    return sorted((str(o), str(k), str(kind)) for o, k, kind in rows)
+
+
+async def test_a_stateless_call_naming_another_orgs_run_reads_under_no_run(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """B's 2026-07-28 call names, in `_meta.loom.run_id`, a run A began in its own org,
+    with a token of the same subject, so of the same run family: B's org holds no begin
+    row of that run, so the call is under no run and none of its reads goes under it, in
+    either org. B's own run, named the same way, takes the same read, so the record is not
+    empty by accident."""
+    ns, subject = "desk", f"sa:runner-{uuid.uuid4().hex[:6]}"
+    org_a, org_b = unique_org("leak-run-a"), unique_org("leak-run-b")
+    tok_a = mint_test_token(org=org_a, namespaces=[ns], roles=["writer"], subject=subject)
+    tok_b = mint_test_token(org=org_b, namespaces=[ns], roles=["writer"], subject=subject)
+
+    def begun(token: str, org: str) -> str:
+        body = {"org": org, "namespace": ns, "agent": "a", "goal": "read the desk notes"}
+        r = _post(control_plane_url, token, "run.begin", body)
+        assert r.status_code == 200, r.text[:300]
+        return str(r.json()["run_id"])
+
+    theirs, mine = begun(tok_a, org_a), begun(tok_b, org_b)
+    note = {"org": org_b, "namespace": ns, "agent": "a", "memory_key": "desk_hours"}
+    r = _post(control_plane_url, tok_b, "memory.set", {**note, "value": "Opens at nine."})
+    assert r.status_code == 200, r.text[:300]
+    del note["org"]
+    read = {"name": "loom_memory_get", "arguments": note}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30.0) as c:
+        for run in (mine, theirs):
+            r = await stateless(c, tok_b, "tools/call", read, run=run)
+            assert r.status_code == 200, r.text[:300]
+            result = r.json()["result"]
+            assert result["isError"] is False and result["structuredContent"]["found"], result
+
+    def recorded() -> list[tuple[str, str, str]] | None:
+        rows = [row for row in _run_rows(ch_client, [org_a, org_b]) if row[2] == "read"]
+        return rows if any(key.startswith("tok:") for _, key, _ in rows) else None
+
+    # The token's own run records every read of a bot that can write, whatever run it
+    # names: none means the server under test records no run reads at all.
+    try:
+        rows = wait_until(recorded, max_wait=30, description="the token run's reads")
+    except AssertionError:
+        pytest.skip("the server under test records no run reads")
+    assert (org_b, f"run:{mine}", "read") in rows, rows
+    assert [row for row in rows if row[1] == f"run:{theirs}"] == [], rows
+    assert {org for org, _, _ in rows} == {org_b}, rows
+
+
+async def test_a_listen_notice_names_its_list_and_subscription_alone(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """A 2026-07-28 `subscriptions/listen` stream of B is told when `mcp_toolset` changes
+    the listing: the notice holds its method and the stream's subscription id, and no
+    listing, tool or anything of any caller's."""
+    operator = mint_test_token(
+        org="*",
+        namespaces=["*"],
+        roles=["platform_admin"],
+        subject="operator@example.com",
+        is_service_account=False,
+    )
+    tok_b = mint_test_token(org=unique_org("leak-listen"), namespaces=["desk"], roles=["viewer"])
+    params = {"notifications": {"toolsListChanged": True}}
+    body = {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "subscriptions/listen",
+        "params": {**params, "_meta": modern_meta()},
+    }
+    admin = {"Authorization": f"Bearer {operator}"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=90.0) as c:
+        r = await c.post("/v1/admin/settings.list", json={"prefix": "mcp_toolset"}, headers=admin)
+        assert r.status_code == 200, r.text[:300]
+        (row,) = [s for s in r.json()["settings"] if s["name"] == "mcp_toolset"]
+        other = "core" if row["value"] == "readonly" else "readonly"
+        headers = modern_headers(tok_b, "subscriptions/listen", params)
+        try:
+            async with (
+                asyncio.timeout(90),
+                c.stream("POST", "/mcp", json=body, headers=headers) as stream,
+            ):
+                assert stream.status_code == 200, (await stream.aread())[:300]
+                frames = (
+                    json.loads(line.removeprefix("data: "))
+                    async for line in stream.aiter_lines()
+                    if line.startswith("data: ")
+                )
+                acknowledged = await anext(frames)
+                assert acknowledged["method"] == "notifications/subscriptions/acknowledged"
+                changed = {"name": "mcp_toolset", "value": other}
+                r = await c.post("/v1/admin/settings.set", json=changed, headers=admin)
+                assert r.status_code == 200, r.text[:300]
+                notice = await anext(frames)
+        finally:
+            cleared = {"name": "mcp_toolset", "clear": True}
+            r = await c.post("/v1/admin/settings.set", json=cleared, headers=admin)
+            assert r.status_code == 200, r.text[:300]
+            await overrides_adopted()
+    assert notice == {
+        "jsonrpc": "2.0",
+        "method": "notifications/tools/list_changed",
+        "params": {"_meta": {"io.modelcontextprotocol/subscriptionId": 7}},
+    }

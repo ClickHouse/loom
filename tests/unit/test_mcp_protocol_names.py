@@ -34,10 +34,13 @@ from server.settings import settings
 from server.transport import mcp, mcp_auth, mcp_call, mcp_op
 from server.transport.mcp_config import (
     _TRANSPORT_ERROR_ID,
+    HEADER_MISMATCH,
     INVALID_PARAMS,
     INVALID_REQUEST,
     MAX_BATCH_ENTRIES,
+    META_CLIENT_CAPABILITIES,
     METHOD_NOT_FOUND,
+    RESOURCE_NOT_FOUND,
     UNSUPPORTED_PROTOCOL_VERSION,
 )
 from tests.unit.nesting_transports import IDENT, probe, tool, wire
@@ -613,15 +616,17 @@ def test_a_prompt_resource_or_skill_name_that_cannot_be_listed_is_not_repeated(
     client = _client(monkeypatch, auth=False)
     asked = [
         (_rpc("prompts/get", {"name": name}), "", f"Unknown prompt: {NAME_NOT_SHOWN}"),
-        (_rpc("resources/read", {"uri": name}), "", f"Unknown resource: {NAME_NOT_SHOWN}"),
+        (_rpc("resources/read", {"uri": name}), "", f"Resource not found: {NAME_NOT_SHOWN}"),
         (_rpc("skills/get", {"uri": name}), "?toolset=coding", "No skill is served at"),
     ]
     for request, query, message in asked:
         answer = _post(client, request, query)
         assert answer.status_code == 200
         error = answer.json()["error"]
-        assert error["code"] == INVALID_PARAMS and error["message"].startswith(message)
+        code = RESOURCE_NOT_FOUND if request["method"] == "resources/read" else INVALID_PARAMS
+        assert error["code"] == code and error["message"].startswith(message)
         assert error["message"].endswith(NAME_NOT_SHOWN)
+        assert "data" not in error
         _no_caller_text(answer)
 
 
@@ -634,7 +639,7 @@ def test_a_prompt_resource_or_skill_name_that_can_be_listed_is_named(
     client = _client(monkeypatch, auth=False)
     asked = [
         (_rpc("prompts/get", {"name": "nope"}), "", "Unknown prompt: 'nope'"),
-        (_rpc("resources/read", {"uri": "loom://nope"}), "", "Unknown resource: 'loom://nope'"),
+        (_rpc("resources/read", {"uri": "loom://nope"}), "", "Resource not found: 'loom://nope'"),
         (
             _rpc("skills/get", {"uri": "skill://nope/SKILL.md"}),
             "?toolset=coding",
@@ -648,16 +653,23 @@ def test_a_prompt_resource_or_skill_name_that_can_be_listed_is_named(
 # ---------------------------------------------------------------- the protocol version
 
 
+def _stateless(method: str, version: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """A stateless request naming `version`, and its standard headers."""
+    meta = {_META_VERSION: version, META_CLIENT_CAPABILITIES: {}}
+    return _rpc(method, {"_meta": meta}), {"MCP-Protocol-Version": version, "Mcp-Method": method}
+
+
 @pytest.mark.parametrize("version", [_LONE, _LONG], ids=["lone-surrogate", "long"])
 def test_a_meta_version_that_cannot_be_listed_is_not_repeated(
     monkeypatch: pytest.MonkeyPatch, version: str
 ) -> None:
-    request = _rpc("ping", {"_meta": {_META_VERSION: version}})
-    answer = _post(_client(monkeypatch, auth=False), request)
-    assert answer.status_code == 200
+    """No header can repeat such a revision, so its header never matches the body."""
+    request, headers = _stateless("tools/list", version)
+    headers["MCP-Protocol-Version"] = "2099-01-01"
+    answer = _post(_client(monkeypatch, auth=False), request, **headers)
+    assert answer.status_code == 400
     error = answer.json()["error"]
-    assert error["code"] == UNSUPPORTED_PROTOCOL_VERSION
-    assert error["data"]["supported"] and "requested" not in error["data"]
+    assert error["code"] == HEADER_MISMATCH and "data" not in error
     _no_caller_text(answer)
 
 
@@ -673,7 +685,15 @@ def test_a_version_header_past_the_bound_is_not_repeated_and_a_short_one_is(
     short = _post(client, _PING, **{"MCP-Protocol-Version": "2099-01-01"})
     assert short.status_code == 400
     assert short.json()["error"]["data"]["requested"] == "2099-01-01"
-    meta = _post(client, _rpc("ping", {"_meta": {_META_VERSION: "2099-01-01"}}))
+    request, headers = _stateless("tools/list", "x" * 2045)
+    past_meta = _post(client, request, **headers)
+    assert past_meta.status_code == 400
+    assert "requested" not in past_meta.json()["error"]["data"]
+    _no_caller_text(past_meta)
+    request, headers = _stateless("tools/list", "2099-01-01")
+    meta = _post(client, request, **headers)
+    assert meta.status_code == 400
+    assert meta.json()["error"]["code"] == UNSUPPORTED_PROTOCOL_VERSION
     assert meta.json()["error"]["data"]["requested"] == "2099-01-01"
 
 

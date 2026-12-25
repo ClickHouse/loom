@@ -7,33 +7,32 @@ here.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from server import __version__
+from server.core import mcp_revisions
 from server.core.listed_names import shown_name
+from server.core.mcp_revisions import MODERN_PROTOCOL_VERSIONS
 
-MCP_PROTOCOL_VERSION = "2025-11-25"
+log = logging.getLogger(__name__)
+
 SERVER_INFO = {"name": "loom", "version": __version__}
 
-# Every protocol revision this transport serves, latest first.
-# `initialize` echoes the client's version when it is one of these and answers
-# with the first one otherwise (the lifecycle spec's negotiation rule); the
-# `MCP-Protocol-Version` header and a request's `_meta` version are checked
-# against the same tuple. 2026-07-28 is not here: that revision removes the
-# handshake and the session header this transport is built on, so a client
-# asking for it is told the versions it can retry with.
-MCP_SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-    "2024-11-05",
-)
-
-# `_meta` keys the 2026-07-28 revision defines; read on any request so a
-# modern client gets a recognised modern error instead of a guess.
+# `_meta` keys the 2026-07-28 revision defines. A request that names its revision in
+# `_meta` is a stateless one, and carries its client and capabilities there too.
 META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
+META_CLIENT_INFO = "io.modelcontextprotocol/clientInfo"
 META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+META_SUBSCRIPTION_ID = "io.modelcontextprotocol/subscriptionId"
+
+# The revision the coding-agent plugins and the SDK toolset helper speak: a served set
+# without it refuses them (`warn_if_narrowed_past_clients`).
+WIDELY_SPOKEN_VERSION = "2025-11-25"
+# The revision a session-based request with no `MCP-Protocol-Version` header speaks
+# (the 2025-06-18 transport rule).
+HEADERLESS_VERSION = "2025-03-26"
 
 # Cache hints the list results carry (2026-07-28 `CacheableResult`; harmless
 # extra fields to earlier clients, whose result schemas pass unknown keys
@@ -46,23 +45,68 @@ LIST_TTL_MS = 300_000
 PRIMER_TTL_MS = 60_000
 
 
-def negotiate_protocol_version(requested: Any) -> str:
-    """The version to answer an `initialize` with: the requested one when this
-    transport serves it, else the latest it serves (lifecycle spec: "the
-    server MUST respond with another protocol version it supports … SHOULD be
-    the latest")."""
-    if isinstance(requested, str) and requested in MCP_SUPPORTED_PROTOCOL_VERSIONS:
+def served_versions() -> tuple[str, ...]:
+    """The revisions the endpoint serves, latest first: every built one when
+    `mcp_protocol_versions` is empty, else the ones it names, in built order."""
+    from server.settings import settings
+
+    named = mcp_revisions.named_revisions(settings.mcp_protocol_versions)
+    built = mcp_revisions.BUILT_PROTOCOL_VERSIONS
+    return tuple(v for v in built if v in named) if named else built
+
+
+def served_legacy_versions() -> tuple[str, ...]:
+    """The served revisions that open a session with `initialize`."""
+    return tuple(v for v in served_versions() if v not in MODERN_PROTOCOL_VERSIONS)
+
+
+def negotiate_protocol_version(requested: Any) -> str | None:
+    """The revision to answer an `initialize` with: the requested one when it is a served
+    session-based revision, else the latest served one (lifecycle spec: "the server MUST
+    respond with another protocol version it supports … SHOULD be the latest"). None
+    when no session-based revision is served."""
+    legacy = served_legacy_versions()
+    if isinstance(requested, str) and requested in legacy:
         return requested
-    return MCP_PROTOCOL_VERSION
+    return legacy[0] if legacy else None
 
 
-def protocol_version_supported(version: Any) -> bool:
-    return isinstance(version, str) and version in MCP_SUPPORTED_PROTOCOL_VERSIONS
+def protocol_version_supported(version: Any, *, modern: bool) -> bool:
+    """Whether a request of its era may name `version`: a served stateless revision for a
+    stateless request, a served session-based one otherwise."""
+    if not isinstance(version, str) or version not in served_versions():
+        return False
+    return (version in MODERN_PROTOCOL_VERSIONS) == modern
+
+
+# The value `warn_if_narrowed_past_clients` last warned about, so a live refresh warns
+# once per changed value.
+_WARNED: dict[str, str] = {}
+
+
+def warn_if_narrowed_past_clients() -> None:
+    """Log one warning when the served revisions leave out `WIDELY_SPOKEN_VERSION`: at
+    start, and once per changed value as the live settings refresh."""
+    from server.settings import settings
+
+    value = settings.mcp_protocol_versions
+    if WIDELY_SPOKEN_VERSION in served_versions():
+        _WARNED.pop("value", None)
+        return
+    if _WARNED.get("value") == value:
+        return
+    _WARNED["value"] = value
+    log.warning(
+        "mcp_protocol_versions=%r leaves out %s: the coding-agent plugins and the SDK "
+        "toolset helper speak only that revision, so the MCP endpoint refuses them",
+        value,
+        WIDELY_SPOKEN_VERSION,
+    )
 
 
 def requested_meta_version(payload: Any) -> str | None:
     """The `_meta["io.modelcontextprotocol/protocolVersion"]` a request carries,
-    or None when it carries none (every pre-2026 client)."""
+    or None when it carries none (every session-based client)."""
     if not isinstance(payload, dict):
         return None
     params = payload.get("params")
@@ -72,10 +116,10 @@ def requested_meta_version(payload: Any) -> str | None:
 
 
 def unsupported_version_error(req_id: Any, requested: Any) -> dict[str, Any]:
-    """`UnsupportedProtocolVersionError` (-32022): the recognised modern error
-    that tells a 2026-07-28 client which versions to retry with. It repeats the version
-    asked for only when that can be listed (`shown_name`)."""
-    data: dict[str, Any] = {"supported": list(MCP_SUPPORTED_PROTOCOL_VERSIONS)}
+    """`UnsupportedProtocolVersionError` (-32022): the error that tells a client which
+    revisions to retry with, every served one. It repeats the revision asked for only when
+    that can be listed (`shown_name`)."""
+    data: dict[str, Any] = {"supported": list(served_versions())}
     if shown_name(requested) is not None:
         data["requested"] = requested
     return _err(req_id, UNSUPPORTED_PROTOCOL_VERSION, "Unsupported protocol version", data)
@@ -123,9 +167,14 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 TOOL_EXEC_FAILED = -32000  # implementation-defined
 SERVER_ERROR = -32000  # the same server-error code, for a method that runs no tool
-# MCP-reserved (2026-07-28 error-code allocation): the version the client
-# asked for is not one this transport serves.
+# MCP-reserved (2026-07-28 error-code allocation): a standard header is missing or
+# differs from the body, and the version the client asked for is not one this transport
+# serves.
+HEADER_MISMATCH = -32020
 UNSUPPORTED_PROTOCOL_VERSION = -32022
+# A resource that is not there, on the session-based revisions; 2026-07-28 answers
+# INVALID_PARAMS.
+RESOURCE_NOT_FOUND = -32002
 
 # Entries one JSON-RPC batch may hold: only tools/call meets the rate limiter, and not
 # loom_activate or loom_op's catalog, so the batch length bounds one request's work.

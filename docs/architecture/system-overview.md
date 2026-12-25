@@ -292,11 +292,15 @@ Every ClickHouse statement of the request carries `log_comment = "<op> <request_
 ### MCP
 
 `POST /mcp` is JSON-RPC 2.0 (`server/transport/mcp.py`, `_dispatch_request`). It serves the
-protocol revisions in `MCP_SUPPORTED_PROTOCOL_VERSIONS` (`mcp_config.py`); `initialize`
-echoes the client's version when supported and the latest otherwise. There are no
-server-initiated events. A message with no `id` member is a notification whatever its
-method: it runs nothing and gets no answer (`_gate_and_observe`), alone or as a batch
-entry.
+protocol revisions this build speaks (`server/core/mcp_revisions.py`), narrowed by the
+live setting `mcp_protocol_versions`. On a session-based revision, `initialize` echoes the
+client's version when served and the newest served one otherwise. A `2026-07-28` request
+is stateless (`server/transport/mcp_modern.py`): it names its revision and client in
+`params._meta`, repeats its method in standard headers, opens no session and is
+dispatched through the same chain as a session request. The one server-initiated event
+is a `2026-07-28` listen stream's list-changed notice (`mcp_listen.py`). A message with
+no `id` member is a notification whatever its method: it runs nothing and gets no answer
+(`_gate_and_observe`), alone or as a batch entry.
 
 | Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

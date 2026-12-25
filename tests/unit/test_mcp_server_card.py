@@ -54,14 +54,14 @@ def test_the_card_is_served_without_a_token() -> None:
 
 def test_the_card_names_this_servers_mcp_url_and_build() -> None:
     import server
-    from server.transport.mcp_config import MCP_SUPPORTED_PROTOCOL_VERSIONS
+    from server.transport.mcp_config import served_versions
 
     card = _get().json()
     assert card["version"] == server.__version__
     (remote,) = card["remotes"]
     assert remote["type"] == "streamable-http"
     assert remote["url"] == f"{OWN}/mcp"
-    assert remote["supportedProtocolVersions"] == list(MCP_SUPPORTED_PROTOCOL_VERSIONS)
+    assert remote["supportedProtocolVersions"] == list(served_versions())
 
 
 def test_a_loopback_server_without_a_public_url_names_the_request_host(

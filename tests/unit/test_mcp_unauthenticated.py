@@ -181,17 +181,17 @@ def test_discovery_only_leaves_discover_open(monkeypatch) -> None:
     """The probe a client sends before choosing a protocol version is a
     discovery method: open where `initialize` is open."""
     c = _client(monkeypatch, mode="discovery_only")
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
     r = c.post(
         "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "server/discover",
-            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}},
-        },
+        json={"jsonrpc": "2.0", "id": 5, "method": "server/discover", "params": {"_meta": meta}},
+        headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "server/discover"},
     )
     assert r.status_code == 200, r.text
-    assert r.json()["result"]["supportedVersions"][0] == "2025-11-25"
+    assert r.json()["result"]["supportedVersions"][0] == "2026-07-28"
 
 
 # --- independence from OAuth; open mode unchanged ---------------------------

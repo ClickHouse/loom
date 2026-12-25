@@ -7,10 +7,13 @@ Every operation in the registry becomes one MCP tool, auto-derived:
   • inputSchema : Pydantic-derived JSON Schema from op.input_model
   • outputSchema: Pydantic-derived JSON Schema from op.output_model
 
-Streamable-HTTP request/response (no SSE; no server-initiated events).
-Methods: `initialize`, `tools/list`, `tools/call`, the prompt and resource
-methods, and `skills/list` / `skills/get`; notifications are accepted and
-produce no response.
+Streamable-HTTP request/response. One endpoint serves the session-based
+revisions (`initialize`, then requests under `Mcp-Session-Id`) and the stateless
+2026-07-28 revision (each request names its revision, client and capabilities in its
+own `_meta`) on the same tools; a request's era is read from that request alone
+(`mcp_modern.is_modern`). Methods: `initialize`, `tools/list`, `tools/call`, the prompt
+and resource methods, and `skills/list` / `skills/get`; notifications are accepted and
+produce no response. A stateless client may hold a `subscriptions/listen` stream.
 
 `tools/call` enforces the same role / namespace / rate-limit / audit /
 budget checks as HTTP. MCP has no idempotency header, so callers may pass
@@ -29,6 +32,8 @@ one-directional modules (none import back into this one):
   • mcp_auth      — bearer verification, 401 answers, the pre-dispatch screen
   • mcp_call      — one `tools/call`, from tool resolution to the handler
   • mcp_outcome   — the call's telemetry, result and failure answer
+  • mcp_modern    — the stateless revision's checks, result wrapper and run
+  • mcp_listen    — `subscriptions/listen`, the stateless revision's list-changed stream
 """
 
 from __future__ import annotations
@@ -68,7 +73,7 @@ from server.observability.consumer import (
 from server.observability.run_context import clean_run_id, set_claimed_run
 from server.operations.base import Operation
 from server.operations.toolsets import resolve_toolset, toolset_parts
-from server.transport import gates, mcp_skills
+from server.transport import gates, mcp_listen, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport._common import begin_call
 from server.transport.arg_check import unservable_name
@@ -84,7 +89,7 @@ from server.transport.mcp_auth import (
     _token_refused,
     _verify_bearer,
 )
-from server.transport.mcp_call import _call_tool, gate_unavailable
+from server.transport.mcp_call import _call_tool, bind_stateless_run, gate_unavailable
 from server.transport.mcp_config import (
     _LOOM_ACTIVATE_TOOL_NAME,
     _TRANSPORT_ERROR_ID,
@@ -92,7 +97,6 @@ from server.transport.mcp_config import (
     INVALID_REQUEST,
     LIST_TTL_MS,
     MAX_BATCH_ENTRIES,
-    MCP_SUPPORTED_PROTOCOL_VERSIONS,
     META_SERVER_INFO,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
@@ -105,7 +109,9 @@ from server.transport.mcp_config import (
     negotiate_protocol_version,
     protocol_version_supported,
     requested_meta_version,
+    served_versions,
     unsupported_version_error,
+    warn_if_narrowed_past_clients,
 )
 from server.transport.mcp_identity import (
     _MCP_AGENT_BY_SESSION,
@@ -114,10 +120,20 @@ from server.transport.mcp_identity import (
     _remember_client_for_session,
     _resolve_client_name,
     client_name_of,
+    modern_client_of,
     new_session_id,
     session_id_of,
 )
 from server.transport.mcp_ledger import emit_token_refusal
+from server.transport.mcp_modern import (
+    LEGACY_ONLY_METHODS,
+    declared_run,
+    header_refusal,
+    is_modern,
+    meta_refusal,
+    modern_answer,
+    request_revision,
+)
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     REQUEST_ID_ERROR,
@@ -263,18 +279,31 @@ def _call_outcome(response: dict[str, Any]) -> str:
     return invocation.classify(detail.get("code"), detail.get("status"), detail.get("category"))
 
 
-def _version_refusal(payload: dict[str, Any]) -> dict[str, Any] | None:
-    """A 2026-07-28 client declares its version on every request; one this
-    transport does not serve gets the error naming the versions it can retry
-    with. `server/discover` is exempt: it is answered before a version is picked."""
+def _modern_refusal(payload: dict[str, Any], headers: Mapping[str, str]) -> dict[str, Any] | None:
+    """A stateless request's refusal before its bearer is read, at HTTP 400: an id no
+    answer can return, a `_meta` that names no revision or capabilities, a standard header
+    that differs from the body, then a revision this endpoint does not serve statelessly
+    (`server/discover` is exempt: it is answered before a revision is picked). None for
+    one that passes."""
+    if "id" in payload and invalid_request_id(payload):
+        return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
+    refused = meta_refusal(payload) or header_refusal(payload, headers)
+    if refused is not None:
+        return refused
     version = requested_meta_version(payload)
-    if (
-        version is None
-        or payload.get("method") == "server/discover"
-        or protocol_version_supported(version)
+    if payload.get("method") == "server/discover" or protocol_version_supported(
+        version, modern=True
     ):
         return None
     return unsupported_version_error(payload.get("id"), version)
+
+
+def _batched_modern(payload: dict[str, Any], modern: bool) -> dict[str, Any] | None:
+    """A stateless request inside a batch, which its revision does not have: it is sent
+    individually. None for any other message."""
+    if modern or requested_meta_version(payload) is None:
+        return None
+    return _err(payload.get("id"), INVALID_REQUEST, _SEND_ALONE)
 
 
 async def _gate_and_observe(
@@ -284,12 +313,14 @@ async def _gate_and_observe(
     dispatch: Callable[[Any], Awaitable[dict[str, Any] | None]],
     auth: Any,
     toolset: str,
+    modern: bool = False,
 ) -> dict[str, Any] | None:
     """A message with no `id` runs nothing; then refuse an id no answer can return, then
-    an unsupported protocol version, then dispatch; a `tools/call` runs in its own call
+    a stateless request inside a batch, then dispatch; a `tools/call` runs in its own call
     span. ``toolset`` is the connection's listing, which every ledger row the message
     files names, an `initialize`'s and a primer read's as well as a call's. The client
-    ``headers`` declare is bound for each too: an `initialize` is counted by it."""
+    ``headers`` declare is bound for each too: an `initialize` is counted by it.
+    ``modern`` is a stateless single request, checked before its bearer was read."""
     if not isinstance(payload, dict):
         return await dispatch(payload)
     # A message with no `id` is a notification whatever its method: it gets no answer,
@@ -299,7 +330,7 @@ async def _gate_and_observe(
     # Before anything runs and any answer that repeats the id: an id no answer can return.
     if invalid_request_id(payload):
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, REQUEST_ID_ERROR)
-    refusal = _version_refusal(payload)
+    refusal = _batched_modern(payload, modern)
     if payload.get("method") != "tools/call":
         client = invocation.from_headers(headers).get("client", "")
         with invocation.bind({"toolset": toolset, "client": client}):
@@ -323,20 +354,27 @@ async def _gate_and_observe(
 
 
 def _capabilities(
-    params: dict[str, Any], toolset: str | None, schema_profile: str | None
+    params: dict[str, Any],
+    toolset: str | None,
+    schema_profile: str | None,
+    *,
+    modern: bool = False,
 ) -> dict[str, Any]:
     """The server's capabilities in an `initialize` or `server/discover` answer: the
-    three primitives, and the skills extension for a client that declares it. A
+    three primitives, and the skills extension for a client that declares it. On the
+    stateless revision each list says it can change: a `subscriptions/listen` stream
+    tells when, and a session has no stream to tell it on. A
     plugin connection lists no resource whatever the request (`_list_result`), so it
     declares none: Claude Code adds its resource tools to a session when a connected
     server declares resources, and the primer resource holds the rules and the
     profile, where the connection's `initialize` instructions carry the profile and
     one paragraph in place of the rules. In code mode it lists no prompt either, so
     it declares tools alone."""
-    lists: dict[str, Any] = {"prompts": {}, "resources": {}}
+    lists: tuple[str, ...] = ("tools", "prompts", "resources")
     if plugin_listing(toolset, schema_profile):
-        lists = {} if code_only_listing(toolset, schema_profile) else {"prompts": {}}
-    return {"tools": {}, **lists, **mcp_skills.declared(params, toolset, schema_profile)}
+        lists = ("tools",) if code_only_listing(toolset, schema_profile) else ("tools", "prompts")
+    declared = {name: {"listChanged": True} if modern else {} for name in lists}
+    return {**declared, **mcp_skills.declared(params, toolset, schema_profile)}
 
 
 async def _dispatch_request(
@@ -346,6 +384,8 @@ async def _dispatch_request(
     mcp_session_id: str = "",
     schema_profile: str | None = None,
     toolset: str | None = None,
+    *,
+    modern: bool = False,
 ) -> dict[str, Any] | None:
     """Process one JSON-RPC request. Returns response or None (notification).
 
@@ -358,6 +398,9 @@ async def _dispatch_request(
     the observability layer so MCP traces carry a session even when the caller
     passes no payload `session_id`, and one agent's conversation stays
     navigable.
+
+    ``modern`` is a stateless (2026-07-28) request: the session methods are unknown
+    to it, and a resource that is not there answers in its revision's code.
     """
     if not isinstance(payload, dict):
         return _err(_TRANSPORT_ERROR_ID, INVALID_REQUEST, "Request must be a JSON object")
@@ -381,19 +424,31 @@ async def _dispatch_request(
     set_current_auth(auth)
     bind_current_consumer(None, auth)
 
+    if modern and method in LEGACY_ONLY_METHODS:
+        return _err(req_id, METHOD_NOT_FOUND, f"Method not found: {quoted_name(method)}")
+
     if method == "server/discover":
         return _ok(
             req_id,
             await _discover_result(
-                auth, params, toolset, schema_profile=schema_profile, client_name=client_name
+                auth,
+                params,
+                toolset,
+                schema_profile=schema_profile,
+                client_name=client_name,
+                modern=modern,
             ),
         )
 
     if method == "initialize":
+        # The client's version when this transport serves it with a session, else the
+        # latest it serves so — the lifecycle spec's negotiation rule; none when the
+        # served revisions are all stateless.
+        version = negotiate_protocol_version(params.get("protocolVersion"))
+        if version is None:
+            return unsupported_version_error(req_id, params.get("protocolVersion"))
         result: dict[str, Any] = {
-            # The client's version when this transport serves it, else the
-            # latest it serves — the lifecycle spec's negotiation rule.
-            "protocolVersion": negotiate_protocol_version(params.get("protocolVersion")),
+            "protocolVersion": version,
             "serverInfo": SERVER_INFO,
             # Four surfaces for the primer (clients differ in what they
             # support): `instructions` here (zero-action session-start
@@ -453,6 +508,9 @@ async def _dispatch_request(
 
     if method in ("tools/list", "prompts/list", "resources/list"):
         return _ok(req_id, await _list_result(method, toolset, schema_profile))
+    if method == "resources/templates/list":
+        # Part of the resources capability: Loom serves no resource template.
+        return _ok(req_id, {"resourceTemplates": [], **cache_hints(LIST_TTL_MS, "public")})
 
     if method == "tools/call":
         from server.transport.lean_results import fence_structured, single_channel
@@ -488,7 +546,7 @@ async def _dispatch_request(
             return skill
 
     if method == "resources/read":
-        return await _read_resource(req_id, params, auth, toolset, schema_profile)
+        return await _read_resource(req_id, params, auth, toolset, schema_profile, modern=modern)
 
     return _err(req_id, METHOD_NOT_FOUND, f"Method not found: {quoted_name(method)}")
 
@@ -508,7 +566,7 @@ def _audience_err(req_id: Any) -> dict[str, Any]:
 
 
 async def _list_result(
-    method: str, toolset: str | None, schema_profile: str | None
+    method: str, toolset: str | None, schema_profile: str | None, *, record: bool = True
 ) -> dict[str, Any]:
     """`tools/list`, `prompts/list` or `resources/list`. `?schema_profile=compact`
     on the MCP URL selects the compact listing (see mcp_schemas.compact_descriptor);
@@ -525,7 +583,9 @@ async def _list_result(
     prompts and resources follow its URL alone. A plugin connection lists no resource
     in any mode (`_capabilities`). Its `tools/list` follows its `X-Loom-Tool-Loading`
     header, so only the client keeps that list. While a server that keeps no private note
-    private may still answer, the list leaves `private` out, so no agent asks for it."""
+    private may still answer, the list leaves `private` out, so no agent asks for it.
+    ``record`` False leaves the listing's size uncounted: a listen stream's digest is no
+    answer a client reads."""
     private = lists_follow_code_scope(toolset, schema_profile) or (
         method == "tools/list" and tools_follow_loading_header(schema_profile)
     )
@@ -534,7 +594,8 @@ async def _list_result(
         tools = await _tools_descriptor(schema_profile=schema_profile, toolset=toolset)
         if not await private_notes.ready():
             tools = [without_private(t) for t in tools]
-        _record_listing_size(tools, toolset, schema_profile)
+        if record:
+            _record_listing_size(tools, toolset, schema_profile)
         listed: dict[str, Any] = {"tools": tools}
     elif code_only_listing(toolset, schema_profile) or (
         method == "resources/list" and plugin_listing(toolset, schema_profile)
@@ -574,17 +635,17 @@ async def _discover_result(
     *,
     schema_profile: str | None = None,
     client_name: str | None = None,
+    modern: bool = False,
 ) -> dict[str, Any]:
-    """`server/discover` (2026-07-28): the versions this
-    transport serves, its capabilities and identity, and the same primer the
-    `initialize` result carries — so a client that probes before choosing a
-    version learns it must open with `initialize` on one of these, and a
-    client that only wants to display the server needs no handshake. The
-    capabilities are the ones `initialize` answers the same client with."""
+    """`server/discover` (2026-07-28): the revisions this transport serves, its
+    capabilities and identity, and the same primer the `initialize` result carries — so
+    a client that probes before choosing a revision learns which to speak, and a client
+    that only wants to display the server needs no handshake. The capabilities are the
+    ones its era answers the same client with (`_capabilities`)."""
     result: dict[str, Any] = {
         "resultType": "complete",
-        "supportedVersions": list(MCP_SUPPORTED_PROTOCOL_VERSIONS),
-        "capabilities": _capabilities(params, toolset, schema_profile),
+        "supportedVersions": list(served_versions()),
+        "capabilities": _capabilities(params, toolset, schema_profile, modern=modern),
         "_meta": {META_SERVER_INFO: SERVER_INFO},
         # The instructions are the caller's (profile, namespaces): private.
         **cache_hints(LIST_TTL_MS, "private"),
@@ -604,6 +665,23 @@ async def _discover_result(
     if instructions:
         result["instructions"] = instructions
     return result
+
+
+def _echo_session(response: Response, session_id: str | None) -> None:
+    if session_id:
+        response.headers["Mcp-Session-Id"] = session_id
+
+
+def _count_request(
+    payload: Any, header_version: str | None, modern: bool, client_version: str
+) -> None:
+    """Note the revision a POST speaks, and a stateless client's version, for the ledger
+    rows it files, and count it by revision."""
+    from server.observability.metrics import record_mcp_request
+
+    revision = request_revision(payload, header_version, modern=modern)
+    request_work.note_mcp_request(revision, client_version)
+    record_mcp_request(revision)
 
 
 def _accepted(response: Response) -> Response:
@@ -1098,6 +1176,7 @@ async def _route_with_recall(
     session_id: str,
     caller_type: str,
     observe: Callable[..., Awaitable[dict[str, Any] | None]],
+    modern: bool,
 ) -> dict[str, Any] | None:
     """Route the request and charge an optional context pack as a separate tool call."""
 
@@ -1110,7 +1189,7 @@ async def _route_with_recall(
         if screened is not None:
             return screened
         return await _dispatch_request(
-            call, auth, client_name, mcp_session_id=session_id, **listing
+            call, auth, client_name, mcp_session_id=session_id, **listing, modern=modern
         )
 
     async def charged(call: dict[str, Any]) -> dict[str, Any] | None:
@@ -1144,103 +1223,228 @@ async def _route_with_recall(
     return answer
 
 
+def _arrival(
+    payload: Any, request: Request, response: Response, session_id: str | None
+) -> tuple[bool, str | None, dict[str, Any] | None]:
+    """What a parsed POST speaks, counted by revision: whether it is stateless, the client
+    a stateless request names, and its refusal before the bearer is read (a stateless
+    request's `_meta` or headers, a session request's unserved `MCP-Protocol-Version`,
+    a batch outside its bounds). A session request's answer echoes its session."""
+    header_version = request.headers.get("mcp-protocol-version")
+    modern = is_modern(payload, header_version)
+    client_name, client_version = modern_client_of(payload) if modern else (None, "")
+    _count_request(payload, header_version, modern, client_version)
+    if modern:
+        refused = _modern_refusal(payload, request.headers)
+    else:
+        _echo_session(response, session_id)
+        # `MCP-Protocol-Version` (2025-06-18+) on a session request: a revision this
+        # transport does not serve with a session is a 400 naming the ones it serves.
+        # Absent, the spec has the server assume 2025-03-26.
+        served = header_version is None or protocol_version_supported(header_version, modern=False)
+        refused = (
+            None if served else unsupported_version_error(_echo_request_id(payload), header_version)
+        )
+    if refused is not None:
+        response.status_code = 400
+    elif isinstance(payload, list) and not 0 < len(payload) <= MAX_BATCH_ENTRIES:
+        # Refused whole, before the bearer or any entry (JSON-RPC: an empty batch is invalid).
+        refused = _err(
+            _TRANSPORT_ERROR_ID,
+            INVALID_REQUEST,
+            f"A batch holds 1 to {MAX_BATCH_ENTRIES} requests; send larger work in parts",
+        )
+    return modern, client_name, refused
+
+
+async def _caller(request: Request, response: Response, payload: Any, mode: str) -> tuple[Any, Any]:
+    """The request's verified caller, once per request (single or batch), and None; or
+    None and the refusal. In open mode a stale/malformed bearer is tolerated — clients
+    template Authorization from env vars that may not resolve in demo setups — unless
+    `_served_without_token` refuses it. Every other mode answers an invalid or missing
+    bearer with HTTP 401 + WWW-Authenticate: the reference SDK reports 401 as "needs
+    authentication", while a 200 carrying an id:null error frame fails its schema parse
+    and surfaces as an opaque zod error."""
+    from server.auth.jwt import TokenError
+
+    try:
+        return await _verify_bearer(request), None
+    except PermissionError as e:
+        return None, _not_on_mcp(response, payload, e)
+    except TokenError as e:
+        if mode != "open" or not _served_without_token(request, e):
+            return None, _token_refused(request, response, payload, e)
+        # Open mode falls back to no-auth rather than 401 (so bridges with mis-templated
+        # headers still work). Warn-log it — silent fallback to no-auth is baffling to
+        # debug.
+        log.warning(
+            "mcp: bearer verification failed in open mode "
+            "(falling back to no-auth: the request runs without a principal): %s",
+            e,
+        )
+        return None, None
+
+
+def _answered(resp: dict[str, Any], response: Response, modern: bool) -> dict[str, Any]:
+    """A single request's answer at its HTTP status: a stateless answer's by its error
+    (`modern_answer`), and 400 for a session `initialize` no served revision can answer."""
+    if modern:
+        resp, response.status_code = modern_answer(resp)
+    elif (resp.get("error") or {}).get("code") == UNSUPPORTED_PROTOCOL_VERSION:
+        response.status_code = 400
+    return resp
+
+
+def _stateless_run(payload: dict[str, Any], request: Request, listing: dict[str, Any]) -> str:
+    """The run a stateless request names itself; '' on the assistant toolset, where the
+    header is an answer's id, never a run."""
+    if assistant_connection(listing["toolset"]):
+        return ""
+    return declared_run(payload.get("params"), request.headers)
+
+
+async def _session_end(request: Request, response: Response) -> Any:
+    """The Streamable HTTP transport lets a client end its session with
+    `DELETE` + `Mcp-Session-Id`. The session's implicit run closes here
+    (status completed, outcome none); the `mcp_session_run_sweep` worker
+    closes the ones that go idle. A DELETE costs one indexed read of the run
+    by (org, id), plus a close when it finds one, under the caller's
+    ClickHouse quota key; it draws the rate limiter like a run.complete call,
+    so a loop of them is answered 429 instead of reaching ClickHouse. One that
+    sends `X-Loom-Audience` is refused, as every MCP request that sends it is."""
+    from server.auth.jwt import TokenError
+
+    mode = _effective_auth_mode()
+    try:
+        auth = await _verify_bearer(request)
+    except PermissionError as e:
+        return _not_on_mcp(response, None, e)
+    except TokenError as e:
+        if mode != "open" or not _served_without_token(request, e):
+            return _token_refused(request, response, None, e)
+        auth = None
+    if mode != "open" and auth is None:
+        return _reject_unauthenticated(request, response, None, message="missing bearer token")
+    if (refused := _audience_header_refused(request, response, None)) is not None:
+        return refused
+    from server.auth.context import set_current_auth
+    from server.identity.domain.read_scope import pinned_user
+
+    set_current_auth(auth)  # the run's close counts against the caller's quota
+    org = caller_org(auth) or ""
+    try:
+        rl = gates.session_end_rate_limit(auth, org)
+    except BackendUnavailableError as e:  # the limiter failed and its setting refuses
+        response.status_code = e.status_code
+        response.headers.update(e.headers() or {})
+        # The 429's shape below: the text under `error`.
+        return classified({"error": e.message, "code": e.code, **e.extra}, e.status_code)
+    if rl is not None and not rl.allowed:
+        wait = gates.retry_after_s(rl)
+        response.status_code = 429
+        response.headers["Retry-After"] = str(wait)
+        msg = f"MCP session end rate limit exceeded (retry in {wait}s)"
+        refused = {"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait, "tier": rl.tier}
+        return classified(refused, 429)
+    session_id = session_id_of(request.headers.get("mcp-session-id"))
+    closed = await _mcp_runs.close_session(
+        session_id, org, _mcp_runs.subject_of(auth), pinned_user(auth)
+    )
+    if session_id:
+        # The caller's own kept agent and reading-rule mark, no other caller's.
+        ended = _mcp_runs.caller_session(auth, session_id)
+        _MCP_AGENT_BY_SESSION.pop(ended, None)
+        forget_reading_rule(ended)
+    return {"session_id": session_id or "", "run_closed": closed}
+
+
 def attach(app: FastAPI) -> None:
+    from server.core import settings_overrides
+
+    # Warns at the boot's first adopt of the overrides, and again on a refresh that leaves
+    # out a revision the coding-agent clients speak.
+    settings_overrides.on_adopt(warn_if_narrowed_past_clients)
     router = APIRouter()
 
     @router.post("/mcp", summary="MCP JSON-RPC endpoint (single request or batch)")
     async def mcp_endpoint(request: Request, response: Response) -> Any:
-        from server.auth.jwt import TokenError
-
         # `Mcp-Session-Id` correlates the `initialize` handshake (carrying
         # `clientInfo.name`) with later `tools/call` POSTs. Assigned at initialize
-        # when the client sent none (in _dispatch_one) and echoed on every answer this
-        # endpoint returns, refusals included, so clients keep sending it — that
-        # round-trip drives the provenance cache. A header outside the id's rule
-        # (`session_id_of`) is no header.
+        # when the client sent none (in _dispatch_one) and echoed on every session-based
+        # answer this endpoint returns, refusals included, so clients keep sending it —
+        # that round-trip drives the provenance cache. A header outside the id's rule
+        # (`session_id_of`) is no header. A stateless request has no session: it is
+        # neither read nor echoed.
         session_id = session_id_of(request.headers.get("mcp-session-id"))
-        if session_id:
-            response.headers["Mcp-Session-Id"] = session_id
-
         try:
             payload = await _parsed_body(request)
         except ValueError:
+            _echo_session(response, session_id)
             return _err(_TRANSPORT_ERROR_ID, PARSE_ERROR, "Body is not valid JSON")
 
-        # `MCP-Protocol-Version` (2025-06-18+): a version this transport does
-        # not serve is a 400 with the recognised modern error naming the ones
-        # it does. Absent, the spec has the server assume
-        # 2025-03-26 — served here as every other version is.
-        header_version = request.headers.get("mcp-protocol-version")
-        if header_version is not None and not protocol_version_supported(header_version):
-            response.status_code = 400
-            return unsupported_version_error(_echo_request_id(payload), header_version)
-        if isinstance(payload, list) and not 0 < len(payload) <= MAX_BATCH_ENTRIES:
-            # Refused whole, before the bearer or any entry (JSON-RPC: an empty batch is invalid).
-            return _err(
-                _TRANSPORT_ERROR_ID,
-                INVALID_REQUEST,
-                f"A batch holds 1 to {MAX_BATCH_ENTRIES} requests; send larger work in parts",
-            )
-
-        # Verify the bearer once per request (single or batch). In open mode tolerate a
-        # stale/malformed bearer — clients template Authorization from env vars that may
-        # not resolve in demo setups — unless `_served_without_token` refuses it. Every
-        # other mode answers an invalid or missing bearer with HTTP 401 +
-        # WWW-Authenticate: the reference SDK reports 401 as "needs authentication", while
-        # a 200 carrying an id:null error frame fails its schema parse and surfaces as an
-        # opaque zod error.
+        modern, client_name, refused = _arrival(payload, request, response, session_id)
+        if refused is not None:
+            return refused
+        if modern:
+            session_id = None
         mode = _effective_auth_mode()
-        try:
-            auth = await _verify_bearer(request)
-        except PermissionError as e:
-            return _not_on_mcp(response, payload, e)
-        except TokenError as e:
-            if mode != "open" or not _served_without_token(request, e):
-                return _token_refused(request, response, payload, e)
-            # Open mode falls back to no-auth rather than 401 (so bridges
-            # with mis-templated headers still work). Warn-log it — silent
-            # fallback to no-auth is baffling to debug.
-            log.warning(
-                "mcp: bearer verification failed in open mode "
-                "(falling back to no-auth: the request runs without "
-                "a principal): %s",
-                e,
-            )
-            auth = None
+        auth, refused = await _caller(request, response, payload, mode)
+        if refused is not None:
+            return refused
         if (
             refused := _refused_before_dispatch(request, response, payload, auth, mode)
         ) is not None:
             return refused
 
         listing, toolset = _connection_listing(request)
-        _observed = partial(_gate_and_observe, headers=request.headers, auth=auth, toolset=toolset)
+        if modern and payload.get("method") == "subscriptions/listen" and "id" in payload:
+            return await mcp_listen.open_stream(
+                payload,
+                auth=auth,
+                listing=listing,
+                request=request,
+                lists=partial(_list_result, record=False),
+            )
+        _observed = partial(
+            _gate_and_observe,
+            headers=request.headers,
+            auth=auth,
+            toolset=toolset,
+            modern=modern,
+        )
+        modern_run = _stateless_run(payload, request, listing) if modern else ""
 
         async def _dispatch_one(req: Any) -> dict[str, Any] | None:
             nonlocal session_id
             if not isinstance(req, dict):
                 return await _dispatch_request(req)  # Invalid Request, per entry
             method = req.get("method", "")
-            if method == "initialize":
-                # Charged before an id is assigned, an agent kept or anything read.
-                refused = _initialize_refusal(req, auth)
-                if refused is not None:
-                    return refused
-                session_id = _opened_session(req, auth, session_id)
-                response.headers["Mcp-Session-Id"] = session_id
-            client_name = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
+            if modern:
+                named = client_name
+            else:
+                if method == "initialize":
+                    # Charged before an id is assigned, an agent kept or anything read.
+                    refused = _initialize_refusal(req, auth)
+                    if refused is not None:
+                        return refused
+                    session_id = _opened_session(req, auth, session_id)
+                    response.headers["Mcp-Session-Id"] = session_id
+                named = _resolve_client_name(req, _mcp_runs.caller_session(auth, session_id))
             if (refused := _bound_connection(request, req, method)) is not None:
                 return refused
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
-            set_claimed_run(claimed_run_of(request, listing["toolset"]))
+            set_claimed_run(modern_run if modern else claimed_run_of(request, listing["toolset"]))
+            bind_stateless_run(modern_run)
 
             return await _route_with_recall(
                 req,
                 auth,
                 listing=listing,
-                client_name=client_name,
+                client_name=named,
                 session_id=session_id or "",
                 caller_type=request.headers.get("x-loom-caller-type", ""),
                 observe=_observed,
+                modern=modern,
             )
 
         _dispatch = partial(_observed, dispatch=partial(_admitted_entry, run=_dispatch_one))
@@ -1254,61 +1458,12 @@ def attach(app: FastAPI) -> None:
             resp = await _dispatch(payload)
             if resp is not None:
                 publication.commit()
-            return resp if resp is not None else _accepted(response)
+        return _accepted(response) if resp is None else _answered(resp, response, modern)
 
-    @router.delete("/mcp", summary="MCP session end: close the session's run")
-    async def mcp_session_end(request: Request, response: Response) -> Any:
-        """The Streamable HTTP transport lets a client end its session with
-        `DELETE` + `Mcp-Session-Id`. The session's implicit run closes here
-        (status completed, outcome none); the `mcp_session_run_sweep` worker
-        closes the ones that go idle. A DELETE costs one indexed read of the run
-        by (org, id), plus a close when it finds one, under the caller's
-        ClickHouse quota key; it draws the rate limiter like a run.complete call,
-        so a loop of them is answered 429 instead of reaching ClickHouse. One that
-        sends `X-Loom-Audience` is refused, as every MCP request that sends it is."""
-        from server.auth.jwt import TokenError
-
-        mode = _effective_auth_mode()
-        try:
-            auth = await _verify_bearer(request)
-        except PermissionError as e:
-            return _not_on_mcp(response, None, e)
-        except TokenError as e:
-            if mode != "open" or not _served_without_token(request, e):
-                return _token_refused(request, response, None, e)
-            auth = None
-        if mode != "open" and auth is None:
-            return _reject_unauthenticated(request, response, None, message="missing bearer token")
-        if (refused := _audience_header_refused(request, response, None)) is not None:
-            return refused
-        from server.auth.context import set_current_auth
-        from server.identity.domain.read_scope import pinned_user
-
-        set_current_auth(auth)  # the run's close counts against the caller's quota
-        org = caller_org(auth) or ""
-        try:
-            rl = gates.session_end_rate_limit(auth, org)
-        except BackendUnavailableError as e:  # the limiter failed and its setting refuses
-            response.status_code = e.status_code
-            response.headers.update(e.headers() or {})
-            # The 429's shape below: the text under `error`.
-            return classified({"error": e.message, "code": e.code, **e.extra}, e.status_code)
-        if rl is not None and not rl.allowed:
-            wait = gates.retry_after_s(rl)
-            response.status_code = 429
-            response.headers["Retry-After"] = str(wait)
-            msg = f"MCP session end rate limit exceeded (retry in {wait}s)"
-            refused = {"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait, "tier": rl.tier}
-            return classified(refused, 429)
-        session_id = session_id_of(request.headers.get("mcp-session-id"))
-        closed = await _mcp_runs.close_session(
-            session_id, org, _mcp_runs.subject_of(auth), pinned_user(auth)
-        )
-        if session_id:
-            # The caller's own kept agent and reading-rule mark, no other caller's.
-            ended = _mcp_runs.caller_session(auth, session_id)
-            _MCP_AGENT_BY_SESSION.pop(ended, None)
-            forget_reading_rule(ended)
-        return {"session_id": session_id or "", "run_closed": closed}
-
+    router.add_api_route(
+        "/mcp",
+        _session_end,
+        methods=["DELETE"],
+        summary="MCP session end: close the session's run",
+    )
     app.include_router(router)

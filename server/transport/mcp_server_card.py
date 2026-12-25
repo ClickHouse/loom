@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 
 from server import __version__
 from server.auth.public_url import own_origin
-from server.transport.mcp_config import MCP_SUPPORTED_PROTOCOL_VERSIONS
+from server.transport.mcp_config import served_versions
 
 SERVER_CARD_PATH = "/mcp/server-card"
 MEDIA_TYPE = "application/mcp-server-card+json"
@@ -67,7 +67,7 @@ def server_card(mcp_url: str) -> dict[str, Any]:
                 "type": "streamable-http",
                 "url": mcp_url,
                 "headers": [copy.deepcopy(_AUTHORIZATION)],
-                "supportedProtocolVersions": list(MCP_SUPPORTED_PROTOCOL_VERSIONS),
+                "supportedProtocolVersions": list(served_versions()),
             }
         ],
     }
