@@ -13730,6 +13730,8 @@ export interface KnowledgeSourceSync {
   dropped_elements?: Record<string, number>;
   /** Only for a source assigned to a worker subject: the field profile its worker's reader reads through changed after copies were made, so some may hold what the ea */
   profile_changed?: boolean;
+  /** Only for a source assigned to a worker subject: the last sync pass ended `api_version_changed`, because the upstream reported another API version than the profi */
+  api_version_held?: KnowledgeSourceApiVersionHeld | null;
   /** Only for a source assigned to a worker subject whose reader has a field profile: what the profile left out, redacted and refused in the last sync pass. Null whe */
   fields?: KnowledgeSourceSyncFields | null;
   /** Slack only: every change Slack's history shows (a message deleted or edited, a thread deleted, a reply added or deleted) made before this time is reflected in L */
@@ -13869,6 +13871,15 @@ export interface KnowledgeSourceSync {
   extract_error?: string;
   /** Only for a source assigned to a worker subject with identity_stream on: its identity turns, which read its users and groups; null for every other source. */
   identities?: KnowledgeSourceIdentities | null;
+}
+
+export interface KnowledgeSourceApiVersionHeld {
+  /** The API version the profile's qualification report names: the one its mapping was reviewed against. Empty when no report of the profile is stored. */
+  approved?: string;
+  /** The API version the upstream reported, at most 64 visible ASCII characters; `unprintable` for one with any other character, empty for none. */
+  reported?: string;
+  /** When the sync pass that saw it ended, ISO UTC. */
+  at?: string;
 }
 
 export interface KnowledgeSourceSyncFields {
@@ -15538,10 +15549,12 @@ export interface KnowledgeSourceWorkerCommitInput {
   done?: boolean;
   /** With `done`: `complete` when the listing reached its end, `partial` when more is left for the next turn. */
   listing?: "complete" | "partial";
-  /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, rate_limited, upstream_unavailable, timeout, protoco */
+  /** With `done`: why the turn failed, one of reconnect_required, tool_not_allowed, server_off, mapping_changed, api_version_changed, rate_limited, upstream_unavaila */
   error?: string;
   /** With `error: upstream_disabled` (the upstream's admin turned its API off, so no turn is offered until a person asks for a sync): what an admin of the upstream d */
   disabled_action?: string;
+  /** With the error `api_version_changed`: the API version the upstream reported, at most 64 visible ASCII characters, `unprintable` for one with any other character */
+  observed_api_version?: string;
   /** Documents the upstream no longer serves, at most the deployment's `LOOM_KNOWLEDGE_SOURCE_RETIRE_DOCUMENTS_PER_PASS` (40) a commit and never more than 500; one t */
   observations?: KnowledgeSourceWorkerObservation[];
   /** With `done`, where an `absent` observation is accepted, from a turn that reported none: the turn's time cut its absence check, so a held retirement stays held;  */
@@ -16028,6 +16041,28 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   deletion_lag_action?: "flag" | "withhold" | null;
 }
 
+export interface WorkerSpecSummary {
+  /** The upstream API version the spec's mapping was reviewed against, as the report names it; empty for none. */
+  api_version?: string;
+  /** How the profile's reader asks the upstream: HTTP requests, or the tools of a protocol server. */
+  transport: "http" | "mcp";
+  /** The highest ceiling of the spec's data sets. */
+  ceiling: string;
+  /** The spec's data sets. */
+  data_sets: WorkerSpecDataSet[];
+  /** When the report's qualification ran, ISO UTC. */
+  qualified_at?: string | null;
+}
+
+export interface WorkerSpecDataSet {
+  /** The data set's name; `documents` for a document source. */
+  name: string;
+  /** The capability words the spec claims for the data set. */
+  declared_words: string[];
+  /** The highest mode the proven words allow: none, live, cache, rolling or index; `none` when nothing is proven. */
+  ceiling: string;
+}
+
 export interface KnowledgeSourceWorkerAssignPreviewOutput {
   name: string;
   source_id?: string;
@@ -16050,6 +16085,8 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   readers?: number;
   /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and the */
   preview_sha256?: string;
+  /** What the spec of `profile_digest` is proven to do, from the newest qualification report of that digest on a source of this namespace. Null when no source here h */
+  spec?: WorkerSpecSummary | null;
 }
 
 export interface KnowledgeSourceWorkerCapabilitiesInput {
@@ -16247,6 +16284,8 @@ export interface WorkerProfileChoice {
   approval_generation: string;
   /** The operator's statement of the profile's field profile, as the worker computes it from its configuration: shown, never enforced, since the worker applies its o */
   fields?: WorkerProfileFields | null;
+  /** What the profile's spec is proven to do, from the newest qualification report of its digest on a source of this collection, its ceiling judged for that source.  */
+  spec?: WorkerSpecSummary | null;
 }
 
 export interface WorkerProfileFields {
@@ -31165,7 +31204,6 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_knowledge_source_sync_now": "knowledge.source.sync_now",
   "loom_knowledge_source_update": "knowledge.source.update",
   "loom_knowledge_source_worker_accounts": "knowledge.source.worker_accounts",
-  "loom_knowledge_source_worker_approve": "knowledge.source.worker_approve",
   "loom_knowledge_source_worker_assign": "knowledge.source.worker_assign",
   "loom_knowledge_source_worker_assign_preview": "knowledge.source.worker_assign_preview",
   "loom_knowledge_source_worker_capabilities": "knowledge.source.worker_capabilities",
