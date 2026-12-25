@@ -2730,8 +2730,8 @@ whose op or setting the build lacks is withheld as "not built":
   only where that is faster.
 - `scoped`: each scoped class at ten times its largest expected scope, beside the load
   mix, against its p95 and CPU bars; and the statements of `memory.set` against the
-  conflict read's 0.2 s of CPU, an upper bound since it counts all of the write's
-  statements.
+  conflict read's 0.2 s of CPU at p95 over the writes, an upper bound since it counts all
+  of the write's statements.
 - `ivf-vs-scan`: at `100m` only, the probe-list method against the codes scan on recall,
   p95, reads and the search rate each sustains.
 - `stored-bytes`: the documents harness's leg of that name, when the checkout has it.

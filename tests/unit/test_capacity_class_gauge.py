@@ -94,6 +94,6 @@ def test_the_gauge_observes_nothing_with_no_class_or_no_reading(
     monkeypatch.setattr(settings, "capacity_class", "")
     assert _share(reading) == []
     monkeypatch.setattr(settings, "capacity_class", "10m")
+    # Before the first reading, and after a probe that answered no row.
     assert _share(None) == []
-    # A probe from before the class sizes joined it.
-    assert _share({"vectors_stored_rows": 7}) == []
+    assert _share({}) == []

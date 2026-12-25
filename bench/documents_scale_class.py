@@ -1866,17 +1866,25 @@ async def conflict_writes(run: ClassRun, namespace: str, n: int) -> dict[str, An
 
 
 def conflict_row(run: ClassRun, writes: dict[str, Any]) -> Row:
-    reads = op_reads(run.ch, "memory.set", writes["started"], writes["ended"], writes["writes"])
-    cpu_s = reads["clickhouse_cpu_ms_per_call"] / 1000
-    figures = {"cpu_s_per_write": round(cpu_s, 3), "failed": writes["failed"], "reads": reads}
+    """The writes against the conflict bar at the p95 over them of the CPU a write's
+    statements used, the figure `memory_conflict_cpu_s` reads; the mean is reported."""
+    since, until = writes["started"], writes["ended"]
+    reads = op_reads(run.ch, "memory.set", since, until, writes["writes"])
+    cpu_s = call_cpu_p95(run.ch, "memory.set", since, until) / 1000
+    figures = {
+        "cpu_s_per_write": round(reads["clickhouse_cpu_ms_per_call"] / 1000, 3),
+        "cpu_s_p95_per_write": round(cpu_s, 3),
+        "failed": writes["failed"],
+        "reads": reads,
+    }
     if writes["failed"]:
         return row("fail", f"writes failed: {writes['failed']}", **figures)
     if cpu_s <= CONFLICT_CPU_S:
-        return row("pass", f"a write's statements take {cpu_s:.3f} CPU-s", **figures)
+        return row("pass", f"a write's statements take {cpu_s:.3f} CPU-s at p95", **figures)
     return row(
         "unresolved",
-        f"a write's statements together take {cpu_s:.3f} CPU-s, over {CONFLICT_CPU_S}: the "
-        "conflict read alone is not separated",
+        f"a write's statements together take {cpu_s:.3f} CPU-s at p95, over {CONFLICT_CPU_S}: "
+        "the conflict read alone is not separated",
         **figures,
     )
 
@@ -2121,7 +2129,7 @@ SOURCES: Final[Mapping[str, Callable[[Legs], float | None]]] = MappingProxyType(
         "memory_vector_p95_ms": _figure("scoped", "memory", "p95_ms"),
         "memory_search_p95_ms": _unmeasured,
         "memory_cpu_s": _figure("scoped", "memory", "cpu_ms_p95", scale=0.001),
-        "memory_conflict_cpu_s": _figure("scoped", "memory", "conflict", "cpu_s_per_write"),
+        "memory_conflict_cpu_s": _figure("scoped", "memory", "conflict", "cpu_s_p95_per_write"),
         "code_vector_p95_ms": _figure("scoped", "code", "p95_ms"),
         "code_search_p95_ms": _unmeasured,
         "code_cpu_s": _figure("scoped", "code", "cpu_ms_p95", scale=0.001),

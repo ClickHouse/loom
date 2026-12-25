@@ -10,7 +10,7 @@ from server.core import capacity_class, readiness
 from server.core.ch import get_client
 from server.core.repo_base import _CHClient
 from server.insights.api.models_ops import OpsHealthCheck
-from server.insights.app.ops import _probe_error
+from server.insights.app.ops import probe_error
 from server.insights.store import ops as ops_store
 from server.settings import settings
 
@@ -33,7 +33,7 @@ async def health_check(ch: _CHClient) -> OpsHealthCheck:
         return OpsHealthCheck(
             name="capacity_class",
             status="fail",
-            detail=_probe_error("capacity class", e),
+            detail=probe_error("capacity class", e),
             repair="check SELECT on system.parts and loom.namespaces",
         )
     warn = capacity_class.warns(j)

@@ -125,31 +125,54 @@ def test_100m_names_the_unbuilt_next_class() -> None:
     )
 
 
-def test_the_next_class_raises_each_bound_the_deployment_is_near() -> None:
+def test_the_next_class_is_the_first_the_deployment_fits_that_raises_the_bound_used() -> None:
     # 100m keeps 10m's namespaces bound, and no larger class defines one.
     namespaces = cc.judge("10m", cc.Observed(500_000, 10_000, 9_000))
-    assert (namespaces.bound_used, namespaces.raises) == ("namespaces", ("namespaces",))
-    assert (namespaces.next_class, namespaces.next_built) == (None, False)
+    assert (namespaces.bound_used, namespaces.next_class, namespaces.next_built) == (
+        "namespaces",
+        None,
+        False,
+    )
     assert cc.incident_text(namespaces) == (
         "capacity class 10m: past 80% of its namespaces bound; the next class needs a class "
         "that admits more namespaces, and none is defined"
     )
-    # Near two bounds, the next class must raise both, though one is the bound used.
-    both = cc.judge("10m", cc.Observed(9_000_000, 0, 8_500))
-    assert (both.bound_used, both.raises, both.next_class) == (
+    # Past its vectors bound and near its namespaces one, the deployment is admitted under
+    # 100m, which raises the vectors bound and keeps the namespaces one.
+    above = cc.judge("10m", cc.Observed(12_000_000, 0, 8_500))
+    assert (above.state, above.bound_used, above.next_class, above.keeps) == (
+        "above_class",
         "vectors",
-        ("vectors", "namespaces"),
-        None,
+        "100m",
+        ("namespaces",),
     )
-    assert cc.next_run(both) == (
-        "a class that admits more vectors and namespaces, and none is defined"
+    assert cc.judge("100m", above.observed).state == "near_bound"
+    assert cc.incident_text(above) == (
+        "capacity class 10m: past its vectors bound; published SLOs read not_admitted; the "
+        f"next class needs {NEXT_100M}; 100m does not raise the namespaces bound"
     )
-    # A documents bound is one 100m raises; within its class, the bound used alone counts.
+    near = cc.judge("10m", cc.Observed(9_000_000, 0, 8_500))
+    assert (near.next_class, near.keeps) == ("100m", ("namespaces",))
+    # A larger class the deployment is above is passed over.
+    far = cc.judge("10m", cc.Observed(150_000_000, 0, 0))
+    assert (far.next_class, far.next_built, far.keeps) == ("1b", False, ())
+    assert cc.next_run(far) == "the 1b class run, which is not built yet"
+    # A documents bound is one 100m raises.
     documents = cc.judge("10m", cc.Observed(0, 900_000, 8_000))
-    assert (documents.raises, documents.next_class) == (("documents",), "100m")
+    assert (documents.next_class, documents.keeps) == ("100m", ())
     assert cc.next_run(documents) == NEXT_100M
-    assert cc.judge("10m", _at(0.5, "namespaces")).next_class is None
-    assert cc.judge("100b", _at(0.5, cls="100b")).next_class is None
+    # Within its class, the next class is the next larger one, whatever bound is used.
+    small = cc.judge("10m", _at(0.5, "namespaces"))
+    assert (small.bound_used, small.next_class, cc.next_run(small)) == (
+        "namespaces",
+        "100m",
+        NEXT_100M,
+    )
+    largest = cc.judge("100b", _at(0.5, cls="100b"))
+    assert (largest.next_class, cc.next_run(largest)) == (
+        None,
+        "a larger class, and none is defined",
+    )
 
 
 def test_the_detail_names_the_bound_used_and_the_other_bounds() -> None:

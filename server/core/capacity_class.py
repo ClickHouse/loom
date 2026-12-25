@@ -185,13 +185,22 @@ class Judgement:
     bound_used: BoundKind | None
     bound: int | None
     observed: Observed
-    # The first later class with a larger bound of each kind in `raises`; None when no
-    # class defines one.
+    # The first later class the deployment is not above that, past `NEAR_SHARE` of the
+    # bound used, raises that bound; None when no class does.
     next_class: ClassName | None
     next_built: bool
-    # The bounds the next class must raise: each one past `NEAR_SHARE`, else the bound
-    # used. Empty with no class.
-    raises: tuple[BoundKind, ...]
+    # The bounds past `NEAR_SHARE` that the next class does not raise, so the deployment
+    # stays as near them under it. Empty with no next class.
+    keeps: tuple[BoundKind, ...]
+
+
+def _shares(bounds: ClassBounds, seen: Observed) -> list[tuple[float, BoundKind, int]]:
+    """The share of each bound the class defines, in `BOUND_KINDS` order."""
+    return [
+        (getattr(seen, kind) / bound, kind, bound)
+        for kind in BOUND_KINDS
+        if (bound := getattr(bounds, kind)) is not None
+    ]
 
 
 def judge(admitted: str, seen: Observed) -> Judgement:
@@ -199,30 +208,34 @@ def judge(admitted: str, seen: Observed) -> Judgement:
     bounds = BOUNDS.get(cast(ClassName, admitted))
     if bounds is None:
         return Judgement(None, "none_admitted", None, None, None, seen, ORDER[0], True, ())
-    shares = [
-        (getattr(seen, kind) / bound, kind, bound)
-        for kind in BOUND_KINDS
-        if (bound := getattr(bounds, kind)) is not None
-    ]
+    shares = _shares(bounds, seen)
     share, kind, bound = max(shares, key=lambda s: s[0])  # the first of a tie
     state: State = (
         "above_class" if share > 1.0 else "near_bound" if share > NEAR_SHARE else "within"
     )
-    # The next class must raise each bound the deployment is near, or the one it is
-    # nearest: a class that keeps one, as 100m keeps 10m's namespaces bound, or leaves
-    # it undefined, leaves the deployment as near it.
-    raises = tuple(k for s, k, _ in shares if s > NEAR_SHARE) or (kind,)
-    later = ORDER[ORDER.index(bounds.name) + 1 :]
+
+    def raises(c: ClassName, k: BoundKind) -> bool:
+        # A bound the class leaves undefined raises nothing.
+        larger: int | None = getattr(BOUNDS[c], k)
+        return larger is not None and larger > getattr(bounds, k)
+
+    # The next class is the first later one the deployment is not above; past
+    # `NEAR_SHARE` it must also raise the bound used: 100m keeps 10m's namespaces bound,
+    # so it is no remedy for a deployment near that bound. A bound a class leaves
+    # undefined, as 1b leaves the namespaces one, holds no deployment above it.
     nxt = next(
         (
             c
-            for c in later
-            if all((getattr(BOUNDS[c], k) or 0) > getattr(bounds, k) for k in raises)
+            for c in ORDER[ORDER.index(bounds.name) + 1 :]
+            if max(s for s, _, _ in _shares(BOUNDS[c], seen)) <= 1.0
+            and (state == "within" or raises(c, kind))
         ),
         None,
     )
-    built = nxt is not None and BOUNDS[nxt].built
-    return Judgement(bounds.name, state, share, kind, bound, seen, nxt, built, raises)
+    if nxt is None:
+        return Judgement(bounds.name, state, share, kind, bound, seen, None, False, ())
+    keeps = tuple(k for s, k, _ in shares if s > NEAR_SHARE and not raises(nxt, k))
+    return Judgement(bounds.name, state, share, kind, bound, seen, nxt, BOUNDS[nxt].built, keeps)
 
 
 def warns(j: Judgement) -> bool:
@@ -255,15 +268,19 @@ def next_run(j: Judgement) -> str:
     in the installed package, so the sentence cites the page that names its command."""
     nxt = j.next_class
     if nxt is None:
-        *rest, last = j.raises
-        more = f"{', '.join(rest)} and {last}" if rest else last
-        return f"a class that admits more {more}, and none is defined"
-    if not j.next_built:
-        return f"the {nxt} class run, which is not built yet"
-    return (
+        wanted = f"a class that admits more {j.bound_used}" if warns(j) else "a larger class"
+        return f"{wanted}, and none is defined"
+    run = (
         f"the {nxt} class run on the reference shape (docs/benchmarks/running.md), then set "
         f"capacity_class to {nxt}"
+        if j.next_built
+        else f"the {nxt} class run, which is not built yet"
     )
+    if not j.keeps:
+        return run
+    *rest, last = j.keeps
+    kinds = f"{', '.join(rest)} and {last} bounds" if rest else f"{last} bound"
+    return f"{run}; {nxt} does not raise the {kinds}"
 
 
 def percent(share: float) -> int:

@@ -228,7 +228,10 @@ curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN"
 ```
 
 An org admin cannot set it, and `1b` or larger is refused with 422. Loom never sets it
-itself: the class run prints the value to set, and the declaration is the operator's.
+itself: the class run prints the value to set, and the declaration is the operator's. A
+published target the class run has no leg for reads unmeasured, so no report reads
+admissible until legs measure them all
+([documents class run](../benchmarks/running.md#documents-class-run)).
 
 Loom compares the deployment's size with the class's bounds: the rows of each table that
 holds corpus vectors and of `documents` from the active parts' metadata, and the active
@@ -252,11 +255,14 @@ of the three shares is the one used. The `capacity_class` check of
 Its `data` lists every published SLO of each built class with its target and its mark:
 `admitted` only for the admitted class while the deployment is within its bound, and
 `not_admitted` otherwise. With no class admitted, every SLO reads `not_admitted`. A
-`warn` check's `repair` names the class run the next class needs: the first larger class
-that raises each bound the deployment is past 80% of, or the bound used while it is
-within its class. `100m` keeps the 10,000-namespace bound of `10m` and no larger class
-defines one yet, so a deployment bound by its namespaces is told that no class admits
-more namespaces, not sent to a class run that would not help. Deployment settings in the
+`warn` check's `repair` names the class run the next class needs. The next class is the
+first larger class whose bounds the deployment is within, and past 80% of the bound used
+it must also raise that bound. `100m` keeps the 10,000-namespace bound of `10m` and no
+larger class defines one, so a deployment bound by its namespaces is told that no class
+admits more namespaces, not sent to a class run that would not help. A bound past 80%
+that the next class keeps is named with it: a `10m` deployment past its vectors bound at
+85% of its namespaces is sent to the `100m` class run, which does not raise the
+namespaces bound. Deployment settings in the
 dashboard shows the class, its state and the marks; Health shows a warning row while the
 `capacity_class` readiness check fails, which lags by up to the five minutes that check
 caches its answer for (below).

@@ -410,7 +410,7 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
         return OpsHealthCheck(
             name="clickhouse_parts",
             status="fail",
-            detail=_probe_error("clickhouse_parts", e),
+            detail=probe_error("clickhouse_parts", e),
             repair="check system.parts permissions",
         )
 
@@ -438,7 +438,7 @@ async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
         return OpsHealthCheck(
             name="memory_text_indexes",
             status="fail",
-            detail=_probe_error("memory_text_indexes", e),
+            detail=probe_error("memory_text_indexes", e),
             repair="check SELECT on loom.memory_embeddings and migration 275",
         )
     gaps = {name: n for name, n in lacking.items() if n}
@@ -499,7 +499,7 @@ async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
             OpsHealthCheck(
                 name="session_search",
                 status="fail",
-                detail=_probe_error("session_search", e),
+                detail=probe_error("session_search", e),
                 repair="check SELECT on "
                 + ", ".join(f"loom.{table}" for table in SESSION_TEXT_INDEXES)
                 + " and migration 199",
@@ -527,9 +527,9 @@ async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     ]
 
 
-def _probe_error(check: str, e: Exception) -> str:
-    """A failed probe's detail: `caller_text(e)`. The driver's text can carry a
-    statement or the server's address, so it is logged."""
+def probe_error(check: str, e: Exception) -> str:
+    """A failed probe's detail, for every `ops.health` check: `caller_text(e)`. The
+    driver's text can carry a statement or the server's address, so it is logged."""
     log.warning("ops.health: the %s probe failed: %s: %s", check, type(e).__name__, e)
     return caller_text(e)
 
@@ -644,7 +644,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
                 OpsHealthCheck(
                     name="embedding_stubs",
                     status="fail",
-                    detail=_probe_error("embedding_stubs", e),
+                    detail=probe_error("embedding_stubs", e),
                     repair="check loom.memory_embeddings schema and worker logs",
                 )
             )
@@ -683,7 +683,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
                 OpsHealthCheck(
                     name="op_mix",
                     status="fail",
-                    detail=_probe_error("op_mix", e),
+                    detail=probe_error("op_mix", e),
                     repair="check loom.agent_events (operation, success, agent columns)",
                 )
             )
@@ -721,7 +721,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
                 OpsHealthCheck(
                     name="procedure_plane",
                     status="fail",
-                    detail=_probe_error("procedure_plane", e),
+                    detail=probe_error("procedure_plane", e),
                     repair="check loom.procedure_runs and agent_events out_procedure_keys",
                 )
             )

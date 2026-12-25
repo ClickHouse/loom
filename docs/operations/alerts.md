@@ -574,8 +574,9 @@ First step: `loom doctor --capacity` names the class, the bound used and the cla
 the next class needs. Run that class run on the reference shape
 ([class run](../benchmarks/running.md#documents-class-run)), and set `capacity_class` to
 the next class only after its report reads admissible. A class that is not built, `1b`
-or larger, has no class run yet, and no class admits more namespaces than `10m`: keep the
-deployment under its bound.
+or larger, has no class run yet. No class admits more namespaces than `10m`: when the
+doctor says none is defined, or that the next class does not raise the namespaces bound,
+keep the namespaces under that bound.
 
 ## LoomVectorMethodNotHelping
 

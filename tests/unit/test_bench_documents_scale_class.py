@@ -636,7 +636,7 @@ def _passing_legs() -> dict[str, Any]:
             "p95_ms": 100.0 + i,
             "cpu_ms_p95": 200.0,
         }
-    legs["scoped"]["memory"]["conflict"] = {"cpu_s_per_write": 0.3}
+    legs["scoped"]["memory"]["conflict"] = {"cpu_s_per_write": 0.15, "cpu_s_p95_per_write": 0.3}
     return legs
 
 
@@ -661,7 +661,7 @@ def test_the_admission_block_reads_each_target_from_its_leg_row() -> None:
     # The slowest filter is the metadata-filtered figure.
     assert got["metadata_filtered_p95_ms"] == (400.0 + len(dsc.FILTERS) - 1, True)
     assert got["memory_cpu_s"] == (pytest.approx(0.2), True)
-    # Over its bound: measured, not met.
+    # A write's CPU at p95 over its bound: measured, not met, though the mean is under it.
     assert got["memory_conflict_cpu_s"] == (0.3, False)
     # The slowest of entities, tracker and other.
     assert got["other_vector_p95_ms"] == (105.0, True)
@@ -703,6 +703,29 @@ def test_a_run_says_what_keeps_it_from_admitting_its_class() -> None:
     )
     admitted = {**block, "admissible": True}
     assert dsc.admission_line(admitted) == "admit: set capacity_class to 10m through settings.set"
+
+
+def test_the_conflict_bar_judges_a_writes_cpu_at_p95() -> None:
+    class _Ch:
+        def query(self, sql: str, parameters: dict[str, Any]) -> _Result:
+            if "quantileExact" in sql:
+                return _Result([(300.0,)])
+            # Ten writes' statements took 1.5 CPU-s together: 0.15 a write.
+            return _Result([(40, 0, 0, 0, 1_500_000)])
+
+    writes = {"writes": 10, "failed": {}, "started": 1.0, "ended": 2.0}
+    got = dsc.conflict_row(_run(_Ch()), writes)
+    assert (got["cpu_s_per_write"], got["cpu_s_p95_per_write"]) == (0.15, 0.3)
+    assert got["verdict"] == "unresolved"
+    assert got["reason"].startswith("a write's statements together take 0.300 CPU-s at p95")
+
+
+def test_the_running_page_names_every_target_no_leg_measures() -> None:
+    unmeasured = {k for k, read in dsc.SOURCES.items() if read is dsc._unmeasured}
+    page = (ROOT / "docs" / "benchmarks" / "running.md").read_text()
+    listed = page.split("reads them as unmeasured):", 1)[1].split("So no class run", 1)[0]
+    assert set(re.findall(r"`(\w+)`", listed)) == unmeasured
+    assert len(unmeasured) == 16
 
 
 def test_a_calls_cpu_is_the_sum_of_its_statements_at_p95() -> None:

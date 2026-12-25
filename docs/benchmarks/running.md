@@ -1085,12 +1085,22 @@ rows it would hold fail. `settings.history` shows every write. A setting an admi
 says so. A value held in a table's definition, such as a column's codec, needs a rebuild
 of that table; the plan reports it and nothing writes it.
 
-A run that admits a deployment to its class takes `--admission` and every leg, on the
-reference shape, with the class's corpus loaded on the class-run deployment. Its report's
-`admission` block lists each target the class publishes with its measured value, and each
-leg's verdict ([overview](./overview.md)). Only when it reads `admissible: true` does the
-run print `admit: set capacity_class to <class> through settings.set`; a platform admin
-of a deployment of that release and shape then sets `capacity_class`
+A run that admits a deployment to its class takes `--admission` and every leg on the
+reference shape: the class's scopes loaded from a listed corpus at the sizes the class
+sets ([results](./results.md#class-run)), beside the load mix's `full` corpus
+(`--shape full`, the default). The report's header and its `admission` block record the
+load mix's corpus as `shape`. The block lists each target the class publishes with its
+measured value, and each leg's verdict ([overview](./overview.md)). A target no leg
+measured reads `measured: null` and is not met, and sixteen targets have no leg in this
+harness (`SOURCES` in `bench/documents_scale_class.py` reads them as unmeasured):
+`knowledge_p95_ms`, `knowledge_p99_ms`, `unfiltered_p95_ms`,
+`permission_filtered_p95_ms`, `link_depth1_ms`, `link_3hop_ms`, `sync_docs_per_hour`,
+`backfill_days`, `vector_cold_p95_ms`, `lexical_p95_ms`, `lexical_cpu_s`,
+`literal_p95_ms`, `memory_search_p95_ms`, `code_search_p95_ms`, `conversations_p95_ms`
+and `other_p95_ms`. So no class run reads admissible until legs measure them. Only when
+a report reads `admissible: true` does the run print
+`admit: set capacity_class to <class> through settings.set`; a platform admin of a
+deployment of that release then sets `capacity_class`
 ([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
 admissible names the targets not met or not measured and the legs that did not pass, and
 leaves the setting as it is.

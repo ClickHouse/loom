@@ -63,12 +63,16 @@ It needs a server with auth on, and real vectors from a listed corpus to be evid
 method's setting takes at a capacity class (`10m` or `100m`) on a listed corpus, and
 stores the measured values as those settings with `--apply-settings`
 ([class run](./results.md#class-run)). With `--admission` its report carries an
-`admission` block: the class, the reference shape, each target the class publishes with
-the figure the leg that measured it recorded and whether it meets the target, and each
-leg's verdict. A target no leg measured reads `measured: null` and is not met. The block
-is `admissible` only when every leg passed and every target was measured and met; the run
-then prints the `capacity_class` value a platform admin sets
-([capacity class](../operations/monitoring.md#capacity-class)). The bench never sets it.
+`admission` block: the class, the reference shape it ran on
+([documents class run](./running.md#documents-class-run)), each target the class
+publishes with the figure the leg that measured it recorded and whether it meets the
+target, and each leg's verdict. A target no leg measured reads `measured: null` and is
+not met. Sixteen of the 29 targets have no leg in this harness (`SOURCES` in
+`bench/documents_scale_class.py` reads them as unmeasured), so no class run reads
+admissible until legs measure them. The block is `admissible` only when every leg passed
+and every target was measured and met; the run then prints the `capacity_class` value a
+platform admin sets ([capacity class](../operations/monitoring.md#capacity-class)). The
+bench never sets it.
 
 Its `analyst-isolation` leg checks that analyst queries stay off the serving compute. It
 loads four orgs of `scale_load.py`'s memory versions (20 million keys, no vectors) when the
