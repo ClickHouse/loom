@@ -912,13 +912,13 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
   call's or a connection's own `reply_chars` asked for.
 - `reason` of `loom.search.coverage_incomplete`: `leg_<state>` for a corpus the request
   selected that was not fully searched (`leg_partial`, `leg_cut_off`, `leg_unavailable`
-  and the other leg states), `source_<state>` for a source that is not current
-  (`source_behind`, `source_not_syncing`, `source_paused`, `source_unknown`),
-  `connect_to_read` and `source_withheld` for a source the caller must connect to read or
-  an admin withheld, and `withheld_<reason>` for copies left out for their state
-  (`withheld_unverified_copy`, `withheld_stale_copy`, `withheld_acl_stale`). An answer
-  counts once for each of its reasons; a complete answer, and one for a past time, counts
-  nothing
+  and the other leg states; a `context.pack` advice section not ready yet is
+  `leg_not_ready`), `source_<state>` for a source that is not current (`source_behind`,
+  `source_not_syncing`, `source_paused`, `source_unknown`), `connect_to_read` and
+  `source_withheld` for a source the caller must connect to read or an admin withheld, and
+  `withheld_<reason>` for copies left out for their state (`withheld_unverified_copy`,
+  `withheld_stale_copy`, `withheld_acl_stale`). An answer counts once for each of its
+  reasons; a complete answer, and one for a past time, counts nothing
   ([read envelope](../../reference/read-envelope.md#coverage)). The same answers carry
   `out_coverage_complete` and `out_coverage_legs` in `loom.agent_events`.
 - `reason` of `loom.search.collapsed_total`: `same_text`, `same_link` and `replaced`

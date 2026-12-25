@@ -155,6 +155,32 @@ def test_the_index_gives_each_branch_its_repositorys_trunk(
     assert index.branches == {(ORG, "code-api"): (added,)}
 
 
+def test_the_index_reads_names_of_two_addresses_in_brackets_as_two_repositories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when operator's entries over paths, named by two IPv6 addresses in brackets
+    each written with a dotted quad, are not two repositories in the index: a branch
+    takes the trunk of the repository its own name names, and none where that
+    repository has no trunk."""
+    first, second = "[2001:db8::0.0.0.1]/acme/api", "[2001:db8::0.0.0.2]/acme/api"
+    api, team = "/srv/git/acme/api.git", "/srv/git/team/api.git"
+    trunk = repo_config(
+        org=ORG, namespace="code-api", repo=first, git_remote=api, git_branch="main"
+    )
+    release = repo_config(
+        org=ORG, namespace="code-api-release", repo=first, git_remote=api, git_branch="release"
+    )
+    other = repo_config(
+        org=ORG, namespace="code-team-release", repo=second, git_remote=team, git_branch="release"
+    )
+    _serve(monkeypatch, [trunk, release, other])
+    index = repos.entry_index()
+    assert index.entries[(ORG, "code-api")] == (trunk, None)
+    assert index.entries[(ORG, "code-api-release")] == (release, trunk)
+    assert index.entries[(ORG, "code-team-release")] == (other, None)
+    assert index.branches == {(ORG, "code-api"): (release,)}
+
+
 def _operator(namespace: str, branch: str, **kw: Any) -> repos.RepoConfig:
     return repo_config(org=ORG, namespace=namespace, repo="acme/api", git_branch=branch, **kw)
 

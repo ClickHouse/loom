@@ -717,11 +717,11 @@ def clickhouse_run_args(name: str, port: int) -> list[str]:
 
 
 @contextlib.contextmanager
-def clickhouse(keep: bool) -> Iterator[int]:
+def clickhouse(keep: bool, *, run_options: tuple[str, ...] = ()) -> Iterator[int]:
     port = _free_port()
     name = os.environ.get("LOOM_CH_CONTAINER") or f"loom-mixed-{os.getpid()}"
     cmd = clickhouse_run_args(name, port)
-    subprocess.run([*cmd, CH_IMAGE], check=True, capture_output=True)
+    subprocess.run([*cmd, *run_options, CH_IMAGE], check=True, capture_output=True)
     try:
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline:
@@ -8903,7 +8903,7 @@ class Scenario:
             )
 
     def source_tier_across(self) -> None:
-        """A document source's environment tier on a mixed fleet (rule 853 of
+        """A document source's environment tier on a mixed fleet (rule 855 of
         `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
         a source row drops the tier, so N stores none while N-1 serves. N answers an
         update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
