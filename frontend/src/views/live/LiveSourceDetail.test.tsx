@@ -417,13 +417,14 @@ describe("a live source's entity catalogues", () => {
     expect(list).not.toHaveTextContent("Left out");
   });
 
-  const HELD = { proposed: 30, first_held_at: "2026-12-01T11:00:00Z", agreeing_runs: 2 };
+  const HELD = { accepted: 100, proposed: 30, first_held_at: "2026-12-01T11:00:00Z", agreeing_runs: 2 };
   const heldCatalogue = () =>
     catalogue({
       state: "held",
       partition_column: "region",
       partitions: [
-        { name: "eu", rows: 100, accepted_at: "2026-12-01T10:00:00Z", held: HELD },
+        // Fewer records stored than the count the partition is held against.
+        { name: "eu", rows: 97, accepted_at: "2026-12-01T10:00:00Z", held: HELD },
         { name: "us", rows: 150, accepted_at: "2026-12-01T10:00:00Z", held: null },
       ],
     });

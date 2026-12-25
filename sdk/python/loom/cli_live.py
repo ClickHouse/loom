@@ -897,7 +897,7 @@ def catalogue_state_lines(
             partition = str(part.get("name") or "")
             review = confirm_command(args, namespace, name, operation, partition)
             lines.append(
-                f"    held {partition_label(partition)}: {_count(part.get('rows'))} accepted, "
+                f"    held {partition_label(partition)}: {_count(held.get('accepted'))} accepted, "
                 f"{_count(held.get('proposed'))} proposed, since "
                 f"{utc_minute(held.get('first_held_at'))}; review with `{review}`"
             )

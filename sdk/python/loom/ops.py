@@ -32713,6 +32713,7 @@ class LiveCataloguePartition(TypedDict, total=False):
 class HeldView(TypedDict, total=False):
     "A partition the removal guard holds: a refresh returned fewer of its rows than"
 
+    accepted: Required[int]
     proposed: Required[int]
     first_held_at: Required[str]
     agreeing_runs: Required[int]

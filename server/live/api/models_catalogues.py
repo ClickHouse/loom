@@ -18,6 +18,9 @@ class HeldView(BaseModel):
     """A partition the removal guard holds: a refresh returned fewer of its rows than
     the keep ratio of its last accepted count, so its previous records stay current."""
 
+    # The count the partition is held against: its last accepted count, which a
+    # confirmation's preview names as `accepted_rows`.
+    accepted: int
     # The count the refresh returned, which a confirmation accepts.
     proposed: int
     # ISO 8601 UTC.

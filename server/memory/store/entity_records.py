@@ -96,13 +96,14 @@ _BY_MATCH_KEYS: Final = (
     "AND hasAny(match_keys, {mks:Array(String)}) "
     f"AND {LIVE_WINDOW} ORDER BY mk, namespace, key LIMIT {{limit:UInt32}} BY mk, namespace"
 )
-# The live rows of one origin of a kind, the diff a snapshot's write reads: a range of
-# `(org, namespace, kind)`. Retired rows stay out: they are kept for the history window, so
-# counting them would let a catalogue that retires steadily pass the bound.
+# A page of the live rows of one origin of a kind, past a key in key order: what a
+# snapshot's write retires from, a range of `(org, namespace, kind, key)` read in its order.
+# Retired rows stay out: they wait out the history window, and no write retires them again.
 _LIVE_OF_ORIGIN: Final = (
     f"SELECT key, partition, digest FROM {TABLE} FINAL "
     "WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String} "
-    "AND origin = {origin:String} AND state = 'live' LIMIT {limit:UInt32}"
+    "AND key > {after:String} AND origin = {origin:String} AND state = 'live' "
+    "ORDER BY key LIMIT {limit:UInt32}"
 )
 # Every column of a live row of one origin but its state, retirement time and version: what
 # its retired version copies. Point reads on the sort key.
@@ -225,7 +226,7 @@ _HOLDING: Final = (
 
 
 class LiveRow(NamedTuple):
-    """A live row of an origin, as a snapshot's diff reads it."""
+    """A live row of an origin, as a snapshot's write reads it."""
 
     key: str
     partition: str
@@ -347,13 +348,27 @@ async def insert(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None)
 
 
 async def live_of_origin(
-    org: str, namespace: str, kind: str, origin: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    kind: str,
+    origin: str,
+    *,
+    after: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[LiveRow]:
-    """The live rows of `origin`'s records of `kind`, at most `limit`: a decision
-    statement, which decides what a snapshot retires."""
+    """The live rows of `origin`'s records of `kind` whose key sorts past `after`, at most
+    `limit` in key order: a decision statement, which decides what is retired."""
     rows = await (ch or _default_client()).query_all(
         _LIVE_OF_ORIGIN,
-        params={"org": org, "ns": namespace, "kind": kind, "origin": origin, "limit": limit},
+        params={
+            "org": org,
+            "ns": namespace,
+            "kind": kind,
+            "origin": origin,
+            "after": after,
+            "limit": limit,
+        },
         settings=decision_settings(),
     )
     return [LiveRow(str(r["key"]), str(r["partition"]), str(r["digest"])) for r in rows]

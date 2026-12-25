@@ -460,7 +460,8 @@ def test_a_missed_declaration_is_removed_only_on_a_second_miss_a_refresh_later()
     assert ec.after_miss(first, NOW + timedelta(seconds=60), 3600) is None
     removed = ec.after_miss(first, NOW + timedelta(seconds=3600), 3600)
     assert removed is not None and removed.state == "removed"
-    assert removed.partitions == state.partitions
+    # Its records retire with the removal, so it keeps no count of them.
+    assert (removed.rows, removed.partitions) == (0, {})
     assert removed.removed_at == iso_utc_ms(NOW + timedelta(seconds=3600))
     assert ec.after_miss(removed, NOW + timedelta(days=1), 3600) is None
 

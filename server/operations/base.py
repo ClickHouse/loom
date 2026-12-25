@@ -197,6 +197,10 @@ class Operation:
     idempotent: bool
     required_role: Role
     audit: bool = False
+    # The handler writes the op's audit row itself, strictly and before it changes
+    # anything, so `audit` stays false: the transport's row is written after the handler
+    # and is fail-open. The op reference marks the op audited all the same.
+    audits_in_handler: bool = False
     # Skip the transport-level namespace-access check. Used by self-service
     # ops where the caller is operating ON a namespace (join, leave, fresh
     # register) rather than IN one, and by ops whose target only the handler

@@ -25,6 +25,7 @@ from server.knowledge.domain.entity_catalog import (
     CatalogState,
     CatalogueRef,
     Declarations,
+    HeldPartition,
     Problem,
     validate_declaration,
 )
@@ -188,7 +189,7 @@ def _card(
                     name=name,
                     rows=p.rows,
                     accepted_at=p.accepted_at,
-                    held=_held_view(state, name),
+                    held=_held_view(state.held.get(name), p.baseline),
                 )
                 for name, p in sorted(state.partitions.items())
             ],
@@ -201,12 +202,14 @@ def _card(
     )
 
 
-def _held_view(state: CatalogState, partition: str) -> HeldView | None:
-    h = state.held.get(partition)
+def _held_view(h: HeldPartition | None, baseline: int) -> HeldView | None:
     if h is None:
         return None
     return HeldView(
-        proposed=h.proposed, first_held_at=h.first_held_at, agreeing_runs=h.agreeing_runs
+        accepted=baseline,
+        proposed=h.proposed,
+        first_held_at=h.first_held_at,
+        agreeing_runs=h.agreeing_runs,
     )
 
 

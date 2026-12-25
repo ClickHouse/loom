@@ -2,7 +2,8 @@
 whole by its key and by its namespace, and across the deployment with only the fields a
 pass decides on, every read keeps to the catalogue key prefix and reads the newest
 version, a deployment read cut at its bound keeps the rows written last and says it was
-cut, and a row this build cannot read is a first run's state."""
+cut, and a row this build cannot read is refused to a read that decides a write and
+listed as a first run's state."""
 
 from __future__ import annotations
 
@@ -12,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.errors import OverloadedError
 from server.knowledge.domain.entity_catalog import CatalogState, PartitionState
 from server.knowledge.store import entity_catalog_state as store
 from server.knowledge.store.source_governance import STATE_TABLE
@@ -122,9 +124,11 @@ async def test_a_rewrite_reads_as_the_newest_state() -> None:
     assert ch.inserted(STATE_TABLE)[-1]["state_value"] == "d2"
 
 
-async def test_a_row_this_build_cannot_read_is_a_first_runs_state() -> None:
+async def test_a_row_this_build_cannot_read_decides_nothing_and_lists_as_a_first_run() -> None:
     """Fails when a detail a later build wrote in a shape this one refuses stops every
-    read of the deployment's catalogues."""
+    read of the deployment's catalogues, or is taken for a first run's state by a read
+    that decides a write: the removal guard would then accept every partition, and the
+    write retire every record the run did not return."""
     ch = _table()
     await ch.insert(
         STATE_TABLE,
@@ -137,10 +141,14 @@ async def test_a_row_this_build_cannot_read_is_a_first_runs_state() -> None:
             )
         ],
     )
-    for key in ("inventory:broken", "inventory:typed", "inventory:empty"):
-        assert await store.read_state("acme", "eng", key, ch=ch) == CatalogState()
+    for key in ("inventory:broken", "inventory:typed"):
+        with pytest.raises(OverloadedError) as refused:
+            await store.read_state("acme", "eng", key, ch=ch)
+        assert refused.value.extra["reason"] == "state_unreadable"
+    assert await store.read_state("acme", "eng", "inventory:empty", ch=ch) == CatalogState()
     states, whole = await store.read_all(ch=ch)
     assert (list(states.values()), whole) == ([CatalogState()] * 3, True)
+    assert list((await store.read_namespace("acme", "eng", ch=ch)).values()) == [CatalogState()] * 3
 
 
 async def test_a_deployment_read_past_its_bound_keeps_the_newest_and_says_so(

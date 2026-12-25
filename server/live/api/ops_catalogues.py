@@ -19,8 +19,7 @@ live_catalogue_confirm = Operation(
     writes=True,
     required_role=Role.ADMIN,
     # The handler writes the confirmation's one audit row, strictly and before the state;
-    # a dry run writes none. The transport's row is written after the handler and is
-    # fail-open.
-    audit=False,
+    # a dry run writes none.
+    audits_in_handler=True,
 )
 OPERATIONS = [live_catalogue_confirm]

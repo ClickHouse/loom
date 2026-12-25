@@ -17,6 +17,7 @@ from pydantic import ValidationError as ShapeError
 
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now_seconds
+from server.core.errors import OverloadedError
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.entity_catalog import STATE_PREFIX, CatalogState
 from server.knowledge.store.source_governance import STATE_TABLE
@@ -32,12 +33,19 @@ def state_key_of(key: str) -> str:
     return STATE_PREFIX + key
 
 
-def _decoded(detail: str) -> CatalogState:
-    """A stored detail as a state; a row this build cannot read as a first run's."""
+def _decoded(detail: str) -> CatalogState | None:
+    """A stored detail as a state; None for a row this build cannot read."""
     try:
         return CatalogState.model_validate_json(detail or "{}")
     except ShapeError:
-        return CatalogState()
+        return None
+
+
+def _shown(detail: str) -> CatalogState:
+    """A stored detail as a listing shows it: a row this build cannot read as a first
+    run's, which no write decides on (each re-reads its row with `read_state`)."""
+    state = _decoded(detail)
+    return CatalogState() if state is None else state
 
 
 async def read_state(
@@ -45,7 +53,9 @@ async def read_state(
 ) -> CatalogState | None:
     """The state of the catalogue `key` (`<source_name>:<operation>`); None when it has
     no row. A read that decides a write: its caller holds the state lease and reads
-    sequentially."""
+    sequentially. OverloadedError (`state_unreadable`) for a row this build cannot read,
+    which a later build may have written: read as a first run's, it would pass every
+    partition through the removal guard and lose the counts that build keeps."""
     with decision_reads():
         rows = await (ch or _default_client()).query_all(
             f"SELECT detail FROM {STATE_TABLE} FINAL "
@@ -53,7 +63,16 @@ async def read_state(
             "LIMIT 1",
             params={"org": org, "ns": namespace, "key": state_key_of(key)},
         )
-    return _decoded(str(rows[0]["detail"])) if rows else None
+    if not rows:
+        return None
+    state = _decoded(str(rows[0]["detail"]))
+    if state is None:
+        raise OverloadedError(
+            "this catalogue's state was written in a form this server cannot read; retry shortly",
+            retry_after_s=30,
+            reason="state_unreadable",
+        )
+    return state
 
 
 async def read_namespace(
@@ -66,9 +85,7 @@ async def read_namespace(
         "AND startsWith(state_key, {prefix:String}) LIMIT {limit:UInt32}",
         params={"org": org, "ns": namespace, "prefix": STATE_PREFIX, "limit": STATE_SCAN_MAX},
     )
-    return {
-        str(r["state_key"]).removeprefix(STATE_PREFIX): _decoded(str(r["detail"])) for r in rows
-    }
+    return {str(r["state_key"]).removeprefix(STATE_PREFIX): _shown(str(r["detail"])) for r in rows}
 
 
 # The text fields of a state a pass decides on: which catalogues are due, which to mark
@@ -171,7 +188,7 @@ async def held_catalogues(
         params={**scope_params, "org": org, "prefix": STATE_PREFIX, "limit": HELD_SCAN_MAX},
     )
     return {
-        (str(r["namespace"]), str(r["state_key"]).removeprefix(STATE_PREFIX)): _decoded(
+        (str(r["namespace"]), str(r["state_key"]).removeprefix(STATE_PREFIX)): _shown(
             str(r["detail"])
         )
         for r in rows

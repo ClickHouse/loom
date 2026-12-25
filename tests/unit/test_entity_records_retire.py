@@ -1,18 +1,21 @@
 """Entity records a catalogue's snapshot no longer holds: a write that names the partitions
 it applies retires each live record of the origin stored in one of them whose key the
-snapshot dropped, under the kind's lease and before its own rows; a record that moved
-stays; a removed catalogue retires every record; and the records retired before the
-history window go with their aliases first, each key only up to its retired version."""
+snapshot dropped, under the kind's lease and after its own rows, paging through the
+origin's live records however many a held partition keeps; a record that moved stays; a
+removed catalogue retires every record; and the records retired before the history window
+go with their aliases first, each key only up to its retired version, under the lease every
+write of the kind holds."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 import pytest
 
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import OverloadedError
 from server.knowledge.app import item_links_write
 from server.memory.app import entity_records as app
 from server.memory.domain import entity_kinds as ek
@@ -32,15 +35,19 @@ class Retiring(Records):
         super().__init__(monkeypatch)
         self.expired_rows: dict[str, int] = {}
         self.retracted: list[tuple[dict[str, int], str]] = []
+        # Set once a delete is sent; cleared, `deleting` holds the delete until it is set.
+        self.delete_sent = asyncio.Event()
+        self.deleting = asyncio.Event()
+        self.deleting.set()
 
         async def live_of_origin(
-            org: str, ns: str, kind: str, origin: str, *, limit: int, **_: Any
+            org: str, ns: str, kind: str, origin: str, *, after: str = "", limit: int, **_: Any
         ) -> list[store.LiveRow]:
-            self.events.append(("live_of_origin", limit))
+            self.events.append(("live_of_origin", (after, limit)))
             live = [
                 store.LiveRow(k, r["partition"], r["digest"])
                 for k, r in sorted(self.rows.items())
-                if r["origin"] == origin and r["state"] == "live"
+                if r["origin"] == origin and r["state"] == "live" and k > after
             ]
             return live[:limit]
 
@@ -66,6 +73,8 @@ class Retiring(Records):
             org: str, ns: str, kind: str, cuts: Mapping[str, int], **_: Any
         ) -> None:
             self.events.append(("delete_up_to", dict(cuts)))
+            self.delete_sent.set()
+            await self.deleting.wait()
 
         async def retract_aliases(org: str, ns: str, cuts: Mapping[str, int], *, actor: str) -> int:
             self.events.append(("retract_aliases", dict(cuts)))
@@ -131,16 +140,18 @@ async def test_a_record_moved_into_a_held_partition_stays_live(records: Retiring
     assert records.live() == {"api": "eu", "db": "us"}
 
 
-async def test_the_diff_is_read_under_the_kinds_lease_before_the_write(records: Retiring) -> None:
+async def test_the_live_records_are_read_under_the_kinds_lease_after_the_write(
+    records: Retiring,
+) -> None:
     await records.snapshot(_in("eu", "api", "web"), ["eu"])
     records.events.clear()
     await records.snapshot(_in("eu", "api", "new"), ["eu"])
     names = [e[0] for e in records.events]
     assert names[0] == "lease" and names[-1] == "released"
-    assert names.index("live_of_origin") < names.index("owners") < names.index("insert")
-    assert names.index("insert") < names.index("retire")
+    assert names.index("owners") < names.index("insert") < names.index("live_of_origin")
+    assert names.index("live_of_origin") < names.index("retire")
     assert ("retire", ["web"]) in records.events
-    assert ("live_of_origin", ek.PUT_ROWS_MAX + 1) in records.events
+    assert ("live_of_origin", ("", ek.PUT_ROWS_MAX)) in records.events
 
 
 async def test_a_write_without_partitions_retires_nothing(records: Retiring) -> None:
@@ -162,16 +173,26 @@ async def test_a_snapshot_that_applies_no_partition_writes_and_retires_nothing(
     assert records.writes() == [] and records.live() == {"api": "eu"}
 
 
-async def test_an_origin_past_the_record_bound_is_refused_before_any_write(
+async def test_a_held_partition_and_a_grown_one_past_the_record_bound_still_apply(
     records: Retiring, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await records.snapshot(_in("eu", "api", "web", "db"), ["eu"])
-    monkeypatch.setattr(app, "PUT_ROWS_MAX", 2)
+    """Fails when the origin's live records, past what one write takes because a held
+    partition keeps its own while another grew, refuse every later write: the run a
+    confirmation asks for could then never apply or retire anything."""
+    monkeypatch.setattr(app, "PUT_ROWS_MAX", 4)
+    await records.snapshot(_in("eu", "e1", "e2", "e3", "e4"), ["eu"])
+    # eu shrinks to one row and is held; us is new with three, and applies.
+    snapshot = [*_in("eu", "e1"), *_in("us", "u1", "u2", "u3")]
+    await records.snapshot(snapshot, ["us"])
+    assert len(records.live()) == 7
+    # The run after a confirmation applies eu at one row.
     records.events.clear()
-    with pytest.raises(ValidationError) as refused:
-        await records.snapshot(_in("eu", "api"), ["eu"])
-    assert refused.value.extra["reason"] == "limit"
-    assert records.writes() == [] and len(records.live()) == 3
+    result = await records.snapshot(snapshot, ["eu", "us"])
+    assert (result.unchanged, result.retired) == (4, 3)
+    assert records.live() == {"e1": "eu", "u1": "us", "u2": "us", "u3": "us"}
+    pages = [e[1] for e in records.events if e[0] == "live_of_origin"]
+    assert pages == [("", 4), ("e4", 4)]
+    assert [e[1] for e in records.events if e[0] == "retire"] == [["e2", "e3", "e4"], []]
 
 
 async def test_another_origins_records_are_never_retired(records: Retiring) -> None:
@@ -196,12 +217,15 @@ async def test_retiring_a_removed_catalogue_pages_through_its_records(
 ) -> None:
     await records.snapshot(_in("eu", "a1", "a2", "a3", "a4", "a5"), ["eu"])
     monkeypatch.setattr(app, "PUT_ROWS_MAX", 2)
+    records.events.clear()
     assert await app.retire_origin("acme", "eng", "service", ORIGIN) == 5
-    assert [e[1] for e in records.events if e[0] == "retire"][-3:] == [
+    assert [e[1] for e in records.events if e[0] == "retire"] == [
         ["a1", "a2"],
         ["a3", "a4"],
         ["a5"],
     ]
+    pages = [e[1] for e in records.events if e[0] == "live_of_origin"]
+    assert pages == [("", 2), ("a2", 2), ("a4", 2)]
 
 
 async def test_a_busy_kind_lease_answers_a_retry(records: Retiring) -> None:
@@ -232,6 +256,30 @@ async def test_nothing_past_the_history_window_removes_nothing(records: Retiring
     assert [e[0] for e in records.events] == ["lease", "expired", "released"]
 
 
+async def test_no_write_of_the_kind_lands_between_a_removals_read_and_its_delete(
+    records: Retiring,
+) -> None:
+    """Fails when a write of a key selected for removal can land between the removal's read
+    of its cut and its delete: the record it writes would be live while the aliases it
+    found unchanged are tombstoned. Every write of the kind holds the lease the removal
+    holds."""
+    records.expired_rows = {"api": 7}
+    records.deleting.clear()
+    removal = asyncio.create_task(
+        app.remove_expired("acme", "eng", "service", ORIGIN, 180, actor=ACTOR)
+    )
+    await records.delete_sent.wait()
+    write = asyncio.create_task(records.put(_in("eu", "api")))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not any(e[0] == "insert" for e in records.events)
+    records.deleting.set()
+    assert await removal == 1
+    await write
+    names = [e[0] for e in records.events]
+    assert names.index("delete_up_to") < names.index("released") < names.index("insert")
+
+
 # ---- statements ----
 
 
@@ -254,19 +302,30 @@ def _live_row(key: str) -> dict[str, Any]:
     return {**out, "names": tuple(out["names"]), "aliases": tuple(out["aliases"])}
 
 
-async def test_the_live_rows_of_an_origin_are_one_range_of_live_rows() -> None:
+async def test_the_live_rows_of_an_origin_are_a_page_of_its_range_in_key_order() -> None:
     ch = RecordingCH().on(
         "SELECT key, partition, digest", [{"key": "api", "partition": "eu", "digest": "d"}]
     )
-    got = await store.live_of_origin("acme", "eng", "service", ORIGIN, limit=5, ch=ch)  # type: ignore[arg-type]
+    got = await store.live_of_origin(
+        "acme",
+        "eng",
+        "service",
+        ORIGIN,
+        after="abc",
+        limit=5,
+        ch=ch,  # type: ignore[arg-type]
+    )
     assert got == [store.LiveRow("api", "eu", "d")]
     (stmt,) = ch.statements("SELECT key, partition, digest")
     assert "FROM loom.entity_records FINAL" in stmt.sql and "state = 'live'" in stmt.sql
+    assert "AND key > {after:String}" in stmt.sql
+    assert stmt.sql.endswith("ORDER BY key LIMIT {limit:UInt32}")
     assert stmt.params == {
         "org": "acme",
         "ns": "eng",
         "kind": "service",
         "origin": ORIGIN,
+        "after": "abc",
         "limit": 5,
     }
 
@@ -307,4 +366,7 @@ async def test_a_delete_takes_each_key_up_to_its_own_cut() -> None:
     assert stmt.sql.startswith("DELETE FROM loom.entity_records")
     assert "transform(key, {keys:Array(String)}, {cuts:Array(UInt64)}" in stmt.sql
     assert "lightweight_deletes_sync = 2" in stmt.sql
+    # Every version up to the cut, live ones included: an older live version left unmerged
+    # would come back under FINAL.
+    assert "state" not in stmt.sql
     assert (stmt.params["keys"], stmt.params["cuts"]) == (["api", "web"], [7, 9])

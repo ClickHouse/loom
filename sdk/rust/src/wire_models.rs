@@ -90287,6 +90287,7 @@ pub enum LiveSourceRowBreaker {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct HeldView {
+    pub accepted: Integer,
     pub proposed: Integer,
     pub first_held_at: String,
     pub agreeing_runs: Integer,

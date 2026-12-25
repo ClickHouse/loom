@@ -103,10 +103,12 @@ async def apply_run(ref: CatalogueRef, projected: Projected) -> CatalogState:
     against the state read under the state lease, so a confirmation that landed during
     the run counts; the accepted partitions' records go through `put_records`, which
     retires those the snapshot no longer holds, and the state the run leaves is written.
-    OverloadedError while the state lease stays busy, and ValidationError
-    (`too_many_partitions`) when the state row would hold more than PARTITIONS_MAX
-    partitions, the run's with those the guard holds, both before any write; whatever
-    `put_records` raises, after which part of the records may be written."""
+    OverloadedError while the state lease stays busy, or when the state row is one this
+    build cannot read (nothing is written: a first run's state would accept every
+    partition), and ValidationError (`too_many_partitions`) when the state row would hold
+    more than PARTITIONS_MAX partitions, the run's with those the guard holds, each before
+    any write; whatever `put_records` raises, after which part of the records may be
+    written."""
     async with _state_lease(ref.org, ref.namespace, ref.key) as held:
         if not held:
             raise OverloadedError("the catalogue's state is busy", retry_after_s=int(STATE_WAIT_S))
@@ -266,7 +268,8 @@ async def _rewrite(
 
 async def record_failure(ref: CatalogueRef, code: str) -> CatalogState | None:
     """Write a failed run's state (`after_failure`) under the state lease; None, writing
-    nothing, while another holder keeps the lease."""
+    nothing, while another holder keeps the lease. OverloadedError, writing nothing, for a
+    state row this build cannot read."""
     return await _rewrite(
         ref.org,
         ref.namespace,
@@ -364,13 +367,6 @@ class ConfirmAnswer:
     confirmed: bool
 
 
-def _not_held(partition: str, operation: str) -> PreconditionFailedError:
-    return PreconditionFailedError(
-        f"partition {quoted_name(partition)} of catalogue {operation} is not held",
-        reason="not_held",
-    )
-
-
 async def confirm(
     org: str,
     namespace: str,
@@ -389,8 +385,9 @@ async def confirm(
     for, and the partition's baseline becomes the held count, a refresh asked for.
     PreconditionFailedError `not_held` for a partition that is not held,
     `preview_changed` (with the new `preview`) for a hash of another proposal or
-    baseline; OverloadedError while a refresh writes the state; BackendUnavailableError
-    when the audit row is not written, nothing confirmed."""
+    baseline; OverloadedError while a refresh writes the state, or for a state row this
+    build cannot read; BackendUnavailableError when the audit row is not written, nothing
+    confirmed."""
     key = f"{source_name}:{operation}"
     async with _state_lease(org, namespace, key) as held:
         if not held:
@@ -400,7 +397,10 @@ async def confirm(
         with sequential_reads():
             state = await store.read_state(org, namespace, key)
         if state is None or partition not in state.held:
-            raise _not_held(partition, operation)
+            raise PreconditionFailedError(
+                f"partition {quoted_name(partition)} of catalogue {operation} is not held",
+                reason="not_held",
+            )
         plan = domain.confirm_plan(state, source_name, operation, partition)
         if not preview_sha256:
             return ConfirmAnswer(plan, confirmed=False)
@@ -437,16 +437,12 @@ async def confirm(
     return ConfirmAnswer(plan, confirmed=True)
 
 
-# not a setting: the held partitions an incident lists at most
-HELD_SAMPLE: Final = 5
-
-
 async def held_catalogues(
-    org: str, *, scope: str, scope_params: Mapping[str, Any]
+    org: str, *, sample: int, scope: str, scope_params: Mapping[str, Any]
 ) -> tuple[int, list[dict[str, Any]]]:
     """How many catalogue partitions of the org the removal guard holds, in the
     namespaces `scope` admits (`failing_sources`' fragment and its parameters), and
-    HELD_SAMPLE of them, the longest held first: {namespace, source_name, operation,
+    `sample` of them, the longest held first: {namespace, source_name, operation,
     partition, accepted_rows, proposed_rows, held_since}. The caller decides who may read
     them."""
     found: list[dict[str, Any]] = []
@@ -467,4 +463,4 @@ async def held_catalogues(
                 }
             )
     found.sort(key=lambda r: (r["held_since"], r["namespace"], r["source_name"], r["operation"]))
-    return len(found), found[:HELD_SAMPLE]
+    return len(found), found[:sample]

@@ -306,10 +306,10 @@ export function LiveSourceDetail({
                   )}
                   {admin && held.length > 0 && (
                     <ul aria-label={`Held partitions of ${c.operation}`} className="m-0 list-none space-y-1 p-0">
-                      {held.map(({ name, rows, held: h }) => (
+                      {held.map(({ name, held: h }) => (
                         <li key={name} className="flex flex-wrap items-center gap-2 text-xs">
                           <span>
-                            {`Held ${name || "one partition"}: ${rows.toLocaleString()} accepted, `}
+                            {`Held ${name || "one partition"}: ${h.accepted.toLocaleString()} accepted, `}
                             {`${h.proposed.toLocaleString()} proposed, since `}
                             <ListTime time={h.first_held_at} quiet />
                             {h.agreeing_runs > 0 &&

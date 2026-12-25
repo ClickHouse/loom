@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Confirm a held partition of a live source's entity catalogue.
 
-`POST /v1/live.catalogue.confirm` · not served over MCP · role `admin` · write · experimental
+`POST /v1/live.catalogue.confirm` · not served over MCP · role `admin` · write · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

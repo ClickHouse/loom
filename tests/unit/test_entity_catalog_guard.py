@@ -1,13 +1,15 @@
 """The removal guard of an entity catalogue (`server/knowledge/domain/entity_catalog.py`):
 which partitions a run applies and which it holds, agreeing runs, a namespace admin's
 confirmation and its preview, and when a removed catalogue's records are past the history
-window."""
+window, and a held partition across a rewrite by a build that does not know the guard."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
+from pydantic import BaseModel, ConfigDict
 
 from server.core.datetimes import iso_utc_ms
 from server.knowledge.domain import entity_catalog as ec
@@ -193,21 +195,70 @@ def test_the_preview_names_its_counts_and_its_hash_changes_with_them() -> None:
 
 
 def test_a_removal_clears_the_holds_and_purges_once_past_the_history_window() -> None:
+    """Fails when a removed catalogue keeps the baselines of the records it retired: once
+    declared again, its first run would be held against them while those records wait
+    out the history window."""
     held = _applied(_state(a=100), ec.guard({"a": 30}, _state(a=100), 0.5, 0, NOW))
     first = ec.after_miss(held, NOW, 3600)
     assert first is not None
     removed = ec.after_miss(first, LATER, 3600)
     assert removed is not None
     assert (removed.state, removed.held, removed.removed_at) == ("removed", {}, iso_utc_ms(LATER))
+    assert (removed.rows, removed.partitions) == (0, {})
     assert not ec.purge_due(removed, LATER + timedelta(days=179), 180)
     assert ec.purge_due(removed, LATER + timedelta(days=180), 180)
     assert not ec.purge_due(
         removed.model_copy(update={"purged": True}), LATER + timedelta(days=200), 180
     )
     assert not ec.purge_due(held, LATER + timedelta(days=200), 180)
-    # A catalogue declared again and applied is no longer removed.
-    back = _applied(removed, ec.guard({"a": 30}, removed, 0.5, 0, LATER), a=30)
-    assert (back.removed_at, back.purged) == ("", False)
+    # A catalogue declared again starts as a first run: every partition is accepted.
+    outcome = ec.guard({"a": 30}, removed, 0.5, 0, LATER)
+    assert (outcome.accepted, outcome.held) == (frozenset({"a"}), {})
+    back = _applied(removed, outcome, a=30)
+    assert (back.state, back.removed_at, back.purged) == ("fresh", "", False)
+    assert back.partitions["a"].baseline == 30
+
+
+def test_a_removal_that_retired_nothing_is_made_again() -> None:
+    """A catalogue marked removed with no removal time, by a build that retired nothing on
+    removal, is removed again on the next miss, so its records retire; one removed with
+    its time is left as it is."""
+    marked = _state(a=100).model_copy(update={"state": "removed", "missing_since": iso_utc_ms(NOW)})
+    again = ec.after_miss(marked, LATER, 3600)
+    assert again is not None
+    assert (again.state, again.removed_at, again.partitions) == ("removed", iso_utc_ms(LATER), {})
+    assert ec.after_miss(again, LATER + timedelta(days=1), 3600) is None
+
+
+def test_a_state_a_build_without_the_guard_rewrites_keeps_its_holds() -> None:
+    """A rolling upgrade: a replica of the build before the guard reads a state row that
+    holds a partition, rewrites it as its own run does, and this build still holds the
+    partition against the same baseline."""
+
+    class Before(BaseModel):
+        """The state row as that build reads it: none of the guard's keys, every other
+        key kept."""
+
+        model_config = ConfigDict(extra="allow")
+        state: str = "first_run"
+        failures: int = 0
+        partitions: dict[str, dict[str, Any]] = {}
+
+    accepted = _state(a=100, b=10)
+    held = _applied(accepted, ec.guard({"a": 30, "b": 10}, accepted, 0.5, 0, NOW), b=10)
+    by_admin = ec.Confirmation(partition="c", at=iso_utc_ms(NOW), proposed=5, by="admin")
+    held = held.model_copy(update={"confirmations": [by_admin]})
+    old = Before.model_validate_json(held.model_dump_json())
+    # Its run applies every partition it returned and never lowers a baseline.
+    partitions = {
+        p: {**v, "rows": 30 if p == "a" else v["rows"]} for p, v in old.partitions.items()
+    }
+    rewritten = old.model_copy(update={"state": "fresh", "failures": 0, "partitions": partitions})
+    back = CatalogState.model_validate_json(rewritten.model_dump_json())
+    assert back.held == held.held and back.confirmations == held.confirmations
+    assert back.partitions["a"].baseline == 100
+    outcome = ec.guard({"a": 30, "b": 10}, back, 0.5, 0, LATER)
+    assert set(outcome.held) == {"a"} and outcome.held["a"].agreeing_runs == 1
 
 
 def test_the_origin_of_a_state_key_is_the_one_its_records_are_owned_by() -> None:

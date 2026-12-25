@@ -76,8 +76,12 @@ class States:
         self.rows: dict[tuple[str, str, str], CatalogState] = {}
         self.free = free
         self.leases: list[str] = []
+        # Rows in a form this build cannot read, which `read_state` refuses.
+        self.unreadable: set[tuple[str, str, str]] = set()
 
         async def read_state(org: str, ns: str, key: str, **_: Any) -> CatalogState | None:
+            if (org, ns, key) in self.unreadable:
+                raise OverloadedError("unreadable", retry_after_s=30, reason="state_unreadable")
             return self.rows.get((org, ns, key))
 
         async def write_state(org: str, ns: str, key: str, state: CatalogState, **_: Any) -> None:
@@ -212,6 +216,25 @@ async def test_a_confirmation_lets_the_next_commit_apply_the_held_count(
     assert state.partitions[""].baseline == 2
 
 
+async def test_a_state_row_this_build_cannot_read_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a state row this build cannot read is taken for a first run's: every
+    partition would pass the removal guard and the write would retire every record the
+    run did not return. Nor is a failure recorded over it."""
+    states = States(monkeypatch)
+    calls = _put(monkeypatch)
+    key = ("acme", "eng", "inventory:services")
+    states.unreadable.add(key)
+    ref = _ref()
+    with pytest.raises(OverloadedError) as e:
+        await app.apply_run(ref, await app.project(ref, SERVICE, COLUMNS, ROWS))
+    assert app.failure_code(e.value) == "busy"
+    with pytest.raises(OverloadedError):
+        await app.record_failure(ref, "busy")
+    assert calls == [] and states.rows == {}
+
+
 async def test_a_busy_state_lease_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     states = States(monkeypatch, free=False)
     calls = _put(monkeypatch)
@@ -284,9 +307,30 @@ async def test_a_declaration_missed_twice_a_refresh_apart_is_removed(
     assert await app.mark_removed(gone, dict(states.rows), [], now=soon, refresh_s=3600) == 0
     later = NOW + timedelta(seconds=3600)
     assert await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600) == 1
-    assert (states.rows[key].state, states.rows[key].rows) == ("removed", 3)
+    assert (states.rows[key].state, states.rows[key].rows) == ("removed", 0)
     assert retired == [("acme", "eng", "service", "catalog:inventory/services")]
     assert states.rows[key].removed_at == iso_utc_ms(later)
+    # Removed with its records retired: no later pass retires again.
+    assert await app.mark_removed(gone, dict(states.rows), [], now=later, refresh_s=3600) == 0
+    assert len(retired) == 1
+
+
+async def test_a_catalogue_removed_without_retiring_its_records_retires_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A catalogue marked removed with no removal time, by a build that retired nothing on
+    removal, keeps its records live until this build removes it again."""
+    states = States(monkeypatch)
+    retired = _retiring(monkeypatch)
+    key = ("acme", "eng", "inventory:services")
+    missed = iso_utc_ms(NOW - timedelta(hours=2))
+    states.rows[key] = CatalogState(
+        state="removed", entity_kind="service", rows=3, missing_since=missed
+    )
+    gone = Declarations([], complete=True)
+    assert await app.mark_removed(gone, dict(states.rows), [], now=NOW, refresh_s=3600) == 1
+    assert retired == [("acme", "eng", "service", "catalog:inventory/services")]
+    assert (states.rows[key].removed_at, states.rows[key].rows) == (iso_utc_ms(NOW), 0)
 
 
 def _retiring(monkeypatch: pytest.MonkeyPatch, *, fails: bool = False) -> list[tuple[str, ...]]:

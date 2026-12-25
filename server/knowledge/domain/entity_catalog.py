@@ -693,15 +693,24 @@ def confirm_plan(
 def after_miss(state: CatalogState, now: datetime, refresh_s: int) -> CatalogState | None:
     """`state` of a catalogue no approved spec declares, after one more pass that found
     it missing: the first miss is noted, and a miss `refresh_s` or more after it marks it
-    removed. None when nothing changes."""
-    if state.state == "removed":
+    removed, its records retired: no partition, count or hold is left, so a catalogue
+    declared again starts as a first run. A catalogue is removed once `removed_at` is set;
+    a removal without it retired nothing and is made again. None when nothing changes."""
+    if state.removed_at:
         return None
     since = parse_iso_aware(state.missing_since)
     if since is None:
         return state.model_copy(update={"missing_since": iso_utc_ms(now)})
     if since + timedelta(seconds=refresh_s) <= now:
         return state.model_copy(
-            update={"state": "removed", "removed_at": iso_utc_ms(now), "held": {}, "purged": False}
+            update={
+                "state": "removed",
+                "removed_at": iso_utc_ms(now),
+                "rows": 0,
+                "partitions": {},
+                "held": {},
+                "purged": False,
+            }
         )
     return None
 

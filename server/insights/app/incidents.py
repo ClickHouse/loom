@@ -435,7 +435,7 @@ async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentS
         notice_waiting_sources(
             org, sample=MAX_SOURCE_SAMPLE, cutoff=cutoff, scope=scope, scope_params=params
         ),
-        held_catalogues(org, scope=scope, scope_params=params),
+        held_catalogues(org, sample=MAX_SOURCE_SAMPLE, scope=scope, scope_params=params),
     )
     return OpsIncidentSources(
         failing=failing,

@@ -10,9 +10,10 @@ namespace hold one cluster lease from the owners read to the last insert, so of 
 origins writing the same new key, the second reads the first's row and is refused;
 neither interleaves its aliases with the other's.
 
-A catalogue's write names the partitions its snapshot applies: it writes their rows and
+A catalogue's write names the partitions its snapshot applies: it writes their rows, then
 retires each live record of the origin stored in one of them whose key the whole snapshot
-no longer holds. A retired record keeps resolving for the history window
+no longer holds, reading the origin's live records a page at a time. A retired record keeps
+resolving for the history window
 (`knowledge_entity_catalog_history_days`); `remove_expired` then tombstones its aliases and
 deletes every version of it, under the same lease, so no write interleaves.
 """
@@ -23,7 +24,7 @@ import json
 import logging
 import time
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from typing import Final
@@ -115,8 +116,7 @@ async def put_records(
     origin of another form, an actor that is no pipeline's own
     (`provenance.is_pipeline_actor`: an erasure finds a record by its person keys, never by
     its actor, so a principal stored on one would outlive its person's erasure) or more
-    than PUT_ROWS_MAX rows, or with `partitions` when the origin holds more than
-    PUT_ROWS_MAX live records; and EntityKeyUnavailable while the entity hash key cannot
+    than PUT_ROWS_MAX rows; and EntityKeyUnavailable while the entity hash key cannot
     load."""
     if not (
         await machines.fleet_at_cached(ENTITY_RECORDS_MIGRATION)
@@ -183,11 +183,6 @@ async def put_records(
         async with leases.cluster_lease(
             lease_name(org, namespace, kind), ttl_s=_LEASE_TTL_S, wait_s=LEASE_WAIT_S
         ):
-            gone = (
-                await _gone(org, namespace, kind, origin, rows, set(distinct), applied)
-                if applied
-                else []
-            )
             written, unchanged, foreign = await _write(
                 org,
                 namespace,
@@ -197,7 +192,11 @@ async def put_records(
                 Writer(actor=actor, source_class=source_class),
                 applied=None if kept is None else suppression.applied_ids(kept),
             )
-            retired = await store.retire(org, namespace, kind, origin, gone, naive_utc_now_ms())
+            retired = (
+                await _retire_gone(org, namespace, kind, origin, rows, set(distinct), applied)
+                if applied
+                else 0
+            )
     except leases.LeaseBusy:
         raise OverloadedError(
             "another write of these entity records is under way; retry", retry_after_s=30
@@ -230,7 +229,7 @@ async def put_records(
     return result
 
 
-async def _gone(
+async def _retire_gone(
     org: str,
     namespace: str,
     kind: str,
@@ -238,23 +237,37 @@ async def _gone(
     rows: Sequence[RecordInput],
     taken: Collection[str],
     applied: frozenset[str],
-) -> list[str]:
-    """The keys of the origin's live records stored in an `applied` partition that the
-    snapshot `rows` no longer holds: in no row of another partition, and in none the write
-    `taken` (a refused row counts as absent). Read before the write, so a record that moves
-    between two applied partitions is written again, never retired. ValidationError when
-    the origin holds more than PUT_ROWS_MAX live records: the diff is never partial."""
-    left_as_is = {r.key for r in rows if r.partition not in applied}
-    live = await store.live_of_origin(org, namespace, kind, origin, limit=PUT_ROWS_MAX + 1)
-    if len(live) > PUT_ROWS_MAX:
-        raise ValidationError(
-            f"the origin holds more than {PUT_ROWS_MAX} live records", reason="limit"
-        )
-    return [
-        row.key
-        for row in live
-        if row.partition in applied and row.key not in taken and row.key not in left_as_is
-    ]
+) -> int:
+    """Retire the origin's live records stored in an `applied` partition that the snapshot
+    `rows` no longer holds: in no row of another partition, and in none the write `taken`
+    (a refused row counts as absent), so a record that moved to another partition stays.
+    Every live record of the origin is read, a page at a time: a held partition keeps its
+    records live however many another one gains, so they may pass PUT_ROWS_MAX. Answers
+    the records retired."""
+    holds = {r.key for r in rows if r.partition not in applied}.union(taken)
+    at, retired = naive_utc_now_ms(), 0
+    async for page in _live_pages(org, namespace, kind, origin):
+        gone = [row.key for row in page if row.partition in applied and row.key not in holds]
+        retired += await store.retire(org, namespace, kind, origin, gone, at)
+    return retired
+
+
+async def _live_pages(
+    org: str, namespace: str, kind: str, origin: str
+) -> AsyncIterator[list[store.LiveRow]]:
+    """`origin`'s live records of `kind` in key order, PUT_ROWS_MAX at a time, each page
+    read on every replica's writes once the caller is done with the one before."""
+    after = ""
+    while True:
+        with sequential_reads():
+            page = await store.live_of_origin(
+                org, namespace, kind, origin, after=after, limit=PUT_ROWS_MAX
+            )
+        if page:
+            yield page
+        if len(page) < PUT_ROWS_MAX:
+            return
+        after = page[-1].key
 
 
 async def retire_origin(org: str, namespace: str, kind: str, origin: str) -> int:
@@ -267,22 +280,15 @@ async def retire_origin(org: str, namespace: str, kind: str, origin: str) -> int
         async with leases.cluster_lease(
             lease_name(org, namespace, kind), ttl_s=_LEASE_TTL_S, wait_s=LEASE_WAIT_S
         ):
-            while True:
-                with sequential_reads():
-                    live = await store.live_of_origin(
-                        org, namespace, kind, origin, limit=PUT_ROWS_MAX
-                    )
-                    keys = [row.key for row in live]
-                    done = await store.retire(
-                        org, namespace, kind, origin, keys, naive_utc_now_ms()
-                    )
-                retired += done
-                if len(live) < PUT_ROWS_MAX or not done:
-                    return retired
+            at = naive_utc_now_ms()
+            async for page in _live_pages(org, namespace, kind, origin):
+                keys = [row.key for row in page]
+                retired += await store.retire(org, namespace, kind, origin, keys, at)
     except leases.LeaseBusy:
         raise OverloadedError(
             "another write of these entity records is under way; retry", retry_after_s=30
         ) from None
+    return retired
 
 
 async def remove_expired(

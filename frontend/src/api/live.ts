@@ -102,6 +102,8 @@ export interface LiveCatalogueChange {
 /** A partition the removal guard holds: a refresh returned fewer of its rows than the keep
  *  ratio of its last accepted count, so its previous records stay current. */
 export interface HeldView {
+  /** The count the partition is held against: its last accepted count. */
+  accepted: number;
   /** The count the refresh returned, which a confirmation accepts. */
   proposed: number;
   first_held_at: string;

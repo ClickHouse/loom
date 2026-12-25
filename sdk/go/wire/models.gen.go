@@ -10543,6 +10543,7 @@ type HeldItemOut struct {
 
 // HeldView is a model used by Loom operations.
 type HeldView struct {
+	Accepted     int64  `json:"accepted"`
 	Proposed     int64  `json:"proposed"`
 	FirstHeldAt  string `json:"first_held_at"`
 	AgreeingRuns int64  `json:"agreeing_runs"`

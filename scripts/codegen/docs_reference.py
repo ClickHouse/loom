@@ -157,6 +157,12 @@ def _kind(op: Operation) -> str:
     return "idempotent" if op.replays else NO_REPLAY_KIND
 
 
+def _audited(op: Operation) -> bool:
+    """Whether a call of `op` leaves an `audit_log` row: the transport's, or one its
+    handler writes itself."""
+    return op.audit or op.audits_in_handler
+
+
 def contract_words(contract: int, maturity: str) -> str:
     """'contract 2 (stable)' once a number is set; the maturity alone ('experimental') while
     it is 0, which pins no schema. `loom.cli` holds the same function for its offline help."""
@@ -214,7 +220,7 @@ def render_operations() -> str:
                 f"| [`{op.name}`](operations/{group}.md#{_op_anchor(op.name)}) | "
                 f"{_cell(_op_summary(op, _TOOL_DESCRIPTIONS))} | "
                 f"{op.required_role.name.lower()} | {_kind(op)} | {listed} | "
-                f"{'yes' if op.audit else ''} |"
+                f"{'yes' if _audited(op) else ''} |"
             )
         out.append("")
     return "\n".join(out)
@@ -467,7 +473,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         if summary:
             out.append(prose(summary) + "\n")
         role = op.required_role.name.lower()
-        audited = " · audited" if op.audit else ""
+        audited = " · audited" if _audited(op) else ""
         # A hidden op's MCP part already says where it is served, or that it is not.
         listed = _mcp_hidden(op) or _listed_under_all(op)
         unlisted = "" if listed else " · not listed under the MCP `all` toolset"

@@ -831,7 +831,12 @@ def test_list_prints_each_catalogue_its_error_and_its_held_partitions(
     wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("loom.cli_live._age", lambda at: "3h")
-    held = {"proposed": 30, "first_held_at": "2026-12-01T10:00:00Z", "agreeing_runs": 1}
+    held = {
+        "accepted": 100,
+        "proposed": 30,
+        "first_held_at": "2026-12-01T10:00:00Z",
+        "agreeing_runs": 1,
+    }
     admin_card = {
         "operation": "accounts",
         "entity_kind": "account",
@@ -840,7 +845,8 @@ def test_list_prints_each_catalogue_its_error_and_its_held_partitions(
         "last_accepted_at": "2026-12-01T09:00:00Z",
         "last_error_text": "The run did not finish in time; make the operation faster.",
         "partitions": [
-            {"name": "eu", "rows": 100, "accepted_at": "2026-12-01T09:00:00Z", "held": held},
+            # The records stored, fewer than the count the partition is held against.
+            {"name": "eu", "rows": 97, "accepted_at": "2026-12-01T09:00:00Z", "held": held},
             {"name": "us", "rows": 150, "accepted_at": "2026-12-01T09:00:00Z"},
         ],
     }
@@ -849,7 +855,9 @@ def test_list_prints_each_catalogue_its_error_and_its_held_partitions(
         "entity_kind": "team",
         "state": "held",
         "rows": 40,
-        "partitions": [{"name": "", "rows": 40, "accepted_at": "", "held": held}],
+        "partitions": [
+            {"name": "", "rows": 40, "accepted_at": "", "held": {**held, "accepted": 40}}
+        ],
     }
     viewer_card = {"operation": "accounts", "entity_kind": "account", "state": "fresh", "rows": 9}
     rows = [
@@ -1314,7 +1322,7 @@ def test_field_names_match_the_generated_ops() -> None:
     card = {live.OPERATION_FIELD, live.PARTITIONS_FIELD, "entity_kind", "state", "rows"}
     assert card | {"last_accepted_at", "last_error_text"} <= _keys("LiveCatalogueState")
     assert {"name", "rows", live.HELD_FIELD} <= _keys("LiveCataloguePartition")
-    assert {"proposed", "first_held_at", "agreeing_runs"} <= _keys("HeldView")
+    assert {"accepted", "proposed", "first_held_at", "agreeing_runs"} <= _keys("HeldView")
     sent = {live.SOURCE_NAME_FIELD, live.OPERATION_FIELD, live.PARTITION_FIELD, live.PREVIEW_FIELD}
     assert sent <= _body(live.CONFIRM_OP)
     answered = {"accepted_rows", "proposed_rows", "would_retire", "confirmed"}

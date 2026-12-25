@@ -6078,20 +6078,21 @@ deleted ([retired records](../architecture/entity-identity.md#retired-records)).
 
 A catalogue no approved spec declares any more, on two reads of the declarations a refresh
 interval apart, is `removed`: its records retire at once, and are deleted once the history
-window has passed. Declared again, it waits for its first run (`first_run`).
+window has passed. Its counts go with them, so a catalogue declared again waits for its first
+run (`first_run`), whose every partition is accepted.
 
 `live.source.list` shows each source's catalogues in `catalogues`: the operation, the kind,
 the state (`awaiting_approval`, `first_run`, `fresh`, `held`, `stale` or `removed`), the record
 count, the times of the last accepted run and the last run, and the failures in a row. A
 namespace admin, who reads the spec waiting for approval in place of the approved one, also sees
-the declared columns, each partition's count and, for a [held](#a-held-partition) one, its held
-count, when it was first held and its agreeing runs, the last failure's code with a sentence
-saying what to change, and the counts of what was left out: duplicate keys, refused records by
-reason and contacts kept out. No count names a value. The dashboard's live source page shows the
-same, and the spec review lists the catalogue changes; `loom live source set-spec` prints them
-under the operation changes. `loom live source list` prints a line per catalogue under its
-source, and for an admin the last failure's sentence and each held partition with the command
-that previews its confirmation.
+the declared columns, each partition's count and, for a [held](#a-held-partition) one, the
+baseline it is held against, its held count, when it was first held and its agreeing runs, the
+last failure's code with a sentence saying what to change, and the counts of what was left out:
+duplicate keys, refused records by reason and contacts kept out. No count names a value. The
+dashboard's live source page shows the same, and the spec review lists the catalogue changes;
+`loom live source set-spec` prints them under the operation changes. `loom live source list`
+prints a line per catalogue under its source, and for an admin the last failure's sentence and
+each held partition with the command that previews its confirmation.
 
 Until every process runs the build that reads catalogues, `live.source.set_spec` with
 `catalogues` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) and no catalogue runs

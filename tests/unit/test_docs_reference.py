@@ -35,6 +35,18 @@ def test_every_operation_has_a_row() -> None:
     assert not missing, missing
 
 
+def test_an_op_whose_handler_writes_its_audit_row_reads_audited() -> None:
+    """Fails when the reference calls an op unaudited because its row is written by its
+    handler, strictly and before it changes anything, rather than by the transport."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["live.catalogue.confirm"]
+    assert op.audits_in_handler and not op.audit
+    [row] = [r for r in gen.render_operations().splitlines() if r.startswith(f"| [`{op.name}`](")]
+    assert row.endswith("| yes |"), row
+    assert " · audited · " in gen.render_group("live", [op])
+
+
 def test_every_group_field_page_is_current() -> None:
     pages = gen.render_group_pages()
     on_disk = {p.name for p in gen.GROUP_DIR.glob("*.md")}

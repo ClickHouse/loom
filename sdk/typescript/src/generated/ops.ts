@@ -17667,6 +17667,7 @@ export interface LiveCataloguePartition {
 }
 
 export interface HeldView {
+  accepted: number;
   proposed: number;
   first_held_at: string;
   agreeing_runs: number;
