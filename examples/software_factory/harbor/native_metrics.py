@@ -232,9 +232,8 @@ def measurements(raw: dict, trial: Path) -> dict:
                     raise ValueError("Native trajectory has conflicting tool call identifiers")
                 calls[key] = call
         if trace["budget_stopped"]:
-            # After a budget stop, a call counts only when the main stream or the trajectory
-            # records its result: Harbor omits empty output, and the main stream may not
-            # carry a subagent's calls.
+            # After a budget stop, a call counts only with a result in either source: Harbor
+            # omits empty output, and the main stream may lack a subagent's calls.
             calls = {key: call for key, call in calls.items() if key in answered}
     counts = (
         Counter(call["function_name"] for call in calls.values()) if calls is not None else None

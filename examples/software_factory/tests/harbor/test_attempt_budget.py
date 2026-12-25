@@ -219,9 +219,8 @@ class AttemptBudget(TestCase):
                 "arguments": {},
             }
 
-        # Harbor leaves out the observation of a call with empty output, so a main-stream
-        # result also counts. The helper calls stand for a subagent's, which only the
-        # trajectory records.
+        # The trajectory leaves out ran's observation, so only the main stream records its
+        # result. The helper calls stand for a subagent's, which only the trajectory records.
         trajectory = {
             "agent": {"name": "claude-code", "version": "2.1.326"},
             "steps": [

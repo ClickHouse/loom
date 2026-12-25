@@ -173,9 +173,7 @@ def summarize(trial):
                 )
             elif block.get("type") == "tool_result":
                 replies.setdefault(block["tool_use_id"], (event_index, block))
-    # Claude Code can stop before it runs a tool its last response asked for. After a
-    # budget stop, a request with no result stays in the calls and request events but
-    # is not counted as a call.
+    # After a budget stop, a request with no result is kept but not counted as a call.
     if final is not None:
         output["budget_stopped"] = final.get("subtype") == BUDGET_STOP
     unrun = set(calls) - set(replies) if output["budget_stopped"] else set()
