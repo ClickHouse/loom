@@ -480,17 +480,21 @@ def test_report_prints_the_state_line_and_a_refusal(
     assert capsys.readouterr().err.startswith("knowledge.vector_search_report → ")
 
 
+@pytest.mark.parametrize(
+    "detail",
+    [{"code": "UNKNOWN_OP", "message": "no such operation", "did_you_mean": []}, "Not Found"],
+)
 def test_report_against_a_server_without_the_op_exits_1(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], detail: object
 ) -> None:
-    """A build that predates the op answers its transport's 404, which names no Loom code."""
-    _report_server(monkeypatch, {"detail": "Not Found"}, status=404)
+    """A server without the op answers 404 `UNKNOWN_OP`, and an older build its
+    transport's 404, which names no Loom code."""
+    _report_server(monkeypatch, {"detail": detail}, status=404)
     args = _parse("report", "--org", "acme")
     assert args.func(args) == 1
-    assert capsys.readouterr().err.splitlines() == [
-        "knowledge.vector_search_report → HTTP 404 Not Found",
-        knowledge_source.UNSERVED_LINE.format(op=cli.REPORT_OP),
-    ]
+    assert capsys.readouterr().err.splitlines()[-1] == knowledge_source.UNSERVED_LINE.format(
+        op=cli.REPORT_OP
+    )
 
 
 def test_status_prints_the_threshold_line_of_a_reported_scope(

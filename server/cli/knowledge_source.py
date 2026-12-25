@@ -22,11 +22,11 @@ the SDK CLI's `loom sources retention` and `loom sources rules` change them late
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
 call. `sync-now` records a sync request and prints when its sync pass starts; with
-`--qualify` it waits for the source's qualification report and with `--retry` it re-queues
-the items given up by failure class (`server.cli.knowledge_source_sync`). `list` names
+`--qualify` it waits for the source's qualification report and with `--retry` it
+re-queues the items given up by failure class. Those flags, and the contract and sync
+health lines `list` prints, are in `server.cli.knowledge_source_sync`. `list` names
 on stderr each source archived, or to be archived, with its date and the replacements the
-caller reaches, each source's contract words and sync health, each source whose sync
-pass held a retirement, which `sync-now
+caller reaches, each source whose sync pass held a retirement, which `sync-now
 --accept-absent` accepts, and for a Slack source how far it follows Slack's deletions and
 edits, until when Slack limited it, each channel it stopped reading with the command that
 reads it again or removes it, and a token refused as revoked with when its copies are
@@ -1244,15 +1244,18 @@ def _principal(args: argparse.Namespace) -> tuple[str, str] | None:
     return token, org
 
 
-# Printed after the refusal line of a server that has no route for the op: a build that
-# predates the op answers its transport's 404 or 405.
+# Printed after the refusal line of a server that does not serve the op: it answers 404
+# `UNKNOWN_OP`, or, as an older build does, its transport's own 404 or 405.
 UNSERVED_LINE: Final = "this server does not serve {op}; try again after the upgrade"
 
 
 def no_route(status: int, detail: object) -> bool:
-    """Whether a refusal is the transport's own answer for a path it does not serve: a
-    Loom refusal's detail is an object with a code."""
-    return status in (404, 405) and not isinstance(detail, dict)
+    """Whether a refusal says the server does not serve the op: a 404 `UNKNOWN_OP`, or the
+    transport's own 404 or 405 for a path it has no route for, whose detail is not a Loom
+    refusal's object with a code."""
+    if status not in (404, 405):
+        return False
+    return not isinstance(detail, dict) or detail.get("code") == "UNKNOWN_OP"
 
 
 def _ask(
@@ -1654,12 +1657,18 @@ def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
 
 def _utc_minute(raw: Any) -> str:
     """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
+    return _utc_time(raw, "%Y-%m-%d %H:%M UTC")
+
+
+def _utc_time(raw: Any, form: str) -> str:
+    """An ISO time of an answer in UTC, formatted by `form`: UTC when it names no offset,
+    and as sent when it does not read."""
     try:
         at = datetime.fromisoformat(str(raw))
     except ValueError:
         return _one_line(str(raw))
     at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
+    return at.strftime(form)
 
 
 def _cancel_command(args: argparse.Namespace, name: str, change: dict[str, Any]) -> str:
@@ -2213,7 +2222,7 @@ def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
 def _cmd_sync_now(args: argparse.Namespace) -> int:
     from server.cli import knowledge_source_sync as sync
 
-    if why := sync.refusal(args):
+    if why := sync.flag_conflict(args):
         print(why, file=sys.stderr)
         return 2
     if args.qualify:
