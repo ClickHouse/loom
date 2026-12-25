@@ -350,8 +350,8 @@ async def test_over_mcp_the_least_graph_is_held_beside_the_items_as_loom_op_name
         return out
 
     # The call sends its `reply_chars`, so the widest-`reply_chars` padding is 2 characters
-    # per continuation. With none sent it is 24, which would hide the 34 `loom_op` adds,
-    # and this test would pass with the least graph measured as dumped.
+    # per continuation. With none sent it is 24, which covers most of the 34 `loom_op`
+    # adds, so this test would pass with the least graph measured as dumped.
     chars = 20_000
     arguments = {"items": [{"source_uri": u} for u in uris], "links": {"limit": 1}}
     inp = KnowledgeGetInput(org=ORG, namespace="pub", reply_chars=chars, **arguments)

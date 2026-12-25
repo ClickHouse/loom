@@ -19513,7 +19513,30 @@ in ClickHouse as before.
      `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
      check this rule.
 
-812. **Typed records, their conflicts and recalled turns store their class**
+812. **Over MCP a `knowledge.catalog` page and a `live.query` reply are measured as MCP
+     writes them** (no migration; no stored form, wire field or setting differs). Over
+     MCP N measures each live operation's `example` on a catalogue card as the
+     connection's listing names it, which through `loom_op` is 34 characters longer than
+     its dump, and a catalogue page's fields other than its entries as the reply sends
+     them, with the coverage sentence MCP writes on a line before the JSON. N measures a
+     `live.query` reply as dumped with what MCP adds from the request (each cut call's
+     `cut.next` as the listing names it, the audience echoed, the keys the op does not
+     read and the request's notes) and with the coverage sentence's line, and keeps 512
+     characters of room for the mentor's hint, which a routed call's share leaves too.
+     Over a connection that lists no `loom_query`, N's catalogue page holds fewer live
+     cards than N-1's and the least budget N names for a card of many operations is
+     larger, where N-1's page can pass its budget: the transport then refuses the least
+     budget N-1 named, or drops a card while the page's `next` reads on past it. Over
+     MCP N's `live.query` previews hold fewer rows than N-1's and the least budget it
+     names for a call's first row is larger, where an N-1 reply sent whole (`explain`,
+     the assistant toolset) can pass its budget and the transport drops a call with no
+     `next`. Over HTTP both builds measure a reply alike. A catalogue cursor names the
+     last entry served and a `live.query` page reads its handle by offset, which both
+     builds read alike, so the pages N and N-1 serve in turn join. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_budget.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+813. **Typed records, their conflicts and recalled turns store their class**
      (`409_record_turn_source_class.sql`, Postgres `162_record_source_class.sql`). Both
      add a `source_class` column, '' by default: to `loom.memory_records`,
      `loom.memory_record_versions` (with `memory_record_versions_mv`),
