@@ -20396,6 +20396,7 @@ class GrantsInviteOutput(TypedDict, total=False):
     url: NotRequired[str]
     expires_at: NotRequired[Optional[str]]
     emailed: NotRequired[bool]
+    signs_up: NotRequired[bool]
 
 
 class GrantsListInput(TypedDict, total=False):

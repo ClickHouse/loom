@@ -404,20 +404,21 @@ domain without a dot is refused, since no identity provider signs anyone in as i
 For a person whose tokens Loom does not mint at sign-in (an upstream gateway's,
 `loom mint-token`'s, or a trusted caller's on their behalf), a handle Loom has not seen
 yet is refused, and an email gets a link too, accepted by whoever opens it signed in.
-Only an admin through a grant makes one: an admin whose role there is only a token's
-claim is refused, as below. `grants.create` grants either as typed, for a subject the
-token's minter names. The `gateway` identity provider does not mark such a server: a
-password server with sign-up off infers it too, and there a grant by email would reach
-nobody.
+Only an admin through a grant or an org admin row makes one: an admin whose role there is
+only a token's claim is refused, as below. `grants.create` grants either as typed, for a
+subject the token's minter names. The `gateway` identity provider does not mark such a
+server: a password server with sign-up off infers it too, and there a grant by email would
+reach nobody.
 
-The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set, and
-only to an address an account of the namespace's org signs in with, whatever its domain.
-An invitation goes to a password account's address (its `contact_email`,
-`namespaces.holds_login_email`); a person granted at once by a verified email is sent a
+The server sends mail when `smtp_url`, `mail_from` and `public_base_url` are set. A link
+that admits a sign-up (below) goes to the invited address whoever holds it, since the person
+may have no account yet. Any other link goes only to an address a password account of the
+org signs in with (its `contact_email`, `namespaces.holds_login_email`), which accepts it: a
+namespace admin who is no org admin cannot have mail sent to people Loom knows nothing of,
+nor spend the org's mail on them. A person granted at once by a verified email is sent a
 notice that links to the page that shows the namespace: Documents for a collection,
-Repositories for a code namespace, the bug board for a tracker namespace, Memories for
-any other. Any other address gets no email: Loom knows no one there, and the inviter
-passes the link on.
+Repositories for a code namespace, the bug board for a tracker namespace, Memories for any
+other. With no mail, past a limit, or to any other address, the inviter passes the link on.
 
 A namespace's admins whose accounts have an email are told of a new `namespace.join`
 request there, or a member's request for a higher role, with a link to the page that
@@ -457,9 +458,9 @@ other does. No one is emailed about a request on a namespace with no admin: `org
 a token role with no account behind it, and a platform admin runs the deployment for every
 org.
 
-A password account's address is whatever its sign-up typed, unchecked: where sign-up is
-open, anyone can make an outside address count by signing up under it, and the limits
-below, not membership, then bound the mail that address gets.
+A link that admits a sign-up goes to whatever address its admin typed, and a password
+account's address is whatever its sign-up typed, unchecked, so the limits below, not
+membership, bound the mail an address gets.
 
 The server's mail is no relay for a namespace admin or a requester, whom any sign-up can
 make: it sends at most 100 emails an hour per org, which more sign-ups do not multiply,
@@ -498,25 +499,50 @@ so its own second press never lands there. The op keeps no stored answer
 (`replays=False`), so a repeat sent with the first call's idempotency key is answered by
 these rules too.
 
-An invitation never outlasts its maker's admin. Its maker is the account the admin
-rests on: the caller, or a delegated token's creator, whose live grant holds the token to
-it. `grants.invite` and `grants.accept_invite` both read that account's grants as the gate
-reads them (`authz.subject_grant_role`): on a collection its own, its groups' and
-everyone's, there or on a collection above; elsewhere its grant, or an inheriting service
-account's creator's. The maker's account must also be active and their subject not
-revoked, as for a token they delegated (`delegation.creator_account_active`,
-`revocation.is_revoked` at the time the link was made). Short of any of these, the link is
-not made, or admits nobody; a failed read answers 503, so the dashboard keeps the link. An
-admin whose token alone makes them one (a platform admin, an operator's token) holds no
-grant that a later read could tell from a revoked one, so they cannot make a link: an
-admin through a grant invites the person. The open invitations name each maker, and
-`grants.list_invites` marks a link whose maker does not stand now `stopped`: it admits
-nobody while they do not, and again if they come to stand again, as a delegated token
-does; only a cutoff of the maker's tokens after the link was made ends it. It stays listed
-until it is cancelled or expires.
+An invitation never outlasts its maker's admin. Its maker is the account the admin rests on:
+the caller, or a delegated token's creator, whose live grant holds the token to it.
+`grants.invite` and `grants.accept_invite` both read that account's grants as the gate reads
+them (`authz.subject_grant_role`): on a collection its own, its groups' and everyone's,
+there or on a collection above; elsewhere its grant, or an inheriting service account's
+creator's. A live org admin row of the org stands too (`org_admins.is_admin`), except on a
+personal collection, which is its owner's alone. The maker's account must also be active and
+their subject not revoked, as for a token they delegated
+(`delegation.creator_account_active`, `revocation.is_revoked` at the time the link was
+made). Short of any of these, the link is not made, or admits nobody; a failed read answers
+503, so the dashboard keeps the link. An admin whose token alone makes them one (a platform
+admin, an operator's token, an org admin where no org admin rows are kept) holds nothing a
+later read could tell from a revoked one, so they cannot make a link: an admin through a
+grant or an org admin row invites the person. A Postgres deployment with no router keeps no
+org admin rows, so there an org admin grants themselves admin on the namespace first. The
+open invitations name each maker, and `grants.list_invites` marks a link whose maker does
+not stand now `stopped`: it admits nobody while they do not, and again if they come to stand
+again, as a delegated token does; only a cutoff of the maker's tokens after the link was
+made ends it. It stays listed until it is cancelled or expires.
 
-Self sign-up makes accounts in `self_signup_org` only. On a password server, a link to a
-namespace of another org is accepted by an account an operator made there.
+A person with no account signs up through an org admin's link: `POST /v1/auth/self-signup`
+with `invite` (the link's secret), `invite_namespace` and `org` from the link is admitted in
+the link's org whatever `self_signup` and `self_signup_org` say, when the link's maker holds
+a live org admin row of that org, so an org admin adds people with no operator step. A
+sign-up makes a member of the whole org, who reads what the org shares with everyone and may
+join its open namespaces, so a namespace admin who is no org admin adds no one to it: their
+link admits a sign-up only where self-signup makes accounts in its org anyway (`self_signup`
+open and `self_signup_org` the link's org), and is refused otherwise
+(`SELF_SIGNUP_DISABLED`), before it is spent, for an account to accept. `grants.invite`
+answers `signs_up` by the same test, so the inviter knows which a link is. Both read the
+maker's org admin row with sequential consistency, as the check that the maker stands does,
+so a row just written on another replica counts. The dashboard's gate turns a refused
+sign-up to Sign in, with the link's org in its Org field. A Postgres deployment with no
+router keeps no org admin rows, so there self-signup's settings decide every link. Single
+sign-on refuses it as it refuses any sign-up, the deployment's or the link's org's, and
+there the person's first sign-in reaches the grant. On an org host the link's org must be
+the host's (`SIGNUP_ORG_FIXED`), as a password signs in there only to that org's accounts.
+The account's email is the invitation's: an email sent beside it must be the same, and one
+an account of the org holds already is refused (`EMAIL_IN_USE`). The request spends the link
+under its lease first, alone, so one link makes one account; then it makes the account under
+the sign-up's claims, and then grants the role as `grants.accept_invite` does and writes
+that op's audit row. A refused account (a name or an email in use) opens the link again; a
+failed grant opens it again only when no grant at or above its role stands. Without
+`invite`, sign-up keeps its settings.
 
 A password account's email is never verified, which is why an email reaches one only
 through an invitation: the link went to that address, and opening it proves the reader
@@ -735,7 +761,15 @@ One text serves agents and people, so there is no second copy to drift.
 - **The invitation's secret in the query string.** It would reach access logs and Referer
   headers.
 - **A list of email domains the server may mail.** It fits a company with one domain, not
-  an org whose members sign in under several; the org's accounts already say who is in it.
+  an org whose members sign in under several; the mail limits bound what any address gets.
+- **Mailing an org admin's link only to an address an account of the org holds.** A person
+  with no account would need an operator to make one before an org admin could add them.
+- **A sign-up through any open link.** Every account administers its own namespace, so any
+  member, or an agent with a token they delegated, could add people to the whole org with
+  sign-up off.
+- **Stamping a link with its maker's `org_admin` claim**, where no org admin rows are kept.
+  A later read could not tell that claim from one whose token was revoked, as for a link
+  only a token's claim makes.
 - **Binding acceptance to the invited address.** A password account has no verified email
   to compare, so only the link can prove the address was reached.
 - **Cancelling a maker's invitations when their grant is revoked.** A best-effort cascade

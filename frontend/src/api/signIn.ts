@@ -35,23 +35,36 @@ export async function loginWithPassword(identifier: string, password: string, or
   return readJson(r);
 }
 
-/** Mint a JWT for a chosen namespace. Returns 404 if LOOM_SELF_SIGNUP=off. */
+/** Mint a JWT for a chosen namespace. Returns null when LOOM_SELF_SIGNUP=off (404). With
+ *  `invite`, an invitation link's parts, the account is made in the link's org with the
+ *  invitation's email and accepts it; a link that admits nobody is an error, not null. */
 export async function selfSignup(
   namespace: string,
-  opts: { org?: string; ttl_days?: number; email?: string; password?: string } = {},
+  opts: {
+    org?: string;
+    ttl_days?: number;
+    email?: string;
+    password?: string;
+    invite?: { secret: string; org: string; namespace: string };
+  } = {},
 ): Promise<SelfSignupResponse | null> {
   const body: Record<string, unknown> = { namespace };
   if (opts.org) body["org"] = opts.org;
   if (opts.ttl_days) body["ttl_days"] = opts.ttl_days;
   if (opts.email) body["email"] = opts.email;
   if (opts.password) body["password"] = opts.password;
+  if (opts.invite) {
+    body["org"] = opts.invite.org;
+    body["invite"] = opts.invite.secret;
+    body["invite_namespace"] = opts.invite.namespace;
+  }
   const r = await fetch("/v1/auth/self-signup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal: boundedSignal(),
   });
-  if (r.status === 404) return null; // self-signup disabled
+  if (r.status === 404 && !opts.invite) return null; // self-signup disabled
   if (!r.ok) throw await apiErrorFromResponse(r);
   return readJson(r);
 }

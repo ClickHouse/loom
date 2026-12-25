@@ -766,11 +766,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         'an admin wants to add someone — "add bob@example.com as writer on X". '
         "A handle that owns an active namespace or holds a live grant, or an email "
         "verified for an account, is granted at once; any other email gets "
-        "a single-use invitation link to pass on (emailed only to an address an "
-        "account of the org signs in with, when the server sends mail), or, where "
-        "sign-in is single sign-on only, a grant as typed; any other "
-        "handle is refused. A request with no token, which only auth off serves, "
-        "grants any other handle or email as typed."
+        "a single-use invitation link to pass on, which an account accepts. The "
+        "answer's signs_up says whether the link also signs a new account up (its "
+        "maker is an org admin, or self-signup is open in the org); where the server "
+        "sends mail, such a link is emailed to the address, and any other only to an "
+        "address an account signs in with. Where sign-in is single sign-on only, the "
+        "email is granted as typed instead. Any other handle is refused. A request "
+        "with no token, which only auth off serves, grants any other handle or email "
+        "as typed."
     ),
     "grants.list_invites": (
         "List a namespace's open invitations: the address, role, maker and expiry "

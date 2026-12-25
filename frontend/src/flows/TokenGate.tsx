@@ -10,9 +10,9 @@ import { TabTrigger } from "../components/ui/TabTrigger";
 import { selfSignup, setToken, loginWithPassword } from "../api";
 import { SIGN_IN_FROM, markSignInStarted, type TokenClaims } from "../lib/boot";
 import { goToSso } from "../lib/navigation";
-import { errorRequestId } from "../lib/errors";
+import { ApiError, errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
-import { invitedNamespace } from "../lib/inviteLink";
+import { invitedNamespace, linkInAddress } from "../lib/inviteLink";
 import type { GateReason } from "../lib/state";
 import { Alert } from "../components/ui";
 import { docsUrl } from "../lib/docsLinks";
@@ -31,8 +31,11 @@ interface TokenGateProps {
  * Sign-in / sign-up gate.
  *
  * Sign in takes an email or namespace plus a password. The Sign up tab
- * shows only while self-signup is open (the server's `__LOOM_SELF_SIGNUP`
- * boot flag). No token surfaces: the server mints the JWT and the client
+ * shows while self-signup is open (the server's `__LOOM_SELF_SIGNUP`
+ * boot flag), or when the page was opened from an invitation link. The
+ * server decides whether the link admits a sign-up, which makes the account
+ * in the link's org with its role; one that admits none turns the gate to
+ * Sign in. No token surfaces: the server mints the JWT and the client
  * stores it without showing it. Operators who need a raw token use the
  * `loom mint-token` CLI, which is not exposed here.
  *
@@ -184,11 +187,16 @@ export function LinkTokenConfirm({
 }
 
 /** The gate's line under its title. Opened from an invitation link, which waits in the
- *  address until the person is in, the sign-in tab names it; the sign-up tab does not, since
- *  a new account lands in the sign-up org, maybe not the link's. */
+ *  address until the person is in, each tab names it: a sign-up through the link makes the
+ *  account in the link's org and accepts it. */
 function gateLine(mode: "signin" | "signup"): string {
-  if (mode === "signup") return "Create a private namespace for your agents.";
   const invited = invitedNamespace();
+  if (mode === "signup") {
+    if (invited === null) return "Create a private namespace for your agents.";
+    return invited
+      ? `Create an account to accept your invitation to ${invited}.`
+      : "Create an account to accept your invitation.";
+  }
   if (invited === null) return "Open your agent memory workspace.";
   return invited ? `Sign in to accept your invitation to ${invited}.` : "Sign in to accept your invitation.";
 }
@@ -208,13 +216,30 @@ function GateShell({ title, description, children }: { title: string; descriptio
   );
 }
 
+/** An invitation link whose sign-up the server refused, and who can add the person: an org
+ *  admin where org admin rows are kept, else only self-signup's settings. */
+function noNewAccount(): string {
+  const ask =
+    window.__LOOM_ORG_ADMIN_ROWS !== false
+      ? "ask an org admin to invite you"
+      : "ask the operator to open self-signup to this org";
+  return `This invitation adds no new account. Sign in with an existing account to accept it, or ${ask}.`;
+}
+
 function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   const [mode, setMode] = useState<"signin" | "signup">("signin");
   // Sign-in fields
   const [signinIdent, setSigninIdent] = useState("");
   const [signinPassword, setSigninPassword] = useState("");
-  // A link may name the org (the page an org's owner claim ends on does).
-  const [signinOrg, setSigninOrg] = useState(() => new URLSearchParams(window.location.search).get("org") ?? "");
+  // An invitation link in the address offers a sign-up whatever the server's sign-up says,
+  // with the account's email the invitation's. Whether the link admits one is the server's
+  // call (`self_signup` with `invite`).
+  const [invite] = useState(linkInAddress);
+  // A link may name the org: the page an org's owner claim ends on does, and so does an
+  // invitation link, which an account in its org accepts.
+  const [signinOrg, setSigninOrg] = useState(
+    () => new URLSearchParams(window.location.search).get("org") ?? invite?.org ?? "",
+  );
   // An org host names its own org; elsewhere a sign-in names one, or the default org.
   const onOrgHost = Boolean(window.__LOOM_HOST_ORG);
   // Sign-up fields
@@ -227,7 +252,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
   // Read availability off the boot snippet the dashboard handler templates in. The server knows
   // the answer; probing with a real signup for a throwaway namespace would be a read that
   // writes (it claims the namespace on a fresh instance).
-  const [signupAvailable] = useState<boolean>(() => window.__LOOM_SELF_SIGNUP !== false);
+  const [signupAvailable] = useState<boolean>(() => window.__LOOM_SELF_SIGNUP !== false || invite !== null);
 
   const validEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
 
@@ -262,7 +287,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
       setErr("Pick a name.");
       return;
     }
-    if (!validEmail(email)) {
+    if (!invite && !validEmail(email)) {
       setErr("Enter a valid email address.");
       return;
     }
@@ -274,14 +299,24 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
     setErr(null);
     setErrRequestId("");
     try {
-      const r = await selfSignup(ns, { email, password: signupPassword });
+      const r = invite
+        ? await selfSignup(ns, { password: signupPassword, invite })
+        : await selfSignup(ns, { email, password: signupPassword });
       if (r === null) {
         setErr("Sign-up is off on this instance. Ask your operator.");
         return;
       }
+      // The new account holds the invitation's role: no link is left to accept.
+      if (invite) history.replaceState(history.state, "", window.location.pathname + window.location.search);
       setToken(r.token);
       onLogin();
     } catch (e) {
+      if (invite && e instanceof ApiError && e.code === "SELF_SIGNUP_DISABLED") {
+        // The link is for an account that exists: it stays in the address to accept.
+        setMode("signin");
+        setErr(noNewAccount());
+        return;
+      }
       setErr(humanizeError(e));
       setErrRequestId(errorRequestId(e));
     } finally {
@@ -380,15 +415,17 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
                   <span className="font-mono">clickhouse-eng</span>.
                 </p>
               </div>
-              <TextField
-                id="gate-signup-email"
-                label="Email"
-                type="email"
-                value={signupEmail}
-                onChange={setSignupEmail}
-                placeholder="you@example.com"
-                autoComplete="email"
-              />
+              {!invite && (
+                <TextField
+                  id="gate-signup-email"
+                  label="Email"
+                  type="email"
+                  value={signupEmail}
+                  onChange={setSignupEmail}
+                  placeholder="you@example.com"
+                  autoComplete="email"
+                />
+              )}
               <div>
                 <PasswordField
                   id="gate-signup-password"
@@ -414,7 +451,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
                 htmlType="submit"
                 fillWidth
                 loading={busy}
-                disabled={busy || !name.trim() || !signupEmail.trim() || signupPassword.length < 8}
+                disabled={busy || !name.trim() || (!invite && !signupEmail.trim()) || signupPassword.length < 8}
               >
                 Sign up
               </Button>
@@ -438,7 +475,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
         )}
       </Panel>
 
-      {mode === "signup" && (
+      {mode === "signup" && !invite && (
         <p className="mt-3 text-xs text-text-muted">
           Loom does not verify email addresses. Operators should protect open sign-up with an auth proxy or private
           network.

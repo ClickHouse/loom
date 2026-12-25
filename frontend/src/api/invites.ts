@@ -1,8 +1,9 @@
 // Inviting a person to a namespace: a login handle that owns an active namespace or holds a
 // live grant, or a verified email, is granted at once; any other email gets a single-use
-// link, or a grant as typed where sign-in is single sign-on only. The server emails only an
-// address an account of the org signs in with: the link to a password account's, and a
-// notice to a person granted by a verified email. With auth off, any other person is granted as typed.
+// link, or a grant as typed where sign-in is single sign-on only. Where the server sends
+// mail, it emails a link that admits a sign-up (`signs_up`) to the invited address, any
+// other only to an address an account of the org signs in with, and a notice to a person
+// granted by a verified email. With auth off, any other person is granted as typed.
 // Wire shapes mirror server/identity/api/models_grants.py.
 import { post } from "../api";
 import type { GrantRole, Identity } from "../api";
@@ -21,6 +22,9 @@ export interface InviteResult {
   url: string;
   expires_at: string | null;
   emailed: boolean;
+  /** For `invited`: someone with no account can sign up through the link; otherwise only an
+   *  account accepts it. */
+  signs_up: boolean;
 }
 
 export interface OpenInvite {

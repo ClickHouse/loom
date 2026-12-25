@@ -1899,6 +1899,7 @@ jobs:
           tests/integration/test_bot_flags.py
           tests/integration/test_run_reads_pg.py
           tests/integration/test_namespace_invites_pg.py
+          tests/integration/test_invite_signup.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
           tests/integration/test_org_scim_pg.py

@@ -1,6 +1,7 @@
 // An invitation link (`/spaces#invite=<secret>&org=…&namespace=…`), taken out of the address
 // into this tab's session by Namespaces in your org, which offers to accept it. A password
-// sign-in reloads the page, fragment and all; single sign-on makes no link.
+// sign-in reloads the page, fragment and all, and a sign-up sends the link to make the account
+// that accepts it; single sign-on makes no link.
 
 import { NAMESPACE_NAME } from "./namespace";
 
@@ -24,7 +25,7 @@ export interface InviteLink {
 let held: InviteLink | null = null;
 
 /** The invitation link in the address, when it is whole. */
-function linkInAddress(): Omit<InviteLink, "keeper"> | null {
+export function linkInAddress(): Omit<InviteLink, "keeper"> | null {
   const { hash } = window.location;
   if (!hash.startsWith("#invite=")) return null;
   const p = new URLSearchParams(hash.slice(1));

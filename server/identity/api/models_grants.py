@@ -302,10 +302,14 @@ class GrantsInviteOutput(BaseModel):
     # On "invited": when the link stops working (UTC), `invite_ttl_seconds` after it was made.
     expires_at: datetime | None = None
     # True when the mail server took an email to `to`: the link, on "invited", or a notice
-    # of the grant, on "granted" by a verified email. False when no one in the org holds the
-    # address, the request has no token, the server sends no mail, a mail limit was reached
-    # or the send failed.
+    # of the grant, on "granted" by a verified email. False when the request has no token,
+    # the server sends no mail, the link signs nobody up (`signs_up`) and no account of the
+    # org signs in with the address, a mail limit was reached or the send failed.
     emailed: bool = False
+    # On "invited": whether someone with no account can sign up through the link, as its
+    # maker and the settings stand now: the maker is an org admin of the org, or self-signup
+    # makes accounts there. Otherwise only an account accepts it.
+    signs_up: bool = False
 
 
 class GrantsListInvitesInput(BaseModel):

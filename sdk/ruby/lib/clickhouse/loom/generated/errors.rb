@@ -665,6 +665,11 @@ module ClickHouse
       CODE = "INVALID_SCOPE"
     end
 
+    # `INVITE_EMAIL_MISMATCH`: Server code
+    class InviteEmailMismatch < Error
+      CODE = "INVITE_EMAIL_MISMATCH"
+    end
+
     # `KEY_HOLDS_FACT`: Server code
     class KeyHoldsFact < Error
       CODE = "KEY_HOLDS_FACT"
@@ -1734,6 +1739,7 @@ module ClickHouse
       "INVALID_IDENTIFIER" => InvalidIdentifier,
       "INVALID_LINK_RULES" => InvalidLinkRules,
       "INVALID_SCOPE" => InvalidScope,
+      "INVITE_EMAIL_MISMATCH" => InviteEmailMismatch,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KEY_IN_USE" => KeyInUse,
       "KEY_TAKEN" => KeyTaken,

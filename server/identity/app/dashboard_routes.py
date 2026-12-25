@@ -171,6 +171,7 @@ async def _page(request: Request, status_code: int = 200) -> Response:
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError
     from server.auth.single_user import single_user_subject
+    from server.core import org_admins
     from server.core.hosts import is_loopback_host
     from server.identity.app import org_find
 
@@ -229,6 +230,9 @@ async def _page(request: Request, status_code: int = 200) -> Response:
         f"window.__LOOM_ASSISTANT = {'true' if assistant_on else 'false'};"
         f"window.__LOOM_SSO = {'true' if sso else 'false'};"
         f"window.__LOOM_ORG_FIND = {'true' if org_find.served() else 'false'};"
+        # Where no org admin rows are kept, no invitation link signs a person up past
+        # self-signup's settings, so the dashboard sends nobody to an org admin for one.
+        f"window.__LOOM_ORG_ADMIN_ROWS = {'true' if org_admins.kept() else 'false'};"
         f"window.__LOOM_HOST_ORG = {_js_string(org_host.current())};"
         f"window.__LOOM_DEFAULT_NAMESPACE = {_js_string(default_ns)};"
         f"{auth_off_identity}"

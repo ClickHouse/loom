@@ -1,9 +1,12 @@
 """grants.invite gives a person a role by their handle or email: a grant for a handle that
 owns an active namespace or holds a live grant, or for a verified email, an invitation link
 for any other email, and a refusal for any other handle; with no token, as auth off serves,
-those are granted as typed. grants.accept_invite spends a link once, for the signed-in
-person, stamped as granted by the invitation's maker; a grant that fails opens it again,
-unless a grant at or above its role landed first."""
+those are granted as typed. A link stands on its maker's admin grant or live org admin row.
+grants.accept_invite spends a link once, for the signed-in person, stamped as granted by the
+invitation's maker; a grant that fails opens it again, unless a grant at or above its role
+landed first. A sign-up through an org admin's link spends it for the account it makes, in
+the link's org with the invitation's email, whatever self-signup's settings say; such a
+link is mailed to any address, and any other only to an account's."""
 
 from __future__ import annotations
 
@@ -72,6 +75,8 @@ class World:
         self.grant_lands = False
         # What each maker's grants make them on the namespace.
         self.maker_roles: dict[str, Role | None] = {"admin-ann": Role.ADMIN}
+        # Subjects holding a live org admin row of the org.
+        self.org_admins: set[str] = set()
         # Makers whose account is disabled, and subjects revoked outright.
         self.disabled: set[str] = set()
         self.revoked: set[str] = set()
@@ -80,8 +85,10 @@ class World:
         self.kinds: dict[str, str] = {}
         self.mail: list[dict[str, Any]] = []
         self.notices: list[dict[str, Any]] = []
-        # Addresses a password account of the org signs in with: the only ones a link is mailed to.
+        # Addresses a password account of the org signs in with: a namespace admin's link is
+        # mailed only to one of these.
         self.login_emails = {"robin@example.com"}
+        # The addresses and subjects whose accounts an invitation or a join request read.
         self.login_reads: list[str] = []
         self.can_send = True
         self.may_mail = True
@@ -200,6 +207,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         w.notices.append({"to": to, **kw})
         return True
 
+    async def is_admin(org: str, subject: str) -> bool:
+        return subject in w.org_admins
+
     async def holds_login_email(org: str, email: str, **_: Any) -> bool:
         w.login_reads.append(email)
         return email.lower() in w.login_emails
@@ -221,8 +231,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(mod, "invite_change", claimed)
     monkeypatch.setattr(mod.mail, "send_invite", send)
     monkeypatch.setattr(mod.mail, "send_notice", notice)
+    monkeypatch.setattr("server.core.org_admins.is_admin", is_admin)
     monkeypatch.setattr(mod.namespaces_repo, "holds_login_email", holds_login_email)
     monkeypatch.setattr(mod.mail, "can_send", lambda: w.can_send)
+    monkeypatch.setattr(settings, "self_signup", "off")
 
     async def may_mail(*a: Any) -> bool:
         if w.mail_error is not None:
@@ -431,18 +443,41 @@ async def test_an_email_no_account_holds_gets_a_link_kept_only_as_its_hash(world
 
 
 @pytest.mark.asyncio
-async def test_a_link_is_mailed_only_to_an_address_an_account_of_the_org_signs_in_with(
-    world: World,
-) -> None:
-    """Whatever its domain: an address a password account of the org signs in with is
-    mailed, and any other gets its link from the inviter, spending no mail limit."""
-    world.login_emails = {"contractor@gmail.example"}
-    out = await invite("Contractor@Gmail.example")
-    assert (out.outcome, out.emailed) == ("invited", True)
-    assert [m["to"] for m in world.mail] == ["contractor@gmail.example"]
+async def test_an_org_admins_link_is_mailed_to_an_address_no_account_holds(world: World) -> None:
+    """The person signs up through it, as the answer says: the mail is how the link reaches
+    them, under the mail limits; past one the link is still made, and the inviter passes it
+    on."""
+    world.org_admins = {"admin-ann"}
+    out = await invite("Stranger@Example.net")
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", True, True)
+    assert [m["to"] for m in world.mail] == ["stranger@example.net"]
+    assert world.mail_asked == [("o", "admin-ann", "stranger@example.net")]
+    world.may_mail = False
     out = await invite("stranger@example.net")
     assert (out.outcome, out.emailed, out.invite_id in world.invites) == ("invited", False, True)
+    assert len(world.mail) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_admins_link_is_mailed_only_to_an_address_an_account_signs_in_with(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever its domain: the link admits no sign-up, so it goes by mail only to an address
+    a password account of the org signs in with, which accepts it; any other gets it from
+    the inviter, spending no mail limit. Where self-signup makes accounts in the org, the
+    link signs its person up, and is mailed to any address."""
+    world.login_emails = {"contractor@gmail.example"}
+    out = await invite("Contractor@Gmail.example")
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", True, False)
+    assert [m["to"] for m in world.mail] == ["contractor@gmail.example"]
+    out = await invite("stranger@example.net")
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", False, False)
+    assert out.invite_id in world.invites
     assert len(world.mail) == 1 and len(world.mail_asked) == 1
+    monkeypatch.setattr(settings, "self_signup", "open")
+    monkeypatch.setattr(settings, "self_signup_org", "o")
+    out = await invite("stranger@example.net")
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", True, True)
 
 
 @pytest.mark.asyncio
@@ -493,11 +528,14 @@ async def test_a_notice_whose_namespace_cannot_be_read_counts_no_mail_limit(worl
 
 
 @pytest.mark.asyncio
-async def test_a_server_that_sends_no_mail_reads_no_membership(world: World) -> None:
-    """Nor counts a mail limit, for a link or for a grant's notice."""
+async def test_a_server_that_sends_no_mail_reads_no_login_email(world: World) -> None:
+    """Nor counts a mail limit, for a link or for a grant's notice; the answer still says
+    whether the link signs someone up."""
     world.can_send = False
+    world.org_admins = {"admin-ann"}
     out = await invite("robin@example.com")
     assert (out.outcome, out.emailed, out.invite_id in world.invites) == ("invited", False, True)
+    assert out.signs_up
     out = await invite("sso@example.com")
     assert (out.outcome, out.emailed) == ("granted", False)
     assert world.login_reads == [] and world.mail_asked == []
@@ -649,6 +687,24 @@ async def test_the_makers_grant_is_read_as_the_gate_reads_it(
     # Listed right after, the new link stands: a lagging read would mark it stopped.
     listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
     assert seen == [True, True] and [r.stopped for r in listed.rows] == [False]
+
+
+@pytest.mark.asyncio
+async def test_the_makers_org_admin_row_is_read_as_the_gate_reads_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An owner whose org admin row was just written on another replica invites someone
+    with no account: a lagging read would say the link signs nobody up, and mail no one."""
+    seen: list[bool] = []
+
+    async def is_admin(org: str, subject: str) -> bool:
+        seen.append(sequential_reads_active())
+        return sequential_reads_active()  # a replica that has not seen the row says no
+
+    monkeypatch.setattr("server.core.org_admins.is_admin", is_admin)
+    out = await invite("stranger@example.net")
+    assert (out.outcome, out.emailed, out.signs_up) == ("invited", True, True)
+    assert seen == [True]
 
 
 @pytest.mark.asyncio
@@ -890,7 +946,7 @@ async def test_an_admin_only_a_token_makes_makes_no_link(world: World) -> None:
     """A platform admin or an operator's token holds no grant a later read could tell
     from a revoked one."""
     world.maker_roles = {}
-    with pytest.raises(ValidationError, match="those of 'admin-ann' do not make them admin"):
+    with pytest.raises(ValidationError, match="neither makes 'admin-ann' admin there"):
         await invite("robin@example.com")
     assert world.invites == {} and world.mail_asked == []
 
@@ -906,6 +962,46 @@ async def test_a_delegated_tokens_link_stands_on_its_creators_admin(world: World
     with pytest.raises(NotFoundError, match="no longer stands behind it"):
         await accept(secret_of(out.link_path))
     assert world.grants == []
+
+
+@pytest.mark.asyncio
+async def test_an_org_admins_link_stands_on_their_live_org_admin_row(world: World) -> None:
+    """An org admin with no grant there invites through their row, read when the link is
+    made and again when it is accepted: once the row is revoked the link admits nobody,
+    and is listed stopped."""
+    world.org_admins = {"boss"}
+    signed_in("boss")
+    out = await invite("robin@example.com")
+    assert world.invites[out.invite_id].created_by == "boss"
+    world.org_admins.clear()
+    listed = await mod.handle_grants_list_invites(GrantsListInvitesInput(org="o", namespace="ns"))
+    assert [r.stopped for r in listed.rows] == [True]
+    signed_in("robin")
+    with pytest.raises(NotFoundError, match="no longer stands behind it"):
+        await accept(secret_of(out.link_path))
+    world.org_admins.add("boss")
+    assert (await accept(secret_of(out.link_path))).role == "writer"
+    assert [(g.subject, issuer) for g, issuer in world.grants] == [("robin", "boss")]
+
+
+@pytest.mark.asyncio
+async def test_an_org_admin_row_is_no_standing_on_a_personal_collection(world: World) -> None:
+    """A personal collection is its owner's alone: no org admin administers it."""
+    world.org_admins = {"boss"}
+    assert await mod._maker_admin("o", "col-q3", "boss") is True
+    assert await mod._maker_admin("o", "col-me-ann", "boss") is False
+    world.maker_roles["boss"] = Role.ADMIN
+    assert await mod._maker_admin("o", "col-me-ann", "boss") is True
+
+
+@pytest.mark.asyncio
+async def test_an_org_admins_link_stops_with_their_account(world: World) -> None:
+    world.org_admins = {"boss"}
+    world.disabled.add("boss")
+    signed_in("boss")
+    with pytest.raises(ValidationError, match="neither makes 'boss' admin there"):
+        await invite("robin@example.com")
+    assert world.invites == {}
 
 
 @pytest.mark.asyncio
@@ -2049,3 +2145,305 @@ async def test_a_users_erasure_takes_them_off_their_invitations(
     await saga_steps._step_revoke_grants_by_user("o", "42")
     left = world.invites[made.invite_id]
     assert (left.state, left.created_by) == ("cancelled", "")
+
+
+class SignupCH:
+    """The ClickHouse a sign-up reads and writes: the emails a password account of the org
+    holds, the names in use, and each insert."""
+
+    def __init__(self) -> None:
+        self.inserts: list[tuple[str, list[dict[str, Any]]]] = []
+        self.emails: set[str] = set()
+        self.names: set[str] = set()
+
+    async def query_one(self, sql: str, params: Any = None) -> Any:
+        if "count()" in sql:
+            return {"n": int(params["ce"] in self.emails)}
+        if "AS owner" in sql and params["ns"] in self.names:
+            return {"owner": params["ns"]}
+        return None
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **_: Any) -> None:
+        self.inserts.append((table, rows))
+
+    def accounts(self) -> list[tuple[str, str, str]]:
+        return [
+            (r["org"], r["namespace"], r["contact_email"])
+            for table, rows in self.inserts
+            if table == "loom.namespaces"
+            for r in rows
+        ]
+
+
+class _Req:
+    headers: dict[str, str] = {}
+    client = type("C", (), {"host": "10.0.0.1"})()
+
+
+@pytest.fixture
+def signup_ch(
+    world: World, monkeypatch: pytest.MonkeyPatch, auth_attempts: Any
+) -> Iterator[SignupCH]:
+    """Self-signup off, into another org than the link's; the link's maker, an org admin of
+    its org, signed in to make it, and the sign-up sent with no token."""
+    from server.auth import self_signup as ss
+    from tests.unit.claims_fake import memory_claims
+
+    memory_claims(monkeypatch)  # the sign-up's own claims, without a lock table in the fake
+    monkeypatch.setattr(settings, "self_signup", "off")
+    monkeypatch.setattr(settings, "self_signup_org", "dev")
+    monkeypatch.setattr(settings, "oauth_login_provider", "password")
+    monkeypatch.setattr(revocation, "_loaded", True)
+    world.org_admins = {"admin-ann"}
+    fake = SignupCH()
+    monkeypatch.setattr(ss, "get_client", lambda: fake)
+    world.audits = []  # type: ignore[attr-defined]
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        world.audits.append({"event_type": event_type, **kw})  # type: ignore[attr-defined]
+        return ""
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    yield fake
+
+
+async def signup(secret: str, **kw: Any) -> Any:
+    """A sign-up through the link, sent with no token; the link's maker is signed in
+    again after it."""
+    from server.auth import self_signup as ss
+
+    body = {
+        "namespace": "jo",
+        "password": "hunter2hunter2",
+        "org": "o",
+        "invite": secret,
+        "invite_namespace": "ns",
+    }
+    set_current_auth(None)
+    try:
+        return await ss.self_signup(ss.SelfSignupInput(**(body | kw)), _Req())  # type: ignore[arg-type]
+    finally:
+        signed_in("admin-ann")
+
+
+async def signup_refusal(secret: str, **kw: Any) -> dict[str, Any]:
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as refused:
+        await signup(secret, **kw)
+    detail: dict[str, Any] = refused.value.detail  # type: ignore[assignment]
+    return {"status": refused.value.status_code, **detail}
+
+
+@pytest.mark.asyncio
+async def test_a_sign_up_through_an_org_admins_link_is_admitted_in_its_org_with_sign_up_off(
+    world: World, signup_ch: SignupCH
+) -> None:
+    """Outside `self_signup_org`, with LOOM_SELF_SIGNUP off: the account takes the
+    invitation's email, and the same request spends the link for it and gives it the
+    role, as granted by the link's maker."""
+    secret = secret_of((await invite("Jo@Example.com")).link_path)
+    out = await signup(secret)
+    assert (out.org, out.subject, out.namespace) == ("o", "jo", "jo")
+    assert signup_ch.accounts() == [("o", "jo", "jo@example.com")]
+    assert [(g.subject, g.role, issuer) for g, issuer in world.grants] == [
+        ("jo", "writer", "admin-ann")
+    ]
+    spent = world.invites[domain.invite_id(secret)]
+    assert (spent.state, spent.accepted_by) == ("accepted", "jo")
+    assert [(a["event_type"], a["actor"], a["subject"]["role"]) for a in world.audits] == [  # type: ignore[attr-defined]
+        ("grants.accept_invite", "human:jo", "writer")
+    ]
+    # A spent link admits no second sign-up.
+    with pytest.raises(NotFoundError, match="admits nobody"):
+        await signup(secret, namespace="jo-again")
+    assert len(signup_ch.accounts()) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_used_expired_or_cancelled_link_admits_no_sign_up(
+    world: World, signup_ch: SignupCH
+) -> None:
+    for state in ("accepted", "cancelled", "expired"):
+        out = await invite(f"{state}@example.com")
+        made = world.invites[out.invite_id]
+        if state == "expired":
+            world.invites[out.invite_id] = replace(made, expires_at=int(time.time()) - 1)
+        else:
+            world.invites[out.invite_id] = replace(made, state=state)
+        with pytest.raises(NotFoundError, match="admits nobody"):
+            await signup(secret_of(out.link_path))
+    # A secret no invitation holds, and one to another namespace, admit nobody either.
+    with pytest.raises(NotFoundError):
+        await signup("not-a-secret")
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    with pytest.raises(NotFoundError):
+        await signup(secret, invite_namespace="other")
+    assert signup_ch.accounts() == [] and world.grants == []
+
+
+@pytest.mark.asyncio
+async def test_a_link_whose_maker_no_longer_stands_admits_no_sign_up(
+    world: World, signup_ch: SignupCH
+) -> None:
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    world.maker_roles["admin-ann"] = Role.WRITER
+    world.org_admins.clear()
+    with pytest.raises(NotFoundError, match="no longer stands behind it"):
+        await signup(secret)
+    assert signup_ch.accounts() == [] and world.invites[domain.invite_id(secret)].state == "open"
+
+
+@pytest.mark.asyncio
+async def test_an_email_that_holds_an_account_is_refused_and_the_link_stays_open(
+    world: World, signup_ch: SignupCH
+) -> None:
+    """As a sign-up without a link is: the person signs in and accepts it instead."""
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    signup_ch.emails.add("jo@example.com")
+    refused = await signup_refusal(secret)
+    assert (refused["status"], refused["code"]) == (409, "EMAIL_IN_USE")
+    assert signup_ch.accounts() == [] and world.grants == []
+    assert world.invites[domain.invite_id(secret)].state == "open"
+
+
+@pytest.mark.asyncio
+async def test_a_taken_name_leaves_the_link_open_whoever_holds_it(
+    world: World, signup_ch: SignupCH
+) -> None:
+    """The name's holder already holds the role there: the link was not given to them, so
+    it opens again for the person it was made for."""
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    signup_ch.names.add("carol")
+    held = GrantsCreateInput(org="o", namespace="ns", subject="carol", role="admin")
+    world.grants.append((held, None))
+    refused = await signup_refusal(secret, namespace="carol")
+    assert (refused["status"], refused["code"]) == (409, "NAMESPACE_CLAIMED")
+    assert world.invites[domain.invite_id(secret)].state == "open"
+    assert (await signup(secret)).subject == "jo"
+
+
+@pytest.mark.asyncio
+async def test_an_email_sent_with_a_link_must_be_its_own(world: World, signup_ch: SignupCH) -> None:
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    refused = await signup_refusal(secret, email="someone@example.com")
+    assert (refused["status"], refused["code"]) == (400, "INVITE_EMAIL_MISMATCH")
+    assert world.invites[domain.invite_id(secret)].state == "open"
+    assert (await signup(secret, email=" JO@example.com ")).subject == "jo"
+    assert signup_ch.accounts() == [("o", "jo", "jo@example.com")]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_grant_after_the_sign_up_opens_the_link_again(
+    world: World, signup_ch: SignupCH
+) -> None:
+    """The account is made; the person signs in and accepts the link again."""
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    world.grant_error = BackendUnavailableError("down")
+    with pytest.raises(BackendUnavailableError):
+        await signup(secret)
+    assert signup_ch.accounts() == [("o", "jo", "jo@example.com")]
+    assert world.invites[domain.invite_id(secret)].state == "open"
+    world.grant_error = None
+    signed_in("jo")
+    assert (await accept(secret)).role == "writer"
+
+
+@pytest.mark.asyncio
+async def test_without_a_link_sign_up_keeps_its_settings(world: World, signup_ch: SignupCH) -> None:
+    refused = await signup_refusal("", invite_namespace="", email="jo@example.com")
+    assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")
+    # A secret is sent with the namespace it names and the link's org.
+    refused = await signup_refusal("s3cret", invite_namespace="")
+    assert (refused["status"], refused["code"]) == (422, "VALIDATION_FAILED")
+    refused = await signup_refusal("s3cret", org=None)
+    assert (refused["status"], refused["code"]) == (422, "VALIDATION_FAILED")
+    assert signup_ch.accounts() == []
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_admins_link_admits_a_sign_up_only_where_self_signup_does(
+    world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin of the namespace who is no org admin adds no account to the org: with sign-up
+    off its link is refused before it is spent, and stays open for an account to accept.
+    Where self-signup makes accounts in the link's org, the link signs its person up."""
+    world.org_admins.clear()
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    refused = await signup_refusal(secret)
+    assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")
+    assert "maker is no org admin of this org" in refused["message"]
+    monkeypatch.setattr(settings, "self_signup", "open")
+    refused = await signup_refusal(secret)  # into `self_signup_org` only, which is another
+    assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")
+    assert signup_ch.accounts() == [] and world.grants == []
+    assert [w.state for w in world.writes] == ["open"]
+    monkeypatch.setattr(settings, "self_signup_org", "o")
+    assert (await signup(secret)).subject == "jo"
+    assert [(g.subject, issuer) for g, issuer in world.grants] == [("jo", "admin-ann")]
+
+
+@pytest.mark.asyncio
+async def test_where_no_org_admin_rows_are_kept_the_refusal_names_self_signup(
+    world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Postgres deployment with no router: self-signup's settings decide every link, so
+    the refusal sends nobody to an org admin."""
+    from server.core import org_admins
+
+    monkeypatch.setattr(org_admins, "kept", lambda: False)
+    world.org_admins.clear()
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    refused = await signup_refusal(secret)
+    assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_DISABLED")
+    assert "self-signup makes no account in this org" in refused["message"]
+    assert "ask the operator to open self-signup to this org" in refused["message"]
+    assert "org admin" not in refused["message"]
+    assert world.invites[domain.invite_id(secret)].state == "open"
+
+
+@pytest.mark.asyncio
+async def test_on_an_org_host_a_link_signs_up_in_the_hosts_org_only(
+    world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a password sign-in there reads only the host's accounts: an account of another org
+    could not be used on the page it signed up from."""
+    from server.auth import org_host
+
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    monkeypatch.setattr(org_host, "current", lambda: "acme")
+    refused = await signup_refusal(secret)
+    assert (refused["status"], refused["code"]) == (403, "SIGNUP_ORG_FIXED")
+    assert signup_ch.accounts() == [] and world.invites[domain.invite_id(secret)].state == "open"
+    monkeypatch.setattr(org_host, "current", lambda: "o")
+    assert (await signup(secret)).org == "o"
+
+
+@pytest.mark.asyncio
+async def test_an_org_that_signs_in_through_its_own_identity_provider_admits_no_sign_up(
+    world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The org the link names decides, as for any sign-up: a link made before its org
+    signed in only through its own provider makes no password account there."""
+    from server.auth import org_connections
+
+    async def sso_only(org: str) -> bool:
+        return org == "o"
+
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    monkeypatch.setattr(org_connections, "sso_only", sso_only)
+    refused = await signup_refusal(secret)
+    assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_SSO")
+    assert signup_ch.accounts() == [] and world.invites[domain.invite_id(secret)].state == "open"
+
+
+@pytest.mark.asyncio
+async def test_under_single_sign_on_a_link_admits_no_sign_up(
+    world: World, signup_ch: SignupCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Single sign-on makes no link, and one made before it admits no password account."""
+    secret = secret_of((await invite("jo@example.com")).link_path)
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    refused = await signup_refusal(secret)
+    assert (refused["status"], refused["code"]) == (404, "SELF_SIGNUP_SSO")
+    assert world.invites[domain.invite_id(secret)].state == "open"
