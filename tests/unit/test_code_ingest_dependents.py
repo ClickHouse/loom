@@ -155,12 +155,26 @@ class _Repo:
         self.calls.append(("misses", list(names), limit))
         return [m for m in self.misses if m["callee_name"] in names][:limit]
 
+    async def live_miss_paths_for_names(self, org, ns, names, *, after, limit):
+        return sorted(
+            {m["path"] for m in self.misses if m["callee_name"] in names and m["path"] > after}
+        )[:limit]
+
     async def name_candidates(self, org, ns, names):
         self.calls.append(("names", list(names)))
         return {n: self.table[n] for n in names if n in self.table}
 
     async def live_edges_to_symbols(
-        self, org, ns, ids, *, tier="treesitter", edge_kinds=None, max_confidence=None, limit=5000
+        self,
+        org,
+        ns,
+        ids,
+        *,
+        tier="treesitter",
+        edge_kinds=None,
+        max_confidence=None,
+        after="",
+        limit=5000,
     ):
         self.calls.append(("edges_to", list(ids), tuple(edge_kinds or ()), max_confidence))
         rows = [
@@ -170,7 +184,8 @@ class _Repo:
             if (max_confidence is None or r["confidence"] <= max_confidence)
             and (edge_kinds is None or r["edge_kind"] in edge_kinds)
         ]
-        return sorted(rows, key=lambda r: (r["path"], r["line"]))[:limit]
+        paths = sorted({r["path"] for r in rows if r["path"] > after})
+        return [{"path": path} for path in paths[:limit]]
 
     async def insert_rows(self, table, rows):
         self.inserts.append((table, rows))
@@ -443,10 +458,76 @@ def test_cap_queues_overflow_merges_and_bounds_the_pending_queue() -> None:
     assert [p for p, _ in seen] == ["src/00.cpp", "src/01.cpp"], "deterministic head"
     assert deps.candidates == 6 and deps.reingested == 2
     detail = json.loads(repo.state[d.PENDING_KEY]["detail"])
-    assert detail["paths"] == ["src/02.cpp", "src/03.cpp", "src/04.cpp", "src/05.cpp"]
+    assert detail["paths"] == ["src/zz.cpp", "src/02.cpp", "src/03.cpp", "src/04.cpp"]
     assert repo.state[d.PENDING_KEY]["value"] == "4"
-    assert deps.queued == 4 and deps.pending_total == 4 and deps.dropped == 1
-    assert detail["dropped_total"] == 3 and detail["head"] == SHA[:12]
+    assert deps.queued == 3 and deps.pending_total == 4 and deps.scans == 1
+    assert detail["dropped_total"] == 2 and detail["head"] == SHA[:12]
+    assert _drain(repo, 4) == detail["paths"]
+    assert _drain(repo, 1) == ["src/05.cpp"]
+    assert not _drain(repo, 1)
+
+
+def _drain(repo: _Repo, budget: int) -> list[str]:
+    seen, show_file, ingest_file = _fakes()
+    asyncio.run(
+        d.drain_pending(
+            repo,
+            "o",
+            "n",
+            head=SHA,
+            git_dir="/g",
+            budget=budget,
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model="m",
+        )
+    )
+    return [p for p, _ in seen]
+
+
+def test_large_retirement_and_ambiguity_read_all_target_batches() -> None:
+    ids = [f"s{i:04}" for i in range(1001)]
+    repo = _Repo(
+        edges_to={
+            ids[-1]: [_edge("a.cpp", ids[-1])],
+            "z": [_edge("b.cpp", "z"), _edge("c.cpp", "z", 1)],
+        },
+        table={"func": [(key, "func", "function") for key in [*ids[:-1], "z"]]},
+    )
+    delta = d.CommitDelta(symbols_tombstoned=set(ids), names_added={"func"})
+    (_, deps), seen = _run(repo, delta)
+    assert [p for p, _ in seen] == ["a.cpp", "b.cpp"]
+    assert deps.reingested == 2
+    assert [len(c[1]) for c in repo.calls if c[0] == "edges_to"] == [1000, 1, 1000, 1]
+
+
+def test_large_import_fanout_resumes_from_the_last_durable_path(monkeypatch) -> None:
+    from server.code.domain.extract.treesitter import file_symbol_id
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 5000)
+    key = file_symbol_id("lib.ts")
+    callers = [f"client{i:04}.ts" for i in range(5002)]
+    repo = _Repo(edges_to={key: [_edge(p, key, 1, "includes") for p in callers]})
+    delta = d.CommitDelta(touched_paths={"lib.ts"})
+    (_, deps), seen = _run(repo, delta, max_files=0)
+    assert not seen and (deps.pending_total, deps.scans) == (5000, 1)
+    assert not _drain(repo, 0)
+    # A worker that only understands the path queue drains the first page.
+    repo.state[d.PENDING_KEY] = {"value": "0", "detail": '{"paths":[]}'}
+    assert _drain(repo, 1) == [callers[-2]]
+    assert _drain(repo, 1) == [callers[-1]]
+    assert not _drain(repo, 1)
+
+
+def test_full_closure_read_revisits_every_declined_path() -> None:
+    repo = _Repo(misses=[_miss("func", f"{i}.cpp") for i in range(4)])
+    delta = d.CommitDelta(names_removed={"func"})
+    (_, deps), seen = _run(repo, delta, closure_max_sites=1, max_files=1, pending_max=1)
+    assert [p for p, _ in seen] == ["0.cpp"]
+    assert deps.scans == 1
+    assert _drain(repo, 1) == ["1.cpp"]
+    assert _drain(repo, 2) == ["2.cpp", "3.cpp"]
+    assert not _drain(repo, 2)
 
 
 def test_reextract_skips_missing_paths_and_counts_failures() -> None:
@@ -1487,7 +1568,7 @@ async def test_a_queue_write_keeps_a_record_made_while_it_ran(writer: str) -> No
 
     repo.all_state = all_state  # type: ignore[method-assign]
     if writer == "enqueue":
-        await d.enqueue_pending(repo, "o", "n", ["src/r.cpp"], head=SHA, pending_max=10)
+        await d.enqueue_pending(repo, "o", "n", ["src/r.cpp"], head=SHA, pending_max=10, pages=[])
     else:
         _seen, show_file, ingest_file = _fakes()
         await d.drain_pending(
@@ -2001,3 +2082,60 @@ async def test_the_record_keeps_its_revision_while_it_owes_anything() -> None:
     await d.settle_owed(repo, "o", "n", {"b": []})
     await d.owe(repo, "o", "n", {"c": []}, sha="C")
     assert (set(_owed(repo)), d.owed_revision(repo.state)) == ({"c"}, "C")
+
+
+def test_deferred_lookups_survive_a_failed_page_write_and_replay(monkeypatch) -> None:
+    from server.code.domain.extract.treesitter import file_symbol_id
+
+    monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 1)
+    key = file_symbol_id("provider.ts")
+    repo = _Repo(edges_to={key: [_edge(p, key, 1, "includes") for p in ("a.ts", "b.ts")]})
+    delta = d.CommitDelta(touched_paths={"provider.ts"})
+    for _ in range(2):
+        (_, deps), seen = _run(repo, delta, stop_after=0)
+        assert not seen and deps.pending_total == 0 and deps.scans == 1
+    assert not repo.calls
+    with patch.object(repo, "set_state", side_effect=ConnectionError("write failed")):
+        with pytest.raises(ConnectionError):
+            _drain(repo, 1)
+    assert _drain(repo, 1) == ["a.ts"]
+    assert _drain(repo, 1) == ["b.ts"]
+    assert not _drain(repo, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_drain_keeps_a_path_queued_again_while_the_batch_runs() -> None:
+    repo = _Repo()
+    await d.write_pending(repo, "o", "n", ["src/a.cpp"], head=SHA)
+    _, show_file, _ = _fakes()
+
+    async def changed_again(*args, **kwargs):
+        await d.enqueue_pending(
+            repo, "o", "n", ["src/a.cpp"], head="d" * 40, pending_max=1, pages=[]
+        )
+        return SimpleNamespace()
+
+    result = await d.drain_pending(
+        repo,
+        "o",
+        "n",
+        head=SHA,
+        git_dir="/g",
+        budget=1,
+        show_file=show_file,
+        ingest_file=changed_again,
+        embedding_model="m",
+    )
+    assert result.files == result.remaining == 1
+    paths, detail = await d.read_pending(repo, "o", "n")
+    assert paths == ["src/a.cpp"] and detail["head"] == "d" * 12
+
+
+def test_a_full_cursor_record_leaves_the_first_lookup_intact(monkeypatch) -> None:
+    monkeypatch.setattr(d, "_SCAN_BYTES", 4300)
+    repo = _Repo()
+    _run(repo, d.CommitDelta(symbols_tombstoned={"x"}), stop_after=0)
+    with pytest.raises(RuntimeError, match="queue full"):
+        _run(repo, d.CommitDelta(symbols_tombstoned={"y" * 150}), stop_after=0)
+    paths, detail = asyncio.run(d.read_pending(repo, "o", "n"))
+    assert paths == [] and [scan.keys for scan in detail["scans"]] == [("x",)]

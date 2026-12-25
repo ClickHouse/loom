@@ -612,14 +612,31 @@ adds, removes or re-signs a symbol changes the edges of untouched files that nam
 A Python, TypeScript or JavaScript module can also re-export a different definition
 without changing any symbol. Loom follows live `includes` edges back to importers of
 each changed module. This can revisit an importer after a body-only edit. It cannot
-find an import that never resolved to a file. Each reverse lookup reads at most 5,000
-edges for up to 1,000 module IDs.
+find an import that never resolved to a file.
 
-`code/app/index/dependents.py` re-extracts the affected files' edges at the same
-commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
-`code_index_state` (`dependents_pending`) and drains through reconciliation, or on
-every `code_ingest` pass while reconciliation is off. A
-reconciliation that re-ingests, backfills or tombstones files at the branch head changes
+`server/code/app/index/dependent_pages.py` looks up the paths of live edges for up
+to 1,000 targets at a time. A file that calls a target thousands of times takes
+one place on the page. When the closure pass fills its site limit, the same walk
+checks the remaining declined sites for the names it considered. The commit
+spends up to eight reverse reads on 5,000 paths, with one path of lookahead per
+read. Each read has limits of 10 seconds, 2 million rows, 256 MiB each for
+input and memory, and 16 MiB for the result. A read that exceeds a limit fails
+the step and leaves the work owed.
+
+`server/code/app/index/dependents.py` re-extracts the affected files' edges at the
+same commit, up to `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES`. The overflow waits in
+`code_index_state` and drains through reconciliation, or on every `code_ingest`
+pass while reconciliation is off. The `dependents_pending` queue keeps up to
+`LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` paths. For the rest, `dependents_scans`
+holds the lookup keys and the last path covered. A drain with an empty queue
+stores one page of paths before advancing its cursor, staging one path at a
+time with the queue limit at zero. A restart can repeat a page. The cursor
+record has a 2 MiB limit including space reserved for paths. An overfull record
+fails the step. `code.index_status` warns while repairs remain.
+The value of `dependents_scans` counts pending lookups. Its `since` records
+when the backlog began in Unix seconds.
+
+A reconciliation that re-ingests, backfills or tombstones files at the branch head changes
 the name table the same way, so it runs the same step over the files it changed, under
 the same caps. Before each write, a commit's round of files and a reconciliation's batch
 record those files' symbols in their own `code_index_state` row (`dependents_owed`), which

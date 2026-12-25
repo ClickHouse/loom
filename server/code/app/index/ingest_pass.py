@@ -913,8 +913,8 @@ async def _drain_pending_unscheduled(
     try:
         from server.code.app.index.dependents import read_pending
 
-        queued, _detail = await read_pending(repo, cfg.org, cfg.namespace)
-        if not queued:
+        queued, detail = await read_pending(repo, cfg.org, cfg.namespace)
+        if not queued and not detail.get("scans"):
             return
         if budget is not None and budget.exhausted():
             result.cut(f"{cfg.namespace}:retire@pending/{len(queued)}", cfg=cfg)
@@ -1163,6 +1163,11 @@ async def _maybe_reconcile(
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
                     "dependents_drained": drained.files if drained else 0,
+                    "dependents_scans": (
+                        deps.scans
+                        if deps is not None and deps.enqueued
+                        else (drained.scans if drained else 0)
+                    ),
                     "dependents_pending": (
                         deps.pending_total
                         if deps is not None and deps.enqueued

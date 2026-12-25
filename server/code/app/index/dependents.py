@@ -20,7 +20,8 @@ closes that hole per commit, bounded:
                      touched files are derived in sequence against a name
                      table the same commit is still changing.
                      Capped per commit; the overflow waits in code_index_state
-                     `dependents_pending` and drains through reconcile.
+                     as paths in `dependents_pending` or reverse lookups in
+                     `dependents_scans`. Reconciliation drains both.
     re-extraction    ingest_file(edges_only=True) at the same commit: content
                      unchanged, so chunks/symbols/file row are untouched and
                      only edges + declined sites are re-derived and key-diffed
@@ -45,17 +46,17 @@ import logging
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from itertools import batched
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
+from uuid import uuid4
 
+from server.code.app.index.dependent_pages import PAGE_PATHS, PYTHON_EXTS, Page, Scan, first_pages
 from server.code.domain.extract.edges_treesitter import (
     REPO_WIDE_CONFIDENCE,
     candidates_for_call,
 )
 from server.code.domain.extract.lang_typescript import IMPORT_EXTS
-from server.code.domain.extract.py_member_reads import READ_DEPENDENCY
-from server.code.domain.extract.treesitter import file_symbol_id
+from server.code.domain.index.state import DEPENDENTS_SCANS_KEY
 from server.code.store.index import CodeRepo, build_row
 from server.core import leases
 from server.core.ch import own_write_reads
@@ -67,11 +68,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.code_index.dependents")
 
-_PYTHON_EXTS = (".py", ".pyi")
-_BINDING_EXTS = (*_PYTHON_EXTS, *IMPORT_EXTS)
-_TARGET_EDGE_KINDS = ("calls", "inherits", "fixture_use", "reads", READ_DEPENDENCY)
+_BINDING_EXTS = (*PYTHON_EXTS, *IMPORT_EXTS)
 
 PENDING_KEY = "dependents_pending"
+# Bound the detail every namespace state reader can receive. An overfull
+# record leaves the commit owed until the drain frees space.
+_SCAN_BYTES = 2 * 1024 * 1024
 # The reconcile's record of the symbols its writers are about to change (path ->
 # `[name, symbol_id]` pairs as they were before the write), kept until the dependents
 # step over them has run. Once a write lands its path is no longer stale, so this record
@@ -131,7 +133,7 @@ class DependentsResult:
     queued: int = 0  # overflow written to dependents_pending this commit
     enqueued: bool = False  # the overflow was merged into the queue; pending_total is its size
     pending_total: int = 0  # size of the queue after this commit
-    dropped: int = 0  # overflow beyond code_ingest_dependents_pending_max
+    scans: int = 0  # reverse lookups with paths still to read
     edges_new: int = 0
     edges_tombstoned: int = 0
     misses_new: int = 0
@@ -211,14 +213,31 @@ def split_by_cap(paths: list[str], cap: int) -> tuple[list[str], list[str]]:
 
 
 async def read_pending(repo: Any, org: str, ns: str) -> tuple[list[str], dict[str, Any]]:
-    state = await repo.all_state(org, ns)
-    row = state.get(PENDING_KEY) or {}
-    try:
-        detail = json.loads(str(row.get("detail") or "{}"))
-    except ValueError:
-        detail = {}
+    with own_write_reads():
+        state = await repo.all_state(org, ns)
+    detail = json.loads(str((state.get(PENDING_KEY) or {}).get("detail") or "{}"))
+    scans = json.loads(str((state.get(DEPENDENTS_SCANS_KEY) or {}).get("detail") or "{}"))
+    detail["scans"] = [
+        Scan(kind, tuple(keys), after) for kind, keys, after in scans.get("scans", [])
+    ]
+    detail["since"] = scans.get("since")
     paths = [str(p) for p in (detail.get("paths") or []) if p]
     return paths, detail
+
+
+async def _write_scans(repo: Any, org: str, ns: str, scans: list[Scan], since: int | None) -> None:
+    # Older workers replace PENDING_KEY whole. Their drains leave this row alone.
+    detail = json.dumps(
+        {
+            "since": (since or int(time.time())) if scans else None,
+            "scans": [(scan.kind, scan.keys, scan.after) for scan in scans],
+        }
+    )
+    # Leave room for each scan to advance to a longer source path.
+    reserve = sum(max(0, 4096 - len(json.dumps(scan.after))) for scan in scans)
+    if len(detail) + reserve > _SCAN_BYTES:  # json.dumps escapes non-ASCII
+        raise RuntimeError("dependents scan queue full, retry after drain")
+    await repo.rewrite_state(org, ns, DEPENDENTS_SCANS_KEY, str(len(scans)), detail=detail)
 
 
 async def write_pending(
@@ -237,6 +256,7 @@ async def write_pending(
         str(len(paths)),
         detail=json.dumps(
             {
+                "batch": uuid4().hex,
                 "at": int(time.time()),
                 "head": head[:12],
                 "paths": paths,
@@ -297,11 +317,10 @@ async def settle_owed(repo: Any, org: str, ns: str, resolved: Mapping[str, Any])
 
 
 @asynccontextmanager
-async def _owed_claim(org: str, ns: str) -> AsyncIterator[None]:
-    """The record's writers, one at a time in every process (the worker's reconcile,
-    `loom code reconcile --heal`): each rewrites the row from what it read, so two that
-    read it together would each drop the other's paths."""
-    name = f"code.dependents_owed/{quote(org, safe='')}/{quote(ns, safe='')}"
+async def _record_claim(org: str, ns: str, key: str) -> AsyncIterator[None]:
+    """Serialize each record's read and rewrite across manual heals and workers.
+    Queue writers also hold the queue claim while advancing its cursors."""
+    name = f"code.{key}/{quote(org, safe='')}/{quote(ns, safe='')}"
     async with leases.holding(name, ttl_s=30, wait_s=10) as held:
         if not held:
             raise leases.LeaseBusy(name)
@@ -316,7 +335,7 @@ async def _rewrite_owed(
     *,
     sha: str = "",
 ) -> None:
-    async with _owed_claim(org, ns):
+    async with _record_claim(org, ns, OWED_KEY):
         with own_write_reads():  # the previous holder's row may sit on another replica
             state = await repo.all_state(org, ns)
         current = owed_in(state)
@@ -329,23 +348,45 @@ async def _rewrite_owed(
 
 
 async def enqueue_pending(
-    repo: Any, org: str, ns: str, overflow: list[str], *, head: str, pending_max: int
+    repo: Any,
+    org: str,
+    ns: str,
+    overflow: list[str],
+    *,
+    head: str,
+    pending_max: int,
+    pages: list[Page],
 ) -> tuple[int, int, int]:
-    """Merge `overflow` into the queue; (queued now, queue size, dropped now)."""
-    existing, detail = await read_pending(repo, org, ns)
-    merged = sorted(set(existing) | set(overflow))
-    dropped = max(0, len(merged) - int(pending_max))
-    merged = merged[: int(pending_max)]
-    queued = len(set(merged) - set(existing))
-    await write_pending(
-        repo,
-        org,
-        ns,
-        merged,
-        head=head,
-        dropped_total=int(detail.get("dropped_total") or 0) + dropped,
-    )
-    return queued, len(merged), dropped
+    """Keep earlier entries. A full queue leaves a cursor at the first unqueued path."""
+    async with _record_claim(org, ns, PENDING_KEY):
+        existing, detail = await read_pending(repo, org, ns)
+        extra = sorted(set(overflow) - set(existing))
+        # Let an outstanding scan refill the queue before more commits do.
+        scans: list[Scan] = detail["scans"]
+        room = 0 if scans else max(0, pending_max - len(existing))
+        queued, unqueued = extra[:room], set(extra[room:])
+        # A path already in the drain may need a second repair at this head.
+        # Change the batch id even when no path was added.
+        if queued or set(overflow).intersection(existing):
+            await write_pending(
+                repo,
+                org,
+                ns,
+                existing + queued,
+                head=head,
+                dropped_total=int(detail.get("dropped_total") or 0),
+            )
+        more = [scan for page in pages if (scan := page.resume(unqueued))]
+        if more:
+            # Replaying a commit after a lost acknowledgement must not grow
+            # the queue. A second edit can invalidate an earlier path again.
+            cursors: dict[tuple[str, tuple[str, ...]], str] = {}
+            for scan in [*scans, *more]:
+                key = scan.kind, scan.keys
+                cursors[key] = min(cursors.get(key, scan.after), scan.after)
+            scans = [Scan(kind, keys, after) for (kind, keys), after in cursors.items()]
+            await _write_scans(repo, org, ns, scans, detail["since"])
+        return len(queued), len(existing) + len(queued), len(scans)
 
 
 # ---------------------------------------------------------------------------
@@ -510,25 +551,6 @@ async def _reextract_one(
 # ---------------------------------------------------------------------------
 
 
-async def _module_dependents(repo: Any, org: str, ns: str, modules: list[str]) -> list[str]:
-    """A re-export can switch declarations while both definitions remain live.
-    The importer's include edge names the module even when its call points elsewhere.
-    Import edges can fill a 5,000-row read before it reaches a Python type reader.
-    Give those dependencies their own lookup, separate from retired symbols too."""
-    paths: set[str] = set()
-    for batch in batched(modules, 1000):
-        ids = {path: file_symbol_id(path) for path in batch}
-        python = [key for path, key in ids.items() if path.endswith(_PYTHON_EXTS)]
-        for targets, kinds in (
-            (list(ids.values()), ["includes"]),
-            (python, list(_TARGET_EDGE_KINDS)),
-        ):
-            if targets:
-                rows = await repo.live_edges_to_symbols(org, ns, targets, edge_kinds=kinds)
-                paths.update(str(row["path"]) for row in rows)
-    return sorted(paths)
-
-
 async def run_for_commit(
     repo: Any,
     org: str,
@@ -633,43 +655,32 @@ async def run_for_commit(
         if (str(m["callee_name"]), str(m["path"]), int(m["line"]), str(m["from_symbol_id"]))
         not in resolved_keys
     ]
-    tomb_ids = sorted(delta.symbols_tombstoned)
-    tomb_paths = (
-        [
-            str(r["path"])
-            for r in await repo.live_edges_to_symbols(
-                org,
-                ns,
-                tomb_ids,
-                edge_kinds=list(_TARGET_EDGE_KINDS),
-            )
-        ]
-        if tomb_ids
-        else []
-    )
     ambiguous_ids = sorted(
         {c[0] for n in added if len(name_table.get(n, [])) > 1 for c in name_table[n]}
     )
-    amb_paths = (
-        [
-            str(r["path"])
-            for r in await repo.live_edges_to_symbols(
-                org,
-                ns,
-                ambiguous_ids,
-                edge_kinds=["calls"],
-                max_confidence=0.65,
-            )
-        ]
-        if ambiguous_ids
-        else []
-    )
+    with own_write_reads():
+        pages = await first_pages(
+            repo,
+            org,
+            ns,
+            modules=modules,
+            tomb_ids=sorted(delta.symbols_tombstoned),
+            ambiguous_ids=ambiguous_ids,
+            names=names,
+            miss_paths=miss_paths,
+            misses_full=len(misses) >= closure_max_sites,
+            stop_after=stop_after,
+        )
+
+    def source(*kinds: str) -> list[str]:
+        return [path for page in pages if page.scan.kind in kinds for path in page.paths]
+
     paths, by_source = derive_dependents(
         delta,
-        miss_paths=miss_paths,
-        tombstoned_edge_paths=tomb_paths,
-        binding_paths=await _module_dependents(repo, org, ns, modules),
-        ambiguous_edge_paths=amb_paths,
+        miss_paths=source("misses"),
+        tombstoned_edge_paths=source("retired"),
+        binding_paths=source("imports", "readers"),
+        ambiguous_edge_paths=source("ambiguous"),
     )
     now, overflow = split_by_cap(paths, max_files)
     deps = await reextract_paths(
@@ -688,15 +699,16 @@ async def run_for_commit(
     deps.candidates = len(paths)
     deps.by_source = by_source
     overflow.extend(deps.retry_paths)
-    if overflow:
+    if overflow or any(page.more for page in pages):
         deps.enqueued = True
-        deps.queued, deps.pending_total, deps.dropped = await enqueue_pending(
+        deps.queued, deps.pending_total, deps.scans = await enqueue_pending(
             repo,
             org,
             ns,
             overflow,
             head=commit_sha,
             pending_max=pending_max,
+            pages=pages,
         )
     deps.ms = int((time.monotonic() - t1) * 1000)
     return closure, deps
@@ -708,6 +720,36 @@ class DrainResult:
     skipped: int = 0
     errors: int = 0
     remaining: int = 0
+    scans: int = 0
+
+
+async def _stage_scan(repo: Any, org: str, ns: str, head: str) -> tuple[list[str], dict[str, Any]]:
+    """Publish the next page to the path queue before advancing its cursor.
+    A crash between writes can repeat paths, never skip them."""
+    from server.settings import settings
+
+    async with _record_claim(org, ns, PENDING_KEY):
+        paths, detail = await read_pending(repo, org, ns)
+        scans: list[Scan] = detail["scans"]
+        if paths or not scans:
+            return paths, detail
+        size = max(1, min(PAGE_PATHS, settings.code_ingest_dependents_pending_max))
+        with own_write_reads():
+            page = await scans[0].read(repo, org, ns, size)
+        if page.paths:
+            await write_pending(
+                repo,
+                org,
+                ns,
+                page.paths,
+                head=head,
+                dropped_total=int(detail.get("dropped_total") or 0),
+            )
+        rest = scans[1:]
+        if cursor := page.resume(set()):
+            rest.append(cursor)
+        await _write_scans(repo, org, ns, rest, detail["since"])
+        return await read_pending(repo, org, ns)
 
 
 async def drain_pending(
@@ -728,8 +770,13 @@ async def drain_pending(
     back. Called by reconcile ahead of its stale-path heal, inside the
     heal's own per-pass budget."""
     paths, detail = await read_pending(repo, org, ns)
-    out = DrainResult(remaining=len(paths))
-    if not paths or budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
+    out = DrainResult(remaining=len(paths), scans=len(detail["scans"]))
+    if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
+        return out
+    if not paths and out.scans:
+        paths, detail = await _stage_scan(repo, org, ns, head)
+        out.scans = len(detail["scans"])
+    if not paths:
         return out
     denylist = await load_rules() if load_rules is not None else None
     now, rest = paths[:budget], paths[budget:]
@@ -748,13 +795,19 @@ async def drain_pending(
     )
     out.files, out.skipped, out.errors = res.reingested, res.skipped, res.errors
     rest.extend(sorted(res.retry_paths))
+    async with _record_claim(org, ns, PENDING_KEY):
+        current, latest = await read_pending(repo, org, ns)
+        out.scans = len(latest["scans"])
+        if current != paths or latest.get("batch") != detail.get("batch"):
+            out.remaining = len(current)
+            return out
+        await write_pending(
+            repo,
+            org,
+            ns,
+            rest,
+            head=head,
+            dropped_total=int(detail.get("dropped_total") or 0),
+        )
     out.remaining = len(rest)
-    await write_pending(
-        repo,
-        org,
-        ns,
-        rest,
-        head=head,
-        dropped_total=int(detail.get("dropped_total") or 0),
-    )
     return out
