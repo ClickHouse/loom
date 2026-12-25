@@ -9,13 +9,14 @@ from.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
 import pytest
 
 from server.auth import oidc
-from server.auth.issuer_check import response_issuer_ok
+from server.auth.issuer_check import advertises_response_issuer, response_issuer_ok
 from server.settings import settings
 
 _ISS = "https://idp.example.com"
@@ -52,8 +53,21 @@ def test_an_authorization_response_names_its_issuer_exactly(
     assert response_issuer_ok(iss, expected=_ISS, advertised=advertised) is ok
 
 
+@pytest.mark.parametrize(
+    "value, advertised",
+    [(True, True), ("true", True), (1, True), (False, False), ("", False), (None, False)],
+)
+def test_metadata_advertises_the_parameter_by_any_truthy_value(
+    value: Any, advertised: bool
+) -> None:
+    """The broker and the conformance client read the flag alike, failing closed."""
+    flag = "authorization_response_iss_parameter_supported"
+    metadata = {} if value is None else {flag: value}
+    assert advertises_response_issuer(metadata) is advertised
+
+
 @pytest.fixture
-def discovery(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def discovery(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """The identity provider's discovery document, served to the broker as it is when
     read."""
     monkeypatch.setattr(settings, "oidc_issuer", _ISS)
