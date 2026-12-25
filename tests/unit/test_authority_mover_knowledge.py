@@ -20,7 +20,7 @@ import pytest
 
 from server.cli import authority_mover as mover
 from server.core import ch_params, content_keys, pg
-from server.knowledge.domain.sealed_documents import open_document
+from server.knowledge.domain.document_heads import slim_head
 from server.knowledge.domain.serving import Serving, serves
 from server.knowledge.store import datasets, pg_datasets, pg_documents
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, build_document_row
@@ -155,8 +155,9 @@ async def test_a_document_converts_to_the_head_the_postgres_authority_writes(
 ) -> None:
     """Fails when the mover's head of a ClickHouse document differs from the head a
     Postgres-authority commit of the writer's row stores, in any column but its commit time
-    and the chunks it records. The commit's row is sealed and the mover's plain, as the boot
-    seals it later: they are compared opened."""
+    and the chunks it records. The commit's head holds no text, and the mover's holds it
+    plain until the first boot's text copy step stores it without (`slim_head`): they are
+    compared as that step leaves them."""
     written = _document(**over)
     org, ns, uri, version, revision, deleted, user_id, stored, *_chunks = await _committed(
         monkeypatch, written
@@ -170,7 +171,7 @@ async def test_a_document_converts_to_the_head_the_postgres_authority_writes(
         "deleted": deleted,
         "user_id": user_id,
     }
-    assert head["row"] == open_document(stored, KEY)
+    assert slim_head(head["row"]) == stored
     assert head["committed_at"] == datetime(2030, 3, 17, 17, 46, 40, 123456, tzinfo=UTC)
     assert (head["chunks_revision"], head["chunks_version"]) == (None, None)
 

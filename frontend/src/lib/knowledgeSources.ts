@@ -1334,9 +1334,10 @@ export function digestPrefix(digest: string): string {
 /** knowledge.source.inspect: the source and the documents it wrote. */
 export interface KnowledgeSourceDetail extends KnowledgeSource {
   documents: KnowledgeSourceDocument[];
-  /** The source's card: its description, tags, authority grade and archive, and to a
-   *  namespace admin its item descriptions and tags. Absent from an older server, and null
-   *  when the cards could not be read. */
+  /** The source's card: its description, tags, authority grade and archive, whether its
+   *  documents are derived, and to a namespace admin its item descriptions and tags and the
+   *  id of its owner webhook, "" for none. Absent from an older server, and null when the
+   *  cards could not be read. */
   card?: Partial<SourceCardSummary> | null;
   /** What the subject that assigned a source wrote for it, answered to that subject alone:
    *  the host's connection and its generation, the approved profile, how the items are
@@ -1558,7 +1559,7 @@ export function accessCountsLine(
   const missing = source.access_missing ?? 0;
   const kept = source.withheld_n1 ?? 0;
   if (stale > 0) parts.push(`${stale} copies withheld because their access list is older than its bound`);
-  if (missing > 0) parts.push(`${missing} documents not stored because they have no list`);
+  if (missing > 0) parts.push(`${missing} documents not stored because they have no usable list`);
   if (kept > 0) parts.push(`${kept} kept back by the worker`);
   return parts.join("; ");
 }
@@ -1707,8 +1708,10 @@ export interface KnowledgeSourceTranscription {
   daily_quota_hours: number;
   fits: boolean;
   files_counted: number;
-  /** Some lengths were estimated, or the listing stopped short: the hours are a floor. */
+  /** The hours are an estimate: some lengths were estimated from file size, or a
+   *  recording scope's count was scaled from the people read. */
   estimated: boolean;
+  /** The hours are a floor: the count stopped short or left something out. */
   cut: boolean;
   backfill_hours: number;
   /** A recording source's backfill in days; null for a Drive source. */
@@ -5235,9 +5238,10 @@ const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_c
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
  *  (recording) hours, days and cost, and a warning when the quota does not cover a window;
  *  in place of them one warning when no transcriber, or no price, would take the media.
- *  "At least" in place of "about" for a floor, else "at most" for a recording source that
- *  keeps the store's own meeting transcripts, with a line saying why. With none, the one
- *  line saying it could not be read (`unread`), else []. */
+ *  "At least" in place of "about" for a floor (`cut`), "about" for an estimate
+ *  (`estimated`), else "at most" for a recording source that keeps the store's own meeting
+ *  transcripts, with a line saying why. With none, the one line saying it could not be
+ *  read (`unread`), else []. */
 export function transcriptionLines(
   t: KnowledgeSourceTranscription | null | undefined,
   unread = false,
@@ -5272,7 +5276,7 @@ export function transcriptionLines(
         warning: true,
       },
     ];
-  const about = t.cut || t.estimated ? "at least" : t.meeting_transcripts ? "at most" : "about";
+  const about = t.cut ? "at least" : t.meeting_transcripts && !t.estimated ? "at most" : "about";
   const window = projectedDays(t.window_days ?? 0);
   const quota = `this namespace transcribes up to ${projectedHours(t.daily_quota_hours)} a day.`;
   const lines: TranscriptionLine[] = [
@@ -5785,7 +5789,17 @@ export interface SourceCaller {
 
 /** One item of a worker source's row menu. `reason`: why it cannot be used now. */
 export interface SourceAction {
-  action: "edit-assignment" | "edit-selection" | "pause" | "resume" | "sync" | "accept-absent" | "retire";
+  action:
+    | "edit-assignment"
+    | "edit-selection"
+    | "pause"
+    | "resume"
+    | "sync"
+    | "accept-absent"
+    | "link"
+    | "unlink"
+    | "unlink-reader"
+    | "retire";
   reason?: string;
 }
 
@@ -5807,8 +5821,9 @@ export function acceptAbsentOnly(managedBy: string): string {
 }
 
 /** The items a worker source's row offers this caller, in menu order; none for any other
- *  source, and for a caller with no standing on a source that holds no retirement. It
- *  decides only what to offer: the server authorizes each call and its refusal is shown.
+ *  source, and for a caller with no standing on a source that holds no retirement and is
+ *  no team source. It decides only what to offer: the server authorizes each call and its
+ *  refusal is shown.
  *  - A source worker's registration, to its owner holding the writer role or to the
  *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire. To
  *    that owner alone, Edit selection first, when the entry carries the registration's
@@ -5825,9 +5840,17 @@ export function acceptAbsentOnly(managedBy: string): string {
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
  *    sends none does not serve them. A registration's also need its `worker` block: a
  *    worker row the server reads as neither kind carries none, and is only removed.
- *  - A closed place: Retire alone. */
+ *  - A team source, which is a registration that reads live and whose `access_rule`
+ *    states `current_team_access`, before Retire: Link and Unlink to every caller the
+ *    entry does not name as its owner, and Unlink a reader to the place's administrator,
+ *    the owner included. No answer says whether the caller holds a link, so both are
+ *    listed. A paused registration states another rule, so its row lists none of them.
+ *  - A closed place: Retire, after a team source's two unlinks. */
 export function sourceActions(
-  s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync">,
+  s: Pick<
+    KnowledgeSource,
+    "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync" | "access_rule"
+  >,
   caller: SourceCaller,
 ): SourceAction[] {
   const kind = workerKind(s);
@@ -5837,8 +5860,16 @@ export function sourceActions(
     kind === "assigned"
       ? registrant || caller.platformAdmin
       : caller.admin || (s.owned_by_caller === true && caller.writer);
-  const retire: SourceAction[] = retires ? [{ action: "retire" }] : [];
-  if (caller.closed) return retire;
+  const team =
+    kind === "registered" && s.worker?.mode === "live" && s.access_rule?.reader_policy === "current_team_access";
+  const member = team && s.owned_by_caller !== true;
+  const unlinks: SourceAction[] = [
+    ...(member ? [{ action: "unlink" } as const] : []),
+    ...(team && caller.admin ? [{ action: "unlink-reader" } as const] : []),
+  ];
+  // What a closed place still serves, and every menu's end.
+  const last: SourceAction[] = [...unlinks, ...(retires ? [{ action: "retire" } as const] : [])];
+  if (caller.closed) return last;
   const pauses =
     typeof s.paused === "boolean" &&
     (kind === "assigned" ? registrant && (s.paused ? caller.admin : caller.writer) : retires && !!s.worker);
@@ -5854,7 +5885,8 @@ export function sourceActions(
     ...(pauses ? [{ action: s.paused ? "resume" : "pause" } as const] : []),
     ...(syncs ? [{ action: "sync", ...(reason ? { reason } : {}) } as const] : []),
     ...(held ? [{ action: "accept-absent", ...(acceptReason ? { reason: acceptReason } : {}) } as const] : []),
-    ...retire,
+    ...(member ? [{ action: "link" } as const] : []),
+    ...last,
   ];
 }
 
@@ -6120,7 +6152,13 @@ export const ASSIGNED_ROWS = {
   limit: "Document limit",
   manager: "Assigned by",
   prefix: "Address prefix",
+  derived: "Derived",
+  ownerWebhook: "Erasure notice",
 } as const;
+/** What the Derived row says of a source whose card says its documents are derived. */
+export const DERIVED_LINE = "Rows are produced from Loom reads; each declares what it came from.";
+/** What the Erasure notice row says, to a namespace admin, of a source with an owner webhook. */
+export const OWNER_WEBHOOK_LINE = "Notifies its owner on erasure.";
 /** The document limit of an assigned source that has none. */
 export const NO_DOCUMENT_LIMIT = "None";
 
@@ -6400,7 +6438,29 @@ export interface AssignmentDraft {
   /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
   trust: string;
   trustUnit: "hours" | "minutes";
+  /** Of a table or push source: the webhook told of an erasure of its documents, "" for
+   *  none, and whether its documents are produced from Loom reads. */
+  ownerWebhook: string;
+  derived: boolean;
 }
+
+/** The reader of a source whose documents the owner's own service sends (`PushSession`
+ *  in the SDKs), and the profile digest every push source is assigned with: SHA-256 of
+ *  `loom push contract 1`, as the server and the SDKs hold it. */
+export const PUSH_READER = "push";
+export const PUSH_PROFILE_DIGEST = "496002fa3640d826b415861a8df681f4efbd74b85c29cbcf9c63dcceae4e8ed6";
+
+/** What the push choice fills in: a push source is assigned with its reader, its digest
+ *  and the one listed item `*`, its whole set. */
+export const PUSH_ASSIGNMENT = {
+  reader: PUSH_READER,
+  profileDigest: PUSH_PROFILE_DIGEST,
+  selection: "listed",
+  container: "*",
+} as const satisfies Partial<AssignmentDraft>;
+
+/** The readers whose sources name an owner webhook and may say they are derived. */
+export const OWNER_READERS: readonly string[] = ["table", PUSH_READER];
 
 /** Seconds in words, as a whole number of hours, else of minutes. */
 export function durationWords(seconds: number): string {
@@ -6426,6 +6486,8 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     access: "namespace",
     trust: "",
     trustUnit: "hours",
+    ownerWebhook: "",
+    derived: false,
   };
 }
 
@@ -6444,9 +6506,21 @@ export const ASSIGN_WORDS = {
     `Only an admin of ${title} assigns a source to a worker subject there: the account is now My connected account.`,
   workerSubject: "Worker subject",
   workerSubjectNote: "The subject of the agent that reads the source. It cannot be your own.",
+  sender: "Who sends the documents",
+  senderWorker: "A worker the host runs",
+  senderPush: "Push (owner's service)",
+  senderPushHint:
+    "Your own service sends the documents with PushSession. The reader, the profile digest and the one item * are filled in; the connection reference is a label of your own.",
   reader: "Reader",
   readerNote:
-    "The reader the host uses for this connection, as the host names it. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
+    "The reader the host uses for this connection, as the host names it: table for a table the worker reads, push for documents your own service sends. Its options are set in the worker's profile; a reader that reports them shows them on the source after its first sync.",
+  ownerWebhook: "Owner webhook",
+  ownerWebhookNone: "None",
+  ownerWebhookNote:
+    "Told when an erasure removes documents of this source, so the owner erases its own copy. Only this namespace's webhooks that take source.erasure_notice are listed.",
+  ownerWebhooksUnread: "This namespace's webhooks could not be read; the source names none.",
+  derived: "Rows are produced from Loom reads",
+  derivedNote: "Each document then declares the namespaces it was produced from; one that declares nothing is refused.",
   host: "From the host",
   hostNote: "Copy these three values from the host that runs the worker. Loom refuses a turn whose values differ.",
   ref: "Connection reference",

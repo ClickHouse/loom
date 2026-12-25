@@ -161,10 +161,10 @@ tables keep the partitions they had.
 A deleted org's tokens are revoked by subject in that org, before the move:
 `loom revoke-token --subject <name> --org <org>`. For a stopped Loom Lite directory, run
 it on the directory with the settings file Lite reads and the sealing root Lite starts
-with, which opens the model settings saved in the dashboard: the `LOOM_SEALING_SECRET`
-or `LOOM_SEALING_KMS_KEY` Lite is given, in `loom.env` or its environment, or with auth
-off and neither given, its signing root (`LOOM_JWT_SECRET`, else the directory's
-`loom.key`). The `loom` command
+with, which opens the model settings saved in the dashboard: the `LOOM_SEALING_SECRET`,
+or `LOOM_SEALING_KMS_KEY` with its `LOOM_SEALING_KMS_COMMAND`, that Lite is given, in
+`loom.env` or its environment, or with auth off and neither given, its signing root
+(`LOOM_JWT_SECRET`, else the directory's `loom.key`). The `loom` command
 comes with Lite, and uvx runs it as
 `uvx --python 3.13 --from clickhouse-loom-lite==<version> loom`, at the version Lite
 runs:

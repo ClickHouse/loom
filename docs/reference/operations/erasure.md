@@ -10,36 +10,49 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `erasure.export`
 
-Export the rows about a user, a namespace or a list of namespaces, each section capped at `section_limit`.
+Export the rows about a user, a namespace, a list of namespaces or a person from a preview, at most `section_limit` rows a section a page; a section's `next` reads its next page.
 
-`POST /v1/erasure.export` · MCP `loom_erasure_export` · role `admin` · idempotent · audited · stable
+`POST /v1/erasure.export` · MCP `loom_erasure_export` · role `admin` · idempotent, no replay · audited · stable
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it); `namespace_list` exports several (org admin only). |
-| `scope_value` | `str` | required | The user id, the namespace, or (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...]}; never a mirror's, code store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits, or a name ending in `~derived`). |
+| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'speaker']` | required | `user_id` exports one user's rows across the org (org admin only); `namespace` exports one namespace (admin on it); `namespace_list` exports several (org admin only); `speaker` exports what a person erasure's preview found of one person… |
+| `scope_value` | `str` | required | The user id, the namespace, (for `namespace_list`) a JSON array of 1–500 names or {"namespaces": [...]}, never a mirror's, code store's or derived shadow's name (`acl-` or `crs-` and 24 hex digits, or a name ending in `~derived`), or (for… |
 | `requester` | `str` | required | email or service account requesting the export |
 | `include_tombstoned` | `bool` | `True` | Include tombstoned memory and conversation rows. |
-| `section_limit` | `int` | `10000` | Per-section caps. |
+| `section_limit` | `int` | `10000` | Rows per section on one page; a section with more names the call that reads its next page in its `next`. |
+| `cursor` | `str` | `''` | A section's `next.arguments.cursor`: the call then answers that section's next page alone, as of the first page. |
+| `last_cursor` | `str` | `''` | With `cursor`: the `cursor` this export's call before sent. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
-| `exported_at` | `datetime` | When the export was read (UTC). |
+| `exported_at` | `datetime` | When this page was read (UTC). |
+| `as_of` | `datetime` | The first page's read, the same on every page: no row of `conversations`, `agent_events`, `audit_log` or `read_receipts` stamped after it is in any page. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
-| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list']` | Echo of the requested scope kind. |
-| `scope_value` | `str` | Echo of the requested user id, namespace or namespace list. |
+| `scope_type` | `Literal['user_id', 'namespace', 'namespace_list', 'speaker']` | Echo of the requested scope kind. |
+| `scope_value` | `str` | Echo of the requested user id, namespace, namespace list or person request. |
 | `requester` | `str` | Echo of who asked for the export. |
-| `counts` | `dict[str, int]` | Rows returned per section (`memory`, `knowledge`, `conversations`, `conversation_threads`, `agent_events`, `audit_log`): at most `section_limit`, and the section's `truncated` says more exist. |
-| `memory` | `ErasureExportSection` | `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows too when `include_tombstoned`. |
-| `knowledge` | `ErasureExportSection` | Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope. |
-| `conversations` | `ErasureExportSection` | Turns and saved messages in scope with their `sensitivity`, up to `erasure_export_conversation_max_bytes` of text plus the turn that crosses it. |
-| `conversation_threads` | `ErasureExportSection` | Threads in scope with their title, metadata and `sensitivity`, capped by `section_limit` rows only (no byte budget). |
-| `agent_events` | `ErasureExportSection` | Per-request ledger rows in scope, newest first. |
-| `audit_log` | `ErasureExportSection` | Audit rows in scope; for `user_id`, rows whose subject mentions the user id. |
+| `counts` | `dict[str, int]` | Rows this page returns per section it holds: at most `section_limit` each, more only where rows tie on the section's key at the page's end. |
+| `memory` | `ErasureExportSection \| None` | `loom.memory` rows in scope (under the Postgres authority, its heads); tombstoned rows too when `include_tombstoned`. |
+| `knowledge` | `ErasureExportSection \| None` | Knowledge chunk rows of the namespaces, or every one the user wrote for a `user_id` scope. |
+| `conversations` | `ErasureExportSection \| None` | Turns and saved messages in scope with their `sensitivity`, up to `erasure_export_conversation_max_bytes` of text a page plus the turn that crosses it. |
+| `conversation_threads` | `ErasureExportSection \| None` | Threads in scope with their title, metadata and `sensitivity`. |
+| `agent_events` | `ErasureExportSection \| None` | Per-request ledger rows in scope, by namespace, agent and time. |
+| `audit_log` | `ErasureExportSection \| None` | Audit rows in scope, by namespace, event type and time; for `user_id`, rows whose subject mentions the user id. |
+| `read_receipts` | `ErasureExportSection \| None` | The read receipts the requester may see (as `audit.reads` shows them) of the scope's namespaces, or naming the user or the person, kept within the receipt retention before `as_of`; a private receipt only for a platform admin, as codes and… |
+| `items` | `ErasureExportSection \| None` | Each document the preview listed with only the person's passages, read from its current text, up to `erasure_export_conversation_max_bytes` of text a page plus the row that crosses it. |
+| `derived_rows` | `ErasureExportSection \| None` | The documents, memories and shadow rows built from the person's items that quote or name them, which the requester administers, with their current text, up to `erasure_export_conversation_max_bytes` a page plus the row that crosses it. |
+| `decisions` | `ErasureExportSection \| None` | The decisions that quote the person, which the requester administers, with their text, up to `erasure_export_conversation_max_bytes` of it a page plus the row that crosses it. |
+| `added_rows` | `ErasureExportSection \| None` | The rows the requester added from the identifier search and kept, each marked `added` with the lines that matched, as the requester reads them now, up to `erasure_export_conversation_max_bytes` of text a page plus the row that crosses it. |
+| `matched_ids` | `list[ExportMatchedId] \| None` | The person's upstream ids the preview matched, as hashes with the step that found each. |
+| `unchecked` | `list[str] \| None` | The namespaces of the request the preview record no longer holds: nothing of them is in this export. |
+| `scope` | `ExportPersonScope \| None` | The namespaces a `speaker` export read and the person's Loom user ids. |
+| `scope_sentence` | `str \| None` | What the export covers, for the requester's kind of view, and what it leaves out. |
+| `user_erasure_sentence` | `str \| None` | What a user erasure erases, which no person erasure does. |
 
 ## `erasure.list`
 
@@ -64,6 +77,7 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 | `rows` | `list[ErasureListRow]` | Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace` sagas on namespaces the caller belongs to and the caller's own `session` sagas there, and the `speaker` sagas of namespaces it administers. |
 | `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
 | `truncated` | `bool` | True when more sagas follow this page (`next_cursor` is set). |
+| `user_erasure_sentence` | `str \| None` | What a user erasure (`scope_type` `user_id`) erases, which no person erasure does: the words a person reads before asking for one, the same bytes as a person receipt's. |
 
 ## `erasure.request`
 
@@ -110,7 +124,7 @@ Erase one scope's rows everywhere Loom keeps them (the audit trail is kept).
 
 Preview one person's words and items across the sources of one or more namespaces: the meeting, chat and issue documents and turns that match, each upstream id matched with the step that found it, a…
 
-`POST /v1/erasure.speaker_preview` · MCP `loom_erasure_speaker_preview` · role `writer` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/erasure.speaker_preview` · not served over MCP · role `writer` · idempotent, no replay · audited · experimental
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -122,6 +136,11 @@ Preview one person's words and items across the sources of one or more namespace
 | `selection` | `dict[str, dict[str, list[str]]]` | *(computed)* | Names to erase per namespace and address (at most 2,000) of an earlier answer; [] leaves a document out, an address not named erases all its names. |
 | `earlier` | `dict[str, dict[str, list[str]]]` | *(computed)* | Per namespace and address of an earlier answer, its turn_sha256s, which the answer's changes compare with. |
 | `earlier_revisions` | `dict[str, dict[str, int]]` | *(computed)* | Per namespace and address of an earlier answer, its revision; a document still at it is not reported as changed. |
+| `preview_id` | `str \| None` | `None` | An earlier answer's preview_id: add the added_rows pages to that preview's record, or list its added rows from added_cursor, without previewing again; send the same identifiers. |
+| `added_rows` | `list[AddedRowsPage]` | *(computed)* | Pages of the documents and memories the identifier search found, at most 20: each is read again and listed with the lines that name the person, or answered missing. |
+| `added_cursor` | `str \| None` | `None` | added_next's cursor: the next page of the added rows listed. |
+| `from_erasure` | `str \| None` | `None` | A completed person erasure's id, requested less than 89 days ago, whose namespaces you administer: this preview of the namespaces sent carries its added rows and their leave-outs, as many pages as added_rows leaves of 20 a call… |
+| `carried_cursor` | `str \| None` | `None` | carried_next's cursor: carry the next added rows of the completed erasure from_erasure named into preview_id's record. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -129,7 +148,7 @@ Preview one person's words and items across the sources of one or more namespace
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `namespaces` | `list[SpeakerPreviewNamespace]` |  |
 | `preview_id` | `str` | The preview record's id: the erasure request names it, with only the edits of the selection; a request for a record more than 89 days old answers preview_stale. |
-| `preview_sha256` | `str` |  |
+| `preview_sha256` | `str` | The hash the erasure request sends: '' on a call that only lists a later page of the added rows from added_cursor, whose earlier call answered it. |
 | `leads_with_unchecked` | `bool` | Nothing matched and something could not be checked: an unchecked line, a namespace left unsearched, or a mirror line whose count the caller may not see. |
 | `as_of` | `datetime` |  |
 | `truncated` | `bool` | more matches than listed, or namespaces left unchecked |
@@ -140,6 +159,15 @@ Preview one person's words and items across the sources of one or more namespace
 | `outside_rows` | `list[SpeakerOutsideRow]` | The rows earlier erasures of this person left outside their reach, in the namespaces you administer (a row stored in a derived shadow only where you read every namespace of its label), at most 500; a confirmation of this preview erases… |
 | `outside_rows_more` | `int` | Those rows not listed: past the 500, a shadow row whose label you cannot read, and, for an org-wide admin, those in namespaces it does not administer. |
 | `outside_line` | `str` | Who erases a copy an erasure leaves outside its reach: the same words on every preview and receipt. |
+| `continued` | `bool` | True on a call with preview_id: the answer carries the added rows and, unless it only lists a later page, the hash; the namespaces of the earlier answer stand. |
+| `added_rows` | `list[SpeakerAddedRow]` | The rows the requester added from the identifier search, a page from added_cursor (at most 500), each read from its current text now; added_next reads the next page. |
+| `added_rows_total` | `int` | Every row the preview record holds as added. |
+| `added_next` | `NextCall \| None` |  |
+| `added_unrecorded` | `list[SpeakerAddedUnrecorded]` | The keys of this call's pages it did not add, each with why. |
+| `added_left_out` | `list[str]` | The added rows an erasure built from this answer leaves, as NS/KEY: those a completed erasure left, carried by from_erasure, of every row carried so far. |
+| `carried_next` | `NextCall \| None` | The call that carries the next added rows of the erasure from_erasure named into this record, 20 pages a call; null once every one is carried. |
+| `not_searched_line` | `str` | Beside an added row in a namespace this preview did not search. |
+| `follow_up_line` | `str` | Beside a repository's document whose current text keeps the person's forms. |
 
 ## `erasure.status`
 
@@ -207,11 +235,17 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `derived_scrubbed` | `dict[str, int] \| None` | A `speaker` erasure's derived rows it kept whose earlier versions it scrubbed of the person's words, by kind. |
 | `derived_outside_scope` | `int \| None` | A `speaker` erasure's derived rows that quote or name the person outside its reach, left in place. |
 | `held_derived` | `list[HeldDerived] \| None` | The derived documents a legal hold keeps from this erasure, in namespaces you administer, until the hold is released. |
+| `added_rows` | `list[AddedOutcome] \| None` | A `speaker` erasure's rows its requester added from the identifier search (None for other scopes): the first 500 it kept that you read, in (namespace, key) order, with no cursor. |
+| `added_rows_total` | `int \| None` | Every added row it kept, listed or not: the CLI and the dashboard print how many added_rows does not list. |
+| `added_erased` | `dict[str, int] \| None` | The added rows erased by kind (`document`, `memory`; a held document once its hold is released). |
+| `added_namespaces` | `list[str] \| None` | The namespaces its preview did not search where it erased an added row, under added_namespaces_label. |
+| `added_namespaces_label` | `str \| None` |  |
 | `held_sentence` | `str \| None` | What a legal hold keeps of the derived documents and when the census covers them: the same words on every person receipt. |
 | `derived_line` | `str \| None` | How the erasure judges derived rows: the same words on every person preview and receipt. |
 | `reached_namespaces` | `list[str] \| None` | A `speaker` erasure's namespaces reached (None for other scopes): those its scope names, and each other one in your view where it erased or scrubbed a decision or derived row. |
 | `outside_left` | `int \| None` | The decisions and derived rows it found quoting or naming the person outside its reach, left and recorded so a later preview lists them (a decision found there by its key alone is counted in `decisions_outside_scope` only): 0 when it… |
 | `outside_line` | `str \| None` | Who erases those rows: the same words on every person receipt that answers `outside_left`. |
+| `user_erasure_sentence` | `str \| None` | A `speaker` erasure's words for what a user erasure erases, which no person erasure does: the same bytes on every person receipt and export, and on `erasure.list`. |
 
 ## `erasure.suppressions_list`
 

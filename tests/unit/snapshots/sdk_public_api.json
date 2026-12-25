@@ -1635,6 +1635,10 @@
               "body",
               "options"
             ],
+            "source_worker_put_batch": [
+              "body",
+              "options"
+            ],
             "source_worker_put_identities": [
               "body",
               "options"
@@ -2245,6 +2249,10 @@
               "body",
               "options"
             ],
+            "export_ontology": [
+              "body",
+              "options"
+            ],
             "findings_history": [
               "body",
               "options"
@@ -2318,6 +2326,10 @@
               "options"
             ],
             "register_ontology": [
+              "body",
+              "options"
+            ],
+            "remove_category": [
               "body",
               "options"
             ],
@@ -3190,6 +3202,7 @@
           "pattern",
           "regex",
           "path_prefix",
+          "focus_paths",
           "limit",
           "context_lines",
           "include_body",
@@ -3304,6 +3317,8 @@
           "langs",
           "namespaces",
           "repo_group",
+          "focus_paths",
+          "connectivity",
           "include_lessons"
         ],
         "symbol": [
@@ -3848,11 +3863,16 @@
           "scope_value",
           "requester",
           "include_tombstoned",
-          "section_limit"
+          "section_limit",
+          "cursor",
+          "last_cursor"
         ],
         "export_namespace": [
           "namespace",
           "requester"
+        ],
+        "export_pages": [
+          "first"
         ],
         "export_user_id": [
           "user_id",
@@ -3902,7 +3922,12 @@
           "left_out_slack_user_ids",
           "selection",
           "earlier",
-          "earlier_revisions"
+          "earlier_revisions",
+          "preview_id",
+          "added_rows",
+          "added_cursor",
+          "from_erasure",
+          "carried_cursor"
         ],
         "status": [
           "erasure_id"
@@ -3934,7 +3959,9 @@
           "min_co_occur",
           "as_of",
           "include_source_status",
-          "provenance"
+          "provenance",
+          "subject_type",
+          "object_type"
         ],
         "path": [
           "entity_a",
@@ -3949,7 +3976,8 @@
         "related": [
           "entity",
           "top_k",
-          "as_of"
+          "as_of",
+          "neighbor_type"
         ],
         "traverse": [
           "seed_entity",
@@ -3962,7 +3990,8 @@
           "hub_degree",
           "hub_share",
           "rank_by",
-          "closure"
+          "closure",
+          "node_types"
         ]
       }
     },
@@ -3974,7 +4003,9 @@
           "role",
           "granted_by",
           "replace",
-          "field_classes"
+          "field_classes",
+          "expires_at",
+          "reason"
         ],
         "list": [
           "limit",
@@ -4353,6 +4384,7 @@
           "tags",
           "tags_soft",
           "tag_boost",
+          "include_superseded",
           "timeout_s"
         ],
         "assign_category": [
@@ -4662,6 +4694,7 @@
           "include_tags",
           "include_usage",
           "include_duplicates",
+          "include_superseded",
           "exclude_keys",
           "explain",
           "coverage",
@@ -4888,6 +4921,7 @@
         ],
         "register": [
           "owner_email",
+          "expected_owner_email",
           "description",
           "tags",
           "active",
@@ -4905,6 +4939,7 @@
           "retrieval_defaults",
           "review_policy",
           "memory_protection",
+          "writer_proposals",
           "clean_up_auto",
           "curator_mode",
           "reminder_inbox",
@@ -5560,7 +5595,10 @@
           "user_id",
           "session_id",
           "run_id",
-          "agent_id"
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "checkpoint": [
           "state",
@@ -5601,7 +5639,10 @@
           "user_id",
           "session_id",
           "run_id",
-          "agent_id"
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ],
         "resume": [
           "run_id",
@@ -5617,7 +5658,10 @@
           "user_id",
           "session_id",
           "run_id",
-          "agent_id"
+          "agent_id",
+          "derived_from_run",
+          "labels",
+          "derived_from_complete"
         ]
       }
     }
@@ -5667,6 +5711,12 @@
     "Publication",
     "PublicationError",
     "PublicationSet",
+    "PushDocument",
+    "PushError",
+    "PushNotDue",
+    "PushResult",
+    "PushSession",
+    "PushTurnExpired",
     "Question",
     "ROLE_RANK",
     "RateLimit",

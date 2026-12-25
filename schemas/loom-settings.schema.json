@@ -258,6 +258,15 @@
           "type": "string",
           "description": "Reasoning effort of an answer whose request names none (\"\" sends none), a default and not a limit; refused as effort_unsupported on any provider but anthropic or openai."
         },
+        "assistant_thinking": {
+          "default": "",
+          "enum": [
+            "",
+            "adaptive"
+          ],
+          "type": "string",
+          "description": "Thinking an answer asks a Claude model for on the anthropic and bedrock routes: \"\" sends no thinking field, \"adaptive\" sends {\"type\": \"adaptive\"}; the other routes ignore it."
+        },
         "assistant_turn_key_window_s": {
           "default": 3600,
           "maximum": 86400,
@@ -1738,7 +1747,7 @@
         "code_ingest_dependents_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "After a commit, re-extract edges only on untouched files whose call sites or edges reference symbols it added, removed or tombstoned (or, opt-in, that include a touched header). Capped per commit; overflow drains through reconcile. A replay closed every gap at 20% of the ingest wall."
+          "description": "Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Reconciliation drains the overflow."
         },
         "code_ingest_dependents_max_files": {
           "default": 200,
@@ -1748,7 +1757,7 @@
         "code_ingest_dependents_pending_max": {
           "default": 5000,
           "type": "integer",
-          "description": "Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted."
+          "description": "Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest. A drain stages at least one path from a cursor even when the queue size is zero."
         },
         "code_ingest_enabled": {
           "default": true,
@@ -3068,6 +3077,18 @@
           "type": "boolean",
           "description": "Fire-and-forget code_search_trace/code_search_outcome telemetry."
         },
+        "code_twin_purge_interval_seconds": {
+          "default": 21600,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`."
+        },
+        "code_twin_purge_min_ratio": {
+          "default": 1.5,
+          "exclusiveMinimum": 1.0,
+          "type": "number",
+          "description": "Rows per live key at which the ingest pass purges a namespace's prefix twin."
+        },
         "code_unit_risk_max_age_s": {
           "default": 864000,
           "type": "integer",
@@ -3374,7 +3395,7 @@
           "default": 600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers' reads of the request ledger and the audit rows, and the labelled state's read of every row of each labelled table. Past it the line fails; raise it where a scan runs longer."
+          "description": "Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit reads, the labelled tables' full reads, the working-memory blocks stored in a shadow) waits; past it the line fails."
         },
         "document_blob_gc_enabled": {
           "default": true,
@@ -3669,7 +3690,7 @@
           "default": 67108864,
           "minimum": 1,
           "type": "integer",
-          "description": "Bytes of conversation text after which `erasure.export` stops its `conversations` section, marked `truncated`; a page holds up to this plus the turn that crosses it."
+          "description": "Bytes of text after which an `erasure.export` page ends its `conversations`, `items`, `derived_rows`, `decisions` or `added_rows` section: up to this plus the row that crosses it."
         },
         "erasure_keep_out_max_entries": {
           "default": 10000,
@@ -4131,7 +4152,7 @@
         "jwt_revocation_max_stale_seconds": {
           "default": 600.0,
           "type": "number",
-          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
+          "description": "Oldest revocation snapshot a process still trusts, seconds. Past it (refreshes keep failing) every bearer is refused with a retryable 503 and, with auth required, /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly reminder pass holds. A subject's cached grants, and an org's namespace classifications, are trusted as long when a re-read fails."
         },
         "jwt_trusted_issuers": {
           "default": "",
@@ -4713,14 +4734,14 @@
           "maximum": 10,
           "minimum": 0,
           "type": "integer",
-          "description": "Times one failing listing page is asked again, each at half the size before and never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once."
+          "description": "Times one failing listing page is asked again, each at half the size before and never below knowledge_page_size_floor, before the listing is stuck there, a source worker's mapped listing included; 0: stuck at once."
         },
         "knowledge_page_size_floor": {
           "default": 1,
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer; at this size a failing page is asked again at the same size."
+          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer, or, in a source worker's mapped listing, an answer too large to read; at this size a failing page is asked again at the same size."
         },
         "knowledge_query_history_enabled": {
           "default": false,
@@ -6021,7 +6042,7 @@
         "memory_ask_exclude_unverified_external": {
           "default": true,
           "type": "boolean",
-          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool (they still surface as hits). Off = they are synthesized like any other row."
+          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), and the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool. Off = they are synthesized and counted like any other row."
         },
         "memory_ask_facet_completion_max": {
           "default": 60,
@@ -8468,7 +8489,7 @@
           "default": 0,
           "minimum": 0,
           "type": "integer",
-          "description": "Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
+          "description": "Minutes the memory journal keeps a revision and a published document's text is kept: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger."
         },
         "pg_pool_max_size": {
           "default": 20,
@@ -10368,7 +10389,7 @@
             "codes_first"
           ],
           "type": "string",
-          "description": "The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
+          "description": "The default vector search method of categories and query nodes: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
         "vector_method_default_tracker": {
           "default": "codes_first",
@@ -10419,7 +10440,7 @@
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of categories, query nodes and events, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved: nothing reads it yet."
         },
         "vector_method_threshold_tracker": {
           "default": 1070000,
@@ -10569,6 +10590,11 @@
           "minimum": 1,
           "type": "integer",
           "description": "Namespaces one write's label may name after its removals (the target, its default label, what the public or everyone in the org reaches). A wider label is refused (label_too_wide) rather than stored for almost nobody."
+        },
+        "write_trace_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "loom.write_trace rows: a memory, record, working memory or conversation write's stages and acceptance, and each step it ran after its answer. false writes none."
         }
       }
     }

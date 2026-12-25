@@ -1,7 +1,10 @@
 """memory.cross_promote and memory.copy_to: a memory copied into another
 namespace as a fresh row that names its source, stored with its search document. `copy_one`
 is the write of a copy rule's run: one source memory proposed as the destination's copy of
-it, which the embedding worker embeds."""
+it, which the embedding worker embeds.
+
+A copy is a plain row of its destination and carries no label, so no copy is made out of a
+namespace with a default label into another one (`namespace_labels.refuse_labelled_source`)."""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from server.auth import namespace_labels
 from server.core import pg, pg_lease
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
@@ -35,6 +39,7 @@ from server.memory.domain.copy_outcome import Outcome, destination_outcome, sour
 from server.memory.domain.delete_marks import copied_trace, copy_rule_of, set_aside_marked
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.grounding import CITED
+from server.memory.domain.labels import refuse_labelled_copy
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.record_kinds import CLEAN_UP, PRIVATE_TO
 from server.memory.store.lifecycle import hear_new_rows
@@ -46,16 +51,20 @@ if TYPE_CHECKING:
 
 # What a copy into another namespace resets: the row is a new memory there,
 # so its lifecycle, usage, lock and expiry start over, and it holds no capture
-# origin (no capture token for that namespace wrote it); everything else —
-# facets, validity anchors, sensitivity, grounding (a `cited` source's excepted, see
-# `copied_memory_row`), attestation (bound to the content, which is the same) — is
-# carried from the source.
+# origin (no capture token for that namespace wrote it). It cites no run: no read checks
+# `derived_from_run`, and the destination's snapshot refuses a namespace that holds a row
+# citing one (`labels_not_in_release`); a source labelled otherwise is refused
+# (`refuse_labelled_copy`). Everything else — facets, validity anchors, sensitivity,
+# grounding (a `cited` source's excepted, see `copied_memory_row`), attestation (bound to
+# the content, which is the same) and the other label columns — is carried from the source.
 _COPY_RESETS: dict[str, Any] = {
     "user_id": "-",
     "session_id": "-",
     "run_id": "-",
+    "derived_from_run": "",
     "tombstoned_at": None,
     "expires_at": None,
+    "capture_demote_days": None,
     "pinned": 0,
     "status": "active",
     "conflict_with": [],
@@ -221,12 +230,14 @@ async def copy_one(
     audit row is written under `audit_actor`, the subject that asked for the run, with
     `trigger`, what started it.
 
-    The source is read again in that scope: one that is gone, holds another
-    text, is excluded or that `selects` no longer selects is `refused: changed`. The
+    The source is read again in that scope: one that is gone, is another row than the
+    one evaluated (another id, or the same id in another namespace), holds another text,
+    is excluded or that `selects` no longer selects is `refused: changed`. The
     head at the copy's identity is read with sequential consistency and judged again
     (`destination_outcome`), and the insert holds the key to that head, so two runs at
-    once write one copy. The destination's blacklist, a lock on a row the copy would
-    replace and the fences of the insert funnel refuse by raising."""
+    once write one copy. A labelled source (`refuse_labelled_copy`), the destination's
+    blacklist, a lock on a row the copy would replace and the fences of the insert funnel
+    refuse by raising."""
     import server.memory.store as memory_repo
     from server.memory.app.blacklist_guard import enforce_on_insert
     from server.memory.app.embed_queue import queue_written
@@ -240,10 +251,16 @@ async def copy_one(
         session_id=read.session_id,
     )
     src = await memory_repo.get_by_key(at, read.memory_key, fresh=True, scope=scope)
+    # The key's head may be another row than the one evaluated: a row of the source's
+    # derived shadow at the same identity, which the read picks over the namespace's
+    # own. That row was never this proposal's source, so it is no labelled source.
+    if src is None or (src.memory_id, src.namespace) != (read.memory_id, read.namespace):
+        return Outcome("refused", "changed", "")
+    # The write's own guard: the evaluation left out a source labelled when it was read.
+    refuse_labelled_copy(src, "memory.copy_rule.run", into=namespace)
     if (
-        src is None
-        or (src.memory_id, src.content_sha256) != (read.memory_id, read.content_sha256)
-        or source_exclusion(src, now=now) is not None
+        src.content_sha256 != read.content_sha256
+        or source_exclusion(src, now=now, into=namespace) is not None
         or not selects(src)
     ):
         return Outcome("refused", "changed", "")
@@ -343,6 +360,9 @@ async def handle_memory_cross_promote(
                 input.from_org,
                 ns,
             )
+    await namespace_labels.refuse_labelled_source(
+        input.from_org, input.from_namespace, input.to_namespace
+    )
     # A copy starts its target as a first write does, judged once the caller may write it.
     await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.cross_promote")
@@ -361,6 +381,7 @@ async def handle_memory_cross_promote(
             f"source memory {input.from_memory_id!r} not found in "
             f"{input.from_org}/{input.from_namespace}"
         )
+    refuse_labelled_copy(src, "memory.cross_promote", into=input.to_namespace)
 
     import json as _json
 
@@ -471,6 +492,9 @@ async def handle_memory_copy_to(
             input.from_org,
             input.to_namespace,
         )
+    await namespace_labels.refuse_labelled_source(
+        input.from_org, input.from_namespace, input.to_namespace
+    )
     # A copy starts its target as a first write does, judged once the caller may write it.
     await refuse_new_name(input.from_org, input.to_namespace)
     await gate_row("memory.copy_to")
@@ -490,6 +514,7 @@ async def handle_memory_copy_to(
             f"source memory {input.memory_key!r} not found in "
             f"{input.from_org}/{input.from_namespace}"
         )
+    refuse_labelled_copy(src, "memory.copy_to", into=input.to_namespace)
 
     target_key = input.target_key or src.memory_key
     target_memory_id = str(_uuid.uuid4())

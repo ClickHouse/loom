@@ -86,6 +86,34 @@ async def test_two_event_diff_computes_interval() -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_operand_of_a_derived_shadow_goes_to_the_runs_record() -> None:
+    """The interval quotes each operand's row: a row of a derived shadow is noted with its
+    label set, so the run's next write takes the label."""
+    from server.core import request_work
+
+    shadow = {"namespace": "ns~derived", "memory_key": "k", "version": 2, "label_set_id": 7}
+    ch = _RouteCH(
+        [
+            [{**_operand_row(date(2023, 2, 10), 0.62)[0], **shadow}],
+            _operand_row(date(2023, 3, 1), 0.55, "signed contract"),
+        ]
+    )
+    with request_work.collect_served() as served:
+        out = await ms.fetch_temporal_diff(
+            ch,
+            org="dev",
+            namespace="ns",
+            agent="a",
+            user_id="-",
+            operand_vecs=[[0.0], [0.0]],
+            embedding_model="m",
+            to_observation=False,
+        )
+    assert out is not None and out["interval_days"] == 19
+    assert ("ns~derived", 7) in served.label_sets
+
+
+@pytest.mark.asyncio
 async def test_two_event_diff_orders_pair_chronologically() -> None:
     # Operands supplied later-first; the reported interval is still the
     # non-negative magnitude (the question is direction-free).

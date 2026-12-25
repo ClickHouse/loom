@@ -195,10 +195,12 @@ code = [
   "tree-sitter-php>=0.25",
   "tree-sitter-scala>=0.26.15",
 ]
-# scripts/scip_harness only (protobuf parse of scip-clang and SemanticDB output). Never a
+# scripts/scip_harness only (SCIP decoding and C++ caller ownership). Never a
 # server dep — the server ingests the normalized JSON delta.
 scip = [
   "protobuf>=7.35.1",
+  "tree-sitter>=0.25",
+  "tree-sitter-cpp>=0.23",
 ]
 # Local CPU embedder extras, for LOOM_EMBEDDING_MODEL=local*: the image installs
 # them and the released stack embeds with them. fastembed pulls in onnxruntime
@@ -268,6 +270,7 @@ pythonpath = ["extractor"]
 strict_markers = true
 markers = [
   "slow: takes more than a few seconds; runs in the integration job, never in unit",
+  "bench: runs a bench harness end to end on containers and a server it starts itself; skips unless LOOM_BENCH_STACKS=1, and under tests/integration also needs LOOM_CH_HOST, which it does not use",
   "lite_differs(reason): needs what Loom Lite does not have by design; skips under the Lite harness (tests/integration/_lite_server.py)",
   "destructive: stops merges, drops or rewrites shared objects; needs a disposable ClickHouse",
   "provider: calls a real LLM or embedding provider; skips without its key",
@@ -470,6 +473,7 @@ exclude = [
   "server/code/domain/extract/registration.py",
   "server/code/domain/extract/spans.py",
   "server/code/domain/extract/tokenize.py",
+  "server/code/domain/extract/tree_walk.py",
   "server/code/domain/extract/treesitter.py",
   "server/code/domain/extract/ts_config.py",
   "server/code/domain/extract/ts_receivers.py",

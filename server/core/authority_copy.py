@@ -141,6 +141,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "governance_journal_keys": "empty by design",
     "knowledge_heads": "copied, scope unit",
     "knowledge_deliveries": "empty by design",
+    "knowledge_published": "empty by design",
     "erased_documents": "empty by design",
     "knowledge_jobs": "drained first",
     "knowledge_uploads": "empty by design",

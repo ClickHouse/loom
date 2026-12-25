@@ -784,9 +784,10 @@ async def delete_pg_memory_by_user(org: str, user_id: str) -> int:
 
 
 async def _erase_knowledge(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
-    """The scope's knowledge heads, deliveries, ingestion jobs, uploads and dataset catalog
-    rows (`loom.knowledge_heads`, `loom.knowledge_deliveries`, `loom.knowledge_jobs`,
-    `loom.knowledge_uploads`, `loom.knowledge_datasets`) and a namespace's source worker
+    """The scope's knowledge heads, deliveries, published copies, ingestion jobs, uploads
+    and dataset catalog rows (`loom.knowledge_heads`, `loom.knowledge_deliveries`,
+    `loom.knowledge_published`, `loom.knowledge_jobs`, `loom.knowledge_uploads`,
+    `loom.knowledge_datasets`) and a namespace's source worker
     enrollment, account, approval and reader rows (`_PG_WORKER_METADATA`) out of
     Postgres, their documents' ids kept as deletion evidence, then the wait for the
     publishers of those deliveries, so the documents step below finds every copy they
@@ -851,6 +852,13 @@ async def _erase_knowledge_once(
             "RETURNING namespace, source_uri, row->>'doc_id' AS doc_id, NOT deleted AS live",
             *all_args,
         )
+        # The text each publication kept for the restore horizon: no lease, nothing to wait
+        # for. A publication that ends later copies from the deliveries its own delete
+        # returns, none of them now.
+        copies = await conn.fetch(
+            f"DELETE FROM loom.knowledge_published WHERE {doc_where} RETURNING namespace, doc_id",
+            *all_args,
+        )
         # In the rows' transaction, so the key goes with them, marked last.
         dropped, locked = await _drop_document_keys(
             conn, org, {(r["namespace"], r["source_uri"]) for r in [*leases, *heads]}, locked
@@ -861,7 +869,9 @@ async def _erase_knowledge_once(
         # keeps its id and is refused. A write that reads after the erasure carries none
         # (a new version takes a fresh id, and a deleted document lends none).
         quiet_s = max(left) + pg.insert_bound_s() if left else 0.0
-        removed = sorted({(r["namespace"], r["doc_id"]) for r in [*leases, *heads] if r["doc_id"]})
+        removed = sorted(
+            {(r["namespace"], r["doc_id"]) for r in [*leases, *heads, *copies] if r["doc_id"]}
+        )
         await _keep_evidence(conn, org, removed, quiet_s)
         async for page in documents_in_clickhouse(org, scoped, user_id):
             await _keep_evidence(conn, org, [(ns, doc_id) for ns, _, doc_id in page], quiet_s)
@@ -929,6 +939,7 @@ async def _erase_knowledge_once(
     count = (
         len(heads)
         + len(leases)
+        + len(copies)
         + int(jobs)
         + int(uploads)
         + int(catalog)
@@ -942,16 +953,17 @@ async def _drop_document_keys(
     conn: Any, org: str, sources: set[tuple[str, str]], locked: set[str]
 ) -> tuple[bool, set[str]]:
     """Delete the keys of `sources` (namespace, source URI) that no head or owed delivery
-    holds (`DROP_KEYS`). A key goes only under its namespace's document lock: one not in
-    `locked`, the namespaces the transaction holds, is locked first. Returns whether a key
-    went, and the namespaces the transaction now holds."""
+    holds, with the published copies sealed under them (`DROP_KEYS`). A key goes only under
+    its namespace's document lock: one not in `locked`, the namespaces the transaction
+    holds, is locked first. Returns whether a key went, and the namespaces the transaction
+    now holds."""
     if not sources:
         return False, locked
     more = sorted({ns for ns, _ in sources} - locked)
     await _lock_knowledge(conn, org, more)
     ordered = sorted(sources)
-    done = await conn.execute(DROP_KEYS, org, [ns for ns, _ in ordered], [u for _, u in ordered])
-    return str(done) != "DELETE 0", locked | set(more)
+    done = await conn.fetchval(DROP_KEYS, org, [ns for ns, _ in ordered], [u for _, u in ordered])
+    return bool(done), locked | set(more)
 
 
 # Source worker metadata: a collection's approvals, and the enrollment challenges,
@@ -4482,6 +4494,7 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.idempotency": "idempotency.delete",
     "pg:loom.knowledge_heads": "pg_knowledge.delete",
     "pg:loom.knowledge_deliveries": "pg_knowledge.delete",
+    "pg:loom.knowledge_published": "pg_knowledge.delete",
     "pg:loom.knowledge_jobs": "pg_knowledge.delete",
     "pg:loom.knowledge_uploads": "pg_knowledge.delete",
     "pg:loom.mcp_worker_enrollment_challenges": "pg_knowledge.delete",
@@ -4770,9 +4783,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "`pg_collections.forget_owner`), and it is deleted with the org."
     ),
     "loom.namespace_grants": (
-        "who holds which role on a namespace: subjects, roles, who granted each and when; "
-        "no memory or document content. A user erasure deletes the user's own rows and "
-        "rewrites the rows it issued (`pg_grants.revoke`), and it is deleted with the org."
+        "who holds which role on a namespace: subjects, roles, who granted each, when, why "
+        "(a reason a person writes) and until when; no memory or document content. A user "
+        "erasure deletes the user's own rows and rewrites the rows it issued with no issuer "
+        "or reason (`pg_grants.revoke`), and it is deleted with the org."
     ),
     "loom.principal_groups": (
         "a SCIM group's id, display name and external id; no memory or document content. "
@@ -5273,7 +5287,9 @@ _SHARED_WRITTEN_AFTER = {
 
 
 # The Postgres tables an erasure keeps a held document's rows in.
-_PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
+_PG_HELD_TABLES = frozenset(
+    {*_PG_DOCUMENT_TABLES, "loom.knowledge_published", "loom.knowledge_datasets"}
+)
 # The tables of originals, which a held namespace keeps but for the erasable originals
 # (`_pg_blob_filter`): of their rows in a held namespace a namespace scope counts those
 # of an original whose bytes are gone and that no held head names, and the upload
@@ -5507,15 +5523,16 @@ async def pg_residue(
             )
         if not held:
             return out
-        # The redactions' rows count though they hold no namespace in use. A job, a task, a
-        # shared head and a thread head (under its locks) are counted by their own
-        # statements below, and a user scope's candidates and the rows found by name above.
+        # The redactions' rows and the published copies count though they hold no namespace
+        # in use. A job, a task, a shared head and a thread head (under its locks) are
+        # counted by their own statements below, and a user scope's candidates and the rows
+        # found by name above.
         skip = (
             _COUNTED_APART
             if scope_type == "namespace"
             else _COUNTED_APART | {"loom.learning_candidates", *_BY_ACTOR, *_BY_PERSON}
         )
-        for table in (*PG_IN_USE_TABLES, "loom.memory_redactions"):
+        for table in (*PG_IN_USE_TABLES, "loom.memory_redactions", "loom.knowledge_published"):
             if "pg:" + table not in census or table in skip:
                 continue
             kept = held_documents if table in _PG_HELD_TABLES else ()

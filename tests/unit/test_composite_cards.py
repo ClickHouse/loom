@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import reach as auth_reach
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import catalog_fetch
@@ -134,14 +135,21 @@ def test_a_composite_card_has_an_address_of_its_type() -> None:
     assert catalog_card.parse_card_uri(uri) == ("eng", "blocker_fixes", "composite")
 
 
-async def test_the_rendered_card_shows_the_parameters_parts_and_call(reach: AsyncMock) -> None:
+@pytest.mark.parametrize("sent", ["group:g", ""])
+async def test_the_rendered_card_shows_the_parameters_parts_and_call(
+    reach: AsyncMock, sent: str
+) -> None:
+    """Fails when the card's `live.query` call drops the audience its read named, so
+    following it reads for the caller alone, or names one the read did not."""
     [card, _] = await h.CompositeCards().cards(ORG, ["eng"])
-    text = catalog_fetch.render_card(card)
+    with auth_reach.bound(auth_reach.Reach(org=ORG, audience=auth_reach.parse_audience(sent))):
+        text = catalog_fetch.render_card(card)
     assert "| `topic` | string | yes |  | Words the blocker issues contain. |" in text
     assert "## Parts\n- `blockers`: search\n- `branches`: query" in text
+    audience = f'"audience": "{sent}", ' if sent else ""
     assert (
-        '- `live.query` with `{"calls": [{"id": "1", "op": "eng/composite/blocker_fixes", '
-        '"params": {"topic": "<topic>"}}]}`'
+        f'- `live.query` with `{{{audience}"calls": [{{"id": "1", '
+        '"op": "eng/composite/blocker_fixes", "params": {"topic": "<topic>"}}]}`'
     ) in text
 
 

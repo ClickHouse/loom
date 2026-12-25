@@ -11,9 +11,10 @@ import re
 from pathlib import Path
 
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
-from server.core.label_scope import WRITE_LABELS_MIGRATION
+from server.core.label_scope import LABELLED_BLOCKS_MIGRATION, WRITE_LABELS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION
+from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
@@ -501,7 +502,22 @@ def test_the_journal_files() -> None:
         "402_recording_audience_gate.sql",
         "403_speaker_outside_rows.sql",
         "404_source_media_gate.sql",
-        "405_deployment_moves.sql",
+        "405_suggestion_source_class.sql",
+        "406_person_added_rows_gate.sql",
+        "407_search_trace_query_class.sql",
+        "408_working_memory_labels_gate.sql",
+        "409_ontology_types.sql",
+        "410_write_trace.sql",
+        "411_writer_proposals.sql",
+        "412_record_turn_source_class.sql",
+        "413_code_chunks_lexeme_tokens.sql",
+        "414_capture_demote_days.sql",
+        "415_bot_thread_controls.sql",
+        "416_grant_expiry.sql",
+        "417_code_invocation_ranges.sql",
+        "418_knowledge_source_card_owner.sql",
+        "419_document_removal_version.sql",
+        "420_deployment_moves.sql",
     ]
 
 
@@ -530,6 +546,8 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ONTOLOGY_LAYER_MIGRATION}_ontology_layer_gate.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_AUDIENCE_MIGRATION}_recording_audience_gate.sql").is_file()
     assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
+    assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()
+    assert (MIGRATIONS / f"{ONTOLOGY_TYPES_MIGRATION}_ontology_types.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

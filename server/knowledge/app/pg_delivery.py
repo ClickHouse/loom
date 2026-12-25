@@ -6,8 +6,9 @@ loom.documents is ReplacingMergeTree(version), so a row the writer did insert be
 its lease ran out collapses into this copy. A delivery that keeps failing is parked
 after LOOM_PG_DELIVERY_MAX_ATTEMPTS refusals, with its last error, and holds back only
 itself. A delivery of a document whose privacy removal record reads `purged` is not
-sent: it is parked with `PURGED_NOT_PUBLISHED` until an operator acts, and a pass whose
-records cannot be read sends nothing.
+sent: it is parked with `pg_documents.PURGED_NOT_PUBLISHED` until an operator acts, and
+a delivery that carries that text is parked again at every claim, whatever the records
+hold. A pass whose records cannot be read sends nothing.
 """
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ import logging
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Final
 
 from server.core import ch_errors, org_registry, pg_lease
 from server.core.error_summary import error_summary
@@ -30,9 +30,6 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# What a delivery the publication withholds is parked with: an operator reads it.
-PURGED_NOT_PUBLISHED: Final = "not published: a purged privacy removal at its address"
-
 _Claim = tuple[str, str, str, int]  # (org, namespace, source_uri, version): a delivery's key
 
 
@@ -40,28 +37,32 @@ def _key(d: pg_documents.Delivery) -> _Claim:
     return d.org, d.namespace, d.source_uri, d.version
 
 
-async def _of_purged_documents(claims: Sequence[pg_documents.Delivery]) -> set[_Claim]:
-    """The claims, each by its key, of documents whose privacy removal record reads
-    `purged` (`removals.of_purged_document`): one read of the records at the claimed
-    addresses, each claim's own org, namespace and address hash. Records that cannot be
-    read release the claims unsent and raise."""
+async def _withheld(claims: Sequence[pg_documents.Delivery]) -> set[_Claim]:
+    """The claims the publication withholds, each by its key: one whose row carries the
+    text a withheld delivery is parked with (`Delivery.withheld`), whatever the records
+    hold, and one of a document whose privacy removal record reads `purged`
+    (`removals.of_purged_document`). One read of the records at the claimed addresses,
+    each claim's own org, namespace and address hash. Records that cannot be read
+    release the claims unsent and raise."""
     if not claims:
         return set()
     at = {_key(d): (d.org, d.namespace, address_sha256(d.source_uri)) for d in claims}
     try:
-        records = await document_removals.purged_at(sorted(set(at.values())))
+        records = await document_removals.purges(sorted(set(at.values())))
     except Exception:
         # Fail closed: no delivery is sent on records that were not read.
         await pg_documents.release(claims)
         raise
-    purged: dict[tuple[str, str, str], list[tuple[str, datetime]]] = defaultdict(list)
-    for org, ns, address, doc_id, entered in records:
-        purged[org, ns, address].append((doc_id, entered))
+    purged: dict[tuple[str, str, str], list[tuple[str, int, datetime]]] = defaultdict(list)
+    for org, ns, address, doc_id, below, entered in records:
+        purged[org, ns, address].append((doc_id, below, entered))
     return {
         _key(d)
         for d in claims
-        # The stored row, not the opened one: a row that cannot be opened is judged too.
-        if removals.of_purged_document(
+        # The text the row carries, then the stored row, not the opened one: a row that
+        # cannot be opened is judged too.
+        if d.withheld
+        or removals.of_purged_document(
             str(d.row.get("doc_id") or ""), d.version, purged.get(at[_key(d)], ())
         )
     }
@@ -82,16 +83,17 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
     nothing: none claimed, or one suspended since the claim left as claimed. The org of
     each claim is asked before the read of the records and again before its send, so a
     claim is sent only when its address was read and its org still takes work.
-    A delivery of a document whose privacy removal record reads `purged`
-    (`_of_purged_documents`, one read before the first send) sends nothing: it is parked
-    with `PURGED_NOT_PUBLISHED` and counts as refused. Records that cannot be read
-    release the claims unsent and raise."""
+    A delivery of a document whose privacy removal record reads `purged`, and one whose
+    row carries `pg_documents.PURGED_NOT_PUBLISHED` whatever the records hold
+    (`_withheld`, one read before the first send), sends nothing: it is parked
+    with that text and counts as refused. Records that cannot be read release the claims
+    unsent and raise."""
     refused = await org_registry.work_refused()
     if refused is None:
         return 0, 0, 0
     claims, deadline = await pg_documents.claim_due(limit, refused=refused)
     working = [d for d in claims if org_registry.takes_work(d.org, refused)]
-    withheld = await _of_purged_documents(working)
+    withheld = await _withheld(working)
     published = failed = 0
     delivered: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for i, d in enumerate(working):
@@ -138,17 +140,18 @@ async def _focus_anchors(delivered: dict[str, list[tuple[str, str]]]) -> None:
 
 async def _park_withheld(d: pg_documents.Delivery) -> None:
     """`d`, a delivery the publication withholds, parked unsent under its token: no claim
-    takes it again until an operator acts. The warning names it by the hash of its
-    address, as a removal's audit rows do: an operator finds the row by its `last_error`."""
+    takes it again until an operator acts, and a claim that takes it again parks it
+    again by the text it carries. The warning names it by the hash of its address, as a
+    removal's audit rows do: an operator finds the row by its `last_error`."""
     log.warning(
         "knowledge delivery %s/%s %s v%d %s",
         log_value(d.org),
         log_value(d.namespace),
         address_sha256(d.source_uri),
         d.version,
-        PURGED_NOT_PUBLISHED,
+        pg_documents.PURGED_NOT_PUBLISHED,
     )
-    await pg_documents.failed(d, PURGED_NOT_PUBLISHED, park=True)
+    await pg_documents.failed(d, pg_documents.PURGED_NOT_PUBLISHED, park=True)
 
 
 async def _count_failure(d: pg_documents.Delivery, cause: BaseException) -> None:

@@ -31,10 +31,12 @@ from server.memory.api.models_common import (
     _Identity,
 )
 from server.memory.api.models_crud import MemoryGetOutput, OntologyNote, ontology_notes_field
+from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.domain.delete_marks import caller_trace
 from server.memory.domain.fact_scope import OnlyFor
 from server.memory.domain.fix_record import MAX_NAMES, NAME_CHARS
 from server.memory.domain.grounding import CITED
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.memory_stage import MemoryStage
 from server.memory.domain.protection import REASON
 from server.memory.domain.provenance import DeclaredSourceClass
@@ -80,7 +82,7 @@ class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
     )
 
 
-class _BulkSetEntry(BaseModel):
+class _BulkSetEntry(LabelFields):
     memory_key: str
     memory_type: MemoryType = "semantic"
     value: dict[str, Any] | list[Any] | str | int | float | bool
@@ -144,12 +146,16 @@ class _BulkSetEntry(BaseModel):
     grounding: str = ""
     # Sensitivity tier; '' = detect from the value.
     sensitivity: Sensitivity = ""
+    derived_from: DerivedFrom = None
     # Not on the wire: the ontology notes of the extracted fact this entry writes
     # (`memory.set_from_messages`), answered once its row states its facts; None when the
     # bulk write reads them itself.
     _notes: tuple[Note, ...] | None = PrivateAttr(default=None)
     # Not on the wire: as MemorySetInput's.
     _branch_unknown: str = PrivateAttr(default="")
+    # Not on the wire: the label a labelled bulk write computed for the entry, which the
+    # call's audit row records; None for an in-process caller that computes none.
+    _label: LabelSet | None = PrivateAttr(default=None)
 
     @field_validator("source_trace")
     @classmethod
@@ -559,6 +565,10 @@ REVIEW_REQUIRED = "review_required"
 # The verdict of an extracted fact held for its writer's review (`proposed`) whose text
 # that writer dropped in review before: it is not proposed again.
 REJECTED_BEFORE = "rejected_before"
+# The verdict of an entry written alone for its label whose write refused it with a code
+# the batch answers for the whole call (a quota, a char limit, an invalid field): `next`
+# names the code and why.
+WRITE_REFUSED = "write_refused"
 # The verdicts of an entry refused outright (version 0): the message produced no row,
 # so nothing it carries attaches to the stored one. A restatement of the stored value
 # is not among them.
@@ -573,11 +583,12 @@ REFUSED = frozenset(
         CHECKS_REQUIRED,
         REVIEW_REQUIRED,
         REJECTED_BEFORE,
+        WRITE_REFUSED,
     }
 )
 
 
-class _BulkSetResult(BaseModel):
+class _BulkSetResult(LabelReply):
     memory_key: str
     version: int
     # The id of the row this entry wrote; empty when nothing was inserted.
@@ -595,10 +606,21 @@ class _BulkSetResult(BaseModel):
     # or `review_required` (the namespace requires independent review and the key holds
     # an accepted fact, or, for a capture held for its writer's review (proposed), the
     # key holds an accepted fact, version 0), or `rejected_before` (a fact held for its
-    # writer's review whose text that writer dropped in review before, version 0).
+    # writer's review whose text that writer dropped in review before, version 0), or
+    # the reason a write of the entry alone would be refused for its label
+    # (`derivation_required`, `derivation_unknown`, `derived_from_mirror`,
+    # `label_too_wide`, `label_shadow`, `label_person`, `label_alias`,
+    # `declares_derivation_required`, `person_entry_user`; version 0, `next` says why), or
+    # `labelled_entries_over_limit` (an entry to be written alone for its label past the
+    # first 200 of the call, and every later entry of its key; version 0, written when sent
+    # again in another call), or `write_refused` (an entry written alone for its label
+    # whose write refused it with another code; version 0, `next` names the code and why).
     # Empty when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
+    # The op to reach for, as memory.set's `next`. For an entry a later one of this call
+    # replaced (stored `superseded`): that entry's key, and the memory.restore call that
+    # brings this one back.
     next: str = ""
     # With `pinned`, `memory_protected` or `rejected`: the row that refused the entry, as
     # memory.set's refusal names it ('' when it is outside the read scope).
@@ -655,9 +677,9 @@ class MemoryBulkSetOutput(AudienceEcho):
     # results for that hash with knowledge.suites.submit_results, the same entry is
     # written. One per entry, so a key sent twice with two held texts is listed twice.
     skipped_checks_required: list[ChecksHeld] = Field(default_factory=list)
-    # Where the namespace requires independent review, for a batch from a writer who is
-    # not a person: the keys that hold an accepted fact, whose entries are not written
-    # (result version=0), where memory.set would answer 409 KEY_HOLDS_FACT.
+    # When the namespace requires proposals from this caller, the keys that hold
+    # an accepted fact. Their entries are skipped (result version=0) where memory.set
+    # would answer 409 KEY_HOLDS_FACT.
     skipped_review_required: list[str] = Field(default_factory=list)
     # The keys of the entries stored as a proposal (`status=proposed`), in entry order:
     # under the same rule every other entry of such a batch, served once an admin
@@ -688,6 +710,10 @@ class MemoryBulkSetOutput(AudienceEcho):
     # carries the same content: entry key -> the keeper's key.
     # The keeper was reinforced instead.
     identity_duplicates: dict[str, str] = Field(default_factory=dict)
+    # memory.bulk_set: how many entries sent `labels` and had their label computed from
+    # them; 0 on memory.append_batch, whose entries take none. A server that does not take
+    # per-entry labels answers none.
+    labels_applied: int = 0
     # Wall time per phase of the write (existing_lookup, prepare, embed,
     # verdicts, insert, value_updates, projections, total) —
     # Diagnostic; readers tolerate unknown keys.

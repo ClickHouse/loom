@@ -15,6 +15,7 @@ import pytest
 
 from server.cli import knowledge_source as cli
 from server.core.hashing import sha256_text
+from server.knowledge.domain import sources as source_domain
 from tests.unit.cli_commands import session_of
 from tests.unit.cli_notes import NOTED, NOTES, UNAPPLIED
 from tests.unit.login_session import empty_home, jwt, sign_in
@@ -259,6 +260,8 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         permission_lag_bound_s=None,
         identity_stream=None,
         identity_kind=None,
+        owner_webhook=None,
+        derived=None,
         preview_sha256="",
         dry_run=False,
     )
@@ -2028,16 +2031,23 @@ def test_the_item_flags_help_names_where_a_key_comes_from() -> None:
         assert "`loom sources catalog --source NAME --json`" in helps[dest], dest
 
 
+# Fails when the `--include` help leaves out a file kind a Drive source's config takes
+# (`parse_include`), names the kinds out of their stored order, or names a default other
+# than `GDRIVE_DEFAULT_INCLUDE`.
 @pytest.mark.parametrize(
     ("command", "then"),
-    [("add", "default docs, slides, pdf, pptx"), ("update", "replacing the stored file kinds")],
+    [
+        ("add", "default " + ", ".join(source_domain.GDRIVE_DEFAULT_INCLUDE)),
+        ("update", "replacing the stored file kinds"),
+    ],
 )
 def test_the_include_help_names_every_drive_file_kind(command: str, then: str) -> None:
     parser = argparse.ArgumentParser()
     cli.register_knowledge_source_cli(parser.add_subparsers())
     source = parser._subparsers._group_actions[0].choices["source"]  # type: ignore[union-attr]
     text = " ".join(source._subparsers._group_actions[0].choices[command].format_help().split())  # type: ignore[union-attr]
-    assert f"(docs, slides, pdf, pptx, docx, sheets, xlsx, md, txt, csv, html), {then};" in text
+    kinds = ", ".join(source_domain._INCLUDE_KINDS)
+    assert f"({kinds}), {then};" in text
 
 
 def _pending(confirmed_by: str | None = "human:ana@acme.com", **over: Any) -> dict[str, Any]:
@@ -3872,9 +3882,9 @@ NO_ROUTE = (
         (
             _projection(route="unread", estimated=True),
             [
-                "At least 2.0 h of audio to transcribe every 28 days; this namespace "
+                "About 2.0 h of audio to transcribe every 28 days; this namespace "
                 "transcribes up to 1.0 h a day.",
-                "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+                "First sync: about 2.0 h of audio, about 2 days at the daily quota.",
                 "The transcriber could not be read just now, so its cost is not known.",
             ],
         ),
@@ -3914,6 +3924,24 @@ NO_ROUTE = (
                 MEETING_TRANSCRIPTS,
             ],
         ),
+        (
+            _projection(cut=True, estimated=True),
+            [
+                "At least 2.0 h of audio to transcribe every 28 days; this namespace "
+                "transcribes up to 1.0 h a day.",
+                "First sync: at least 2.0 h of audio, about 2 days at the daily quota.",
+            ],
+        ),
+        (
+            _projection(window_days=30, backfill_days=30, meeting_transcripts=True, estimated=True),
+            [
+                "About 2.0 h of audio to transcribe every 30 days; this namespace "
+                "transcribes up to 1.0 h a day.",
+                "First backfill: about 2.0 h of audio over the last 30 days, about 2 days "
+                "at the daily quota.",
+                MEETING_TRANSCRIPTS,
+            ],
+        ),
         (None, []),
     ],
     ids=[
@@ -3928,6 +3956,8 @@ NO_ROUTE = (
         "once",
         "meeting-transcripts",
         "meeting-transcripts-cut",
+        "cut-estimated",
+        "meeting-transcripts-estimated",
         "absent",
     ],
 )

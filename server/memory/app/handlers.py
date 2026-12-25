@@ -19,7 +19,15 @@ from fastapi import HTTPException
 from server.auth import machines
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import governance_journal, label_scope, naming, pg, request_work, tenant_slots
+from server.core import (
+    audit_label,
+    governance_journal,
+    label_scope,
+    naming,
+    pg,
+    request_work,
+    tenant_slots,
+)
 from server.core.background import register_deferred_task, retrieve_task
 from server.core.ch import (
     BestEffortClaim,
@@ -41,6 +49,7 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
+from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
 from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
@@ -86,6 +95,7 @@ from server.memory.app.code_state import (
     wants_states,
 )
 from server.memory.app.decision_trust import apply_row_trust, row_trust
+from server.memory.app.expiry import FailedMirrors
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
     duplicate_of_shown,
@@ -107,6 +117,7 @@ from server.memory.domain.event_refs import EventRef
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.labels import Pair
 from server.memory.domain.past_time import Verdict
+from server.memory.domain.provenance import chunk_class, fenced_class
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
@@ -123,6 +134,7 @@ from server.memory.store.delete_checks import (
 from server.memory.store.embeddings import vector_models
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.lifecycle import hear_new_rows
+from server.memory.store.lookups import with_parent_classes
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
@@ -334,7 +346,9 @@ def chunk_parent_key(memory_key: str) -> str:
 async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     """Resolve a `chunk:{session_id}:{chunk_index}` key from
     loom.memory_chunks, plus chunk_index ±1 neighbors, stitched into the
-    `value` field so callers get a coherent passage."""
+    `value` field so callers get a coherent passage. The passage names the class of
+    the strictest of its chunks (`provenance.chunk_class`), from their traces and their
+    parents' classes (`with_parent_classes`)."""
     # `chunk:<session_id>:<chunk_index>` — the session id may itself carry colons
     # (`memory.set:<memory_key>`), so the index is the last field, not the third.
     session_id, idx = split_chunk_key(input.memory_key)
@@ -366,7 +380,8 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
     ch = get_client()
     rows = await ch.query_all(
         f"""
-        SELECT chunk_index, content, parent_memory_key, embedding_dim
+        SELECT chunk_index, content, parent_memory_key, embedding_dim, source_url,
+               namespace, label_set_id, reach_removed
         FROM loom.memory_chunks FINAL
         WHERE org = {{org:String}}
           AND {in_label}
@@ -401,10 +416,19 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
             org=input.org,
             namespace=input.namespace,
             actor=writer_actor(input.agent),
-            subject={"memory_key": input.memory_key, "session_id": session_id, "chunk_index": idx},
+            subject={
+                "memory_key": input.memory_key,
+                "session_id": session_id,
+                "chunk_index": idx,
+                **audit_label.subject_field(target),
+            },
         )
     rows = [r for r in rows if r is target or not held(r)]
     stitched = "\n\n".join(str(r["content"]) for r in rows)
+    # The passage is built from several chunks: it takes the strictest of their classes.
+    copied = chunk_class(
+        *await with_parent_classes(rows, org=input.org, namespace=input.namespace, ch=ch)
+    )
 
     return MemoryGetOutput(
         found=True,
@@ -421,6 +445,7 @@ async def _get_chunk_with_neighbors(input: MemoryGetInput) -> MemoryGetOutput:
         pinned=False,
         tags=[],
         entities=[],
+        source_class=copied,
     )
 
 
@@ -917,7 +942,11 @@ async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow) -> None:
             namespace=input.namespace,
             # The reader, from the token: a bulk or wildcard read names no agent.
             actor=writer_actor(input.agent),
-            subject={"memory_key": input.memory_key, "memory_id": str(row.memory_id)},
+            subject={
+                "memory_key": input.memory_key,
+                "memory_id": str(row.memory_id),
+                **audit_label.subject_field(row),
+            },
         )
 
 
@@ -938,6 +967,38 @@ async def _names_replaced(input: MemoryGetInput, row: MemoryRow) -> names_replac
     if not _serves_names(input):
         return names_replaced.RowMarks()
     return await names_replaced.row_marks(input.org, row, op="memory.get")
+
+
+async def _counted_row(row: MemoryRow, *, followed: bool) -> MemoryRow:
+    """`row` with the usage totals `memory.get` serves; nothing else in its gather reads a
+    counter."""
+    import server.memory.store as memory_repo
+
+    if followed:
+        return row  # a followed canonical carries its totals
+    if not reads_usage_totals():
+        return row  # a Postgres head carries its folded counters
+    [counted] = await memory_repo.overlay_usage_totals_many([row])
+    return counted
+
+
+async def _recall_breakdown_rows(
+    input: MemoryGetInput, row: MemoryRow
+) -> list[dict[str, Any]] | None:
+    """The recall breakdown's rows, keyed on the key's live rows inside the reader's
+    scope: an agent read puts its event on the newest copy of the key in its own scope,
+    which need not be the row this read resolved. A reader narrowed to one user never
+    counts another's copy. None without the breakdown, or when the read failed."""
+    if not input.include_recall_breakdown:
+        return None
+    from server.memory.store.served import served_by_agent
+
+    try:
+        return await served_by_agent(row.org, row.namespace, row.memory_key, scope=request_scope())
+    except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
+        degradations.partial("memory.get", "served_unread", e)
+        log.warning("served lookup failed (non-fatal): %s", e)
+        return None
 
 
 async def _handle_memory_get(
@@ -970,7 +1031,8 @@ async def _handle_memory_get(
         row, resolved_from = await follow_duplicate(input, row)
 
     # The caller holds this version already; say so and stop.
-    # No body, no sensitive-read audit (nothing was read out), no breakdown.
+    # No body, no sensitive-read audit (nothing was read out), no breakdown. The class is
+    # named as the full answer names it, so the fence reads a copied row's type as copied.
     if input.if_version is not None and int(row.version or 0) == int(input.if_version):
         return MemoryGetOutput(
             found=True,
@@ -980,6 +1042,7 @@ async def _handle_memory_get(
             memory_type=row.memory_type,
             updated_at=getattr(row, "updated_at", None) or row.created_at,
             pinned=bool(getattr(row, "pinned", False)),
+            source_class=fenced_class(row.source_class),
         )
 
     await _audit_sensitive_get(input, row)
@@ -1028,34 +1091,6 @@ async def _handle_memory_get(
             return RowUpstream([], 0)
         return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
 
-    async def counted_row() -> MemoryRow:
-        """`row` with the usage totals the answer serves; nothing else in the gather below
-        reads a counter."""
-        if resolved_from is not None:
-            return row  # a followed canonical carries its totals
-        if not reads_usage_totals():
-            return row  # a Postgres head carries its folded counters
-        [counted] = await memory_repo.overlay_usage_totals_many([row])
-        return counted
-
-    async def recall_breakdown_rows() -> list[dict[str, Any]] | None:
-        """The recall breakdown's rows, keyed on the key's live rows inside the reader's
-        scope: an agent read puts its event on the newest copy of the key in its own scope,
-        which need not be the row this read resolved. A reader narrowed to one user never
-        counts another's copy. None without the breakdown, or when the read failed."""
-        if not input.include_recall_breakdown:
-            return None
-        from server.memory.store.served import served_by_agent
-
-        try:
-            return await served_by_agent(
-                row.org, row.namespace, row.memory_key, scope=request_scope()
-            )
-        except Exception as e:  # noqa: BLE001 — the served figures are optional detail on memory.get
-            degradations.partial("memory.get", "served_unread", e)
-            log.warning("served lookup failed (non-fatal): %s", e)
-            return None
-
     (
         successors,
         states,
@@ -1072,8 +1107,8 @@ async def _handle_memory_get(
         asyncio.gather(
             upstream(),
             _names_replaced(input, row),
-            counted_row(),
-            recall_breakdown_rows(),
+            _counted_row(row, followed=resolved_from is not None),
+            _recall_breakdown_rows(input, row),
         ),
         row_trust(
             input.org,
@@ -1459,24 +1494,28 @@ async def tombstone_unannounced(
     kind record too (`_retire_followers`). Those are the key's, so they go once for each
     memory type, and not for a type in `key_retired`, whose went with the version a
     delete served. The delete judges the summaries that cite the key once every version
-    of it is gone (`_retire_summaries`). No webhook or value refusal goes with them, and
-    on ClickHouse no audit row, so the caller learns nothing of a version it could not
+    of it is gone (`_retire_summaries`). No webhook or value refusal goes with them, on
+    ClickHouse no audit row, and no audit row of the request takes their labels
+    (`audit_label.unnoted`), so the caller learns nothing of a version it could not
     read. Each is drawn over the version read: one that moved since stays, and reads
     resolve the two names by the served version. Returns the rows tombstoned."""
     done = []
     retired = set(key_retired)
     for row in rows:
         version = version_over(row)
-        try:
-            await _write_tombstone_row(row, version=version, trace=trace, exact=True)
-        except AdmissionContendedError:
-            continue
-        done.append(row)
-        if superseded or row.memory_type in retired:
-            await _retire_searched(row, version=version)
-        else:
-            retired.add(row.memory_type)
-            await _retire_followers(row, version=version, op=op)
+        # No audit row of the request names a version left behind, so none takes its label:
+        # a caller's own row of a plain key is listed as with no such version.
+        with audit_label.unnoted():
+            try:
+                await _write_tombstone_row(row, version=version, trace=trace, exact=True)
+            except AdmissionContendedError:
+                continue
+            done.append(row)
+            if superseded or row.memory_type in retired:
+                await _retire_searched(row, version=version)
+            else:
+                retired.add(row.memory_type)
+                await _retire_followers(row, version=version, op=op)
     if done:
         log.debug("label pair: %d version(s) tombstoned unannounced", len(done))
     return done
@@ -1566,6 +1605,8 @@ async def _delete_version_locked(
             if answer is not None:
                 return answer
         return MemoryDeleteVersionOutput(tombstoned=False, found=False)
+    # The call's audit row, a deferred one too, names the row it acts on to its readers.
+    audit_label.note(existing)
     if existing.version != input.version:
         return MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
     _lock.assert_unlocked(existing, "delete", op="memory.delete_version")
@@ -2476,7 +2517,10 @@ def _touch_rows(
 
 
 async def handle_memory_touch(
-    input: MemoryTouchInput, *, expected_version: int | None = None
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
 ) -> MemoryTouchOutput:
     """Change only the expiry: write a new RMT(version) row with the same
     value and every other column, and the new (or cleared)
@@ -2489,20 +2533,29 @@ async def handle_memory_touch(
     `expected_version`, for a call with one `memory_key`, is the head its caller
     resolved: the touch is written only over that version (409 when the key's live
     head is another or gone, and the insert is exact), so an expiry built from a head
-    never lands above a write its caller did not see."""
+    never lands above a write its caller did not see.
+
+    `failed` collects a failed search mirror for a caller that records its rows' failures
+    once (`memory.apply`); without it the touch records its own."""
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
     if input.memory_keys:
-        return await protection_gate.rejudged(functools.partial(_touch, input))
-    return await _touch(input, expected_version=expected_version)
+        return await protection_gate.rejudged(functools.partial(_touch, input, failed=failed))
+    return await _touch(input, expected_version=expected_version, failed=failed)
 
 
 async def _touch(
-    input: MemoryTouchInput, *, expected_version: int | None = None
+    input: MemoryTouchInput,
+    *,
+    expected_version: int | None = None,
+    failed: FailedMirrors | None = None,
 ) -> MemoryTouchOutput:
     """One pass of `handle_memory_touch`."""
     import server.memory.store as memory_repo
 
+    own = failed is None
+    if failed is None:
+        failed = FailedMirrors("memory.touch")
     ch = get_client()
     ident = memory_repo.Identity(
         org=input.org,
@@ -2577,7 +2630,8 @@ async def _touch(
         # expiry there or a touched row vanishes from search at its old expiry. A versioned
         # re-emit of the keys' live embedding rows, not an in-place UPDATE (which would leave
         # a patch part on the vector table); many keys go as one batch. Non-fatal: the
-        # loom.memory write above already committed.
+        # loom.memory write above already committed, and a failure is recorded for
+        # `projection_repair`, which copies each head's expiry onto its vectors.
         mirror = [
             (
                 (r.org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key),
@@ -2603,6 +2657,10 @@ async def _touch(
                 await memory_repo.reemit_embedding_rows_for_keys(mirror, ch=ch, of_content=hashes)
             except Exception as e:  # noqa: BLE001 — expiry mirror is best-effort; memory rows already updated
                 log.warning("memory_embeddings expiry mirror failed (non-fatal): %s", e)
+                # A replayed demote copies the head's expiry, confidence and tags.
+                failed.add([(key, versions[key[-1]], "demote") for key, _ in mirror], e)
+            if own:
+                await failed.record()
 
     results = [
         MemoryTouchResult(
@@ -2652,7 +2710,7 @@ def _by_id_output(row: Any, *, sha: str, omit_value: bool, **extra: Any) -> Memo
         content_sha256="" if omit_value else sha,
         verified_by=getattr(row, "verified_by", "") or "",
         actor=getattr(row, "actor", "") or "",
-        source_class=getattr(row, "source_class", "") or "",
+        source_class=fenced_class(getattr(row, "source_class", "") or ""),
         **_lock.lock_state(row),
         verified_at=getattr(row, "verified_at", None),
         # From the stored hash, also when the answer omits it.
@@ -2731,28 +2789,10 @@ async def _memory_get_by_id_at(
         return MemoryGetByIdOutput(
             found=False, verdict=answer.verdict, status=status, coverage=read.coverage
         )
+    if not answer.serves_value:
+        return _by_id_marker(row, answer, read.coverage)
     fields = item_fields(answer)
     omit_value = answer.high and input.omit_high_value
-    if not answer.serves_value:
-        return MemoryGetByIdOutput(
-            found=True,
-            memory_id=memory_id,
-            namespace=row.namespace,
-            agent=row.agent,
-            user_id=row.user_id,
-            session_id=row.session_id,
-            memory_key=row.memory_key,
-            memory_type=row.memory_type,
-            version=row.version,
-            created_at=row.created_at,
-            valid_to=row.valid_to,
-            sensitivity=answer.sensitivity,
-            actor=row.actor,
-            source_class=row.source_class,
-            status=row.status,
-            coverage=read.coverage,
-            **fields,
-        )
     from server.memory.app.read_receipts import note_row
 
     note_row(row, high=answer.high)
@@ -2768,6 +2808,33 @@ async def _memory_get_by_id_at(
     )
     out.sensitivity = answer.sensitivity
     return out
+
+
+def _by_id_marker(
+    row: MemoryRow, answer: past_time.KeyAnswer, coverage: Coverage | None
+) -> MemoryGetByIdOutput:
+    """memory.get_by_id's answer at another time for a version it serves no text of (a
+    refused or redacted one): what the version is and the class the fence reads the text
+    it still carries by (`provenance.fenced_class`)."""
+    return MemoryGetByIdOutput(
+        found=True,
+        memory_id=str(row.memory_id),
+        namespace=row.namespace,
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
+        memory_key=row.memory_key,
+        memory_type=row.memory_type,
+        version=row.version,
+        created_at=row.created_at,
+        valid_to=row.valid_to,
+        sensitivity=answer.sensitivity,
+        actor=row.actor,
+        source_class=fenced_class(row.source_class),
+        status=row.status,
+        coverage=coverage,
+        **item_fields(answer),
+    )
 
 
 def _not_served() -> MemoryGetByIdOutput:
@@ -2846,7 +2913,11 @@ async def handle_memory_get_by_id(
             namespace=row.namespace,
             # The reader, from the token; get_by_id names no agent to fall back on.
             actor=writer_actor("-"),
-            subject={"memory_id": str(row.memory_id), "memory_key": row.memory_key},
+            subject={
+                "memory_id": str(row.memory_id),
+                "memory_key": row.memory_key,
+                **audit_label.subject_field(row),
+            },
         )
     from server.memory.app.instructions import instruction_refs_of
 

@@ -1,10 +1,13 @@
 """Memory webhook events: their types, the change `announce` takes and the body sent.
 
-The event types are fixed. A body names what changed — the event, the memory's
-key, id and version, its identity tuple, who changed it, when and in which
+The event types are fixed: the memory events and `source.erasure_notice`, which tells
+the owner of a table or push source that an erasure removed documents of the source, so
+the owner erases its own copy. A memory body names what changed — the event, the
+memory's key, id and version, its identity tuple, who changed it, when and in which
 request — and never what it says: no value, tags text or evidence. The receiver
 fetches the row with its own token, so what it may read is decided at read
-time, as for any other read.
+time, as for any other read. A notice names the source, the count of documents the
+erasure reached and the erasure, and no text, upstream id or person.
 """
 
 from __future__ import annotations
@@ -12,7 +15,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any, Literal, Protocol, get_args
+from typing import Any, Final, Literal, Protocol, get_args
 
 EventType = Literal[
     "memory.written",
@@ -21,8 +24,14 @@ EventType = Literal[
     "memory.restored",
     "memory.redacted",
     "memory.erased",
+    "source.erasure_notice",
 ]
 EVENT_TYPES: tuple[EventType, ...] = get_args(EventType)
+# What a table or push source's owner webhook is told of an erasure that removed its
+# documents.
+ERASURE_NOTICE: Final = "source.erasure_notice"
+# What a webhook registered without `events` takes: a receiver asks for the notice by name.
+MEMORY_EVENT_TYPES: tuple[EventType, ...] = tuple(e for e in EVENT_TYPES if e != ERASURE_NOTICE)
 
 
 def backoff_seconds(attempts: int, steps: tuple[float, ...], ceiling: float) -> float:
@@ -41,7 +50,24 @@ def _iso(ts: datetime) -> str:
 
 
 def event_body(row: Mapping[str, Any]) -> bytes:
-    """The JSON body for one outbox row (its columns, by name)."""
+    """The JSON body for one outbox row (its columns, by name). A notice's row holds the
+    source's name as `memory_key`, its source id as `memory_id` and the count of documents
+    the erasure reached as `memory_version`; its body names them as such."""
+    if row["event_type"] == ERASURE_NOTICE:
+        notice = {
+            "type": row["event_type"],
+            "event_id": row["event_id"],
+            "org": row["org"],
+            "namespace": row["namespace"],
+            "source": row["memory_key"],
+            "source_id": row["memory_id"],
+            "documents": int(row["memory_version"]),
+            "erasure_id": row["erasure_id"],
+            # The owner keeps its own copy: Loom erases only what it stores.
+            "raw_copy": "owner_managed",
+            "occurred_at": _iso(row["occurred_at"]),
+        }
+        return json.dumps(notice, separators=(",", ":")).encode("utf-8")
     body = {
         "type": row["event_type"],
         "event_id": row["event_id"],

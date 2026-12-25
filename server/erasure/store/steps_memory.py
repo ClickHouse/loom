@@ -160,7 +160,8 @@ async def purge_code_index_by_namespace(
     """The repository index of a code namespace leaves with the namespace.
     Every `loom.code_*` table keyed by (org, namespace) — `code_tables` reads
     them from the live schema, so a newly added table is purged without a code
-    change — through the saga's count-then-mutate: a lightweight delete on the two
+    change, and also includes tables mapped via `LOOM_CODE_VECTOR_TABLES` —
+    through the saga's count-then-mutate: a lightweight delete on the two
     wide content tables, a plain mutation on the rest, each awaited by its tag. A
     memory namespace pays one keyed count() per table and issues nothing. When rows
     went, `refresh_views` rebuilds the tables a refreshable view derives from them.
@@ -2797,12 +2798,12 @@ async def erase_blobs_by_user(
     an older build's record has no location), as does any write with the ClickHouse
     store, where the bytes are the row the step deletes.
 
-    Every read runs with sequential consistency: the pairs decide what is
-    deleted and the counts decide whether a delete is sent, while the upload
-    records go by user id at the end, so a replica behind a fresh upload would
-    leave its bytes with nothing left to find them by."""
+    Every statement runs with sequential consistency and as a decision statement:
+    the pairs decide what is deleted and the counts decide whether a delete is
+    sent, while the upload records go by user id at the end, so a replica behind
+    a fresh upload would leave its bytes with nothing left to find them by."""
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         n = await _erase_user_originals_by_batch(org, user_id, ch, rows_only=rows_only)
         await count_then_mutate(
             "loom.documents",
@@ -3183,11 +3184,11 @@ async def own_uploaded_originals(
     """Under the Postgres authority, of the originals the user's upload records name, those
     still the user's alone (`_still_own`), a batch at a time: the originals whose catalog
     rows `pg_document_catalog.delete` deletes again, as a Postgres restore can bring back
-    those `documents.tombstone` deleted. Read sequentially consistent, as the step it
-    follows reads."""
+    those `documents.tombstone` deleted. Read sequentially consistent and as a decision,
+    as the step it follows reads."""
     ch = ch or _default_client()
     own: list[_Original] = []
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         for part in chunks(await pg_steps.uploaded_by(org, user_id)):
             own += await _still_own(org, user_id, part, ch)
     return own

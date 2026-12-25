@@ -329,15 +329,22 @@ export class Session {
     } as Body<"context.fetch">);
   }
 
-  /** Append to the always-resident working-memory block the next turn's pack carries. */
+  /**
+   * Append to the always-resident working-memory block the next turn's pack carries.
+   * `labels` names the namespaces the text came from beyond the run's reads (`[]` for text
+   * from outside Loom, which a bot whose run read nothing must send), and `derivedFromRun`
+   * the run whose reads it came from.
+   */
   note(
     addition: string,
-    opts: { blockKey?: string; separator?: string } = {},
+    opts: { blockKey?: string; separator?: string; labels?: string[]; derivedFromRun?: string } = {},
   ): Promise<OpOutput<"working_memory.append">> {
     return this.call("working_memory.append", {
       addition,
       ...(opts.blockKey !== undefined ? { block_key: opts.blockKey } : {}),
       ...(opts.separator !== undefined ? { separator: opts.separator } : {}),
+      ...(opts.labels !== undefined ? { labels: [...opts.labels] } : {}),
+      ...(opts.derivedFromRun ? { derived_from_run: opts.derivedFromRun } : {}),
     } as Body<"working_memory.append">);
   }
 

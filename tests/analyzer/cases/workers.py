@@ -1,6 +1,7 @@
 """Pure statement builders and worker passes outside the search path:
 reconcile / sweep / usage-fold workers, the recall builder, the
-integrity and census constants, the response cache, the admin readers."""
+integrity and census constants, the response cache, the admin readers,
+the instance export's shadow probe."""
 
 from __future__ import annotations
 
@@ -480,6 +481,43 @@ async def _authority_record(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_profile._ch_holds_memory(ch)
 
 
+async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The instance export's probe of a namespace's derived shadow: one live memory, one
+    live document and one deletion refusal."""
+    from server.cli import instance_export
+
+    await instance_export.refuse_labelled_shadows(ch, {ORG: [NS]})
+
+
+async def _reextract_sessions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom reextract`'s read of a namespace's stored transcripts, each turn with the
+    class it was stored with, and of the classes of the facts linked to the turns stored
+    with none."""
+    from server.memory.app.reextract import load_sessions
+
+    await load_sessions(ch, org=ORG, namespace=NS)
+
+
+# A turn stored with no class, so the read of its facts' classes follows.
+_REEXTRACT_ROWS = rows_by_substring(
+    {
+        "memory_belief_sources": [],
+        "loom.memory_evidence": [
+            {
+                "eid": "00000000-0000-0000-0000-000000000001",
+                "session_id": "s",
+                "agent": "a",
+                "user_id": "-",
+                "content": "x",
+                "created_at": "2026-01-01 00:00:00",
+                "idx": 0,
+                "source_class": "",
+            }
+        ],
+    }
+)
+
+
 async def _offload_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Context offloads under the Postgres authority: the read of an offload's bytes from
     its row, the reconcile's check of the rows a restore kept, and the boot copy's page."""
@@ -624,7 +662,7 @@ async def _document_removals(ch: RecordingCH, c: dict[str, Any]) -> None:
     held = held_params(ORG, [NS], owners={})
     await R.free_deferred(ORG, NS, holds=held, after=("", ""), upto="g", limit=1000, ch=ch)
     await R.due_for_purge(("", "", "", ""), 10, ch=ch)
-    await R.purged_at([("o", "n", "a" * 64)], ch=ch)
+    await R.purges([("o", "n", "a" * 64)], ch=ch)
     await R.oldest_removed_age_s(ch=ch)
     record = Removal(
         removal_id="r1",
@@ -977,6 +1015,14 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # The copy at one address, as a put reads it: whether its chunks are live.
     await sources.document_at(ORG, NS, f"source-doc:{item.source_id}:" + "a" * 64, ch=ch)
+    # The copies at a batch's addresses, as a put_batch reads them, the addresses sent as
+    # an external table.
+    await sources.documents_at(
+        ORG,
+        NS,
+        [f"source-doc:{item.source_id}:" + c * 64 for c in "ab"],
+        ch=ch,
+    )
     # The copy age scan: every org's active assigned sources, from the start and from a
     # cursor.
     await sources.assigned_sources_page(("", "", ""), ch=ch)
@@ -1248,6 +1294,14 @@ def cases() -> list[Case]:
             {"bare": (False, True)},
         ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
+        Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
+        Case(
+            "cli.reextract_sessions",
+            "server.memory.app.reextract",
+            _reextract_sessions,
+            {},
+            rows=_REEXTRACT_ROWS,
+        ),
         Case(
             "workers.conflict_resolver",
             "server.memory.store.conflict_resolver",

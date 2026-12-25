@@ -895,7 +895,7 @@ class _Src:
         self.cfg = type("C", (), {"restricted": False})()
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
 
     async def reads_loom(self) -> bool:

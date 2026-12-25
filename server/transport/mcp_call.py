@@ -403,6 +403,12 @@ _MCP_CROSS_AGENT_READS: frozenset[str] = frozenset(
     {"memory.search", "memory.list", "memory.search_trace", "memory.history", "memory.related"}
 )
 
+# A blank writer can hold a different memory from the connection's writer or "-".
+# Other calls still use a blank to ask for the connection default.
+_MEMORY_WRITER_OPS = frozenset(
+    {"memory.get", "memory.verify", "stewardship.assign", "stewardship.get", "stewardship.review"}
+)
+
 
 async def forbidden_result(
     op: Operation | None, err: Exception, auth: Any, org: str | None, ns: str | None
@@ -1205,7 +1211,9 @@ async def _bind_caller_identity(
         # is not filled in yet), then answered as raised.
         emit_token_refusal(op.name, auth, error_code=e.code, request_id=request_id)
         raise
-    explicit_agent = bool(arguments.get("agent"))
+    explicit_agent = bool(arguments.get("agent")) or (
+        op.name in _MEMORY_WRITER_OPS and arguments.get("agent") == ""
+    )
     # A call takes the default namespace when it names none (a blank or "-" names none,
     # as the gates read it) and the default may fill it.
     default_fits = _takes_default_namespace(op, arguments, defaults, auth)
@@ -1224,7 +1232,7 @@ async def _bind_caller_identity(
         and not op.name.startswith("code.")
     )
     if defaults:
-        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth)
+        _fill_identity_defaults(op, arguments, defaults, takes_default_ns, auth, explicit_agent)
     if op.name == SEARCH_OP and defaults and not defaults["namespace"] and takes_default_ns:
         filled_ns = _address_first_claim(arguments, defaults.get("readable") or [])
     note_default_namespace(filled_ns, str(arguments.get("namespace") or ""), auth)
@@ -1241,10 +1249,16 @@ async def _bind_caller_identity(
         # when the read acts in the caller's org (its code scope or plane may be another's).
         arguments.setdefault("lesson_namespaces", [defaults["namespace"]])
     await _tag_session_repository(op, arguments, auth)
-    if op.name == SEARCH_OP and unaddressed_away:
-        await _address_away(arguments, auth, request_id)  # no default there
-    elif op.name == SEARCH_OP and filled_ns:
-        await _address_home(arguments, auth)
+    if op.name == SEARCH_OP and (unaddressed_away or filled_ns):
+        # Under the token's own reach, as the defaults are read: the call binds its reach
+        # only later, and the gate admits a bot's working namespaces only within a bound
+        # run. The search plan reads this fan-out again from the memo unless an audience
+        # narrows the call.
+        with reach.token_bound(auth, present(arguments.get("org")) or ""):
+            if unaddressed_away:
+                await _address_away(arguments, auth, request_id)  # no default there
+            else:
+                await _address_home(arguments, auth)
 
     # Read-shaped ops default to cross-agent within the namespace (memory is
     # shared across tools). Writes keep the caller's own agent for provenance.
@@ -1272,6 +1286,7 @@ def _fill_identity_defaults(
     defaults: dict[str, Any],
     takes_default_ns: bool,
     auth: Any,
+    explicit_agent: bool,
 ) -> None:
     """Fill the caller's defaults into the fields `op` takes that the call left unset (in
     place): the org `filled_org` names; on every op but code.* the default namespace where
@@ -1283,6 +1298,8 @@ def _fill_identity_defaults(
         return
     field_names = set(op.input_model.model_fields.keys())
     for k, v in defaults.items():
+        if k == "agent" and explicit_agent:
+            continue
         missing = takes_default_ns if k == "namespace" else not arguments.get(k)
         if v and k != "org" and k in field_names and missing:
             arguments[k] = v

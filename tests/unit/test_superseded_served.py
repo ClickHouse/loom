@@ -328,6 +328,10 @@ def test_superseded_label_and_memory_line() -> None:
     assert ss.superseded_label(_row("k", "superseded")) == "[superseded]"
     old = _row("k", "superseded", superseded_at="2026-09-10 12:00:00", superseded_by="k_v2")
     assert ss.superseded_label(old) == "[superseded 2026-09-10; replaced by k_v2]"
+    # In a search at another time the field is the day of the key's next version, not the
+    # day the fact was replaced.
+    then = _row("k", "superseded", superseded_at="2026-10-05 12:00:00", matched_on="vector")
+    assert ss.superseded_label(then) == "[superseded]"
     line = rendering._memory_line(old, nonce="abcd1234")
     assert "[superseded 2026-09-10; replaced by k_v2] <<memory k abcd1234>>\nthe value" in line
     cur = rendering._memory_line(_row("k"), nonce="abcd1234")

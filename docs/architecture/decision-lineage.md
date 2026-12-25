@@ -613,8 +613,11 @@ release decides.
 `loom.document_removals` holds one record per address and removal: the address and the
 sha256 of it, the document's `doc_id`, the kind (`privacy` or `restorable`), the cause,
 the state, the source's name, the item's type and time, the numbers of the holds that
-deferred it, the change, rule and pass that wrote it, and how the removal was decided
-(below). No title and no text. A record
+deferred it, the change, rule and pass that wrote it, how the removal was decided
+(below), and on a privacy record written `removed` the version of the head its removal
+read (`removed_version`; 0 when it read none, and on every other record). No title and no
+text. After a restore, `loom reconcile` compares a document head with that version
+([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A record
 moves `candidate` to `removed` to `purged`, `candidate` to `cancelled`, and from an open
 state or `removed` to `deferred` while a hold covers its document; `set_state` refuses
 any other move before it writes, and writes only a record still stored in the state it
@@ -677,7 +680,11 @@ naming it by `address_sha256`, never by title or upstream id.
 Finished records (`purged`, `cancelled`, a `restorable` record in `removed`, and a
 `restorable` `candidate`, which only a retirement that stopped between its two inserts
 leaves) are deleted by key, every version, 120 days after `changed_at`, past the 89-day
-restore window. The table has no TTL: a TTL merge could leave an older version of a key
+restore window.
+A knowledge delivery a publication parked for a `purged` record stays parked after the
+record is deleted, by its own `last_error`
+([parked deliveries](../operations/postgres.md#what-the-boot-checks)).
+The table has no TTL: a TTL merge could leave an older version of a key
 the `FINAL` winner, and a resurfaced privacy `removed` record would purge a document
 written again at the address.
 
@@ -730,8 +737,10 @@ that fits one form field:
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new
    document), only those created before the address's removal: the worker passes each
    address's newest removal time.
-7. The originals in the document bucket that no remaining version names and no stored
-   version of a document under an active legal hold names.
+7. The originals in the document bucket that no remaining version names, nor an open
+   upload or an open ingestion job needs
+   ([older versions and originals](legal-holds.md#older-versions-and-originals)), and no
+   stored version of a document under an active legal hold names.
 8. `loom.documents` last, so a retry before it still finds every key.
 
 An address the read found no head and no row of (an earlier pass deleted them and left a

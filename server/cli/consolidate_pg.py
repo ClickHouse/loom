@@ -482,6 +482,7 @@ async def _check_triggers(conn: Any, names: list[str]) -> None:
 async def _add_partitions(src: Any, dst: Any, orgs: list[str]) -> int:
     """The journal's partitions for the hours of the orgs' rows, on `dst`, whose session
     holds the journal's partition lock."""
+    from server.core import hourly_partitions
     from server.memory.store import pg_journal
 
     hours = await src.fetch(
@@ -493,7 +494,7 @@ async def _add_partitions(src: Any, dst: Any, orgs: list[str]) -> int:
     for r in hours:
         hour: datetime = r["h"]
         async with dst.transaction():
-            added += int(await pg_journal.add_partition_in(dst, hour))
+            added += int(await hourly_partitions.add_partition_in(dst, pg_journal.TABLE, hour))
     return added
 
 

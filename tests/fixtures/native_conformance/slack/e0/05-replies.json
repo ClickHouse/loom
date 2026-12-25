@@ -5,6 +5,7 @@
     "query": {
       "channel": "C0ACME0001",
       "ts": "1767862800.000400",
+      "include_all_metadata": "true",
       "limit": "1000"
     }
   },

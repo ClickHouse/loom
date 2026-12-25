@@ -226,7 +226,8 @@ def test_a_revocation_restricts() -> None:
     found = classify(
         "loom.namespace_grants", _grant(), _grant(status="revoked", revoked_at=NOW, version=2)
     )
-    assert set(found.restrictive) == {"status", "revoked_at", "role"}
+    # Its expiry too, as every field the grant's liveness governs.
+    assert set(found.restrictive) == {"status", "revoked_at", "role", "expires_at"}
     assert not found.widening
 
 
@@ -276,7 +277,8 @@ def test_a_column_the_committed_row_omits_reads_as_its_default() -> None:
     assert not (found.restrictive or found.widening or found.unclassified or found.unlisted)
     revoked = _grant(status="revoked", revoked_at=NOW)
     found = classify("loom.namespace_grants", revoked, regrant)
-    assert set(found.widening) == {"status", "revoked_at", "role"} and not found.unlisted
+    assert set(found.widening) == {"status", "revoked_at", "role", "expires_at"}
+    assert not found.unlisted
     assert found.widening["status"] == {"old": "revoked", "new": "active"}
     # A new grant without its status is live, as one that names it is.
     found = classify("loom.namespace_grants", None, regrant)
@@ -792,6 +794,7 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
         ("loom.namespaces", "classification"): namespace_classification.CLASSIFICATIONS,
         # The stored words of the rule (schemas/migrations/364_context_plane_columns.sql).
         ("loom.namespaces", "memory_protection"): ("", "people"),
+        ("loom.namespaces", "writer_proposals"): ("", "required"),
         ("loom.legal_holds", "state"): HOLD_STATES,
         ("loom.knowledge_sources", "access"): (NAMESPACE_ACCESS, MIRRORED_ACCESS),
         ("loom.knowledge_sources", "group_evidence"): EVIDENCE_MODES,
@@ -816,6 +819,8 @@ def _written() -> dict[tuple[str, str], Collection[str | int]]:
             consent.ADMIN_GROUP,
             consent.OPT_OUT,
         ),
+        # the classes `label_settings._journalled` writes `declassify_role` as
+        ("loom.namespace_label_settings", "declassify_role"): ("admin", "group"),
     }
 
 

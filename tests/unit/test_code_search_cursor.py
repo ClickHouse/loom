@@ -857,9 +857,11 @@ def test_a_memoized_answer_continues_in_the_pool_its_cursor_names(
     held = h._memo_pool(inp, own, across, embedding_model="m", scope=scope)  # type: ignore[arg-type]
     assert held is not None and held.row is not None
     assert [e["id"] for e in held.row["pool"]] == ["c0", "c1", "c2"]
-    symbols = [CodeUnit(unit_id="s1", path="p", score=1.0, kind="symbol")]
-    defs = CodeSearchOutput(results=symbols, route="symbol_exact+memo")
-    assert h._memo_pool(inp, defs, across, embedding_model="m", scope=scope) is None  # type: ignore[arg-type]
+    # definitions, or the chunks of a file that defines nothing
+    for kind in ("symbol", "other"):
+        exact = [CodeUnit(unit_id="s1", path="p", score=1.0, kind=kind)]
+        defs = CodeSearchOutput(results=exact, route="symbol_exact+memo")
+        assert h._memo_pool(inp, defs, across, embedding_model="m", scope=scope) is None  # type: ignore[arg-type]
 
 
 # ---- grep ------------------------------------------------------------------
@@ -935,6 +937,39 @@ def test_grep_excludes_paths_and_issues_a_cursor_for_the_extracted_tail(
     assert page.chunks_matched == len(chunks)
     assert page.partial is unmapped
     assert page.partial_reason == out.partial_reason
+
+
+def test_grep_active_files_keep_the_same_priority_across_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = ["lib/other.cpp", "src/peer.cpp", "src/work.cpp"]
+    repo = _GrepRepo([_chunk(path, 2) for path in paths])
+    monkeypatch.setattr(grep, "CodeRepo", lambda: repo)
+
+    async def as_of(*_):
+        return {}
+
+    monkeypatch.setattr(grep, "index_as_of", as_of)
+    monkeypatch.setattr("server.code.app.common.index_as_of", as_of)
+    pools: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        paging, "put_pool", lambda org, ns, key, payload, **kw: pools.append(payload)
+    )
+    inp = CodeGrepInput(pattern="needle", limit=3, focus_paths=[paths[-1]])
+    first = asyncio.run(grep.handle_code_grep(inp))
+    assert first.next_cursor
+
+    async def get_pool(*_):
+        return {"payload": pools[0], "indexed_commit": "", "created_at": None}
+
+    monkeypatch.setattr(paging, "get_pool", get_pool)
+    next_request = inp.model_copy(update={"cursor": first.next_cursor})
+    second = asyncio.run(grep.handle_code_grep(next_request))
+    assert [(m["path"], m["line"]) for m in first.matches + second.matches] == [
+        (path, i) for path in reversed(paths) for i in (1, 2)
+    ]
+    with pytest.raises(ValidationError, match="invalid cursor"):
+        asyncio.run(grep.handle_code_grep(next_request.model_copy(update={"focus_paths": []})))
 
 
 def test_grep_cursor_for_another_pattern_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:

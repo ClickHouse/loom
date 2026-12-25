@@ -21,6 +21,7 @@ from server.code.api.models_common import (
     _drop_empty_lessons,
     _drop_empty_presence_keys,
     _drop_unfired_symbol_blocks,
+    _FocusPaths,
     _lead_first,
     _lead_namespaces,
     _LessonsOut,
@@ -43,7 +44,9 @@ GrepText = Annotated[str, Field(min_length=2, max_length=1000)]
 RELATED_GREP_CONTEXT_LINES = 6
 
 
-class CodeGrepInput(_NamedNamespace, _ResultLessons, ReplyResume, PerItemInput, AudienceInput):
+class CodeGrepInput(
+    _NamedNamespace, _FocusPaths, _ResultLessons, ReplyResume, PerItemInput, AudienceInput
+):
     """Literal or regex search of indexed source with enclosing symbols and coverage.
 
     Literal by default; regex=True switches to RE2.

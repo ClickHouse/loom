@@ -18,9 +18,10 @@ import { requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
-/** How a row is set: a date, a list of names or an allow-or-deny choice edited in place and
- *  sent by the tab's Save, or a list of people changed through its own dry run and confirm. */
-export type ControlKind = "date" | "namespaces" | "emails" | "allow_deny";
+/** How a row is set: a date, a list of names, an allow-or-deny or an on-or-off choice edited
+ *  in place and sent by the tab's Save, a list of people changed through its own dry run
+ *  and confirm, or the label settings, whose own panel saves them. */
+export type ControlKind = "date" | "namespaces" | "emails" | "allow_deny" | "on_off" | "labels";
 
 export interface SettingField {
   /** The field the subject's read-back (`namespace.get`) carries. */
@@ -30,6 +31,9 @@ export interface SettingField {
   governance: boolean;
   label: string;
   control: ControlKind;
+  /** Only an admin changes it: the owner completing a namespace's registration sees it
+   *  locked. */
+  adminOnly?: true;
 }
 
 /** The rows of the General and Governance tabs, in the order they show. */
@@ -62,6 +66,21 @@ export const SETTING_FIELDS: readonly SettingField[] = [
     label: "Attribution opt-out",
     control: "emails",
   },
+  {
+    name: "label_person_writes",
+    tab: "governance",
+    governance: true,
+    label: "Label people's writes",
+    control: "on_off",
+    adminOnly: true,
+  },
+  {
+    name: "label_settings",
+    tab: "governance",
+    governance: true,
+    label: "Labels",
+    control: "labels",
+  },
 ];
 
 /** The values a save sends: each a row's field, the opt-out list as its additions and
@@ -70,6 +89,15 @@ export type SettingValues = Omit<SharedSettingsFields, "dry_run" | "preview_sha2
 
 const SENT_AS: Readonly<Record<string, readonly (keyof SettingValues)[]>> = {
   attribution_opt_out: ["attribution_opt_out_add", "attribution_opt_out_remove"],
+  label_settings: ["default_label", "working_for", "declassify_role", "declassify_review"],
+};
+
+// The words a not-applied line names a field by where its row's label names several.
+const SENT_WORDS: Readonly<Partial<Record<keyof SettingValues, string>>> = {
+  default_label: "Default label",
+  working_for: "Working for",
+  declassify_role: "Declassify role",
+  declassify_review: "Declassify review",
 };
 
 /** The row a sent field changes; a field no row sends is a programming error. */
@@ -86,10 +114,12 @@ const OPTION_WORDS: Readonly<Record<string, string>> = { dry_run: "the dry run",
  *  saving until it ends. */
 export type Hold = <T>(run: () => Promise<T>) => Promise<T>;
 
-/** A dry run's counts, in the answer's order, and the hash that confirms them. */
+/** A dry run's counts, in the answer's order, and the hash that confirms them; `answer`
+ *  is the preview object whole, for a control that words more than its counts. */
 export interface Preview {
   hash: string;
   counts: { key: string; n: number }[];
+  answer: Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -114,7 +144,10 @@ export async function saveFields(
   };
   const applied = {
     governance: rows.some((f) => f.governance),
-    labels: { ...OPTION_WORDS, ...Object.fromEntries(fields.map((f, i) => [f, rows[i]!.label])) },
+    labels: {
+      ...OPTION_WORDS,
+      ...Object.fromEntries(fields.map((f, i) => [f, SENT_WORDS[f as keyof SettingValues] ?? rows[i]!.label])),
+    },
   };
   let answer: object;
   if (subject.kind === "namespace") {
@@ -140,7 +173,7 @@ export function previewCounts(answer: object): Preview | null {
     const counts = Object.entries(value).flatMap(([k, n]) =>
       typeof n === "number" && Number.isInteger(n) ? [{ key: k, n }] : [],
     );
-    return { hash, counts };
+    return { hash, counts, answer: value };
   }
   return null;
 }
@@ -180,25 +213,38 @@ export function refusalWords(e: unknown, subject: SettingsSubject): string {
   return subject.kind === "collection" && isOpAbsent(e) ? COLLECTION_SETTINGS_ABSENT : errorLine(e);
 }
 
+/** Why a row whose setting the server answered as unread cannot be set. */
+export const UNREAD = "Loom couldn't read this setting. Open the settings again to retry.";
+
+/** Whether the server answered a row's setting as unread: an on-or-off choice is stored as
+ *  true or false, so a null means its settings could not be read. */
+export function valueUnread(field: SettingField, info: NamespaceInfo | null): boolean {
+  return field.control === "on_off" && !!info && field.name in info && info[field.name] === null;
+}
+
 /** A draft row's stored value as its control holds it: a date, names separated by commas,
- *  or the choice, which reads as allow unless the server stored deny. */
+ *  or the choice, which reads as allow unless the server stored deny, and as on or off as
+ *  stored, off from a server that does not serve it and neither when it was unread. */
 export function storedText(field: SettingField, info: NamespaceInfo | null): string {
   const value: unknown = info?.[field.name];
   if (field.control === "allow_deny") return value === "deny" ? "deny" : "allow";
+  if (field.control === "on_off") return value === true ? "on" : value === null ? "" : "off";
   if (field.control === "date") return typeof value === "string" ? value : "";
   return Array.isArray(value) ? value.join(", ") : "";
 }
 
 /** What a draft row's control sends for `text`: an emptied date clears it, a list is its
- *  names as typed, each once, and a choice is sent as picked. */
+ *  names as typed, each once, and a choice is sent as picked, on and off as true and false. */
 export function sentValue(field: SettingField, text: string): SettingValues {
   if (field.control === "allow_deny") return { [field.name]: text } as SettingValues;
+  if (field.control === "on_off") return { [field.name]: text === "on" } as SettingValues;
   return { [field.name]: field.control === "date" ? text || null : commaEntries(text) } as SettingValues;
 }
 
 /** Whether a row's control holds a draft a tab's Save sends: a date, a list of names or a
- *  choice. The other rows change through their own dry run and confirm. */
-export const isDraftRow = (field: SettingField): boolean => field.control !== "emails";
+ *  choice. The other rows save through their own control: the opt-out list after its dry
+ *  run, the label settings from their panel. */
+export const isDraftRow = (field: SettingField): boolean => field.control !== "emails" && field.control !== "labels";
 
 /** Whether `list` still holds every entry of `before`, a repeated one as often: a removal
  *  that took no one off leaves it so, whatever was added since. An entry is its hint and

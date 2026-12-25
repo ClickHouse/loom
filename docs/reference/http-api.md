@@ -107,9 +107,10 @@ The health body, its problem codes and which probe reads which path are in
 
 `?include=events` adds `events`, the answering process's own counts: `agent_events`
 (the ledger's queue depth and the rows it lost), `stream` (the same for the events
-stream) and `audit`, the rows of the
-[fail-open audit writes](../features/observability/audit.md#limits-and-failure-modes)
-whose insert raised since the process started, as `dropped` (the total) and
+stream) and `audit`, the
+[audit rows](../features/observability/audit.md#limits-and-failure-modes) the process
+could not write since it started (a fail-open write whose insert raised, a
+`memory.set` receipt that was not acknowledged), as `dropped` (the total) and
 `by_event_type` (a count per event type; `{}` while none raised).
 
 ### Streams and downloads
@@ -550,6 +551,12 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   write it would have made is not the one asked for. Its message writes the key
   as the `did you mean` clause above does, and `ignored_args` and `did_you_mean`
   hold the key as sent.
+- `memory.update` and `memory.update_by_id` refuse `pinned` with
+  `422 UNKNOWN_ARGUMENT`. No other changes in the request take effect.
+  To pin a fact, read it first. `memory.pin` writes a full version. Send the row
+  identity, the value and every field you want to keep, including `char_limit`.
+  Pass the row’s `content_sha256` as `if_match_sha256`. An admin can remove the pin
+  with `memory.unpin`.
 - A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
   the keys the op has no field for cannot all be listed: one is empty or not
   valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of

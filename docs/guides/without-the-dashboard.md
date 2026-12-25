@@ -215,8 +215,8 @@ are on `agent.account` and `agent.deployment`.
 | Review queue (proposals)                | `loom proposals list` (`--all` every page, `--mine` the session memories waiting for your review), `show <key>` with citations, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script))                                                                                                                                                                                                                                | `agent.client.memory.proposals(...)` (`mine=True` for yours), `.proposal_decide(...)`                                                                              |
 | Review queue (proposals, more)          | `loom proposals list --namespace <ns> --ready` (enough graded passes to review), `loom proposals list --count` (how many wait), `loom proposals reopen <key> --sha256 <hash>` puts a rejection back in the queue, a dry run until `--apply`                                                                                                                                                                                                                     | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                                      |
 | Review queue (definitions)              | `loom history list --namespace <ns> --definitions`, `loom definitions disputes --namespace <ns>`; a definition's scope: `memory.get`, then `memory.set` with its `applies_to`; a correction: `loom reports file` with the claim's key                                                                                                                                                                                                                           | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                                |
-| Review queue (allow both)               | `loom definitions allow <name> --namespace <ns> --reason "<why>"` prints the pair and both hashes; with `--sha256 <hash> --peer-sha256 <hash> --apply` it records it; `conflicts.resolve` with `decision=allow`                                                                                                                                                                                                                                                 | `agent.conflicts.resolve(...)`                                                                                                                                     |
-| Review queue (confirm a dispute)        | `loom definitions confirm <name> --namespace <ns> --reason "<why>"` (the same two steps), `loom definitions withdraw <name> --reason "<why>"` takes it back (a dry run until `--apply`); `conflicts.allowlist_list` lists the recorded pairs                                                                                                                                                                                                                    | `agent.conflicts.resolve(...)`, `agent.conflicts.allowlist_list()`, `.allowlist_remove(...)`                                                                       |
+| Review queue (allow both)               | `loom definitions allow <name> --namespace <ns> --reason "<why>"` prints the pair and both hashes; with `--sha256 <hash> --peer-sha256 <hash> --apply` it records it, and `loom definitions withdraw <name> --namespace <ns> --reason "<why>"` takes it back (a dry run until `--apply`); `conflicts.resolve` with `decision=allow`                                                                                                                             | `agent.conflicts.resolve(...)`, `agent.conflicts.allowlist_remove(...)`                                                                                            |
+| Review queue (confirm a dispute)        | `loom definitions confirm <name> --namespace <ns> --reason "<why>"` (the same two steps), `loom definitions withdraw <name> --namespace <ns> --reason "<why>"` takes it back (a dry run until `--apply`); `conflicts.allowlist_list` lists the recorded pairs                                                                                                                                                                                                   | `agent.conflicts.resolve(...)`, `agent.conflicts.allowlist_list()`, `.allowlist_remove(...)`                                                                       |
 | Review queue (drafted answers)          | `loom learnings list --namespace <ns> --source-kind curator_draft`, `loom learnings accept <id> --sha256 <hash>` (a dry run until `--apply`), then `loom reports resolve <report>` ([each call](#accept-a-drafted-answer-to-a-report))                                                                                                                                                                                                                          | `agent.learnings.list(...)`, `.review(..., approved_sha256=..., value=...)`, as a signed-in person; `agent.client.knowledge.reports_update(...)`                   |
 | Review queue (rewrite an answer)        | `loom learnings rewrite <id> --namespace <ns> --from <file> --sha256 <hash>`, a dry run until `--apply` ([rewrite](#rewrite-a-drafted-answer))                                                                                                                                                                                                                                                                                                                  | `agent.learnings.review(..., approved_sha256=..., value=...)`, as a signed-in person                                                                               |
 | Bulk change, protected rows             | `loom memory apply ... --out <file>`, then `loom memory apply --from <file> --apply` ([a reviewed bulk change](#apply-a-reviewed-bulk-change))                                                                                                                                                                                                                                                                                                                  | `agent.memory.apply(...)` as a preview, then with `rows=MemoryClient.rows_of(preview)` ([apply a reviewed bulk change](#apply-a-reviewed-bulk-change))             |
@@ -514,7 +514,7 @@ $ loom call namespace.tune namespace=<ns> > drafts.json
 $ jq '.proposals[] | select(.target == "namespace.guide") | {id, current_revision, proposed}' drafts.json
 $ loom call namespace.tune_apply namespace=<ns> \
     proposals:='[{"target":"namespace.guide","id":"<id>","current_revision":<n>}]' \
-    | jq '.results[] | {target, status, code, detail, revision, undo}'
+    | jq '.results[] | {target, status, code, detail, revision, undo, undo_category}'
 ```
 
 Pass the `min_rows` and `max_category_proposals` the first call was made with when they
@@ -532,6 +532,18 @@ $ loom call namespace.guide_get namespace=<ns> revision:=<restore_revision> | jq
 $ jq '. + {namespace: "<ns>", expected_revision: <expected_revision>}' earlier.json > undo.json
 $ loom call namespace.guide_set --data @undo.json
 ```
+
+An applied category draft answers `undo_category` with the `if_match_sha256` of the
+description it registered. To take the category back, send it with the draft's name;
+the call is refused while a memory is filed under the category, or when its description
+changed since:
+
+```console
+$ loom call namespace.remove_category namespace=<ns> name=<name> if_match_sha256=<if_match_sha256>
+```
+
+`loom namespace tune <ns> --from drafts.json --apply` prints that command under each
+category draft it applied.
 
 ## Work the report queue
 
@@ -677,7 +689,12 @@ umask 077
 loom curator run --namespace support --choose --apply --json > receipt.json
 ```
 
-The first command prints a preview. The second shows the guide, then the text of
+The first command prints a preview. Check its notes for memories the command
+cannot check by key. Expiry needs a key, and a key that starts with `chunk:`
+opens a passage. Read each listed memory with `memory.get_by_id` before deciding
+what to do with it.
+
+The second command shows the guide, then the text of
 each candidate and the reason for the change in the terminal. Enter skips a
 change. Answer yes only after reading it. Check for secrets and personal data
 before accepting a fact. The command checks your choices again, then writes a

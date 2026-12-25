@@ -86,6 +86,7 @@ async def project_memory_set_entities(
                     memory_type=getattr(input, "memory_type", "semantic"),
                     entities=ents,
                     valid_at=getattr(input, "valid_at", None),
+                    valid_to=getattr(input, "valid_to", None),
                 )
             ],
         )

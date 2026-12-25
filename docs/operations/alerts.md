@@ -1535,6 +1535,28 @@ One that nothing keeps waits on its detach, which waits for every snapshot older
 the oldest snapshot's holder (LoomSnapshotHeld, the oldest `xact_start` in
 `pg_stat_activity`), or a lock on the journal as for LoomJournalPartitionRefused.
 
+## LoomPublishedPartitionRefused
+
+No published document copies partition (`loom.knowledge_published`) has been added for at
+least 6 hours: the partitions run less than 42 of their 48 hours ahead, or no process has
+read them in the last 6 hours. The `knowledge_pg_retention_sweep` worker adds them at each
+pass, as the journal's worker does for the journal (LoomJournalPartitionRefused), so a
+caught-up table runs between 48 and 49 hours ahead.
+
+First step: the `knowledge_pg_retention_sweep` worker's status in
+`/v1/admin/workers.status`, then its `published copies partition ... lock refused` or
+`partitions not kept` warning, and what holds the lock as for LoomJournalPartitionRefused,
+on `loom.knowledge_published`.
+
+## LoomPublishedPartitionsShort
+
+The published document copies' partitions have run less than 24 hours ahead of the Postgres
+clock for 5 minutes. A document publication whose hour has no partition fails and leaves its
+delivery owed, so documents stop reaching ClickHouse.
+
+First step: the `knowledge_pg_retention_sweep` worker's status and passes in
+`/v1/admin/workers.status`, then LoomPublishedPartitionRefused.
+
 ## LoomTaskEventLateCommit
 
 Under the Postgres authority a task write's COMMIT returned more than `LAG_SECONDS` (3 s)
@@ -1631,8 +1653,9 @@ stays parked until a reconcile run completes: with none running, run it again wh
 `payload cleared, nothing to send` stays parked, and keeps this alert firing, until its row
 is deleted ([parked deliveries](postgres.md#what-the-boot-checks)).
 A knowledge delivery parked with `not published: a purged privacy removal at its address`
-was not sent and is not retried:
-[parked deliveries](postgres.md#what-the-boot-checks) says what removes it.
+was not sent and is not retried: it is parked again whenever it is made due, and keeps
+this alert firing until its row is removed.
+[Parked deliveries](postgres.md#what-the-boot-checks) says what removes it.
 With
 `source="task_outbox"` it is a task event, logged by the `task_event_send` worker with its
 org, inbox, task and seq; its row in `loom.task_outbox` carries the `last_error`, and a
@@ -2294,9 +2317,20 @@ Then, for the source it names:
   lists, which a server upgrade ends.
 - Upgrade the worker: a worker that reads each list again on every turn sends a list
   younger than the bound.
+- For a `table` source whose profile sets `access: per_document`, the worker sends only
+  the lists the table holds, and counts `acl_stale` for each row it reads with a list
+  past the bound. A row whose copy holds its revision is not read again, as that copy
+  has the newest list the table holds. The job that fills the table must read each row's
+  list again and move its `acl_checked_at` well within the bound
+  ([table contract 1](../guides/document-worker-as-a-service.md#table-contract-1)).
 - Raise the source's `permission_lag_bound_s` only if the upstream lets a reader keep a
   document that long after their access was removed: re-send its assignment with the
-  longer bound. The bound is how late a revoked reader may still be shown a copy.
+  longer bound. The bound is how late a revoked reader may still be shown a copy. A
+  per-document table source serves no bound longer than its profile's
+  `permission_lag_s`, and ends each turn `blocked` with `tool_not_allowed` until the
+  profile allows it: raise `permission_lag_s` first, print the new digest with
+  `loom-source-sync --check`, and assign the source again with the new
+  `--profile-digest` and the longer bound.
 
 ## LoomChatAppDeadLetters
 

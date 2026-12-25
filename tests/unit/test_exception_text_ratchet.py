@@ -173,7 +173,10 @@ BASELINE = {
     # other text.
     "server/knowledge/app/source_sync_github.py": 1,
     "server/knowledge/app/source_sync_notion.py": 1,
-    "server/knowledge/app/source_sync_recording.py": 3,
+    # _without_transcript's wait on an unreadable media route: the Loom-written text of a
+    # capabilities read's ExtractorUnavailable: an exception's type, or of the service's answer
+    # its status or 20 characters of its encoding header, as source_sync.py's wait keeps it.
+    "server/knowledge/app/source_sync_recording.py": 4,
     "server/knowledge/app/sources.py": 5,
     "server/knowledge/app/upload_routes.py": 3,
     "server/knowledge/app/writes.py": 1,

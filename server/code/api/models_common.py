@@ -77,6 +77,32 @@ class _NamedNamespace(_CodeIdentity, _KeepsNamedNamespace):
     """The identity block, with `namespace` kept as the request named it."""
 
 
+class _FocusPaths(BaseModel):
+    """Paths supplied by this caller for the current lookup only."""
+
+    focus_paths: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Prefer up to 20 active paths in close matches, empty by default.",
+        json_schema_extra=MCP_HIDDEN,
+    )
+
+    @model_validator(mode="after")
+    def _relative_focus(self) -> Self:
+        for path in self.focus_paths:
+            if (
+                len(path) > 1024
+                or not _safe_path(path)
+                or "." in path.split("/")
+                or "\\" in path
+                or ":" in path
+                or not path.isprintable()
+                or not path.strip()
+            ):
+                raise ValueError("expected a repository-relative focus path up to 1024 characters")
+        return self
+
+
 class _ResultLessons(BaseModel):
     """The `lessons` a code answer carries for the files it returns."""
 
@@ -111,7 +137,8 @@ class _LessonsOut(BaseModel):
     # code_state}, with `rev`, `first_written`, `changed_since`, `code_moved`,
     # `dependencies_changed`, `dependencies_changed_more`, `dependencies_note` and
     # `supersedes_key` when set, and `source_class` (`imported` or `external`) for a memory
-    # copied from outside Loom.
+    # copied from outside Loom, `imported` for one that names no class or one Loom does
+    # not know.
     # `code_state` is the worst state of the row's links to code in the file: `fresh`,
     # `moved`, or `changed`, `unresolved` or `missing` when that code differs from what the
     # memory was written against; `unlinked` for a row with no link whose text names a

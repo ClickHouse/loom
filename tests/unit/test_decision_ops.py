@@ -755,8 +755,14 @@ def test_a_failure_after_a_revision_names_the_documents_resting_on_it(
     revised = record_input(reasoning="The fix failed review.", supersedes=[old])
     failed = failure(revised)
     assert calls["resting"] == [[first.memory_key]]
+    # The failure names each document as the answer does, its copied class included.
     assert failed.extra["resting_documents"] == [
-        {"namespace": "docs", "source_uri": "runbook.md", "title": "Rollback runbook"}
+        {
+            "namespace": "docs",
+            "source_uri": "runbook.md",
+            "title": "Rollback runbook",
+            "source_class": "",
+        }
     ]
     assert failed.extra["resting_documents_total"] == 1
     assert failed.message.endswith(
@@ -1160,6 +1166,8 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     assert mem.files == files
     assert mem.source_resource_id == source
     assert mem.source_class == "derived"
+    # The decision's typed record stores the class its row does.
+    assert calls["record"][0].source_class == "derived"
     # An outcome rewrites the memory row; it keeps the files, even when the realized
     # outcome names another one, the citation and the declared class.
     asyncio.run(
@@ -1175,6 +1183,7 @@ def test_record_passes_files_source_and_class_to_the_memory_row(env) -> None:
     after = calls["set"][-1]
     assert after.files == files
     assert after.source_resource_id == source and after.source_class == "derived"
+    assert calls["record"][-1].source_class == "derived"
     # The caller's tags stay beside the rebuilt `decision` ones, each once, including a
     # caller tag that happens to start with `decision:`.
     assert {"team:db", "decision:area:db", "decision:outcome-known"} <= set(after.tags)

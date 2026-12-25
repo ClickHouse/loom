@@ -15,6 +15,7 @@ import {
   SETTING_FIELDS,
   sentValue,
   storedText,
+  valueUnread,
 } from "./fields";
 import type { SettingsSubject } from "./tabs";
 
@@ -64,7 +65,11 @@ describe("saveFields", () => {
     answer = { namespace: "col-plans", attribution_preview: { meeting_maps: 2, preview_sha256: HASH } };
     const add = { attribution_opt_out_add: ["p@example.com"] };
     const dry = await saveFields(COLLECTION, add, { dryRun: true });
-    expect(dry).toEqual({ hash: HASH, counts: [{ key: "meeting_maps", n: 2 }] });
+    expect(dry).toEqual({
+      hash: HASH,
+      counts: [{ key: "meeting_maps", n: 2 }],
+      answer: { meeting_maps: 2, preview_sha256: HASH },
+    });
     answer = { namespace: "col-plans", attribution_preview: { meeting_maps: 2, preview_sha256: "" } };
     expect(await saveFields(COLLECTION, add, { previewSha256: HASH })).toBeNull();
     const [first, second] = sent().map(([, body]) => Object.keys(body).sort());
@@ -108,6 +113,7 @@ describe("previewCounts", () => {
         { key: "first_count", n: 4 },
         { key: "second_count", n: 1 },
       ],
+      answer: { first_count: 4, second_count: 1, note: "x", preview_sha256: HASH },
     });
     expect(
       previewCounts({ attribution_preview: { meeting_maps: 3, mirrored: true, removed: 0, preview_sha256: HASH } }),
@@ -117,6 +123,7 @@ describe("previewCounts", () => {
         { key: "meeting_maps", n: 3 },
         { key: "removed", n: 0 },
       ],
+      answer: { meeting_maps: 3, mirrored: true, removed: 0, preview_sha256: HASH },
     });
     expect(previewCounts({ attribution_preview: { meeting_maps: 3, preview_sha256: "" } })).toBeNull();
     expect(previewCounts({ attribution_preview: null, registered: true })).toBeNull();
@@ -163,6 +170,24 @@ describe("text rows", () => {
     expect(storedText(grouping, { ...held, facet_person_grouping: "deny" })).toBe("deny");
     expect(sentValue(grouping, "deny")).toEqual({ facet_person_grouping: "deny" });
     expect(sentValue(grouping, "allow")).toEqual({ facet_person_grouping: "allow" });
+  });
+
+  // Fails when the labelling of people's writes reads as on without a stored true, reads an
+  // unread setting as off or as set, or is sent as anything but a boolean.
+  it("read the labelling of people's writes as stored, an unread one as neither, and send it as a boolean", () => {
+    const labelled = SETTING_FIELDS.find((f) => f.name === "label_person_writes")!;
+    const info = { ...STORED, active: true, consolidation_enabled: false, conflict_threshold: null };
+    const held = { ...info, created_at: "", updated_at: "" };
+    expect(labelled).toMatchObject({ tab: "governance", governance: true, control: "on_off", adminOnly: true });
+    expect(storedText(labelled, held)).toBe("off");
+    expect(valueUnread(labelled, held)).toBe(false);
+    expect(storedText(labelled, { ...held, label_person_writes: false })).toBe("off");
+    expect(valueUnread(labelled, { ...held, label_person_writes: false })).toBe(false);
+    expect(storedText(labelled, { ...held, label_person_writes: null })).toBe("");
+    expect(valueUnread(labelled, { ...held, label_person_writes: null })).toBe(true);
+    expect(storedText(labelled, { ...held, label_person_writes: true })).toBe("on");
+    expect(sentValue(labelled, "on")).toEqual({ label_person_writes: true });
+    expect(sentValue(labelled, "off")).toEqual({ label_person_writes: false });
   });
 });
 

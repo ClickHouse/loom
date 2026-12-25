@@ -421,11 +421,12 @@ requires-dist = [
     { name = "openai-agents", marker = "extra == 'openai-agents'", specifier = ">=0.24,<0.25" },
     { name = "opentelemetry-api", marker = "extra == 'agent-framework'", specifier = ">=1.39,<1.46" },
     { name = "pipecat-ai", marker = "extra == 'pipecat'", specifier = ">=1.16,<1.17" },
+    { name = "protobuf", marker = "extra == 'scip'", specifier = ">=7.35.1" },
     { name = "pydantic-ai-slim", marker = "extra == 'pydantic-ai'", specifier = ">=2.68,<3" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'aws'", specifier = ">=2.8" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'machine'", specifier = ">=2.8" },
 ]
-provides-extras = ["agno", "haystack", "machine", "aws", "compliance", "langchain", "llamaindex", "openai-agents", "crewai", "autogen", "pydantic-ai", "ag2", "agent-framework", "claude-memory", "google-adk", "pipecat", "dspy"]
+provides-extras = ["agno", "haystack", "machine", "aws", "compliance", "langchain", "llamaindex", "openai-agents", "crewai", "autogen", "pydantic-ai", "ag2", "agent-framework", "claude-memory", "google-adk", "pipecat", "dspy", "scip"]
 
 [[package]]
 name = "colorama"

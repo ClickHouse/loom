@@ -4,7 +4,7 @@ POSTGRES_UNAVAILABLE and writes nothing to ClickHouse: it never falls back to a
 ClickHouse-only path.
 
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
-its reason (`EXEMPT`), so a new op fails the census until it is classified. The four
+its reason (`EXEMPT`), so a new op fails the census until it is classified. The five
 ops of a source worker's turn that refuse a caller that is no worker before any row
 (`_TURNS`), and the worker's poll, are sent as that caller and once more as a worker,
 where each answers 503 the same way. ClickHouse answers a live shared copy, a matching
@@ -455,6 +455,7 @@ EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
             "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
@@ -500,6 +501,7 @@ _OFFERS = [
         "stated_key": stated_key,
         "repo_tag": "",
         "reopened": 0,
+        "source_class": "derived",
     }
     for group, stated_key in ((_GROUP, ""), (_STATED_GROUP, "k"))
 ]
@@ -700,6 +702,20 @@ _TURNS: dict[str, dict[str, Any]] = {
         "mime_type": "text/plain",
         "payload": "p",
     },
+    "knowledge.source.worker.put_batch": {
+        **_SOURCE,
+        "claim": "w1.1.c",
+        "entries": [
+            {
+                "document_id": "d",
+                "revision": "r",
+                "text_sha256": "0" * 64,
+                "title": "t",
+                "mime_type": "text/plain",
+                "payload": "p",
+            }
+        ],
+    },
     "knowledge.source.worker.put_identities": {**_SOURCE, "claim": "i1.1.c", "seq": 1},
     "knowledge.source.worker.renew": {**_SOURCE, "claim": "w1.1.c", "budget_want_rps": 1.0},
     "knowledge.source.worker.stored": {**_SOURCE, "claim": "w1.1.c"},
@@ -739,15 +755,15 @@ def test_a_turn_op_of_a_worker_answers_503_and_writes_no_clickhouse_row(
     assert _writes(down["ch"].calls) == []
 
 
-def _fleet_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_fleet_question(monkeypatch: pytest.MonkeyPatch) -> None:
     """Leaves out the poll's question whether the fleet is at a migration, a read of the
     heartbeats that tries Postgres and answers False unread, so the attempts a case
     counts are those of the poll's own reads."""
 
-    async def unread_fleet(_migration: int) -> bool:
+    async def not_asked(_migration: int) -> bool:
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", unread_fleet)
+    monkeypatch.setattr(machines, "fleet_at_cached", not_asked)
 
 
 def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(
@@ -755,7 +771,7 @@ def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(
 ) -> None:
     # Fails when knowledge.source.worker.claim offers a caller that is no service account
     # a turn, reads a source for it, or writes a ClickHouse row for it.
-    _fleet_unread(monkeypatch)
+    _no_fleet_question(monkeypatch)
     r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "none", r.text
@@ -766,19 +782,15 @@ def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(
 def test_a_poll_whose_fleet_is_unread_is_answered_and_adds_no_feature(
     down: dict[str, Any],
 ) -> None:
-    # Fails when the poll's question whether the fleet is at a migration, a read of the
-    # heartbeats, Postgres's under its authority, fails the poll while Postgres is
-    # unreachable, or adds a feature for a fleet it could not read.
+    # The poll asks whether the fleet is at a migration by reading the heartbeats, which
+    # are Postgres's under its authority. Fails when that question fails the poll while
+    # Postgres is unreachable, is answered without trying Postgres, or adds a feature
+    # for a fleet it could not read.
     r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "none", r.text
     assert down["attempts"], "the fleet's question was answered without trying Postgres"
-    added = {
-        source_worker_turns.ACCESS_LISTS_FEATURE,
-        source_worker_turns.DISCOVERABILITY_FEATURE,
-        source_worker_turns.UPSTREAM_DISABLED_FEATURE,
-    }
-    assert not added & set(r.json()["server_features"]), r.text
+    assert r.json()["server_features"] == list(source_worker_turns.WORKER_FEATURES), r.text
 
 
 def test_a_poll_of_a_worker_answers_503_and_writes_no_clickhouse_row(
@@ -788,7 +800,7 @@ def test_a_poll_of_a_worker_answers_503_and_writes_no_clickhouse_row(
     # row, while Postgres is unreachable. The caller rule is made to pass, so the poll
     # goes on to read the sources assigned to the worker, Postgres's under its authority:
     # with the fleet's question left out, the attempt asserted is that read's.
-    _fleet_unread(monkeypatch)
+    _no_fleet_question(monkeypatch)
     monkeypatch.setattr(source_worker_turns, "_worker_subject", lambda _org: "svc")
     r = down["client"].post("/v1/knowledge.source.worker.claim", json=_POLL)
     assert r.status_code == 503, r.text

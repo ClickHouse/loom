@@ -199,6 +199,15 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         leased=True,
     ),
     Batch("loom.knowledge_heads", (("namespace", "text"), ("source_uri", "text"))),
+    Batch(
+        "loom.knowledge_published",
+        (
+            ("namespace", "text"),
+            ("source_uri", "text"),
+            ("version", "bigint"),
+            ("published_at", "timestamptz"),
+        ),
+    ),
     Batch("loom.knowledge_jobs", (("namespace", "text"), ("ingestion_id", "text"))),
     Batch("loom.knowledge_uploads", (("namespace", "text"), ("upload_id", "uuid"))),
     Batch(

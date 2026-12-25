@@ -40,11 +40,14 @@ ROW_COLUMNS: Final = (
     "ever_accepted",
     "entity_spec",
     "derived_json",
+    "parent_type",
+    "source",
 )
 _RELATION = "inverse, direction, authority_class, from_types, to_types, attributes, aliases"
 _ENTRY = (
     "kind, name, status, description, cardinality, created_by, created_at, updated_at, "
-    f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, derived_json"
+    f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, derived_json, "
+    "parent_type, source"
 )
 
 
@@ -71,8 +74,9 @@ async def read_entries(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The rows a list of `kind` at `status` (None: every one) derives its answer from, by
-    kind and then name. The list filters the merged view itself, so a relation verb of the
-    kind is read at every status (a seed relation's row serves a status it does not store,
+    kind and then name; with neither, every row of the namespace, which an export reads.
+    The list filters the merged view itself, so a relation verb of the kind is read at
+    every status (a seed relation's row serves a status it does not store,
     `ontology_layers.served_status`), and the accepted entity types under any filter,
     which the answer's extraction offer and warnings count."""
     ch = ch or _default_client()
@@ -146,12 +150,13 @@ async def read_snapshot(
     its entity spec, a relation verb's transitive flag and derived rule, and every relation
     verb whatever its status, so a retired relation still renders stored links. A pending
     entry is read for the notes a write answers (a pending type or verb); readers of the
-    accepted vocabulary test `status` themselves."""
+    accepted vocabulary test `status` themselves. An entity type's parent type builds the
+    type tree."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, "
         "if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description, "
-        f"transitive, {_RELATION}, entity_spec, derived_json FROM {TABLE} FINAL "
+        f"transitive, {_RELATION}, entity_spec, derived_json, parent_type FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND (status IN ('accepted', 'pending') OR kind = 'relation_verb') "
         "ORDER BY kind, name",
@@ -186,19 +191,22 @@ async def read_layers(
     chars: int,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """What a write checks, in one statement: the rows `read_snapshot` reads, every column,
-    an entity type's description cut to `chars` and another's left out, and the rows of
+    """What a write checks, in one statement: the accepted rows, every relation verb and
+    the pending entity types (whose parent types a write's checks walk), every column, an
+    entity type's description cut to `chars` and another's left out, and the rows of
     `keys` ((kind, name) pairs) at any status with their text whole."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
         "SELECT kind, name, status, cardinality, created_by, created_at, updated_at, "
         f"{_RELATION}, usage_notes, code_refs, transitive, ever_accepted, entity_spec, "
-        "derived_json, multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, "
+        "derived_json, parent_type, source, "
+        "multiIf((kind, name) IN {keys:Array(Tuple(String, String))}, "
         "description, kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') "
         "AS description "
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND (status = 'accepted' OR kind = 'relation_verb' "
+        "OR (kind = 'entity_type' AND status = 'pending') "
         "OR (kind, name) IN {keys:Array(Tuple(String, String))}) "
         "ORDER BY kind, name",
         params={"org": org, "ns": namespace, "keys": list(keys), "chars": chars},
@@ -261,17 +269,35 @@ async def read_vocabulary(
     org: str, namespace: str, *, chars: int, cap: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The entries agents may be told, by kind and then name, at most `cap` of them, each
-    description cut to `chars`; `total` on every row counts them all, past the cap too."""
+    description cut to `chars`, with what their line names: an entity type's parent type,
+    and a relation verb's relation fields, which give its inverse; `total` on every row
+    counts them all, past the cap too."""
     ch = ch or _default_client()
     rows: list[dict[str, Any]] = await ch.query_all(
-        "SELECT kind, name, status, aliases, transitive, usage_notes, code_refs, "
-        "leftUTF8(description, {chars:UInt32}) AS description, count() OVER () AS total "
+        f"SELECT kind, name, status, transitive, {_RELATION}, derived_json, parent_type, "
+        "usage_notes, code_refs, leftUTF8(description, {chars:UInt32}) AS description, "
+        "count() OVER () AS total "
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         f"AND {_DELIVERABLE} ORDER BY kind, name LIMIT {{cap:UInt32}}",
         params={"org": org, "ns": namespace, "chars": chars, "cap": cap},
     )
     return rows
+
+
+async def read_type_parents(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """(name, parent type) of every accepted entity type, by name: what the type tree a
+    delivered line names parent types from is built of, as the snapshot builds it from the
+    same rows."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT name, parent_type FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND kind = 'entity_type' AND status = 'accepted' ORDER BY name",
+        params={"org": org, "ns": namespace},
+    )
+    return [(str(r["name"]), str(r["parent_type"])) for r in rows]
 
 
 async def person_kind_specs(

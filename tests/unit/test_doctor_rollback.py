@@ -1,7 +1,7 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
-writers or labelled state exist, and never passes on a store it could not read. The
-registered bots come from the store that holds the registry, and a writer's age from
-ClickHouse's clock."""
+writers, labelled state or working-memory blocks stored in a shadow exist, and never passes
+on a store it could not read. The registered bots and the blocks come from the store that
+holds them, and a writer's age from ClickHouse's clock."""
 
 from __future__ import annotations
 
@@ -18,7 +18,12 @@ from server.cli import bots as bot_cli
 from server.cli import doctor, doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
 from server.core import instances, pg
-from server.core.label_scope import LABEL_READER_MIGRATION, LABELLED_TABLES, WRITE_LABELS_MIGRATION
+from server.core.label_scope import (
+    LABEL_READER_MIGRATION,
+    LABELLED_BLOCKS_MIGRATION,
+    LABELLED_TABLES,
+    WRITE_LABELS_MIGRATION,
+)
 from server.identity.app import account_admin
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -40,9 +45,11 @@ class FakeCH:
         shadow: int = 0,
         removed: int = 0,
         defaults: int = 0,
+        blocks: list[dict[str, Any]] | None = None,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
+        self.blocks = blocks or []
         self.shadow, self.removed, self.defaults, self.broken = shadow, removed, defaults, broken
         self.tables: list[str] = []
         self.sent: list[str] = []
@@ -59,6 +66,9 @@ class FakeCH:
             return self.audit
         if "namespace_label_settings" in sql:
             return [{"n": self.defaults}]
+        if "block_key" in sql:
+            assert params["suffix"] == "~derived"
+            return self.blocks
         self.tables.append(sql.rsplit("FROM ", 1)[1].strip())
         assert params["suffix"] == "~derived"
         shadow = self.shadow if not self.tables[1:] else 0
@@ -82,10 +92,87 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_at_or_above_the_label_release_checks_nothing_more() -> None:
-    lines = _lines(WRITE_LABELS_MIGRATION, FakeCH(bots=[_bot("x")]))
+def test_a_target_at_or_above_the_labelled_blocks_release_checks_nothing_more() -> None:
+    lines = _lines(LABELLED_BLOCKS_MIGRATION, FakeCH(bots=[_bot("x")]))
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
+
+
+def test_a_target_that_writes_labels_checks_the_working_memory_blocks_alone() -> None:
+    lines = _lines(WRITE_LABELS_MIGRATION, FakeCH(bots=[_bot("x")]))
+    assert list(lines) == ["rollback_target", "rollback_labelled_blocks"]
+    assert lines["rollback_labelled_blocks"][0] == PASS
+
+
+def _block(n: int) -> dict[str, Any]:
+    return {"org": "acme", "namespace": "notes~derived", "agent": "a", "block_key": f"k{n:03d}"}
+
+
+def test_a_working_memory_block_in_a_shadow_fails_by_name() -> None:
+    """Fails when a rollback below the labelled blocks release passes while a block is
+    stored in a shadow, which the older build does not read and drops the text of at its
+    next write to the block."""
+    ch = FakeCH(blocks=[{**_block(1), "total": 1}])
+    grade, detail = _lines(WRITE_LABELS_MIGRATION, ch)["rollback_labelled_blocks"]
+    assert grade == FAIL
+    assert detail.startswith("1 working-memory block(s) are stored in a derived shadow")
+    assert "acme/notes/a/k001" in detail and "~derived" not in detail.split(": ", 1)[1]
+    blocks = [sql for sql in ch.sent if "block_key" in sql]
+    assert len(blocks) == 1 and "tombstoned_at IS NULL" in blocks[0]
+
+
+def test_blocks_past_the_read_are_counted() -> None:
+    ch = FakeCH(blocks=[{**_block(i), "total": 130} for i in range(100)])
+    detail = _lines(WRITE_LABELS_MIGRATION, ch)["rollback_labelled_blocks"][1]
+    assert detail.startswith("130 working-memory block(s)")
+    assert "k019" in detail and "k020" not in detail and "and 110 more" in detail
+
+
+def test_an_unread_block_store_fails() -> None:
+    lines = _lines(WRITE_LABELS_MIGRATION, FakeCH(broken="working_memory"))
+    grade, detail = lines["rollback_labelled_blocks"]
+    assert grade == FAIL and detail.startswith("could not read")
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_only_a_live_block_of_a_shadow_is_named() -> None:
+    """Fails when a block retired by its tombstone, or one stored under its namespace, is
+    named as a block the older build would not read."""
+    seed = (
+        "INSERT INTO loom.working_memory (org, namespace, agent, user_id, session_id, run_id, "
+        "block_key, content, version, tombstoned_at) VALUES "
+        "('acme', 'notes~derived', 'a', '-', '-', '-', 'live', 'x', 1, NULL), "
+        "('acme', 'notes~derived', 'a', '-', '-', '-', 'gone', 'x', 1, NULL), "
+        "('acme', 'notes~derived', 'a', '-', '-', '-', 'gone', '', 2, now()), "
+        "('acme', 'notes', 'a', '-', '-', '-', 'plain', 'x', 1, NULL)"
+    )
+    rows = clickhouse_local.run(
+        [ddl("working_memory"), seed],
+        doctor_rollback._SHADOW_BLOCKS,
+        {"suffix": "~derived"},
+    )
+    assert [(r["block_key"], int(r["total"])) for r in rows] == [("live", 1)]
+
+
+def test_under_postgres_the_blocks_are_read_from_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Conn:
+        async def fetch(self, sql: str, suffix: str) -> list[dict[str, Any]]:
+            assert "right(namespace, length($1)) = $1" in sql and suffix == "~derived"
+            return [{**_block(1), "total": 1}]
+
+    def pg_read(read: Any) -> Any:
+        import asyncio
+
+        return asyncio.run(read(Conn()))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(doctor_rollback, "_doctor_pg_read", pg_read)
+    ch = FakeCH(blocks=[_block(9)])
+    grade, detail = doctor_rollback._labelled_blocks_line(ch)[1:]
+    assert grade == FAIL and "acme/notes/a/k001" in detail
+    assert ch.sent == []  # the ClickHouse copy is never read
 
 
 def test_an_idle_registered_bot_passes_and_is_named_with_its_commands() -> None:
@@ -274,6 +361,26 @@ def test_a_writer_in_the_ledger_and_the_audit_rows_is_one_writer() -> None:
     grade, detail = _lines(BETWEEN, ch)["rollback_bot_writers"]
     assert grade == FAIL and detail.startswith("1 bot writer(s)")
     assert "sa:x" in detail and "process:" not in detail
+
+
+@pytest.mark.parametrize(
+    "op",
+    [
+        "memory.set",
+        "memory.bulk_set",
+        "memory.import",
+        "knowledge.upsert",
+        "knowledge.bulk_add",
+        "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
+    ],
+)
+def test_the_audit_read_takes_every_op_whose_rows_name_the_writer_rule(op: str) -> None:
+    """Fails when an op whose audit rows carry a write's writer rule is left out of the
+    audit read: a bot that writes only through it, into a namespace whose calls the ledger
+    drops, would pass the check. A bulk entry written alone for its label is audited as
+    its call's op."""
+    assert f"'{op}'" in doctor_rollback._AUDIT_WRITERS
 
 
 def test_writers_outside_the_quiet_period_pass_and_are_listed() -> None:

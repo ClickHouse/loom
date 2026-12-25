@@ -129,17 +129,19 @@ def test_a_counting_scope_adds_its_entry_to_an_answer_that_has_applied() -> None
     answer = gates._with_per_item_entry(
         KnowledgeSearchOutput(results=[], embedding_model="m", applied=[held])
     )
-    assert answer.applied == [
-        held,
-        Applied(
-            field="include_per_item",
-            requested=False,
-            served={"items": "none", "rows": "none"},
-            reason="left_out",
-            left_out=1,
-        ),
-    ]
+    entry = Applied(
+        field="include_per_item",
+        requested=False,
+        served={"items": "none", "rows": "none"},
+        reason="left_out",
+        left_out=1,
+    )
+    assert answer.applied == [held, entry]
     assert gates._with_per_item_entry({"applied": 1}) == {"applied": 1}
+    # A dump, as an MCP reply measured as sent writes it, without an empty `applied`.
+    dumped = [held.model_dump(mode="json"), entry.model_dump(mode="json")]
+    assert gates._with_per_item_entry({"applied": dumped[:1]}) == {"applied": dumped}
+    assert gates._with_per_item_entry({"found": True}) == {"found": True, "applied": dumped[1:]}
 
 
 def test_a_scope_that_does_not_count_leaves_the_answer_as_it_is() -> None:

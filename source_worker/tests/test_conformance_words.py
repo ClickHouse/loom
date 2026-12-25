@@ -144,9 +144,11 @@ class _Items:
     """A reader that lists `/items` a page a request, following each page's `next`, and
     reads a document at `/item?id=`: a 404 is gone, a 200 present, a 429 raises
     `rate_limited` as the service's readers do, and any other answer is unknown. A
-    listing call that fails raises."""
+    listing call that fails raises. A listed `<id>@<revision>` is that id at that
+    revision."""
 
     budgeted: ClassVar[bool] = False
+    absence_retires = True
     # Whether a listing whose call failed ends complete anyway: the mistake
     # `complete_enumeration` catches.
     complete_on_error: ClassVar[bool] = False
@@ -177,7 +179,8 @@ class _Items:
                     yield Page([], [], "", True)
                     return
                 body = answer.json()
-                items = [Listed(item, "", "", "", "") for item in body["ids"]]
+                listed = (item.partition("@") for item in body["ids"])
+                items = [Listed(key, revision, "", "", "") for key, _, revision in listed]
                 number = body["next"] or ""
                 yield Page(items, [], number, not number, more=bool(number))
 
@@ -212,6 +215,7 @@ class _UpstreamItems:
     `gone_on` reads gone."""
 
     budgeted: ClassVar[bool] = True
+    absence_retires = True
 
     def __init__(self, upstream: Upstream, gone_on: frozenset[int]) -> None:
         self._upstream, self._gone_on = upstream, gone_on
@@ -519,6 +523,24 @@ def _endless(walk: int, number: str) -> dict[str, Any]:
     return {"ids": [f"n{number}"], "next": str(int(number) + 1)}
 
 
+def _written(walk: int, number: str) -> dict[str, Any]:
+    """Newest first: between the walks `n` is written and `c` edited to its revision 2."""
+    pages = [["a", "b"], ["c"]] if walk == 0 else [["c@2", "n"], ["a", "b"]]
+    return {"ids": pages[int(number) - 1], "next": "2" if number == "1" else None}
+
+
+def _moved(walk: int, number: str) -> dict[str, Any]:
+    """Newest first: `a` is edited during the first walk, which lists it again."""
+    pages = [["a", "b"], ["c", "a@2"]] if walk == 0 else [["a@2", "b"], ["c"]]
+    return {"ids": pages[int(number) - 1], "next": "2" if number == "1" else None}
+
+
+def _touched(walk: int, number: str) -> dict[str, Any]:
+    """`c` moves to the head between the walks, listed as it was."""
+    pages = [["a", "b"], ["c"]] if walk == 0 else [["c", "a"], ["b"]]
+    return {"ids": pages[int(number) - 1], "next": "2" if number == "1" else None}
+
+
 @pytest.mark.parametrize(
     ("pages", "expected", "listed"),
     [
@@ -527,6 +549,10 @@ def _endless(walk: int, number: str) -> dict[str, Any]:
         (_reordered, ("failed", "live:unstable_ids"), ["1", "2", "1", "2"]),
         # A listing that never ends is read LIVE_PAGES pages a walk.
         (_endless, ("proven", ""), ["1", "2", "1", "2"]),
+        # Rows written while the walks ran enter, leave or move in their pages.
+        (_written, ("proven", ""), ["1", "2", "1", "2"]),
+        (_moved, ("proven", ""), ["1", "2", "1", "2"]),
+        (_touched, ("failed", "live:unstable_ids"), ["1", "2", "1", "2"]),
     ],
 )
 async def test_the_live_listing_check_reads_two_pages_twice(
@@ -536,7 +562,9 @@ async def test_the_live_listing_check_reads_two_pages_twice(
     listed: list[str],
 ) -> None:
     """Fails when a listing proven on its recording is not walked live, a live failure
-    does not fail the word `live:<rule>`, or a live walk reads past LIVE_PAGES pages."""
+    does not fail the word `live:<rule>`, a live walk reads past LIVE_PAGES pages, a row
+    written while the walks ran fails the word, or a row listed alike by both walks in
+    another order does not."""
     _items_recording(tmp_path / "fixtures")
     now = _Now(pages)
     result = await qualified(_items_subject(tmp_path / "fixtures", ["listing"], now=now), "live")

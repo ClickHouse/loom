@@ -185,6 +185,9 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     async def no_purged_head(*args, **kwargs):
         return knowledge_restore.PurgedHeads(0, (), 0)
 
+    async def behind(*args, **kwargs):
+        return knowledge_restore.Behind(0, [])
+
     async def readable(*args, **kwargs):
         return True
 
@@ -228,7 +231,9 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(memory_restore, "republish", republish)
     monkeypatch.setattr(records_boot, "reconcile_after_restore", no_records)
     monkeypatch.setattr(knowledge_restore, "hold", zero)
-    monkeypatch.setattr(knowledge_restore, "hold_documents_behind", zero)
+    monkeypatch.setattr(knowledge_restore, "hold_documents_behind", behind)
+    monkeypatch.setattr(knowledge_restore, "past_horizon", empty)
+    monkeypatch.setattr(knowledge_restore, "documents_ahead", zero)
     monkeypatch.setattr(knowledge_restore, "held_sources", empty)
     monkeypatch.setattr(knowledge_restore, "dataset_sources_lost", empty)
     monkeypatch.setattr(knowledge_restore, "count_document_indexes", zero)

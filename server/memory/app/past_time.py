@@ -51,7 +51,7 @@ from datetime import datetime, timedelta
 from itertools import islice
 from typing import Any, Literal
 
-from server.core import label_scope, pg
+from server.core import audit_label, label_scope, pg
 from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import (
@@ -701,7 +701,12 @@ async def audit_high_reads(
         namespace=namespace,
         actor=writer_actor(agent),
         subjects=[
-            {"memory_key": key, "memory_id": str(row.memory_id), "version": row.version}
+            {
+                "memory_key": key,
+                "memory_id": str(row.memory_id),
+                "version": row.version,
+                **audit_label.subject_field(row),
+            }
             for key, row in served
         ],
     )
@@ -948,9 +953,10 @@ async def scope_coverage(
     The oldest version is read whatever `past_time_retained_from` says: where the
     history starts is this read's answer. Under the Postgres authority the read first
     waits at the barrier a read by key waits at (`_admit`). The erasure fence is read
-    after the statements; when it holds a user they ran with, they run again without
-    what that fence drops, and a fence over the namespace answers as a namespace that
-    holds no history. Nothing in the answer says an erasure is pending. A store or a
+    after the statements; when it holds a user or the extractor they ran with, they run
+    again without what that fence drops, and a fence over the namespace answers as a
+    namespace that holds no history. Nothing in the answer says an erasure is pending.
+    The counts hold no key a read by key would not serve (`store._changes`). A store or a
     ledger that fails fails the request; a read whose fence changed on each reading
     is refused with a 503."""
     started_s, now = int(time.time()), utc_now()
@@ -982,6 +988,7 @@ async def scope_coverage(
                         retention_days=None if window is None else window.days,
                         now_s=int(now.timestamp()),
                         fenced_users=users,
+                        fenced_extractor=fence.extractor,
                     ),
                     scope=scope,
                 )
@@ -1869,9 +1876,9 @@ class HistoryGuard:
 
     def redaction_reason(self, r: HistoryVersion) -> str:
         """`r`'s own reason, else the expiry's marker alone on a version an anonymized one
-        redacts: the anonymized version's reason quotes the expiry reason its write gave,
-        which may be copied text, and only that version names the class it was written
-        under."""
+        redacts. The anonymized version's reason is `expired:anonymize`, followed by
+        `|<expire_reason>` when its write gave one, which may be copied text, and only
+        that version names the class it was written under."""
         if r.redaction_reason:
             return str(r.redaction_reason)
         return ANONYMIZED_REASON if self._marker(r) is not None else ""

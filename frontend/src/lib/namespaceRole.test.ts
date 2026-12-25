@@ -42,9 +42,31 @@ describe("roleOnNamespace", () => {
     expect(roleOnNamespace({ authenticated: false }, null, "local")).toBe("admin");
   });
 
-  it("an admin claim wins before list_mine is even read", () => {
+  it("an admin claim the server admits past its claim wins before list_mine is even read", () => {
     expect(roleOnNamespace(user(["PLATFORM_ADMIN"]), null, "team")).toBe("admin");
-    expect(roleOnNamespace(user(["org_admin"]), [row("team", "viewer")], "team")).toBe("admin");
+    expect(roleOnNamespace({ ...user(["org_admin"]), reads_org: true }, [row("team", "viewer")], "team")).toBe("admin");
+    // A flat `*` admin claim, on a namespace with no row.
+    expect(roleOnNamespace({ ...user(["ADMIN"]), namespaces: ["*"], reads_org: true }, [], "team")).toBe("admin");
+  });
+
+  it("reads a flat admin claim over named namespaces from the namespace's row", () => {
+    const flat: WhoAmI = { ...user(["admin"]), namespaces: ["shared"], reads_org: false };
+    const mine = [{ ...row("shared", "jwt"), token_role: "admin" as const }, row("team", "viewer")];
+    // The token does not name team: the viewer grant held there decides, as at the gate.
+    expect(roleOnNamespace(flat, mine, "team")).toBe("viewer");
+    expect(roleOnNamespace(flat, mine, "shared")).toBe("admin");
+    // No row is the server's to decide, as for a writer token.
+    expect(roleOnNamespace(flat, mine, "elsewhere")).toBeNull();
+    expect(roleOnNamespace(flat, null, "shared")).toBeNull();
+    // A claim-only row without the gate's answer takes the flat claim, admin included.
+    expect(roleOnNamespace(flat, [row("shared", "jwt")], "shared")).toBe("admin");
+    expect(roleOnNamespace({ ...flat, roles: ["ORG_ADMIN"] }, [row("shared", "jwt")], "shared")).toBe("admin");
+  });
+
+  it("reads an org admin's role per row from an older replica's whoami, which has no reads_org", () => {
+    const orgAdmin = user(["ORG_ADMIN"]);
+    expect(roleOnNamespace(orgAdmin, [row("team", "writer")], "team")).toBe("writer");
+    expect(roleOnNamespace(orgAdmin, [], "team")).toBeNull();
   });
 
   it("a platform_admin the token does not wield is its writer claim, as the server counts it", () => {
@@ -69,6 +91,12 @@ describe("roleOnNamespace", () => {
     expect(roleOnNamespace(user(["VIEWER"]), mine, "reporter-public")).toBe("viewer");
     expect(roleOnNamespace(user(["WRITER"]), mine, "reporter-public")).toBe("writer");
     expect(roleOnNamespace(user([]), mine, "reporter-public")).toBeNull();
+    // So does a row in a list whose token roles were read: the tab adds one for a namespace
+    // the server admits a `*` claim to past its grants (`readsOrg`, `lib/ownReach.ts`),
+    // which the gate was not asked about and the claim covers.
+    const reached = Object.assign([row("team-x", "jwt")], { token_roles_read: true });
+    const starWriter: WhoAmI = { ...user(["WRITER"]), namespaces: ["*"], reads_org: true };
+    expect(roleOnNamespace(starWriter, reached, "team-x")).toBe("writer");
   });
 
   it("takes the role the server's gate gives the token there (token_role) over the claim and the grant", () => {
@@ -162,6 +190,38 @@ describe("useNamespaceRoleRead", () => {
     expect(result.current).toMatchObject({ role: null, loading: true });
     await act(async () => answer([row("team", "viewer")]));
     expect(result.current).toMatchObject({ role: "viewer", loading: false });
+  });
+
+  it("reads list_mine for a flat admin claim over named namespaces, and not for a `*` admin claim", async () => {
+    let answer: (rows: MyNamespaceEntry[]) => void = () => {};
+    listMine.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    signIn();
+    useStore.setState({ whoami: { ...user(["ADMIN"]), namespaces: ["shared"], reads_org: false } });
+    const { result } = renderHook(() => useNamespaceRoleRead("team"));
+    expect(result.current).toMatchObject({ role: null, loading: true });
+    await act(async () => answer([{ ...row("shared", "jwt"), token_role: "admin" }, row("team", "viewer")]));
+    expect(result.current).toMatchObject({ role: "viewer", loading: false });
+    expect(listMine).toHaveBeenCalledTimes(1);
+    // The server admits a `*` admin claim past what it names: the claim settles the role.
+    resetNamespaceRoleCache();
+    act(() => useStore.setState({ whoami: { ...user(["ADMIN"]), namespaces: ["*"], reads_org: true } }));
+    expect(renderHook(() => useNamespaceRoleRead("team")).result.current).toEqual({
+      role: "admin",
+      loading: false,
+      rows: null,
+    });
+    expect(listMine).toHaveBeenCalledTimes(1);
+  });
+
+  it("tells a flat admin claim under a viewer grant that a write there needs writer", () => {
+    signIn();
+    useStore.setState({
+      whoami: { ...user(["ADMIN"]), namespaces: ["shared"], reads_org: false },
+      myNamespaces: [{ ...row("shared", "jwt"), token_role: "admin" }, row("team", "viewer")],
+    });
+    const reason = renderHook(() => useWriterReason()).result.current;
+    expect(reason("team")).toBe("Needs writer on team. An admin of it can grant that.");
+    expect(reason("shared")).toBeNull();
   });
 
   it("stops loading when list_mine fails, with the role unknown and the read failed", async () => {

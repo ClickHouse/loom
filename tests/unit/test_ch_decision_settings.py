@@ -7,9 +7,10 @@ statement outside the block, a caller's own value that turns the cache back on i
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
 its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
-case in `tests/unit/test_cell_scim_precondition.py`, and the repository registry's reads
-have their cases below: those of whether a namespace is a repository's, which the unit
-fixtures stand in for, and `REGISTRY_READS`, each with the consistency it is sent at.
+case in `tests/unit/test_cell_scim_precondition.py`, and the registry reads have their
+cases below: those of whether a namespace is a repository's, which the unit fixtures stand
+in for, and `REGISTRY_READS`, the repository registry's and the tracker registry's read of
+a binding's store, each with the consistency it is sent at.
 One function sends every ClickHouse statement of the erasure's held steps
 (`server/erasure/store/steps_held.py`), which a case below checks by the module's source.
 The legal hold store's reads that a deleting path asks have one funnel, which calls the
@@ -61,7 +62,7 @@ from server.auth.alias_rows import AliasClaim
 from server.auth.namespace_labels import _load as load_label_settings
 from server.auth.namespace_labels import _load_removals
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import authority_switch, doctor_rollback, journal_widening
+from server.cli import authority_switch, doctor_rollback, instance_export, journal_widening
 from server.cli.journal_replay import Opened
 from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
@@ -89,6 +90,7 @@ from server.core.vectors.index import state as index_state
 from server.erasure.app import (
     org_delete,
     saga_steps,
+    speaker_added,
     speaker_derived,
     speaker_entries,
     speaker_outside,
@@ -113,6 +115,7 @@ from server.erasure.store import (
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import (
+    PREVIEW_ADDED,
     PREVIEW_DERIVED,
     PREVIEW_DOC,
     PREVIEW_NAMESPACE,
@@ -161,6 +164,7 @@ from server.knowledge.domain.speaker_text import PLACEHOLDER
 from server.knowledge.domain.vector_copy import CopyRows
 from server.knowledge.store import (
     archive_imports,
+    catalog,
     discussion_turns,
     document_facets,
     document_removals,
@@ -216,6 +220,7 @@ from server.memory.app import (
     decision_people_read,
     decision_purge,
     decision_versions_read,
+    derived_erasure,
     entity_person_erasure,
     run_reads,
 )
@@ -227,10 +232,12 @@ from server.memory.store import (
     history,
     label_heads_by_keys,
     label_sets,
+    review_gate,
 )
 from server.memory.store import decision_purge as decision_purge_store
 from server.memory.store import shared as shared_repo
 from server.tracker.app import loom_gate
+from server.tracker.app import registry_sources as tracker_registry
 from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
 
@@ -681,8 +688,9 @@ async def _speaker_preview_copy(client: _SettingsRecorder) -> None:
         (PREVIEW_DOC, uri),
         (PREVIEW_NAMESPACE, ""),
     ]
-    # The marker, then a page of each kind of row.
-    assert len(read) == 1 + len(PREVIEW_ROWS), read
+    # The saga's person row and the record's (none, so no added row is read), the marker,
+    # then a page of each kind of row.
+    assert len(read) == 2 + 1 + len(PREVIEW_ROWS), read
 
 
 async def _speaker_preview_held(client: _SettingsRecorder) -> None:
@@ -864,6 +872,36 @@ async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's read of whether a preview record holds a derived row: a
     short answer lets a replica without `speaker.derived` run the saga."""
     assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
+
+
+async def _speaker_added_step(client: _SettingsRecorder) -> None:
+    """`speaker.added` over a kept memory and document its requester added from the
+    identifier search: the saga's copy of the record and the outcomes recorded, the
+    document's head and holds, the memory's versions to redact once its head is
+    tombstoned, and the counts. The step erases and records by what they answer."""
+    memory_id = "11111111-1111-4111-8111-111111111111"
+    memory = {"kind": "memory", "label": "erased_whole", "mkey": ["agent", "-", "-", "fact"]}
+    added = [
+        {"namespace": "ops", "key": memory_id, "value": dumps({**memory, "memory_id": memory_id})},
+        {
+            "namespace": "ops",
+            "key": "upload://ops/notes",
+            "value": dumps({"kind": "document", "label": "erased_whole"}),
+        },
+    ]
+    answers = {
+        "FROM loom.speaker_erasure_items": lambda p: added if p["kind"] == PREVIEW_ADDED else []
+    }
+    read: list[str] = []
+
+    async def tombstone_id(org: str, key: Any, **_: Any) -> bool:
+        return False
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, read))
+        patch.setattr(derived_erasure, "tombstone_id", tombstone_id)
+        assert await speaker_added.step(_speaker_run()) == 0
+    assert any(derived_rows._UNREDACTED_BY_IDS == r for r in read), read
 
 
 async def _hold_release_residue(client: _SettingsRecorder) -> None:
@@ -1153,6 +1191,56 @@ async def _catalog_walk(client: _SettingsRecorder) -> None:
         ]
     assert [[row.sha for row in rows] for rows in walked] == [[sha]]
     assert len(client.sent) == 3  # the bytes rows, the holds, the held heads' originals
+
+
+async def _byte_step(client: _SettingsRecorder) -> None:
+    """The byte step of a user's erasure with no bucket and one original of the user's
+    own: the read of the user's originals, the batch's re-read, the bucket count and the
+    count before each of its three mutations, which decide the originals and the rows
+    deleted. Each count reads 0, so no mutation is sent."""
+    own = {"namespace": "docs", "sha": "a" * 64}
+
+    async def own_original(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        client._record(sql, settings)
+        return [own] if "FROM loom.blob_uploads" in sql else []
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: False)
+        patch.setattr(steps_memory.settings, "document_s3_bucket", "")
+        patch.setattr(client, "query_all", own_original)
+        await steps_memory.erase_blobs_by_user(
+            "acme",
+            "ana",
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert len(client.sent) == 6
+
+
+async def _own_uploaded_originals(client: _SettingsRecorder) -> None:
+    """Under the Postgres authority, the read of which originals of the user's upload
+    records are still the user's alone, which decides the catalog rows deleted again: one
+    batch, with nothing owed to another writer in Postgres."""
+    own = ("docs", "a" * 64)
+
+    async def uploaded_by(org: str, user_id: str) -> list[tuple[str, str]]:
+        return [own]
+
+    async def none_owed(org: str, user_id: str, pairs: list[Any]) -> set[tuple[str, str]]:
+        return set()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "enabled", lambda: True)
+        patch.setattr(steps_pg, "uploaded_by", uploaded_by)
+        patch.setattr(steps_memory, "_others_owed_originals", none_owed)
+        await steps_memory.own_uploaded_originals(
+            "acme",
+            "ana",
+            ch=client,  # type: ignore[arg-type]
+        )
+    assert len(client.sent) == 1
+    assert all(sent.get("select_sequential_consistency") == 1 for _, sent in client.sent)
 
 
 async def _provisioning_decision(client: _SettingsRecorder) -> None:
@@ -1664,9 +1752,15 @@ async def _duplicate_preview(client: _SettingsRecorder) -> None:
 
 
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
+    "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
+    # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
+    # a copy a person erasure left unjudged.
+    "instance export owed deletions": lambda c: instance_export._refuse_owed_deletions(
+        c, {"acme": ["team"]}
+    ),
     "erasure residue census": lambda c: census.residue_census(
         "acme",
         "user_id",
@@ -1735,6 +1829,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
     "speaker derived release runners": _speaker_derived_release,
+    "speaker added step": _speaker_added_step,
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
@@ -1805,6 +1900,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The read by address beside a batch a source's pass rewrites or purges.
     "held documents by address": _held_documents_by_address,
     "erasure catalog walk": _catalog_walk,
+    # The byte step of a user's erasure: its reads and counts decide the originals and the
+    # rows deleted.
+    "erasure byte step": _byte_step,
+    "erasure own uploaded originals under postgres": _own_uploaded_originals,
     "erasure wait rows": lambda c: hold_waits.waiting_addresses(
         "acme",
         "00000000-0000-0000-0000-000000000001",
@@ -2104,7 +2203,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # The purged records that decide which restored heads a reconcile deletes or leaves
     # unpublished, and which claimed deliveries a publication sends.
-    "purged removal records": lambda c: document_removals.purged_at(
+    "purged removal records": lambda c: document_removals.purges(
         [("acme", "docs", "a" * 64)],
         ch=c,  # type: ignore[arg-type]
     ),
@@ -2164,6 +2263,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # Whether an absorb not landed brings an org, which refuses an import into it and an
     # org created under its name.
     "unlanded absorbs": lambda c: absorbs_here.unlanded(c, ["acme"]),
+    # Whether a derived shadow holds rows an export would leave behind.
+    "export shadow probe": lambda c: instance_export.refuse_labelled_shadows(c, {"acme": ["n"]}),
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
     "archive import jobs of a source": lambda c: archive_imports.jobs_of(
         "acme",
@@ -2238,6 +2339,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         stale_before=datetime(2026, 1, 1),
         after="",
         limit=10,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Which uploads of a worker's batch are written, and which answer unchanged.
+    "documents at a batch's addresses": lambda c: source_store.documents_at(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
         ch=c,  # type: ignore[arg-type]
     ),
     "source revalidation page": lambda c: source_store.revalidation_page(
@@ -2744,7 +2852,16 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
         ch=c,  # type: ignore[arg-type]
     ),
+    # The erasures that left a namespace's copies unjudged, which refuse its export.
+    "outside rows an export refuses on": lambda c: outside_rows.left_in(
+        "acme",
+        "ops",
+        limit=5,
+        ch=c,  # type: ignore[arg-type]
+    ),
     "rollback check": _rollback_check,
+    # A source's card says whether an entry that declares nothing is refused or labelled.
+    "source card derived flag": lambda c: catalog.card_derived("acme", "docs", "notes", "s1", ch=c),  # type: ignore[arg-type]
 }
 
 
@@ -2779,6 +2896,15 @@ async def _registry_snapshot(client: _SettingsRecorder) -> None:
         # Set to itself, so the context restores the stamp the read writes.
         patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
         assert await repo_registry.read_registry(client)
+
+
+async def _tracker_active_store(client: _SettingsRecorder) -> None:
+    """The keyed read of the store a tracker binding reads, past this process's copy."""
+    tracker_registry.forget_active("acme", "issues")
+    try:
+        await tracker_registry.active_store("acme", "issues")
+    finally:
+        tracker_registry.forget_active("acme", "issues")
 
 
 async def _page_entry_retirement(client: _SettingsRecorder) -> None:
@@ -2857,6 +2983,9 @@ REGISTRY_READS: dict[str, tuple[Callable[[_SettingsRecorder], Awaitable[Any]], b
     "retirement of a page entry": (_page_entry_retirement, False),
     # A host's sweeps remove the mirror, checkouts and caches of an entry it leaves out.
     "active rows a sweep keeps": (lambda c: mirrors._active_entries("mirror sweep"), False),
+    # Every tracker request serves from the store this read names, and a retired binding's
+    # namespaces serve nothing; it reads in order itself.
+    "store a tracker binding reads": (_tracker_active_store, True),
 }
 
 
@@ -2880,6 +3009,7 @@ async def test_a_registry_read_that_decides_sends_the_cache_off(
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
 @pytest.mark.page_documents  # a copy's row read is a decision statement too
+@pytest.mark.review_gate  # exercise the namespace rule read instead of the all-off fixture
 @pytest.mark.parametrize("funnel", sorted(FUNNELS))
 async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch

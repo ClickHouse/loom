@@ -13,7 +13,7 @@ from server.core import org_admins, pg, pg_grants, pg_mirrors
 from server.core.ch import CHClient, get_client
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
-from server.core.grant_sql import VERIFIED_EMAIL_SQL
+from server.core.grant_sql import UNENDED_GRANT, VERIFIED_EMAIL_SQL
 from server.core.principals import EVERYONE, PRINCIPAL_PREFIXES, SERVICE_ACCOUNT
 from server.identity.api.models_admin_users import (
     AdminUsersInput,
@@ -55,7 +55,7 @@ def _memberships(where: str, where_owner: str) -> str:
         SELECT subject, namespace, toString(role) AS role, granted_at, pending_role,
                0 AS is_owner
         FROM loom.namespace_grants FINAL
-        WHERE org = {{org:String}} AND revoked_at IS NULL{where}
+        WHERE org = {{org:String}} AND {UNENDED_GRANT}{where}
 
         UNION ALL
 
@@ -69,13 +69,13 @@ def _memberships(where: str, where_owner: str) -> str:
 async def _narrow_and_note(
     input: AdminUsersInput,
 ) -> tuple[str, dict[str, Any], list[str]] | None:
-    """Narrows the listing and writes the op's one row. It answers the WHERE fragment
-    both halves of `_memberships` take, with its parameters, and the namespaces it hides,
-    which `_pg_page` binds as one array: the fragment leaves out the restricted namespaces
-    the caller may not read, those with a default label and, with a namespace named, every
-    other one. A call that names a restricted namespace the caller may read writes its
-    `namespace.restricted_access` audit row here, before the read. None when the
-    restricted set cannot be read, noted as `identity: restricted_unread`.
+    """Narrows the listing and writes the op's one row. It answers the WHERE fragment both
+    halves of `_memberships` take, with its parameters, and the namespaces it hides, which
+    `_pg_page` binds as one array: the fragment leaves out the restricted namespaces the
+    caller may not read, those whose default label the request does not hold and, with a
+    namespace named, every other one. A call that names a restricted namespace the caller
+    may read writes its `namespace.restricted_access` audit row here, before the read. None
+    when the restricted set cannot be read, noted as `identity: restricted_unread`.
 
     Naming a hidden namespace matches no row, as a name the org does not hold: a refusal
     would tell a token whose claim does not cover the name that it exists.
@@ -109,7 +109,7 @@ def _pg_memberships(where: str) -> str:
     return f"""
         SELECT subject, namespace, role, granted_at, pending_role, 0 AS is_owner
         FROM loom.namespace_grants
-        WHERE org = $1 AND revoked_at IS NULL{where}
+        WHERE org = $1 AND {UNENDED_GRANT}{where}
         UNION ALL
         SELECT owner_email COLLATE "C" AS subject, namespace, 'admin' AS role,
                created_at AS granted_at, '' AS pending_role, 1 AS is_owner

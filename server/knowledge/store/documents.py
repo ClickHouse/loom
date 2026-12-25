@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import ch_params, label_scope
+from server.core import audit_label, ch_params, label_scope
 from server.core.ch import (
     decision_reads,
     decision_settings,
@@ -45,6 +45,7 @@ from server.knowledge.domain.addresses import MIRROR_SUFFIX
 from server.knowledge.domain.assigned_source import outside_copies_sql
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.document_gate import DocumentAdmission
+from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
@@ -259,21 +260,44 @@ def serves_original(row: DocumentRow | None) -> bool:
     )
 
 
+async def _current_where(org: str, namespace: str, params: dict[str, Any]) -> str:
+    """The condition of the documents `current_document_tally` counts, under the request's
+    label scope, its values bound into `params`."""
+    params["org"] = org
+    names = await label_scope.where(params, org=org, targets=[namespace])
+    return f"org = {{org:String}} AND {names} AND superseded_at IS NULL"
+
+
 async def current_document_tally(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
     """Current documents of the namespace (superseded versions left out), and the
     newest ingest among them (None when there is none)."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    params: dict[str, Any] = {}
+    where = await _current_where(org, namespace, params)
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(ingested_at)) AS latest "
-        "FROM loom.documents FINAL "
-        f"WHERE org = {{org:String}} AND {names} AND superseded_at IS NULL",
+        f"FROM loom.documents FINAL WHERE {where}",
         params=params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
+
+
+async def current_document_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str], ch: _CHClient | None = None
+) -> tuple[int, int]:
+    """How many current documents of the namespace `current_document_tally` counts, and how
+    many of them no actor in `not_by` wrote, in one statement."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"not_by": list(not_by)}
+    where = await _current_where(org, namespace, params)
+    row = await ch.query_one(
+        "SELECT count() AS n, countIf(actor NOT IN {not_by:Array(String)}) AS others "
+        f"FROM loom.documents FINAL WHERE {where}",
+        params=params,
+    )
+    return (int(row["n"]), int(row["others"])) if row else (0, 0)
 
 
 async def shared_document_exists(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
@@ -669,9 +693,11 @@ async def _newest(
         with _first_read(own_write, postgres=False):
             rows = await _read(org, namespace, source_uris, include_superseded, ch, columns)
         return {str(r["source_uri"]): r for r in rows}
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import document_text, pg_documents
 
-    heads = await pg_documents.heads(org, namespace, source_uris, columns=columns)
+    texts = [c for c in columns or TEXT_FIELDS if c in document_text.TEXT_COLUMNS]
+    at_head = tuple(c for c in columns if c not in document_text.TEXT_COLUMNS)
+    heads = await pg_documents.heads(org, namespace, source_uris, columns=at_head)
     with _first_read(own_write, postgres=True):
         rows = await _read(org, namespace, source_uris, True, ch, columns)
     newest = {r["source_uri"]: r for r in rows}
@@ -704,6 +730,8 @@ async def _newest(
                 newest[uri] = got
             else:
                 newest.pop(uri, None)
+    if texts:
+        await _head_texts(org, namespace, heads, newest, texts, ch, columns)
     for uri, head in heads.items():
         # At one version ClickHouse's copy answers: it differs only by a stamp made in
         # place (an older build's erasure tombstone, an erased original), and by a name
@@ -713,6 +741,67 @@ async def _newest(
         elif int(newest[uri]["version"]) == int(head.row["version"]):
             newest[uri] = _erased_names(newest[uri], head.row)
     return newest
+
+
+async def _head_texts(
+    org: str,
+    namespace: str,
+    heads: dict[str, Any],
+    newest: dict[str, dict[str, Any]],
+    texts: list[str],
+    ch: _CHClient | None,
+    columns: tuple[str, ...],
+) -> None:
+    """The text `texts` of each head newer than ClickHouse's row, which serves its source:
+    such a head owes ClickHouse its commit, so its delivery holds the text
+    (`document_text.text_at`). A head whose text the read left out was published and
+    moved on, or taken back, since its read: its source is answered as one with no head,
+    from ClickHouse's newest row read with sequential consistency, or not at all."""
+    from server.knowledge.store import document_text, pg_documents
+
+    serving = {
+        u: (int(h.row["version"]), h.owed)
+        for u, h in heads.items()
+        if u not in newest or int(newest[u]["version"]) < int(h.row["version"])
+    }
+    if not serving:
+        return
+    got = await document_text.text_at(org, namespace, serving, columns=tuple(texts), ch=ch)
+    gone = [u for u in serving if u not in got]
+    for uri, text in got.items():
+        heads[uri] = pg_documents.Head({**heads[uri].row, **text}, heads[uri].owed)
+    if not gone:
+        return
+    with sequential_reads():
+        again = {r["source_uri"]: r for r in await _read(org, namespace, gone, True, ch, columns)}
+    for uri in gone:
+        heads.pop(uri)
+        if uri in again:
+            newest[uri] = again[uri]
+        else:
+            newest.pop(uri, None)
+
+
+async def follow_newest(
+    org: str, namespace: str, read: Mapping[str, int], ch: _CHClient | None
+) -> tuple[set[str], set[str]]:
+    """Point each head of `read` (source -> the version its caller read) at ClickHouse's
+    newest row of its source, read whole with sequential consistency
+    (`pg_documents.follow_clickhouse`); a head whose source ClickHouse holds no row of is
+    dropped (`pg_documents.drop_unbacked`). The reconcile's steps call it under their
+    journal path. The sources moved, and the sources whose head it dropped."""
+    from server.knowledge.store import pg_documents
+
+    with sequential_reads():
+        rows = {r["source_uri"]: r for r in await _read(org, namespace, sorted(read), True, ch)}
+    dropped: set[str] = set()
+    for uri in sorted(set(read) - set(rows)):
+        if await pg_documents.drop_unbacked(org, namespace, uri, read[uri]):
+            dropped.add(uri)
+    moved = await pg_documents.follow_clickhouse(
+        org, namespace, {u: (read[u], rows[u]) for u in rows}
+    )
+    return moved, dropped
 
 
 def _erased_names(row: dict[str, Any], head: Mapping[str, Any]) -> dict[str, Any]:
@@ -967,35 +1056,12 @@ async def section_slice(
 ) -> SectionSlice | None:
     """The live document's text from code point `start` to `end` (a section's parse
     offsets), without the rest of its text, and its hidden marks; None when no document
-    is live. Under the Postgres authority the head's text is sliced, and a source with no
-    head reads as not live."""
+    is live. Under the Postgres authority the text of the head's version is sliced
+    (`_head_slice`), and a source with no head reads as not live."""
     from server.core import pg
 
     if pg.enabled():
-        from server.knowledge.store import pg_documents
-
-        heads = await pg_documents.heads(
-            org,
-            namespace,
-            [source_uri],
-            columns=(
-                "content",
-                "superseded_at",
-                "hidden_json",
-                "hidden_visible",
-                *label_scope.DEPENDENT_COLUMNS,
-            ),
-        )
-        head = heads.get(source_uri)
-        if head is None or head.row.get("superseded_at") is not None:
-            return None
-        row = head.row
-        if not await label_scope.admits_row(org, namespace, {**row, "namespace": namespace}):
-            return None
-        body = str(row.get("content") or "")[start:end]
-        return SectionSlice(
-            body, str(row.get("hidden_json") or ""), tuple(row.get("hidden_visible") or ())
-        )
+        return await _head_slice(org, namespace, source_uri, start, end, ch)
     params: dict[str, Any] = {
         "org": org,
         "uri": source_uri,
@@ -1016,6 +1082,47 @@ async def section_slice(
         return None
     row = rows[0]
     return SectionSlice(str(row["body"]), str(row["hidden_json"]), tuple(row["hidden_visible"]))
+
+
+async def _head_slice(
+    org: str, namespace: str, source_uri: str, start: int, end: int, ch: _CHClient | None
+) -> SectionSlice | None:
+    """`section_slice` under the Postgres authority: the live head, then the text of its
+    version (`document_text.text_at`). A head whose text the read left out was published
+    and moved on, or taken back, when it was owed, and is read once more; one that owed
+    nothing is one ClickHouse holds no row of at its version, which the read leaves out
+    and in place, as `_newest` does."""
+    from server.knowledge.store import document_text, pg_documents
+
+    for _ in range(2):
+        heads = await pg_documents.heads(
+            org,
+            namespace,
+            [source_uri],
+            columns=("source_uri", "version", "superseded_at", *label_scope.DEPENDENT_COLUMNS),
+        )
+        head = heads.get(source_uri)
+        if head is None or head.row.get("superseded_at") is not None:
+            return None
+        if not await label_scope.admits_row(org, namespace, {**head.row, "namespace": namespace}):
+            return None
+        version = int(head.row["version"])
+        got = await document_text.text_at(
+            org,
+            namespace,
+            {source_uri: (version, head.owed)},
+            columns=("content", "hidden_json", "hidden_visible"),
+            ch=ch,
+        )
+        text = got.get(source_uri)
+        if text is not None:
+            body = str(text.get("content") or "")[start:end]
+            return SectionSlice(
+                body, str(text.get("hidden_json") or ""), tuple(text.get("hidden_visible") or ())
+            )
+        if not head.owed:
+            return None
+    return None
 
 
 class ProtectedDoc(NamedTuple):
@@ -2399,6 +2506,8 @@ def build_document_row(
             reason="access_list_not_in_mirror",
         )
     row["content_sha256"] = sha256_document_text(f"{row['title']}\n{row['content']}")
+    # The request's audit rows name a labelled document it writes only to its readers.
+    audit_label.note(row)
     return cast(DocumentInsertRow, {c: row[c] for c in DOCUMENT_COLUMNS})
 
 

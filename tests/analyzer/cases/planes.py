@@ -80,6 +80,8 @@ _BY_NAME: dict[str, Any] = {
     "schema_name": "ticket",
     "name": "ticket",
     "owner_email": "owner@example.test",
+    # This case creates a namespace. There is no existing owner to compare.
+    "expected_owner_email": None,
     "subject": "corpus@example.test",
     "role": "writer",
     "decision": "approve",
@@ -89,6 +91,12 @@ _BY_NAME: dict[str, Any] = {
     "query": "deploy window",
     "seed_entity": "user",
     "entity": "user",
+    # A type filter the stub namespace does not accept refuses its read before any
+    # statement; `facts_type_filters` drives the filtered statements.
+    "subject_type": None,
+    "object_type": None,
+    "neighbor_type": None,
+    "node_types": None,
     "entity_a": "user",
     "entity_b": "clickhouse",
     "adapter_name": "adapter",
@@ -183,9 +191,9 @@ _SKIP_HANDLERS = {
     "handle_memory_record_write",
     "handle_blacklist_sweep",
     "handle_memory_stack",
-    "handle_working_memory_set",
-    "handle_working_memory_append",
-    "handle_working_memory_replace",
+    "handle_working_memory_set_op",
+    "handle_working_memory_append_op",
+    "handle_working_memory_replace_op",
     "handle_context_offload",
     "handle_run_begin",
     "handle_memory_resolve_orphan_duplicates",
@@ -1315,7 +1323,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await A.earliest_audit_ts(ch=ch)
     await A.latest_checkpoints(10, ch=ch)
-    await A.list_by_request_id("r1", ch=ch)
+    await A.list_by_request_id(ORG, NS, "r1", ch=ch)
     await A.verify_page((0, 3600), ch=ch)
     await A.verify_page((0, 3600), after=[ORG, NS, "memory.set", 1, "r1", "0" * 64], ch=ch)
     await A.latest_progress("audit.verify_progress", ch=ch)
@@ -1666,15 +1674,35 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
+async def _category_removal(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """namespace.remove_category at the digest of the stub's live description: the read of
+    the live category, the link count, then the version read of its row. The filled drive
+    builds no input for it: no dummy is the 64 hex characters its digest takes."""
+    import hashlib
+
+    from server.identity.api.models_namespace_catalog import NamespaceRemoveCategoryInput
+    from server.identity.app.namespace_catalog import handle_namespace_remove_category
+
+    await handle_namespace_remove_category(
+        NamespaceRemoveCategoryInput(
+            org=ORG, namespace=NS, name="work", if_match_sha256=hashlib.sha256(b"").hexdigest()
+        )
+    )
+
+
 async def _namespace_register_applied(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """namespace.register applied: the filled drive's `dry_run` answers the preview before the
-    inbox checks. The filled input sends no opt-out list (each dummy fails its length check),
-    so the drive reaches the inbox ownership read and ends at its refusal: the stub holds none."""
+    """namespace.register applied: the filled drive stops before the inbox checks, at its
+    `dry_run` preview or, with a label field, at the fleet check (`machines.require_fleet`),
+    which the stub's empty heartbeat read refuses. This input sends no opt-out list (each
+    dummy fails its length check) and no label field, so the drive reaches the inbox
+    ownership read and ends at its refusal: the stub holds none."""
     from server.identity.api.models import NamespaceRegisterInput
+    from server.identity.api.models_labels import LABEL_FIELDS
     from server.identity.app.namespace import handle_namespace_register
 
     filled = make_input(NamespaceRegisterInput, filled=True)
-    await handle_namespace_register(filled.model_copy(update={"dry_run": False}))
+    unlabelled = dict.fromkeys(LABEL_FIELDS)
+    await handle_namespace_register(filled.model_copy(update={"dry_run": False, **unlabelled}))
 
 
 async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -1817,15 +1845,17 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.receipted_items(ch, ORG, NS, both, report)
     await runs.receipted_items(ch, ORG, NS, own, report, others=["team"])
     await runs.receipted_items(ch, ORG, NS, both, report, others=["team"])
-    # The same read narrowed to named items, and for one request in place of a run.
+    # The same read narrowed to named items, and for one request in place of a run, as
+    # a caller who administers the namespace is listed it.
+    request = runs.request_label("q1", admin=[NS], own_subjects=["ana"])
     await runs.receipted_items(ch, ORG, NS, own, report, keys=["k1"])
-    await runs.receipted_items(ch, ORG, NS, runs.request_label("q1"), [])
+    await runs.receipted_items(ch, ORG, NS, request, [])
     # Whether receipts were kept when the run began, the passages of the documents it
     # was served, and the runs one item was served to.
     await runs.receipts_kept_by(ch, ORG, NS, _DT)
     await runs.receipted_passages(ch, ORG, NS, own, ["doc://a"])
     await runs.receipted_passages(ch, ORG, NS, both, ["doc://a"])
-    await runs.receipted_passages(ch, ORG, NS, runs.request_label("q1"), ["doc://a"])
+    await runs.receipted_passages(ch, ORG, NS, request, ["doc://a"])
     await runs.runs_served(ch, ORG, NS, "memory", "k1")
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.
@@ -2219,12 +2249,14 @@ async def _ontology_code_refs(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _ontology_vocabulary(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The vocabulary cache's reads: whether a namespace may hold a deliverable entry, the
-    deliverable entries a build compiles, and the state of each of their code refs."""
+    deliverable entries a build compiles, the state of each of their code refs, and the
+    accepted entity types the type tree of their parent types is built from."""
     from server.identity.store import ontology, ontology_refs
 
     await ontology.any_vocabulary(ORG, NS, ch=ch)
     await ontology.read_vocabulary(ORG, NS, chars=640, cap=5_000, ch=ch)
     await ontology_refs.delivery_states(ORG, NS, ch=ch)
+    await ontology.read_type_parents(ORG, NS, ch=ch)
 
 
 async def _skill_fetches(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2574,6 +2606,55 @@ async def _facts_oriented_list(ch: RecordingCH, c: dict[str, Any]) -> None:
             await ch.query_all(first if c["read"] == "window" else second, params=params)
 
 
+async def _facts_type_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of a `facts.list` filtered by entity type and of the type facet: the
+    labels of a page's names, with and without their clusters; the entities of a type set;
+    the counts of each accepted type; and the page of an unanchored filter whose set is
+    bound on the served end, on a plain page (a fact stored under an inverse tests its
+    other end) and on each half of an oriented one, with and without the support test."""
+    from server.core.ch_params import none_of, one_of
+    from server.memory.store import entity_type_rows, fact_relations
+
+    supported = bool(c["supported"])
+    accepted = ["person", "service", "team"]
+    clusters = {"alice": ("alice", "al")} if supported else None
+    await entity_type_rows.entity_types(
+        ch, org=ORG, namespace=NS, entities=["alice"], accepted=accepted, clusters=clusters
+    )
+    sql, params = entity_type_rows.type_set_sql(ORG, {NS: ["service", "api"]}, most=10_001)
+    await ch.query_all(sql, params=params)
+    sql, params = entity_type_rows.type_counts_sql(ORG, NS, accepted)
+    await ch.query_all(sql, params=params)
+    interval = fact_relations.interval_sql(past=False)
+    where = ["org = {org:String}", "namespace = {ns:String}", interval]
+    served, bound = one_of("subject", ["checkout"], "tsubj")
+    swapped, _ = one_of("object", ["checkout"], "tsubj")
+    stated, kept = none_of("relation", ["own_by"], "inv")
+    inverse, _ = one_of("relation", ["own_by"], "inv")
+    page = {"org": ORG, "ns": NS, "lim": 51, **bound, **kept}
+    plain = [*where, f"(({served} AND {stated}) OR ({swapped} AND {inverse}))"]
+    if supported:
+        for sql in fact_relations.list_statements(
+            plain, having="", sort_by="co_occur", past=False, named=False
+        ):
+            await ch.query_all(sql, params=page)
+    else:
+        await ch.query_all(
+            fact_relations.list_sql(plain, having="", sort_by="co_occur"), params=page
+        )
+    halves = {"ends": [], "backward": True, "symmetric": False, "min_co": False}
+    oriented = {**page, "fwd": ["own"], "bwd": ["own_by"], "shown": "owns"}
+    typed = [(served, swapped)]
+    if supported:
+        for sql in fact_relations.oriented_statements(
+            where, **halves, sort_by="co_occur", past=False, typed=typed
+        ):
+            await ch.query_all(sql, params=oriented)
+    else:
+        sql = fact_relations.oriented_list_sql(where, **halves, sort_by="co_occur", typed=typed)
+        await ch.query_all(sql, params=oriented)
+
+
 async def _facts_inverse_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a namespace that registers a verb with an inverse beside the oriented
     list: the neighbours of an entity, each relation stored under an inverse counted on the
@@ -2652,7 +2733,9 @@ async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The readers of the graph beside the `facts` operations in a namespace the relink
     pass has gone past: the expansion hop of a search now and at the query's date, its
     triple match, the entities a summary and an outline verify, the pairs of the
-    communities pass, the export and the memories a backlink lists."""
+    communities pass, the export, the memories a backlink lists and the classes of their
+    keys."""
+    from server.memory.app.curation import _key_classes
     from server.memory.store import graph_reads
 
     params = {"org": ORG, "ns": NS}
@@ -2685,6 +2768,7 @@ async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     sharing = graph_reads.sharing_memories_sql(supported=True)
     await ch.query_all(sharing, params={**params, "k": "k1", "lim": 20})
+    await _key_classes(ch, ORG, NS, ["k1", "k2"])
 
 
 async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -4027,6 +4111,15 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "handlers.category_removal",
+            "server.identity.app.namespace_catalog",
+            _category_removal,
+            {},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
             "handlers.namespace_register_applied",
             "server.identity.app.namespace",
             _namespace_register_applied,
@@ -4345,6 +4438,14 @@ def cases() -> list[Case]:
                 "sort_by": ("co_occur", "recency"),
                 "past": (False, True),
             },
+        )
+    )
+    out.append(
+        Case(
+            "facts_type_filters",
+            "server.memory.store.entity_type_rows",
+            _facts_type_filters,
+            {"supported": (False, True)},
         )
     )
     out.append(

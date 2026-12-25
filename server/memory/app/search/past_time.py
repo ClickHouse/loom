@@ -69,10 +69,12 @@ from server.memory.app.search.telemetry import _schedule_exposure
 from server.memory.domain.context_block import cap_rows_per_key
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.query_intent import parse_query_intent
 from server.memory.domain.search_sql import agent_filter_note, hard_tag_filter
 from server.memory.domain.search_types import SearchQuery
 from server.memory.domain.temporal_sql import served_statuses
+from server.memory.domain.trust import attests
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
@@ -296,13 +298,14 @@ def _text(row: MemoryRow) -> str:
 @dataclass(slots=True)
 class Seat:
     """A candidate the rule kept as the per-key cap reads it (`cap_rows_per_key`): the
-    key it counts, the dates a hit carries and the fused score. On a key's newest row
-    that takes a better-ranked row's place the cap writes that place's score and the
-    components that say so."""
+    key it counts, the status and the dates a hit carries and the fused score. On a key's
+    newest row that takes a better-ranked row's place the cap writes that place's score
+    and the components that say so."""
 
     key: KeyId
     namespace: str
     memory_key: str
+    status: str
     valid_at: str
     temporal_anchor: str
     created_at: str
@@ -326,6 +329,7 @@ def seats(
             key,
             namespace,
             row.memory_key,
+            row.status,
             _iso(row.valid_at),
             _iso(row.temporal_anchor),
             _iso(row.created_at),
@@ -366,7 +370,10 @@ def _hit(
         status=row.status,
         version=row.version,
         created_at=_iso(row.created_at),
-        source_class=row.source_class,
+        source_class=fenced_class(row.source_class),
+        # whether an attestation binds the text of the version served, which memory.ask
+        # at that time reads for its probation
+        verified=attests(row.verified_by, row.verified_sha256, row.content_sha256),
         source_resource_id=row.source_resource_id or "",
         tags=list(row.tags) if input.include_tags else None,
         superseded_at=_iso(answer.superseded_at) or None,
@@ -508,6 +515,8 @@ def _shared_hit(input: MemorySearchInput, served: SharedServed, c: _Fused) -> _M
         matched_on="vector" if by_vector else "words",
         recorded_at=version_time(copy.version),
         actor=str(row["promoted_by"]),
+        # the history of shared copies keeps no class: the copy's text is fenced as copied
+        source_class="imported",
         since=copy.since,
         withheld="refused" if served.refused else None,
     )

@@ -336,8 +336,8 @@ def _no_speaker_suppressions() -> Iterator[None]:
     """Every write reads its namespace's speaker suppressions; here a namespace has none,
     with no read. A test of suppression replaces them with
     `monkeypatch.setattr(speaker_entries, "active_entries", ...)` (and `entry_ids`, or
-    `erased_whole_at` for a write that reads only the entries that erased its document).
-    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    `erased_whole_at` and `erased_whole_among` for a write that reads only the entries that
+    erased its document). (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
     from server.erasure.app import speaker_entries
 
     async def no_entries(org: str, namespace: str) -> tuple[Any, ...]:
@@ -349,19 +349,25 @@ def _no_speaker_suppressions() -> Iterator[None]:
     async def none_erased(org: str, namespace: str, address_sha256: str) -> tuple[Any, ...]:
         return ()
 
+    async def none_erased_among(org: str, namespace: str, ats: Any) -> tuple[Any, ...]:
+        return ()
+
     real = (
         speaker_entries.active_entries,
         speaker_entries.entry_ids,
         speaker_entries.erased_whole_at,
+        speaker_entries.erased_whole_among,
     )
     speaker_entries.active_entries = no_entries  # type: ignore[assignment]
     speaker_entries.entry_ids = no_ids  # type: ignore[assignment]
     speaker_entries.erased_whole_at = none_erased  # type: ignore[assignment]
+    speaker_entries.erased_whole_among = none_erased_among  # type: ignore[assignment]
     yield
     (
         speaker_entries.active_entries,
         speaker_entries.entry_ids,
         speaker_entries.erased_whole_at,
+        speaker_entries.erased_whole_among,
     ) = real  # type: ignore[assignment]
 
 
@@ -2380,22 +2386,22 @@ def _grant_claims_in_memory() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _owed_dependents_claimed_in_memory() -> Iterator[None]:
+def _dependents_claimed_in_memory() -> Iterator[None]:
     """The writers of the dependents record claim it in process memory: the unit fakes
     have no lease table. No `monkeypatch`, as above."""
     from server.code.app.index import dependents
 
-    locks: dict[tuple[str, str], asyncio.Lock] = {}
+    locks: dict[tuple[str, str, str], asyncio.Lock] = {}
 
     @asynccontextmanager
-    async def claim(org: str, ns: str) -> AsyncIterator[None]:
-        async with locks.setdefault((org, ns), asyncio.Lock()):
+    async def claim(org: str, ns: str, key: str) -> AsyncIterator[None]:
+        async with locks.setdefault((org, ns, key), asyncio.Lock()):
             yield
 
-    before = dependents._owed_claim
-    dependents._owed_claim = claim  # type: ignore[assignment]
+    before = dependents._record_claim
+    dependents._record_claim = claim  # type: ignore[assignment]
     yield
-    dependents._owed_claim = before
+    dependents._record_claim = before
 
 
 @pytest.fixture(autouse=True)

@@ -129,6 +129,9 @@ class AssistantSettings(BaseModel):
     # Reasoning effort of an answer whose request names none ("" sends none), a default and
     # not a limit; refused as effort_unsupported on any provider but anthropic or openai.
     assistant_reasoning_effort: Literal["", "low", "medium", "high"] = ""
+    # Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends
+    # no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it.
+    assistant_thinking: Annotated[Literal["", "adaptive"], LIVE] = ""
     # Let the anthropic provider clear old tool results once a request's input tokens pass
     # an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts.
     assistant_provider_compaction: Annotated[bool, LIVE] = False
@@ -683,7 +686,9 @@ class AuthSettings(BaseModel):
     # every refresh reads them in full.
     jwt_revocation_full_read_seconds: Annotated[float, LIVE] = Field(default=3600.0, gt=0)
     # Oldest revocation snapshot a process still trusts, seconds. Past it
-    # (refreshes keep failing) every bearer is refused with a retryable 503.
+    # (refreshes keep failing) every bearer is refused with a retryable 503 and,
+    # with auth required, /v1/health/ready answers 503; the turn of a crawl
+    # source is refused and the weekly reminder pass holds.
     # A subject's cached grants, and an org's namespace classifications, are trusted
     # as long when a re-read fails.
     jwt_revocation_max_stale_seconds: float = 600.0
@@ -1356,9 +1361,9 @@ class ClickHouseSettings(BaseModel):
     # view stopped, for a refresh still running on any replica; past it the file
     # fails unrecorded and the view stays stopped until a retry.
     migrate_view_drain_timeout_s: int = 900
-    # Seconds `loom doctor --rollback-to` waits for each of its scans: the bot writers' reads
-    # of the request ledger and the audit rows, and the labelled state's read of every row of
-    # each labelled table. Past it the line fails; raise it where a scan runs longer.
+    # Seconds each `loom doctor --rollback-to` scan (the bot writers' ledger and audit reads,
+    # the labelled tables' full reads, the working-memory blocks stored in a shadow) waits;
+    # past it the line fails.
     doctor_rollback_scan_timeout_s: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
     # --- vector search ---
@@ -1808,6 +1813,30 @@ class CodeSettings(BaseModel):
             )
         return self
 
+    @model_validator(mode="after")
+    def _check_twin_purge_interval(self) -> CodeSettings:
+        """A purge's cutoff is one interval back. Were the interval shorter than the time
+        from a chunk row's version to its insert, a row built before the cutoff and inserted
+        after the purge's copy would lose to the copy, or go with the delete. A chunk row is
+        stamped with its version when its writer builds it and written within the writer's
+        pass: the ingest pass's deadline (`code_ingest_max_pass_seconds`), or the pass
+        deadline of embed recovery or `code_paths_apply`, the other workers that write chunk
+        rows, under an hour. A pass cut at its deadline can leave its last insert running
+        until that insert's own deadline (`ch_timeout_write_s`, a minute), which another
+        section sets: the check requires the hour and the ingest pass's deadline and assumes
+        that margin, which the defaults' six hours over fifteen minutes leave many times
+        over. A writer with no pass deadline (a refresh, a CLI command) either writes a
+        round of files' rows when the round ends (`code_ingest_round_files`) or sooner at
+        `code_ingest_round_write_rows` rows, minutes at the defaults, or stamps a row just
+        before it writes it. The pinned deadlines: `tests/unit/test_code_twin_purge.py`."""
+        interval = self.code_twin_purge_interval_seconds
+        if 0 < interval < max(3600, self.code_ingest_max_pass_seconds):
+            raise ValueError(
+                "LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS must be 0, or at least 3600 and "
+                "LOOM_CODE_INGEST_MAX_PASS_SECONDS"
+            )
+        return self
+
     # --- open-PR fill ---
     # Open-PR rows per pass whose head_sha / base_sha / files the PR-history
     # worker fills from the mirror; rows the mirror lacks fall back to GitHub
@@ -1926,6 +1955,11 @@ class CodeSettings(BaseModel):
     # Copies per key (active rows / distinct keys) at which a code vector table
     # is OPTIMIZE ... FINAL'd.
     code_compact_min_ratio: float = Field(default=1.5, gt=0.0)
+    # Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer
+    # serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`.
+    code_twin_purge_interval_seconds: int = Field(default=21600, ge=0)
+    # Rows per live key at which the ingest pass purges a namespace's prefix twin.
+    code_twin_purge_min_ratio: float = Field(default=1.5, gt=1.0)
     # --- an index another Loom instance ships ---
     # Take the index another Loom instance ships for an entry whose `indexer` is `external`
     # (code.paths_ingest). Off: the operation refuses every part.
@@ -2355,19 +2389,16 @@ class CodeSettings(BaseModel):
     # item could not be written.
     ontology_code_refs_reconcile_interval_seconds: int = Field(default=3_600, ge=60, le=86_400)
     # --- dependents, closure repair and call guards ---------------------------
-    # After a commit, re-extract edges only on untouched files whose call
-    # sites or edges reference symbols it added, removed or tombstoned (or,
-    # opt-in, that include a touched header). Capped per commit; overflow
-    # drains through reconcile. A replay closed every gap at 20% of the ingest
-    # wall.
+    # Recompute edges for files that depend on changed symbols or import changed
+    # Python, JavaScript or TypeScript modules. Reconciliation drains the overflow.
     code_ingest_dependents_enabled: bool = True
     # Dependent files re-extracted per commit; the overflow queues for reconcile.
     code_ingest_dependents_max_files: int = 200
     # Dependents re-extracted at once; the batch is bound by ClickHouse read
     # throughput, so more is not faster.
     code_ingest_dependents_concurrency: int = Field(default=4, ge=1, le=64)
-    # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-    # and counted.
+    # Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest.
+    # A drain stages at least one path from a cursor even when the queue size is zero.
     code_ingest_dependents_pending_max: int = 5000
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without
@@ -3003,8 +3034,9 @@ class ErasureSettings(BaseModel):
     # Seconds erasure waits for this replica's buffered events before deleting them;
     # a timeout leaves the saga retryable. Must be positive and finite.
     erasure_event_drain_timeout_s: float = Field(default=5.0, gt=0, allow_inf_nan=False)
-    # Bytes of conversation text after which `erasure.export` stops its `conversations`
-    # section, marked `truncated`; a page holds up to this plus the turn that crosses it.
+    # Bytes of text after which an `erasure.export` page ends its `conversations`, `items`,
+    # `derived_rows`, `decisions` or `added_rows` section: up to this plus the row that
+    # crosses it.
     erasure_export_conversation_max_bytes: Annotated[int, LIVE] = Field(default=67108864, ge=1)
     # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority:
     # the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's
@@ -3458,7 +3490,7 @@ class KnowledgeSettings(BaseModel):
     # The default vector search method of tracker items: `exact` or `codes_first` (exact on
     # a table without a codec). No search reads it.
     vector_method_default_tracker: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
-    # The default vector search method of categories, query nodes and events: `exact` or
+    # The default vector search method of categories and query nodes: `exact` or
     # `codes_first` (exact on a table without a codec). No search reads it.
     vector_method_default_other: Annotated[Literal["exact", "codes_first"], LIVE] = "codes_first"
     # Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's
@@ -3503,7 +3535,7 @@ class KnowledgeSettings(BaseModel):
     vector_method_threshold_tracker: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
     )
-    # The scan threshold of categories, query nodes and events, 10,000 to 50,000,000.
+    # The scan threshold of categories and query nodes, 10,000 to 50,000,000.
     # Reserved: nothing reads it yet.
     vector_method_threshold_other: Annotated[int, LIVE] = Field(
         default=1_070_000, ge=10_000, le=50_000_000
@@ -3978,10 +4010,12 @@ class KnowledgeSettings(BaseModel):
     # one document's extraction and 30 for its writes before the deadline.
     knowledge_source_sync_max_pass_seconds: int = Field(default=600, ge=180)
     # The smallest page a source's listing asks for after a page failed with a server error
-    # or no answer; at this size a failing page is asked again at the same size.
+    # or no answer, or, in a source worker's mapped listing, an answer too large to read; at
+    # this size a failing page is asked again at the same size.
     knowledge_page_size_floor: Annotated[int, LIVE] = Field(default=1, ge=1, le=100)
     # Times one failing listing page is asked again, each at half the size before and never
-    # below knowledge_page_size_floor, before the listing is stuck there; 0: stuck at once.
+    # below knowledge_page_size_floor, before the listing is stuck there, a source worker's
+    # mapped listing included; 0: stuck at once.
     knowledge_page_retries: Annotated[int, LIVE] = Field(default=6, ge=0, le=10)
     # Seconds the source governance worker waits after a pass that left work it could do
     # at once (what a released legal hold let go beyond one pass's share); a pass with
@@ -5611,8 +5645,10 @@ class MemoryAskSettings(BaseModel):
     # Passages the knowledge.search leg appends to the synthesis window.
     memory_ask_knowledge_top_k: Annotated[int, LIVE] = Field(default=5, ge=1)
 
-    # memory.ask keeps declared-external, unattested rows out of the synthesis
-    # pool (they still surface as hits). Off = they are synthesized like any other row.
+    # memory.ask keeps declared-external, unattested rows out of the synthesis pool and the
+    # derived aggregate its searches compute (they still surface as hits), and the chunks,
+    # session digests, observations and shared-scope lifted facts that repeat one out of the
+    # pool. Off = they are synthesized and counted like any other row.
     memory_ask_exclude_unverified_external: Annotated[bool, LIVE] = True
 
     # Serve the earlier synthesized answer to the same question and shape, with no LLM call,
@@ -6733,6 +6769,9 @@ class ObservabilitySettings(BaseModel):
     # (operation worker.<name>.pass, kind='worker'); loom.worker_status records
     # every pass.
     worker_ledger_rows: bool = True
+    # loom.write_trace rows: a memory, record, working memory or conversation write's stages
+    # and acceptance, and each step it ran after its answer. false writes none.
+    write_trace_enabled: Annotated[bool, LIVE] = True
 
     # Self-hosted adoption reports, including public aggregate activity for contact domains.
     # Set false to stop adoption reporting.
@@ -8811,8 +8850,9 @@ class StorageSettings(BaseModel):
     # Minutes between the starts of scheduled ClickHouse backups. The journal's horizon is
     # never under it plus 60.
     ch_backup_interval_minutes: Annotated[int, LIVE] = Field(default=1440, ge=1)
-    # Minutes the memory journal keeps a revision: 0 is twice the backup interval plus 60;
-    # under the interval plus 60 or the insert bound plus 60, it is raised to the larger.
+    # Minutes the memory journal keeps a revision and a published document's text is kept:
+    # 0 is twice the backup interval plus 60; under the interval plus 60 or the insert
+    # bound plus 60, it is raised to the larger.
     pg_payload_restore_horizon_minutes: Annotated[int, LIVE] = Field(default=0, ge=0)
     # Memories one Postgres commit of a `namespace.restore` writes; each batch commits
     # within a writer's lease (`pg_publish_lease_seconds`).
@@ -10172,6 +10212,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # each a read and a write of the upstream budget's row, up to 1 s of store wait at
     # most.
     "knowledge.source.worker.put": 3000,
+    # The turn's proof, one keyed read of the batch's addresses, the exclusion list,
+    # the keep-out entries and the copy count once, one screen of every text, up to four
+    # extractions, then one bulk write: one priors read, one vector lookup and one
+    # provider batch for up to 500 documents' windows, one chunks insert, one documents
+    # commit and the turn's proof again around them. Priced at the extractions and the
+    # embedding call.
+    "knowledge.source.worker.put_batch": 60_000,
     # One page of an identity turn: the turn's proof, one entity record write and one
     # membership insert, then the state write under the namespace's sources lease. The
     # last page of a turn of a mirrored source has its own shape below.
@@ -10520,6 +10567,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # budget, as its 503 is.
     "namespace.confirm_ontology": 150,
     "namespace.delete": 60,
+    # The list's statement over every row of the namespace, one grant read of the
+    # repositories its code refs name, and the document rendered in process.
+    "namespace.export_ontology": 200,
     # One FINAL read of the namespace's stored days: at most 91 rows of one key prefix.
     "namespace.findings_history": 300,
     "namespace.get": 30,
@@ -10551,6 +10601,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # that changes ref rows takes the repositories' refs leases, waiting at most 2 s, and
     # leaves owed items when they are held: it is never refused for a busy lease.
     "namespace.register_ontology": 250,
+    # Two reads (the live category and the grouped link count), each made again under the
+    # name's claim, the version read and one insert; no embedding.
+    "namespace.remove_category": 300,
     "namespace.restore": 3000,
     # Bounded by max_keys; one FULL OUTER JOIN + batched inserts.
     "namespace.rollback": 10000,

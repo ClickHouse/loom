@@ -210,16 +210,17 @@ def _within(rows: list[Any], max_bytes: int) -> list[Any]:
 def _plain_rows(sealed: SealedTable) -> str:
     """The rows of `sealed` with the keys given that are stored plain, locked in key order,
     as a writer locks them. The one reader of a plain row: a sealed one is a JSON object
-    holding `enc`, and any other value of the column is plain."""
+    holding `enc`, and any other value of the column is plain, unless the table says what a
+    plain value is (`SealedTable.plain`)."""
     names = ", ".join(_names(sealed))
     arrays = ", ".join(f"${i + 1}::{t}[]" for i, (_, t) in enumerate(sealed.key))
     selected = ", ".join([names, *(f"t.{c}" for c in sealed.extra), f"{sealed.column} AS stored"])
     column = f"t.{sealed.column}"
+    plain = sealed.plain or f"NOT (jsonb_typeof({column}) = 'object' AND {column} ? '{SEALED}')"
     return (
         f"SELECT {selected} FROM loom.{sealed.table} t "
         f"JOIN unnest({arrays}) AS p({names}) USING ({names}) "
-        f"WHERE NOT (jsonb_typeof({column}) = 'object' AND {column} ? '{SEALED}') "
-        f"ORDER BY {names} FOR UPDATE OF t"
+        f"WHERE {plain} ORDER BY {names} FOR UPDATE OF t"
     )
 
 

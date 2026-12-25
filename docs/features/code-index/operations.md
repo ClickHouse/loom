@@ -261,6 +261,80 @@ expression can recover source from its qualified argument. It reports
 `resolved_by: file_argument` for a named file or `repository_argument` for a
 repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
+
+To trace a call between two known definitions in one indexed namespace, send
+`{"name":"src/orders.py:start","flow_to":"src/store.py:write","token_budget":1200}`.
+Both endpoints accept a name, `path:symbol` or `path:line`. Use one `name`
+without `names`, `clues`, `diff` or `at_commit`. This request returns
+`flow` and leaves `definitions` empty. It reads the index without calling a
+model or retrieving history or memory.
+
+- On `status: found`, follow `hops` in order. Each hop links the caller and
+  callee IDs in `symbols` and names the call's path, line, tier and confidence.
+  `shortest: true` means shortest among the eligible static calls. Each call
+  needs a current binding with confidence at least 0.8 and a matching call
+  expression in the caller's current source. If an unchanged parser chunk
+  predates the file revision, Loom checks the range in the indexed Git blob.
+  A `source_unverified` boundary means Loom could not verify the call in
+  current source. A parser match can still name the wrong target. Coverage
+  is a lower bound.
+- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The latter lists
+  up to eight possible dispatch sites and gaps in the evidence. A literal key
+  can help locate the missing implementation. Neither status proves absence.
+  The walk stops at six hops, 512 symbol IDs, 2,048 edge rows or 24 source
+  spans. `stop` names a bound that cut the read. A deadline returns
+  `status: deadline`.
+- For `ambiguous` or `missing_endpoint`, qualify the indicated endpoint.
+  `same_endpoint` indicates a single definition. On `drift` the index has no
+  published head or changed during the read. Retry against a settled index.
+
+`flow.head` names the indexed head. Each symbol gives its own file's
+`indexed_commit`. Its `source` prefixes each physical line with its one-based
+line number and a tab. Use `code.read` with that commit as `expected_commit`
+for raw text or `omitted_lines`. `include_related_source: false` limits
+numbered source to the starting definition. Compiler overrides of a method
+on the path appear separately as `siblings`. Three or more implementations
+of one method get signatures only outside the path. A flow with no positive
+`token_budget` uses 2,000 estimated tokens. If the evidence alone exceeds
+the budget, the error gives the minimum.
+
+For one `name` or `clues` lookup, a positive `token_budget` counts the entire
+operation result as compact JSON, estimated at four characters per token.
+For example, request `{"name":"src/cart.py:80","token_budget":600}`.
+The default of zero keeps the ordinary answer. The estimate covers the result
+before transport metadata. An explicit lower `reply_chars` also limits the
+estimate. The transport can still cut a reply under its own ceiling.
+
+For a single complete definition with an indexed revision, a
+`granularity: window` body contains whole source lines around the resolved
+line, verified clue or declaration. Its `start_line` and `end_line` identify
+the delivered lines. `edit_budget.omitted_lines` lists the remaining inclusive
+line pairs. To continue, call `code.read` with the definition's `path`, those
+pairs as `ranges` and `edit_budget.indexed_commit` as `expected_commit`.
+The read refuses a mismatched or unavailable file revision. Resolve the edit
+again if the file changed. The check applies to each requested range and
+cannot be used with a prefix bundle.
+
+The window keeps up to three lines on each side before spending the rest on
+test examples, tests, callers, callees, related source, lessons and descriptions.
+Loom tries up to eight rows per list in retrieval order when space is tight.
+If the closest test does not fit, Loom first removes the optional caller
+excerpt at `via.context`, then the test excerpt. The test and caller locations
+and evidence remain. `edit_budget.omitted.example_contexts` counts the withheld
+excerpts. If the site alone cannot fit, Loom tries the next site.
+`edit_budget.omitted` counts withheld rows or blocks. Remaining room expands
+the window. An ambiguous result, several definitions or a body without a
+verified extent cannot be cut to a single window. If required evidence exceeds
+the allowance, the error gives the estimate for a sufficient budget. Narrow
+the request or raise both limits as needed.
+
+A retained chunk can predate the file's latest edit. Loom checks the retained
+definition against the current indexed file before offering a continuation.
+If the file cannot be verified, `edit_budget.source_unverified` is true and
+Loom cannot offer a window. A mismatch refuses the request. During a rolling
+upgrade, check the revision on the read result too. An older replica may
+ignore `expected_commit`.
+
 When direct examples are absent, edit context can show tests that reach the
 definition through one indexed caller. Such examples carry `evidence:
 indirect_call` and a `via` source location. Loom ranks at most 50 candidate call
@@ -362,7 +436,7 @@ the 256 names a response lists.
   reads past it are listed in `names_not_read` with the others. Caller lessons and read
   sources are not counted (`include_related_source: false` leaves the read sources out),
   and every read up to the bound still runs. A `names` batch takes `token_budget` the
-  same way; with `name` or `clues` it is refused. A name past the cut that shares a kept
+  same way. A name past the cut that shares a kept
   name's read and has no candidates is answered with that read's definitions; the other
   names past the cut are listed in `names_not_read`.
 
@@ -454,6 +528,14 @@ locations. The same retained-source reader backs `code.enclosing`, including typ
 and document-section fallback. The Python index keeps decorators in their
 owning function's source chunk, so a hit inside a decorator can return the
 complete definition. No token budget is imposed on these grep bodies.
+
+When a matching chunk ends in a recognized continuation note, Loom can read
+the source lines from the verified Git blob at the indexed revision. If the
+read fails or exceeds the scan budget, the response reports partial coverage.
+A literal must still occur inside a candidate chunk. A search can miss text
+across a chunk boundary. A final fragment without a marker can show only
+the retained part of the line. A cursor created with a different line mapping
+can return a partial page. Start a new search for complete results.
 
 `code.grep(context_lines=3)` adds up to three source lines on either side of
 each match in `contexts`. Each window gives its path, inclusive source line
@@ -619,6 +701,63 @@ no site.
 (rg `-g`), `langs` (rg `-t`), `pattern` (constrains both legs to chunks containing it),
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
+
+Pass `focus_paths: ["src/cart/submit.py"]` to `code.search` or `code.grep`
+through HTTP or the SDK to favor files active in the current task. Send up to
+20 repository-relative paths. Include the same set with a cursor. Omit it
+when starting a new task or rechecking without this preference.
+
+- Search can move a result by one slot across a score gap under 5%. It
+  prefers a listed file, then a file in its immediate directory. It leaves
+  symbol and file lookups, named definitions, reranked results, history
+  anchors, fan-in ordering and searches across repositories alone.
+  `retrieval_work.focus_paths` and `focus_swaps` count distinct hints and moves
+  when the preference ran. A focused search skips the shared response memo.
+- Grep checks listed files, their immediate directories and other files in
+  that order within the fetched chunk pool. This applies to one literal or
+  regular expression in matches mode. A batch keeps its pattern coverage
+  order. A file outside the scanned pool cannot gain a slot.
+- Paths are hints for this request. They cannot grant access, fetch a file
+  outside the search scope or suppress a match. Select paths from the active
+  checkout. A returned path alone does not establish that the agent read it.
+
+For a question about several functions, try `connectivity: "support"` on
+`code.search`. It counts independent matches that reach each candidate through
+one or two calls in either direction. It discounts hubs and favors a function on
+a directed route between two matches. A result with `via: "connectivity"` came
+from the graph alone. Its rank is a relevance signal. Use `code.callers` or
+`code.callees` to check the direction and sites.
+
+The default is `"off"`. The `"pagerank"` and `"weighted"` options run personalized
+PageRank on the same candidates with uniform or tier-weighted edges. Each uses
+25 iterations and a restart probability of 0.25. All three options bypass the
+response memo. Repeat the same option with a cursor. The walk requires two
+distinct query terms on separate definitions in one namespace. It skips exact
+lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
+fan-out, fan-in sorting or filtering, abstentions and results a reranker already
+ordered.
+
+The walk starts from at most eight definitions. It admits at most 256 nodes,
+1,024 call sites and 32 neighbors per node. When callers and callees together
+exceed 32 neighbors, the walk samples them, favoring query matches and
+connecting functions. Every page reports `partial` with the sampling reason.
+The walk makes at most 16 read attempts through Loom's ClickHouse client,
+including its retries. Each read can scan up to 250,000 rows and 32 MB.
+The walk gets 150 ms or the remaining request budget less 50 ms for the page,
+whichever is shorter. A truncated read, exceeded budget, failed read, stale binding
+or change of index head leaves the search order intact and sets `partial`
+with a reason on every page.
+`retrieval_work` gives the seed, node, edge and compiler edge counts, read
+attempts and elapsed milliseconds. A parser-only result can rank when the
+compiler tier is absent. The walk requires a live source extent and a call
+confidence of at least 0.8.
+
+A `code.search` query that is only a file path or a file name (`src/quota/limiter.py`,
+`limiter.py`) answers with that file's first `top_k` definitions, or its text when it
+defines nothing, and one that is a `path:line` with the innermost definition around the
+line, or the text around a line in no definition. It abstains with `no_match` when the
+index holds no text for the file or `exclude_unit_ids` names all of it. `code.outline`
+lists every definition of a file.
 
 For `code.search` and `code.grep` in matches mode, pass the returned `next_cursor` as
 `cursor` with the original search arguments to get the next page. Omit `cursor`
@@ -936,7 +1075,10 @@ call sites that may call the function: those the resolver declined, and in JavaS
 TypeScript and Python those that send an event or a signal the function handles
 (`reason: "same_event"`). `code.callees` lists there the calls of the function that the
 resolver declined, and the functions that handle an event or a signal it sends.
-`include_ambiguous: false` leaves the block out. Read `epistemic` and `causes` on the answer
+For a named emitter, the [event match](../../architecture/code-index-architecture.md#registrations-in-an-answer)
+requires the same module and name. If Loom cannot identify an emitter at the requested
+function, `note` gives the first unresolved site and the count of other such sites.
+`include_ambiguous: false` leaves the block and that note out. Read `epistemic` and `causes` on the answer
 ([overview.md](overview.md#reading-an-answer)).
 
 `code.symbol` and `code.callers` list in `registrations` where a function is put in a table,

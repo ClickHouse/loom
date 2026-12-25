@@ -41,6 +41,7 @@ from server.core.listed_names import (
     quoted_names,
     shown_name,
 )
+from server.identity.api.models_labels import LABEL_FIELDS
 from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
 from server.observability import invocation
 from server.operations.base import Operation
@@ -548,6 +549,11 @@ _INSTEAD: dict[str, str] = {
         "erasures, under Words kept out after erasures, or with `loom erasure suppressions "
         "remove`: tell the user"
     ),
+    "erasure.speaker_preview": person_decision(
+        "on the Erasures tab of Holds and erasures in the dashboard, where a person previews "
+        "and erases a person's words and items across sources",
+        "`loom erasure speaker preview`, then `loom erasure speaker erase`",
+    ),
     # Where the user sets each credential: no row names an op an agent could try instead.
     "knowledge.source.add": _credential_instead(
         "the user adds the source with Add a source under Sources on the dashboard's "
@@ -739,6 +745,17 @@ _ATTRIBUTION_OPT_OUT = (
     "`preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user which people to add "
     f"or remove. {_NO_WORKAROUND}"
 )
+_LABEL_SETTINGS = (
+    "A namespace or collection admin changes its label settings, and only an org admin its "
+    "default_label and working_for: in the dashboard (Namespace settings → Governance; for "
+    "a collection, its Library menu → Settings… → Governance) or with the SDK CLI: `loom "
+    "namespace set <ns> --org <org> default_label=<namespace>` prints who loses reach and "
+    "the command that applies it with its preview_sha256 (`label_person_writes=true "
+    "--apply` needs none); for a collection, `loom call collection.settings_set org=<org> "
+    "namespace=<collection> default_label:='[\"<namespace>\"]' dry_run:=true`, then the "
+    "same call with `preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user "
+    f"which value to set. {_NO_WORKAROUND}"
+)
 _SECRET_POLICY = (
     "A namespace admin sets a source's secret policy and allow patterns, in the dashboard "
     "(Documents → the source → Privacy and retention…) or with `loom call "
@@ -753,11 +770,19 @@ _EXCLUDE_AUTHORS = (
     "stored one, so it names `answer_app` to keep the posts marked `loom_answer` out. Tell "
     f"the user which authors to leave out. {_NO_WORKAROUND}"
 )
+_BOT_THREADS = (
+    "A namespace admin sets whether a chat source leaves out the threads no person wrote "
+    "in, with `loom call knowledge.source.update org=<org> namespace=<ns> name=<source> "
+    '\'bot_threads:={"exclude": true, "keep_channels": ["<channel id>"]}\'` (the SDK '
+    "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
+    f"keep. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
+    "bot_threads": _BOT_THREADS,
     "reads_as": (
         "A namespace admin maps a bot's identity labels to source principals on their own "
         "sign-in with the SDK CLI: `loom call knowledge.source.update org=<org> "
@@ -768,12 +793,7 @@ _PERSON_FIELD_INSTEAD = {
     ),
     "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
     "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
-    "label_person_writes": (
-        "A namespace admin decides whether people's writes here are labelled from what their "
-        "runs read, with the SDK CLI: `loom namespace set <ns> --org <org> "
-        "label_person_writes=true --apply` (or `=false`). Tell the user which value to set. "
-        f"{_NO_WORKAROUND}"
-    ),
+    **dict.fromkeys(LABEL_FIELDS, _LABEL_SETTINGS),
     "confirm_channels": (
         "A person confirms a channel's notice: in the dashboard (Document sources → the "
         "source → Channels waiting for their notice) or with `loom knowledge source update "
@@ -862,16 +882,29 @@ _PERSON_FIELD_INSTEAD = {
         f"{_NO_WORKAROUND}"
     ),
 }
+# The texts of a field whose refusal says something else on one op, by (op, field): an
+# export's `scope_type` is refused only for a person's words and items.
+_OP_FIELD_INSTEAD = {
+    ("erasure.export", "scope_type"): (
+        "Only the speaker scope is refused here: a person previews a person's words and "
+        "items and exports them on the Erasures tab of Holds and erasures in the dashboard "
+        "(Export person data on the preview), or with `loom erasure speaker export "
+        "--preview-file <file>`, the file saved by `loom erasure speaker preview --save "
+        "<file>`. The user_id, namespace and namespace_list scopes stay callable through "
+        f"loom_op. {_NO_WORKAROUND}"
+    ),
+}
 
 
 def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
     """The refusal of a call to `name` that gives `fields`, which only a person may give:
     the op stays on MCP without them."""
+    instead = _OP_FIELD_INSTEAD.get((name, fields[0])) or _PERSON_FIELD_INSTEAD[fields[0]]
     return {
         "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "fields": list(fields),
-        "instead": _PERSON_FIELD_INSTEAD[fields[0]],
+        "instead": instead,
     }
 
 

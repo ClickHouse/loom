@@ -23,7 +23,7 @@ from typing import Final, NamedTuple, cast
 
 from server.code.app import history, pr_decisions_state, run_links
 from server.code.app.repo_scope import ReadableRepository, readable_repository
-from server.code.domain.index.remote import remote_parts
+from server.code.domain.index.remote import remote_parts, repo_id_of
 from server.code.domain.index.repos import registry_unread
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import to_naive_utc
@@ -124,7 +124,9 @@ async def _repository(org: str, inp: DecisionPrBlockInput, degraded: list[str]) 
         raise NotFoundError("No repository you can read has this name.")
     if registry_unread():
         degraded.append("registry_unread")
-    readable = await readable_repository(org, repo=f"repo:{ref.repo_id}", namespace="")
+    # An id is looked up as one: the owner and name of its remote can be another's here.
+    named = f"repo:{ref.repo_id}" if repo_id_of(ref_text) else ref_text
+    readable = await readable_repository(org, repo=named, namespace="")
     if readable is None or not readable.namespace:
         return _Repository(ref_text, ref, readable, False)
     try:

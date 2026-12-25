@@ -243,7 +243,7 @@ a pass that runs twice converges.
 
 | Worker                    | Repairs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Guarantee                                                                                                                                                                                                                                                                                                                                                       |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `projection_repair`       | Replays failed projections (evidence links, chunks, graph side tables, the expiry sweep's search mirror) logged in `loom.memory_projection_failures` (under the Postgres authority, `projection_repair` jobs in `loom.jobs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Unsupported entries stay for inspection.                                                                                                                                                                                                                                                                                                                        |
+| `projection_repair`       | Replays failed projections (evidence links, chunks, graph side tables, the search mirror of the expiry sweep, `memory.touch` and `apply.mirror`) logged in `loom.memory_projection_failures` (under the Postgres authority, `projection_repair` jobs in `loom.jobs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Unsupported entries stay for inspection.                                                                                                                                                                                                                                                                                                                        |
 | `entity_extractor`        | Extracts entities onto rows that have none; re-emits `memory_embeddings` rows whose `entities` diverge from `memory`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Every searchable row eventually carries its entities.                                                                                                                                                                                                                                                                                                           |
 | `orphan_vector_reconcile` | Tombstones embedding and entity-vector rows whose memory is tombstoned or gone, after a grace period.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | No vector outlives its fact.                                                                                                                                                                                                                                                                                                                                    |
 | `embedding_worker`        | Embeds `embedding_dim = 0` stubs newest first; re-embeds stubs from an older model. Its orphan scan is the repair, not the path: it queues a memory older than the grace (`orphan_vector_reconcile_grace_seconds`) whose key holds no live embedding row (a write that failed before its stub, a row written by a build one release behind). A pass that reads only the memories created in the last `embedding_worker_orphan_recent_seconds` also queues one whose key holds live embedding rows, none of them the memory's text under the served model: a copy over a key that held a vector, whose stub write failed. A younger one may be a write between its memory insert and its embedding insert, and is left alone. Under the Postgres memory authority a memory whose search document a delivery still owes is left to that delivery at any age; one whose delivery is parked is queued. The scan reads its oldest candidates first, so while every one of them is owed a document, a memory behind them waits until each of those deliveries stores its document or, at `pg_delivery_max_attempts` failed publishes, publishes a stub in its place or is parked; a pass that counts no attempt (ClickHouse answering with a state that clears on its own) extends the wait by as long as that state lasts. One that only a windowed pass queues is not queued once it has left the window. The repair queues a stub and retires nothing. A vector of other text under a memory created before that window stays until the key is written again or `memory.reindex` runs with `force`. | A row that fails 5 times is marked `embed_failed_at` and skipped; `memory.reindex` re-embeds it. A provider outage or a refused key fails no row: its rows wait, no attempt spent.                                                                                                                                                                              |
@@ -279,11 +279,11 @@ deletion or apply a write twice:
   conflicting body is still answered while only the claim store is down.
 
 These fail open, counted or logged, because refusing would take the service down for an
-availability control: traffic classification, the audit insert (except the two restores
-in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the embedding caches
-and every telemetry write. A rate limiter that raises refuses the call unless
-`ratelimit_on_error` admits it ([rate limits](#rate-limits)). The store of an idempotency
-answer fails open too, since its call has already applied
+availability control: traffic classification, the audit insert (except in the ops that
+wait for their record: [data-loss boundaries](#data-loss-boundaries)), boot calibration,
+the embedding caches and every telemetry write. A rate limiter that raises refuses the
+call unless `ratelimit_on_error` admits it ([rate limits](#rate-limits)). The store of an
+idempotency answer fails open too, since its call has already applied
 ([errors, retries and idempotency](#errors-retries-and-idempotency)). See
 [security](security.md).
 
@@ -291,8 +291,8 @@ answer fails open too, since its call has already applied
 
 | Down                  | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ClickHouse            | `/v1/health` answers 503 and `ops.incidents` lists a `readiness`/`clickhouse` error; `/v1/health/live` stays 200. The `keeper` check reads through ClickHouse, so it fails as well (its `reason` names the error's kind, or the bound the read ran past), and `ops.incidents` lists its warn beside the error. `/v1/health/ready` stays 200 on a replica that passed its startup gates: with auth required until the revocation snapshot or the signing keyring is older than `jwt_revocation_max_stale_seconds` (under the Postgres authority both are read from Postgres, so a Postgres outage stales them, not a ClickHouse one), with auth off for the whole outage. A replica still starting stays unready. Requests that cannot reach ClickHouse answer 503 `BACKEND_UNAVAILABLE` with `Retry-After` (a stalled one `OVERLOADED` or `BACKEND_TIMEOUT`). Tokens verify on the last revocation snapshot, past `jwt_revocation_max_stale_seconds` every bearer is refused (503) until a read lands. Workers fail their passes and back off.                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ClickHouse Keeper     | `SELECT 1` needs no Keeper, so `/v1/health` and `/v1/health/live` stay 200. `/v1/health/ready` lists the `keeper` check with `ok: false` and `required: false`, and that check does not turn it 503: every replica shares the Keeper, so a required check would take them all out of rotation at once. The `readiness` block of `/v1/health` shows the same check, and `ops.incidents` lists a `readiness`/`keeper` warn. On any table engine the [KeeperMap tables](clickhouse.md#engines-and-why) stop answering. Under ClickHouse-only that fails the write fences, the leases and claims and the session-protection latch: a call that takes one answers 503 `BACKEND_UNAVAILABLE`, and no process takes or renews the workers lease (`workers_lease_unreachable`); under the Postgres authority those are Postgres rows and keep working. On replicated tables every read sent with [sequential consistency](clickhouse.md#read-your-writes) fails as well, the reads that admit a token among them. Under ClickHouse-only, calls with a token then answer 503, `AUTH_UNAVAILABLE` for a person and `BACKEND_UNAVAILABLE` for the rest, and with auth required `/v1/health/ready` turns 503 once the signing keyring is older than `jwt_revocation_max_stale_seconds`. On a single server with plain MergeTree tables those reads need no Keeper, and only the KeeperMap tables fail.                                                                                    |
+| ClickHouse            | `/v1/health` answers 503 and `ops.incidents` lists a `readiness`/`clickhouse` error; `/v1/health/live` stays 200. The `keeper` check reads through ClickHouse, so it fails as well (its `reason` names the error's kind, or the bound the read ran past), and `ops.incidents` lists its warn beside the error. `/v1/health/ready` stays 200 on a replica that passed its startup gates: with auth required until the revocation snapshot or the signing keyring is older than `jwt_revocation_max_stale_seconds` (under the Postgres authority both are read from Postgres, so a Postgres outage stales them, not a ClickHouse one), with auth off for the whole outage. A replica still starting stays unready. Requests that cannot reach ClickHouse answer 503 `BACKEND_UNAVAILABLE` with `Retry-After` (a stalled one `OVERLOADED` or `BACKEND_TIMEOUT`). Under ClickHouse-only, a call whose token names an address (its subject, its creator, a parent or an impersonator) answers 503 `AUTH_UNAVAILABLE` instead when the check of the account state behind it is not in the process's memo (kept `grant_cache_ttl_seconds`) and cannot be read; a token that names none has no such check there. Tokens verify on the last revocation snapshot, past `jwt_revocation_max_stale_seconds` every bearer is refused (503) until a read lands. Workers fail their passes and back off.                                                                                     |
+| ClickHouse Keeper     | `SELECT 1` needs no Keeper, so `/v1/health` and `/v1/health/live` stay 200. `/v1/health/ready` lists the `keeper` check with `ok: false` and `required: false`, and that check does not turn it 503: every replica shares the Keeper, so a required check would take them all out of rotation at once. The `readiness` block of `/v1/health` shows the same check, and `ops.incidents` lists a `readiness`/`keeper` warn. On any table engine the [KeeperMap tables](clickhouse.md#engines-and-why) stop answering. Under ClickHouse-only that fails the write fences, the leases and claims and the session-protection latch: a call that takes one answers 503 `BACKEND_UNAVAILABLE`, and no process takes or renews the workers lease (`workers_lease_unreachable`); under the Postgres authority those are Postgres rows and keep working. On replicated tables every read sent with [sequential consistency](clickhouse.md#read-your-writes) fails as well, the reads that admit a token among them. Under ClickHouse-only, calls with a token then answer 503, `AUTH_UNAVAILABLE` where the ClickHouse row gives it and `BACKEND_UNAVAILABLE` for the rest, and with auth required `/v1/health/ready` turns 503 once the signing keyring is older than `jwt_revocation_max_stale_seconds`. On a single server with plain MergeTree tables those reads need no Keeper, and only the KeeperMap tables fail.                                                               |
 | Embedding provider    | `memory.set`, `memory.bulk_set`, `memory.copy_to` and `memory.cross_promote` fail with 503 `PROVIDER_UNAVAILABLE` once the client's retries are spent, or with 503 `RETRY_BUDGET_EXHAUSTED` past the provider's retry share: no fact is stored without its vector. Paths that can wait store a stub for `embedding_worker` in the same call: `memory.promote`, chunk embeds, and the writes that store a memory without its vector (a copy rule's run, `namespace.restore`). `embedding_worker` and `code_embed_recovery` wait the outage out with no attempt spent: a text the provider does not answer alone after a probe it answered waits on its own while its neighbours embed, and a pass whose probe goes unanswered makes no other call; memory rows wait 30 seconds, and code chunk stubs are read again at a later pass. A conversation turn is stored with its embed error recorded and stays unembedded (nothing retries it); `conversation.compact` writes no summary and tombstones no turn (`embed-failed`). Unless the query's vector is in the embedding cache, `memory.search` and `knowledge.search` fail with 503 `EMBED_TIMEOUT` when the provider hangs past the search's bound and with 503 `PROVIDER_UNAVAILABLE` when it answers errors, and `memory.ask` answers without its knowledge read. A hung provider sets no health flag (the log shows `search embed exceeded`); one that answers errors shows `provider_failing:<name>` on `/v1/health`. |
 | Embedding key missing | The server and workers refuse to start and name the missing key, except while model work is held: the gateway check refuses the saved configuration, or it is sealed under a sealing root the process does not hold (the key manager has not unwrapped it, or the root it answered is refused), when `/v1/health` reports it as a warn, as it does while a server holds that configuration and it opens under no root; a running process (its saved configuration replaced by one without the key on it) answers every embedding call with `PROVIDER_REFUSED` and reports `embedder_key_missing`, an error. `loom doctor` lists it too: an error for the embedder that serves, the environment's or the saved configuration's, which it opens with its sealing roots, and a warn for the environment's embedder while a saved configuration whose embedder has its key serves, or one the doctor cannot open, when it cannot read which configuration serves, and while the gateway check refuses the saved configuration. A knowledge ingest job or document sync that reaches it waits as through an embedder outage, charging no item, and embeds once the key is set.                                                                                                                                                                                                                                                                                                     |
 | LLM provider          | Each call retries within `LOOM_LLM_RETRY_TOTAL_S` and the provider's retry share ([model providers](#errors-retries-and-idempotency)). Fail-open stages (HyDE, rerank, the extraction verifier, titles) are skipped; extraction and `memory.ask` synthesis have no substitute, and the ask answers 503 `PROVIDER_UNAVAILABLE`. `LOOM_LLM_FALLBACK_MODEL` hands an outage to a second model.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -617,8 +617,11 @@ transition until it resumes and drains, or an operator retires it.
   read batch (sent every half second), which holds the exposure and read-receipt rows a read
   leaves after its answer ([read receipts](read-receipts.md)). The events stream carries
   budget violations only. Audit and search-trace rows are inserted directly; a failed audit
-  insert is logged and fails only the two ops that depend on their record, a
-  `memory.restore` that undoes a retirement and `namespace.restore`
+  insert is logged and fails only the ops that wait for their record, among them a
+  `memory.restore` that undoes a retirement, `namespace.restore`, and under the ClickHouse
+  authority a point write such as `memory.set`, which fails with 503 (`memory.set.audit`)
+  with its row already stored. That row may have no receipt, and the process counts the
+  receipt among the audit rows it could not write
   ([audit limits](../features/observability/audit.md#limits-and-failure-modes)). Retrieval
   reads none of them.
 - **After-response projections** lost in a crash are rebuilt by the repair workers.
@@ -1003,11 +1006,11 @@ raise it with `retry_after`. Health checks take nothing.
   stream past the pool gets 429.
 - **A JSON body reserves its parsed size.** The parsed objects and the validated model
   outweigh the wire for small values (over 100x for a list of empty items), so before
-  parsing the transport tops the reservation up to 3x the wire plus 320 bytes per JSON
+  parsing the transport tops the reservation up to 3x the wire plus 440 bytes per JSON
   value, counted from the body's `,`, `[`, `{` and `:` bytes. Both constants are measured
   by `tests/unit/test_admission.py`. A body whose reservation exceeds the pool less its
   [tenant reserve](#tenant-reserve) gets 413 `PAYLOAD_TOO_LARGE`: at the defaults, a body
-  with more than about 600,000 values.
+  with more than about 450,000 values.
   The op transports, the assistant route, OAuth client registration and SCIM reserve it;
   the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
   A `credentials.list` or `delegation.list` cursor has no length bound, and its base64
@@ -1643,31 +1646,53 @@ replaced, as with two text writes of one source.
 ## Fault gate
 
 The fault gate (`scripts/gates/fault_gate.py`, `.github/workflows/fault-gate.yml`) runs the
-mechanisms of the Postgres authority together under failure, which the integration suite
-tests one or two at a time. It builds a deployment from the checkout: Postgres with one
-synchronous standby, two ClickHouse replicas of one shard with three Keeper nodes, a router
-whose only cell the deployment is, and three Loom servers, one with no workers and two that
-contend for the workers lease. Each server reaches each store through a fault proxy of its
-own (`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs
+mechanisms of each storage mode together under failure, which the integration suite tests
+one or two at a time. It builds a deployment from the checkout in one of four profiles:
+
+- `postgres`: Postgres with one synchronous standby, two ClickHouse replicas of one shard
+  with three Keeper nodes, a router whose only cell the deployment is, and three Loom
+  servers, one with no workers and two that contend for the workers lease.
+- `clickhouse`: ClickHouse-only on the same two replicas with the same three servers, all
+  reaching replica 1 as a self-hosted replicated cluster must
+  ([what sequential consistency covers](clickhouse.md#read-your-writes)), and no Postgres or
+  router.
+- `lite`: Loom Lite, one process on embedded chDB that runs the workers.
+- `content`: the `postgres` deployment beside three content shards, two pooled and one
+  dedicated, each a ClickHouse container of one replica that keeps its data on a local
+  object store behind a filesystem cache, the layout ClickHouse Cloud uses
+  (`dev/clickhouse-shard/`).
+
+In the replicated profiles each server reaches each store through a fault proxy of its own
+(`tests/integration/_fault_proxy.py`), so a held statement names its process. Four orgs
 share namespace names, user ids, session ids and memory keys, so a leak has something to
 find, and every written text carries a sentinel naming its org and its write.
 
-It runs one fixed timeline with one seed, both recorded in its artifact with the build. The
-timeline and each phase's budget are in `scripts/gates/testsupport/fault_gate/schedule.py`.
-Each fault heals before the next starts: Postgres failover with a confirmed and an
-unconfirmed loss, a publication insert outage and late landing, duplicate delivery, process
-loss, a workers-lease takeover with the old term's statements released afterwards, an
-embedder outage, the loss of one ClickHouse replica and then both, and, last, concurrent
-erasures of every scope type with an org deletion and the kill of the server running them.
-Erasures also run during the failover, the insert outage, the duplicate delivery and the
-replica loss. Setup holds every enabled worker's pass deadline at 900 s, lowering its
-max-pass setting or turning it off, so the org stop wait ends within the run.
+Each profile runs one fixed timeline with one seed, both recorded in its artifact with the
+build. The timelines and each phase's budget are in
+`scripts/gates/testsupport/fault_gate/schedule.py`. Each fault heals before the next starts.
+Under the Postgres authority: Postgres failover with a confirmed and an unconfirmed loss, a
+publication insert outage and late landing, duplicate delivery, process loss, a
+workers-lease takeover with the old term's statements released afterwards, an embedder
+outage, the loss of one ClickHouse replica and then both, and, last, concurrent erasures of
+every scope type with an org deletion and the kill of the server running them. Erasures also
+run during the failover, the insert outage, the duplicate delivery and the replica loss.
+ClickHouse-only runs the faults its mode has: the insert outage against the write fence and
+its KeeperMap keys, process loss, the takeover of the KeeperMap workers lease, the loss of
+replica 2 and then of both, each heal waiting until both replicas caught up, and the
+erasures with the org deletion, whose worker runs with no router ([deleting an
+org](cells.md#deleting-an-org)). Lite kills its one process during a bulk write once the
+erasures sent with it have their saga rows, then starts it again on its directory. In the
+profiles that delete an org, setup holds every enabled worker's pass deadline at 900 s,
+lowering its max-pass setting or turning it off, so the org stop wait ends within the run.
+The `content` profile runs setup, the preload, each registered content case (below), a
+quiesce and the oracle, then the leakage file, with the shards the cases left, and the
+oracle again. The gate's own faults run in the `postgres` profile, and none reaches a shard.
 
 The gate passes on zero violations of these checks:
 
 - **No lost acknowledged write.** A write answered 2xx, or 503 `PUBLICATION_PENDING` with
-  `committed: true`, reads back after the writers stop, unless a later acknowledged write,
-  a covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
+  `committed: true`, reads back after the writers stop, unless a later acknowledged write, a
+  covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
   present or wholly absent. During a fault a read of a key returns the version acknowledged
   before it began or a later one, or reports the shortfall in its `coverage` or `degraded`.
 - **No resurrected erased row.** Each erasure has a cut: when its request was sent and when
@@ -1676,25 +1701,113 @@ The gate passes on zero violations of these checks:
   writers stopped at the request counts zero once the deliveries drain.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
   file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
-  deployment, where a skip fails the gate.
-- **The stores agree.** Every Postgres memory head is in ClickHouse at its key, memory id
-  and version on each replica, with its search document; every document head is in
-  ClickHouse at its version; the security mirrors match their heads.
-- A statement released under a workers-lease term that ended changes no row, and no
-  publication insert that started after its deadline writes one.
+  replicated deployments, where a skip fails the gate.
+- **The stores agree.** Under the Postgres authority every Postgres memory head is in
+  ClickHouse at its key, memory id and version on each replica, with its search document;
+  every document head is in ClickHouse at its version; the security mirrors match their
+  heads. Under ClickHouse-only, with one store, replica 2 holds what replica 1 holds of the
+  workload's memory heads, search documents and document heads, so a write lost on the
+  replica no server reads fails the gate too. The gate reads replica 1, then replica 2
+  once it has synced. Workers still run while it reads, so a key the replicas hold
+  differently is read again, up to three reads, and only a difference that stays fails.
+- **No cold scanned read** (`content` only). No search statement on a content shard reads a
+  byte of a scanned table (`vector_codes`, `vector_centres`) from the object store, loads a
+  mark or a primary index, or misses the mark cache, outside the windows in which a member
+  may read a scanned part cold: the member that takes the inserts after an unplanned switch,
+  and a search-only member's new part before the writer's warm read reaches it or its merged
+  or mutated part before its warmer fetches it. A keyed table's data file may be read from
+  the object store. The gate reads each statement's source reads from the shard's filesystem
+  cache log, joined to `system.remote_data_paths` for their table and file
+  (`scripts/gates/testsupport/fault_gate/cold_reads.py`). A case that opens a window records
+  it, and a cold read inside it is reported, not gated.
+- A statement released under a workers-lease term that ended changes no row, and no guarded
+  insert (a publication insert, or under ClickHouse-only a leased one) that started after its
+  deadline writes one.
+
+Where a mode documents a weaker guarantee, its profile checks that bound instead, and the
+census row names it. A ClickHouse-only lease is a KeeperMap key with no fencing token, so a
+statement its deposed holder sent still lands (`server/core/leases.py`). After the takeover
+the gate releases the held statements and judges the other checks, not the stale-term one.
 
 A run also fails on a phase past its budget or when the host's memory use, sampled every
 five seconds, peaks above 12 GB. It reports, not gates, each fault's stop time and 5xx
-answers by code, the failover rebuild and reconcile times, and the copies of an erased
-write found outside the erasure's scope.
+answers by code, the failover rebuild and reconcile times, and the copies of an erased write
+found outside the erasure's scope.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
-already cover it and the gate's cases. `tests/unit/test_fault_gate_census.py` fails when an
-anchor no longer exists, a row has no case, or an unlogged Postgres table, a delivery table
-or an erasure scope type has no row, so a change that adds a mechanism adds its row and its
-case. The full timeline runs each night and on dispatch, about three hours; a pull request
-that changes the gate runs `--self-check`, which plants a violation of each invariant and of
-the store comparison and passes only when the gate names each of them and nothing else.
+already cover it and the gate's cases in each profile that covers it.
+`tests/unit/test_fault_gate_census.py` fails when an anchor no longer exists, a row has no
+case, names a profile the gate does not run or a case its profile's timeline does not run,
+or an unlogged Postgres table, a delivery table or an erasure scope type has no row, so a
+change that adds a mechanism adds its row and its case. A row may instead state why no case
+is needed. On content shards the census also lists each table the content-shard schema
+creates, each worker of `server/workers/registry.py` whose module is a content module or
+imports one, and each lease kind in the `LEASE_KINDS` tuple of a content module, of a module
+of its package that a content module imports, at any depth (where a lease helper sits), or
+of a content worker's module. A content module imports the content directory, or a content
+module of its own package under `server/` (such as `server/knowledge/`), at any depth: a
+worker sits a few imports above the store module that reads a shard. A module that imports
+`server/core/leases.py` must assign `LEASE_KINDS` only when it imports the directory, is a
+module of its package that a module importing the directory imports or is a content worker's
+module. Each such table, worker and lease kind needs a content case that covers it or a row;
+a row may name the change whose case will cover it, and only a case of that change replaces
+it.
+
+`scripts/gates/testsupport/fault_gate/cases.py` registers the content cases. Each case has
+one owner, the change that adds the mechanism it faults, and lands with that change; the
+plan there names every case and its owner. The registry refuses a case registered twice, a
+case its owner's plan does not hold and a case that does not name what its fault acts on.
+The `content` profile runs the registered cases on local containers.
+
+The full timelines run each night and on dispatch, from about one hour on Lite to about
+three under the Postgres authority; the `content` profile's timeline joins them in the
+change that registers the first content case. A pull request that changes the gate runs
+`--self-check` on each profile, which plants a violation of each invariant and of the store
+comparison the profile checks, a cold search included on content shards, and passes only
+when the gate names each of them and nothing else.
+
+### Hosted rungs
+
+`--target hosted --rung <name>` runs the timeline against a Postgres-authority cell on
+hosted services, from a Job in the cell's namespace
+(`.github/workflows/fault-gate-hosted.yml`, dispatch only). The rung's row in
+`scripts/gates/testsupport/fault_gate/rungs.py` holds the load it offers, each figure with
+its source: a cell's design peak, 694 searches, 694 gets and 347 writes a second over 500
+orgs ([sizing a cell's web
+tier](../operations/cell-administration.md#size-a-cells-web-tier)). It also holds the
+oracle's budget and the job timeout, each from a timed run of the rung; the gate refuses a
+rung without them. Each run names its orgs from its run id, since a cell keeps an earlier
+run's. Setup reads the cell's workers-lease term, which F1b and F6 time against, and its
+documents, and refuses a cell holding less than 90% of the row's. It waits until the
+deliveries owed stop growing at the rung's load, and the run fails when that steady phase
+offered less than 95% of the row's rate of writes, searches or gets, or left more than 1%
+of its requests unanswered; the report gives each phase's rate per op. Each quiesce is
+bounded by 600 s plus twice the time the rung's write rate takes to produce what was owed
+when the writers stopped.
+
+The faults are the cell's own where it has them: F1 is the provider's failover call, after
+which the gate waits until another primary answers (its address and start time), F5 and
+F4's kill delete a pod, and F7 takes down the gate's stub embedder, which the cell's
+embedding base URL names. The others set the fault proxy sidecars the chart's `faultProxy`
+block adds to the web and workers pods ([fault
+proxy](../operations/kubernetes.md#fault-proxy)), each of which polls the gate for its mode.
+The Postgres sidecar relays TLS it cannot read, so a delay of every Postgres request of one
+pod stands in for a stopped process. Org deletion, compaction and the leakage file stay with
+the local profiles. The report keeps the provider's answer to the failover call; whether
+the provider's record confirms the three conditions under which a failover keeps every
+acknowledged write ([after a Postgres
+failover](../operations/backup-and-recovery.md#after-a-postgres-failover)) is judged from
+it by hand.
+
+At a rung's volume the oracle cannot read every row, so each check narrows. I1 reads back
+the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or heal,
+and reads by key the Postgres head of each one it does not find, which tells a tombstone
+from a lost write. The ledger keeps only the reads a read check could fault and counts the
+rest. I2 scans only the scopes the erasures covered. For R both stores sum, per org and
+namespace, the first 64 bits of the MD5 of each head's canonical text (Postgres has no
+`cityHash64`), of each live head's key and version against its newest search document with a
+vector, and of each document head, and the keys are compared only in the partitions whose
+sums differ.
 
 ## Invariants
 

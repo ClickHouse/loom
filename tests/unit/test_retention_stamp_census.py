@@ -48,6 +48,9 @@ COMPUTED_TARGETS = {
         "an absorb's Postgres vector state (`WORKER_STATE`), each column as its source wrote it"
     ),
     ("server/code/store/index/prefix_twin.py", "fill_sql"): "a code index table",
+    ("server/code/store/index/prefix_twin.py", "purge_sql"): (
+        "a code index table: a twin's own rows, copied within one (org, namespace)"
+    ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",

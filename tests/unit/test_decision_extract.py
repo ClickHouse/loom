@@ -1979,6 +1979,94 @@ async def test_the_restatement_search_makes_no_model_call(monkeypatch) -> None:
     assert world.recorded
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("declared", "stored"), [("external", "external"), (None, "derived")])
+async def test_the_restatement_search_names_the_class_of_the_decision_it_restates(
+    monkeypatch, declared, stored
+) -> None:
+    """The restatement search's query is the mined decision's text, so its trace row
+    stores the decision's class: a copied document's decision is fenced in the trace log.
+    Fails when the search is sent with no class, which the log reads as a caller's own
+    query."""
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app import conflicts, decision_extract, search
+
+    seen: list[Any] = []
+
+    async def mem_search(inp):
+        seen.append(inp)
+        return SimpleNamespace(results=[])
+
+    async def floor(*_a, **_k):
+        return 0.9, "default"
+
+    monkeypatch.setattr(search, "handle_memory_search", mem_search)
+    monkeypatch.setattr(conflicts, "resolve_conflict_floor", floor)
+    inp = DecisionRecordInput(
+        org="o",
+        namespace="n",
+        agent="extractor",
+        category="deploy",
+        scenario="Roll back or hotfix?",
+        reasoning="The hotfix is untested.",
+        outcome="Roll back",
+        source_class=declared,
+    )
+    assert (
+        await decision_extract._frozen_restatement("o", "n", "decision:k", inp, rolling=False)
+        is None
+    )
+    (sent,) = seen
+    assert sent._query_class == stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("metadata", "kept"),
+    [
+        ({"source_kind": "notion", "source_name": "notes"}, True),
+        ({"source_kind": "gdrive", "source_name": "plans"}, False),
+        ({"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}, False),
+    ],
+)
+async def test_the_restatement_search_keeps_its_statement_only_off_a_rolling_copy(
+    monkeypatch, metadata, kept
+) -> None:
+    """The restatement search's query is the mined decision's text, which the trace log
+    and the query nodes would keep past a rolling copy's window. A Drive copy, mined while
+    its source keeps no window, may be one later, so its search's trace row stores no
+    statement even where the namespace captures text; a Notion copy's row stores it.
+    Fails when the mark is not read from the mined document's metadata."""
+    from server.knowledge.app import document_reads
+    from server.memory.app import search
+    from server.memory.app.search.telemetry import _build_trace_row
+    from server.observability import genai
+
+    world = _World(monkeypatch, [_candidate()])
+    world.metadata = metadata
+    queries: list[tuple[str, str]] = []
+
+    async def mem_search(inp):
+        if inp._query_class:
+            row = _build_trace_row(inp, SimpleNamespace(results=[]), SimpleNamespace(), 1)
+            queries.append((inp.query, row["query"]))
+        return SimpleNamespace(results=[])
+
+    async def no_window(*_a: Any) -> None:
+        return None  # as for an attested Drive source that sets no window: it is mined
+
+    monkeypatch.setattr(document_reads, "rolling_window", no_window)
+    monkeypatch.setattr(search, "handle_memory_search", mem_search)
+    genai.set_identity(org="o", namespace="ns", capture_level="all")
+    try:
+        await _run()
+    finally:
+        genai.set_identity()
+    assert len(world.recorded) == 1
+    ((statement, stored),) = queries
+    assert statement and stored == (statement if kept else "")
+
+
 def _cut(cap: int) -> str:
     return (
         f"reply cut at the token limit ({cap}); lower --window-chars "

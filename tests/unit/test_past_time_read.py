@@ -906,11 +906,15 @@ async def test_a_field_whitelist_keeps_why_a_past_answer_reads_as_it_does(
     from server.memory.app import handlers, query
 
     version = INSTANTS.record_ns - 1
-    held = _judge(_bounds(version), _head(version), rows=[_row(version, value="the vault code")])
+    # versions written in Loom: the class a field whitelist keeps is the one each stores
+    written = {"source_class": "asserted"}
+    held = _judge(
+        _bounds(version), _head(version), rows=[_row(version, value="the vault code", **written)]
+    )
     deleted = _judge(
         _bounds(version + 5, last_delete=version + 5),
         _head(version + 5, tombstoned_at=NOW),
-        rows=[_row(version, value="kept in history")],
+        rows=[_row(version, value="kept in history", **written)],
     )
     answers = {"copy": replace(held, refused=True), "original": deleted}
     assert (deleted.verdict, deleted.since, deleted.serves_value) == ("value", "deleted", True)
@@ -935,7 +939,7 @@ async def test_a_field_whitelist_keeps_why_a_past_answer_reads_as_it_does(
         out = (await query.handle_memory_bulk_get(many)).model_dump(mode="json")
         assert out["coverage"]["namespace"] == "ns"
         dumps = out["results"]
-    shape = {"found": True, "unchanged": False, "source_class": "", "verdict": "value"}
+    shape = {"found": True, "unchanged": False, "source_class": "asserted", "verdict": "value"}
     assert dumps["copy"] == {**shape, "value": None, "withheld": "refused", "since": "current"}
     assert dumps["original"] == {
         **shape,
@@ -1736,62 +1740,55 @@ async def test_a_bulk_read_of_no_keys_at_another_time_carries_coverage(
 # ------------------------------------------------------------------ the authority's heads
 
 
-@pytest.mark.parametrize(
-    ("scope_kind", "kept"),
-    [(None, ["mine", "theirs", "other-session"]), ("own_user", ["mine", "other-session"]),
-     ("own_session", ["mine"])],
-)  # fmt: skip
-async def test_under_the_postgres_authority_the_heads_are_cut_to_the_callers_scope(
-    monkeypatch: pytest.MonkeyPatch, scope_kind: str | None, kept: list[str]
+async def test_under_the_postgres_authority_the_heads_are_read_inside_the_callers_scope(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The authority's read is by exact key and applies no read scope, so the head read drops
-    a head outside it: a token narrowed to one user or one session gets no head, and so
-    no history, of another's key. A deleted head is asked for too."""
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+    """The authority's heads are read for the exact keys asked, inside the caller's read
+    scope and under its label scope of the namespace, which names the shadows it reads
+    (`pg_memory.served_key_heads`, which `tests/integration/test_past_time_heads_pg.py`
+    runs on a Postgres); a deleted head answers as one. Fails when the read gets no read
+    scope, so a token narrowed to one user would get a head, and a history, of another's
+    key."""
+    from server.core.label_scope import LabelScope
+    from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import past_time as store
 
-    owners = {"mine": ("u-1", "s-1"), "theirs": ("u-2", "s-1"), "other-session": ("u-1", "s-2")}
     asked: list[Any] = []
 
-    async def _heads_by_keys(keys: list[Any], **kw: Any) -> dict[Any, dict[str, Any]]:
-        asked.append((list(keys), kw))
+    async def _served(org: str, ids: Any, *, label: Any, scope: Any) -> dict[Any, Any]:
+        asked.append((org, list(ids), label, scope))
         return {
             key: {
                 "memory_id": "00000000-0000-0000-0000-00000000000a",
-                "org": key[0],
-                "namespace": key[1],
-                "agent": key[2],
-                "user_id": key[3],
-                "session_id": key[4],
-                "memory_key": key[5],
+                "org": org,
+                "namespace": "ns",
+                "agent": key[0],
+                "user_id": key[1],
+                "session_id": key[2],
+                "memory_key": key[3],
                 "memory_type": "semantic",
                 "value": "v",
                 "confidence": 1.0,
                 "version": 7,
                 "pinned": False,
                 "created_at": NOW - timedelta(days=1),
-                "tombstoned_at": NOW if key[5] == "mine" else None,
+                "tombstoned_at": NOW,
             }
-            for key in keys
+            for key in ids
         }
 
     async def _no_bounds(*_a: Any, **_k: Any) -> dict[Any, Any]:
         return {}
 
     monkeypatch.setattr(store.pg, "enabled", lambda: True)
-    monkeypatch.setattr(store.pg_memory, "heads_by_keys", _heads_by_keys)
-    scope = (
-        WHOLE_NAMESPACE
-        if scope_kind is None
-        else ReadFilters(scope=scope_kind, user_id="u-1", session_id="s-1")  # type: ignore[arg-type]
-    )
-    ids = [("a", user, session, key) for key, (user, session) in owners.items()]
+    monkeypatch.setattr(store.pg_memory, "served_key_heads", _served)
     monkeypatch.setattr(store, "_bounds", _no_bounds)
+    scope = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
+    ids = [("a", "u-1", "s-1", "mine")]
     _, heads, registration = await store.bounds_and_heads("o", "ns", ids, 8, scope=scope)
     assert registration is None  # no memory window applies under the authority
-    assert sorted(key[3] for key in heads) == sorted(kept)
-    assert asked == [([("o", "ns", *i) for i in ids], {"include_tombstoned": True})]
-    assert heads[("a", "u-1", "s-1", "mine")] == Head(7, NOW, None, NOW - timedelta(days=1))
+    assert asked == [("o", ids, LabelScope(targets=("ns",)), scope)]
+    assert heads == {ids[0]: Head(7, NOW, None, NOW - timedelta(days=1))}
 
 
 # ------------------------------------------------------------------ a list at another time
@@ -3062,6 +3059,31 @@ async def test_coverage_under_an_erasure_is_that_of_the_namespace_without_its_ro
     for answer in (read, erased):
         blocks = [answer.at.model_dump_json(), answer.start.model_dump_json()]  # type: ignore[union-attr]
         assert not any("eras" in block.lower() or "carol" in block.lower() for block in blocks)
+
+
+async def test_coverage_under_a_speaker_erasure_counts_without_the_extractors_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger names a speaker erasure whose reach covers the namespace after the first
+    statements: the counts are read again without the extractor's keys, and the answer is
+    the second reading's. Fails when the counts statement does not carry the fence, which
+    counts the keys a read of the extractor's history would not serve."""
+    from server.memory.store.past_time import ChangeQuery
+
+    _stub(monkeypatch, "none")
+    speaker = '{"v":"speaker:fence","namespaces":["ns"],"decisions_reach":"scope","mirrors":{}}'
+    _no_erasure(monkeypatch, [[{"scope_type": "speaker", "scope_value": speaker}]])
+    asked: list[tuple[bool, tuple[str, ...]]] = []
+
+    async def _counts(query: ChangeQuery, **_k: Any) -> dict[str, int]:
+        asked.append((query.fenced_extractor, query.fenced_users))
+        return {"added": 1} if query.fenced_extractor else {"added": 3}
+
+    monkeypatch.setattr(past_time.store, "change_counts", _counts)
+    since = Instants("record", INSTANTS.record_ns - 500)
+    read = await past_time.scope_coverage("o", "ns", INSTANTS, since=since)
+    assert asked == [(False, ()), (True, ())]
+    assert read.changes is not None and read.changes["added"] == 1
 
 
 async def test_coverage_whose_every_reading_meets_a_new_erasure_is_refused(

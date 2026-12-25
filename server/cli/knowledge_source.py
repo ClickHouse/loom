@@ -156,7 +156,13 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         help="The subject whose token syncs the source: an agent's, sa:<trust>:<agent>, "
         "or a service account's",
     )
-    p_assign.add_argument("--reader", required=True, help="The reader the worker runs")
+    p_assign.add_argument(
+        "--reader",
+        required=True,
+        help="The reader the worker runs; push for a source the owner's own service sends "
+        "(PushSession in the SDKs), with the push profile digest, --selection listed and the "
+        "one --item '*'",
+    )
     p_assign.add_argument("--ref", required=True, help="The host's id of the connection")
     p_assign.add_argument(
         "--generation", required=True, type=int, help="The connection's generation, from 1"
@@ -220,6 +226,22 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         metavar="KIND",
         help="The entity kind the source's users are recorded as, one the namespace defines. "
         "Left out: person for a new source, and an assigned source keeps its own",
+    )
+    p_assign.add_argument(
+        "--owner-webhook",
+        default=None,
+        metavar="WEBHOOK_ID",
+        help="Of a table or push source: the webhook_id of a webhook of the namespace that "
+        "takes source.erasure_notice, told when an erasure removes documents of the source; "
+        "'' clears it. Left out, the source keeps its own",
+    )
+    p_assign.add_argument(
+        "--derived",
+        choices=("true", "false"),
+        default=None,
+        help="Of a table or push source: true when its documents are produced from Loom "
+        "reads, so each declares labels or derived_from_run. Left out, the source keeps its "
+        "own",
     )
     p_assign.add_argument(
         "--preview-sha256",
@@ -2093,7 +2115,7 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
 # Each access count of a source entry and what it counts, in the order a line names them.
 _ACCESS_COUNTS = (
     ("access_stale", "copies withheld because their access list is older than its bound"),
-    ("access_missing", "documents not stored because they have no list"),
+    ("access_missing", "documents not stored because they have no usable list"),
     ("withheld_n1", "kept back by the worker"),
 )
 
@@ -2101,8 +2123,8 @@ _ACCESS_COUNTS = (
 def _access_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
     """`<name>: ...` of each listed source whose access counts, which a namespace admin
     alone is answered, are not all zero: its copies withheld for a list past the source's
-    bound, its documents not stored for want of a list, and those its worker kept back,
-    each part only when non-zero."""
+    bound, its documents not stored for want of a usable list, and those its worker kept
+    back, each part only when non-zero."""
     lines = []
     for source in sources:
         if not isinstance(source, Mapping):
@@ -2683,9 +2705,9 @@ def _transcription_lines(t: object) -> list[str]:
     does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
     warning when the quota does not cover a window; in place of them one warning when no
     transcriber, or no price, would take the media. "At least" in place of "about" for a
-    floor (`cut`, `estimated`), else "at most" for a recording source that keeps the
-    store's own meeting transcripts (`meeting_transcripts`), with a line saying why. []
-    for none."""
+    floor (`cut`), "about" for an estimate (`estimated`), else "at most" for a recording
+    source that keeps the store's own meeting transcripts (`meeting_transcripts`), with a
+    line saying why. [] for none."""
     if not isinstance(t, dict):
         return []
     recording = t.get("backfill_days") is not None
@@ -2701,10 +2723,10 @@ def _transcription_lines(t: object) -> list[str]:
             "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
             "nothing is transcribed: each job ends stt_unpriced. A platform admin sets the price."
         ]
-    if t.get("cut") or t.get("estimated"):
+    if t.get("cut"):
         about = "at least"
     else:
-        about = "at most" if t.get("meeting_transcripts") else "about"
+        about = "at most" if t.get("meeting_transcripts") and not t.get("estimated") else "about"
     window = _days(t.get("window_days"))
     quota = f"this namespace transcribes up to {_hours(t.get('daily_quota_hours'))} a day."
     if t.get("audio_hours_per_window") is None:
@@ -2965,6 +2987,8 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
         ("--access", args.access),
         ("--permission-lag-bound-s", args.permission_lag_bound_s),
         ("--identity-kind", args.identity_kind),
+        ("--owner-webhook", args.owner_webhook),
+        ("--derived", args.derived),
     ):
         if given is not None:
             words += option(flag, str(given))
@@ -3047,6 +3071,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     for field in ("access", "permission_lag_bound_s", "identity_stream", "identity_kind"):
         if (value := getattr(args, field)) is not None:
             body[field] = value
+    # Kept on the source's card: a run that leaves one out keeps the card's.
+    if args.owner_webhook is not None:
+        body["owner_webhook"] = args.owner_webhook
+    if args.derived is not None:
+        body["derived"] = args.derived == "true"
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and

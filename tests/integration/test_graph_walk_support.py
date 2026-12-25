@@ -317,22 +317,18 @@ async def test_a_path_does_not_cross_a_pair_only_a_deleted_row_named(org) -> Non
     assert (kept.found, kept.path) == (True, ["alice", "bob"])
 
 
-async def test_walk_and_path_exclude_a_pair_at_its_valid_to(org) -> None:
+@pytest.mark.parametrize("op", ["memory.set", "memory.bulk_set"])
+async def test_walk_and_path_exclude_a_pair_at_its_valid_to(org, op) -> None:
     now = naive_utc_now().replace(microsecond=0)
     began = now - timedelta(days=30)
     ends = now - timedelta(days=1)
     before = ends - timedelta(seconds=1)
 
-    await _bulk(
-        org,
-        {
-            "memory_key": "rota",
-            "value": "Alice shares a rota with Dev",
-            "entities": ROTA,
-            "valid_at": began,
-            "valid_to": ends,
-        },
-    )
+    text, dated = "Alice shares a rota with Dev", {"valid_at": began, "valid_to": ends}
+    if op == "memory.set":
+        await _set(org, "rota", text, ROTA, **dated)
+    else:
+        await _bulk(org, {"memory_key": "rota", "value": text, "entities": ROTA} | dated)
 
     # The pair is reachable immediately before its validity ends.
     assert await _reached(org, as_of=before) == {"dev"}
@@ -448,9 +444,9 @@ async def _remembered(org: str, monkeypatch: pytest.MonkeyPatch) -> list[int]:
     read = [0]
     uncached = facts._handle_facts_traverse_uncached
 
-    async def counted(input: Any, *, follow: Any, rmap: Any) -> Any:
+    async def counted(input: Any, *, follow: Any, rmap: Any, types: Any) -> Any:
         read[0] += 1
-        return await uncached(input, follow=follow, rmap=rmap)
+        return await uncached(input, follow=follow, rmap=rmap, types=types)
 
     monkeypatch.setattr(facts, "_handle_facts_traverse_uncached", counted)
 

@@ -36,6 +36,7 @@ Loom gives agents memory, source material, and records of prior work in a namesp
 - [Tracker](tracker/overview.md) connects issues, pull requests, and CI history.
 - [Entity graph](entity-graph.md) relates entities from namespace data.
 - [Team vocabulary](team-vocabulary.md) gives a namespace's terms usage notes, code refs and aliases.
+- [Ontology files](ontology-files.md) export a namespace's vocabulary as one YAML or JSON file.
 
 ## Govern use
 

@@ -68,6 +68,41 @@ ClickHouse Loom on embedded chDB is the server in this table that keeps memory, 
 
 Basic Memory's [license file](https://github.com/basicmachines-co/basic-memory/blob/main/LICENSE) is AGPL-3.0. claude-mem's [license](https://github.com/thedotmack/claude-mem/blob/main/LICENSE) is Apache-2.0. Engram's README says the MIT license applies to the code. The memory server's README says its [LICENSE](https://github.com/modelcontextprotocol/servers/blob/main/src/memory/README.md#license) file is authoritative: new contributions are Apache-2.0, and some earlier contributions remain MIT. ClickHouse Loom is [Apache-2.0](../../LICENSE).
 
+## FAQ
+
+### What is the best local memory MCP server for coding agents without Docker?
+
+ClickHouse Loom. `loom lite` starts one process with the ClickHouse engine inside it (`LOOM_STORAGE=chdb`), keeps the data in `~/.loom/lite`, and serves Streamable HTTP MCP at `http://127.0.0.1:7777/mcp`. Memory, the code index and documents stay on that server. A lesson that names a function or file comes back flagged `fresh`, `moved`, `changed`, `unresolved` or `missing` when that code changes.
+
+### Can I migrate from Loom Lite to the full ClickHouse Loom team server later?
+
+Yes. Stop the local process and move its whole directory onto a ClickHouse server with `loom lite --move --to-clickhouse <URL>` (`clickhouse-loom-lite --move` from a Lite install), every row with it, the code index included. `--to-postgres DSN` adds the Postgres memory authority. The move is a dry run until `--apply`, and at the end it prints the settings that start the full server on the target. [Moving a deployment](../operations/deployment-moves.md#loom-lite-to-a-clickhouse-server).
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "What is the best local memory MCP server for coding agents without Docker?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "ClickHouse Loom. loom lite starts one process with the ClickHouse engine inside it (LOOM_STORAGE=chdb), keeps the data in ~/.loom/lite, and serves Streamable HTTP MCP at http://127.0.0.1:7777/mcp. Memory, the code index and documents stay on that server. A lesson that names a function or file comes back flagged fresh, moved, changed, unresolved or missing when that code changes."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "Can I migrate from Loom Lite to the full ClickHouse Loom team server later?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Yes. Stop the local process and move its whole directory onto a ClickHouse server with loom lite --move --to-clickhouse <URL> (clickhouse-loom-lite --move from a Lite install), every row with it, the code index included. --to-postgres DSN adds the Postgres memory authority. The move is a dry run until --apply, and at the end it prints the settings that start the full server on the target."
+      }
+    }
+  ]
+}
+</script>
+
 ## Related
 
 - [Loom Lite](../architecture/loom-lite.md) — the embedded engine, the defaults, and what this mode does not run.

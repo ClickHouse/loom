@@ -7,6 +7,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -49,6 +50,16 @@ OPTIONAL = {
     "private": "is_private",
     "fresh_until": "fresh_until",
     "container": "repository",
+    "acl_emails": "acl_emails",
+    "acl_groups": "acl_groups",
+    "acl_domains": "acl_domains",
+    "acl_anyone": "acl_anyone",
+    "acl_checked_at": "acl_checked_at",
+    "author": "author",
+    "created_at": "created_at",
+    "body_format": "body_format",
+    "labels": "read_from",
+    "derived_from_run": "run_id",
 }
 # A column a field profile keeps, as the body statement reads it: `name` AS kept_<n>.
 _KEPT = re.compile(r"`(\w+)`\)? AS (kept_\d+)")
@@ -76,9 +87,12 @@ def secret(path: Path, text: str) -> Path:
 
 def document(password_file: Path, *optional: str, **keys: Any) -> dict[str, Any]:
     """A table profile's JSON: the required columns, the `optional` ones, and `keys`
-    over the rest."""
+    over the rest. It holds to contract 1 as a namespace snapshot table."""
     return {
         "reader": "table",
+        "contract": 1,
+        "access": "namespace",
+        "deletion_mode": "snapshot",
         "origin": ORIGIN,
         "database": "feed",
         "table": "documents",
@@ -110,6 +124,18 @@ class Row:
     deleted: int = 0
     private: int | None = 0
     container: str = ""
+    # The row's access list, and when it was read upstream in milliseconds since 1970.
+    acl_emails: list[Any] | None = field(default_factory=list)
+    acl_groups: list[Any] | None = field(default_factory=list)
+    acl_domains: list[Any] | None = field(default_factory=list)
+    acl_anyone: int | None = 0
+    acl_checked_at: int | None = None
+    author: str | None = None
+    created_at: int | None = None
+    body_format: str | None = None
+    # The namespaces the row declares it was produced from, and the run it derives from.
+    labels: list[Any] = field(default_factory=list)
+    run: str | None = ""
     # The row's other columns, by name: only a field profile reads them.
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -151,8 +177,10 @@ class Table(httpx.AsyncBaseTransport):
         self.stale = False
         # Whether a connection to the origin fails.
         self.down = False
-        # An answer sent in place of the n-th statement of a kind, counted from 1.
+        # An answer sent in place of the n-th statement of a kind, counted from 1, and
+        # what changes the table just before the n-th statement of a kind is answered.
         self.instead: dict[tuple[str, int], httpx.Response] = {}
+        self.before: dict[tuple[str, int], Callable[[], None]] = {}
         self.requests: list[httpx.Request] = []
         # Every statement that was sent: its kind, its text and its parameters.
         self.sent: list[tuple[str, str, dict[str, str]]] = []
@@ -173,14 +201,18 @@ class Table(httpx.AsyncBaseTransport):
     def _kind(statement: str) -> str:
         if "getSetting('readonly')" in statement:
             return "readonly"
+        if statement.startswith("SELECT count() AS total "):
+            return "count"
         if " AS stale" in statement:
             return "stale"
         if " AS too_large" in statement:
             return "body"
         if "1 AS found" in statement:
             return "marks"
+        if " LIMIT 1 BY " in statement:
+            return "held"
         assert "LIMIT {page_rows:UInt32}" in statement, statement
-        return "listing"
+        return "walk" if "DESC LIMIT" in statement else "listing"
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -194,7 +226,11 @@ class Table(httpx.AsyncBaseTransport):
         }
         kind = self._kind(statement)
         self.sent.append((kind, statement, values))
-        instead = self.instead.pop((kind, self.kinds().count(kind)), None)
+        number = self.kinds().count(kind)
+        change = self.before.pop((kind, number), None)
+        if change is not None:
+            change()
+        instead = self.instead.pop((kind, number), None)
         if instead is not None:
             return instead
         rows = getattr(self, "_" + kind)(statement, values)
@@ -223,17 +259,48 @@ class Table(httpx.AsyncBaseTransport):
             marks["private"] = row.private
         return marks
 
+    @staticmethod
+    def _ms(value: int | None) -> str | None:
+        return None if value is None else str(value)
+
+    def _count(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        # The rows from 1970 on, as a listing bounds them; ClickHouse writes a UInt64 as
+        # text.
+        return [{"total": str(sum(row.at >= 0 for row in self._inside(values)))}]
+
     def _listing(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        return self._page(statement, values, newest_first=False)
+
+    def _walk(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        return self._page(statement, values, newest_first=True)
+
+    def _page(
+        self, statement: str, values: dict[str, str], *, newest_first: bool
+    ) -> list[dict[str, Any]]:
+        """The rows after the cursor by `(at, id)`, or before it newest first; with the
+        walk's lower bound, none before 1970."""
         seconds, _, fraction = values["at"].partition(".")
-        after = (int(seconds) * 1000 + int(fraction), values["id"])
+        cursor = (int(seconds) * 1000 + int(fraction), values["id"])
+        since = 0 if ">= toDateTime64(0, 3)" in statement else -(10**15)
         found = sorted(
-            (row for row in self._inside(values) if (row.at, row.id) > after),
+            (
+                row
+                for row in self._inside(values)
+                if ((row.at, row.id) < cursor if newest_first else (row.at, row.id) > cursor)
+                and row.at >= since
+            ),
             key=lambda row: (row.at, row.id),
+            reverse=newest_first,
         )
-        return [
-            {"id": row.id, "at": str(row.at), **self._marks_of(statement, row)}
-            for row in found[: int(values["page_rows"])]
-        ]
+        listed = []
+        for row in found[: int(values["page_rows"])]:
+            answer = {"id": row.id, "at": str(row.at), **self._marks_of(statement, row)}
+            if " AS acl_at" in statement:
+                answer["acl_at"] = self._ms(row.acl_checked_at)
+            if " AS total" in statement:
+                answer.update(self._count(statement, values)[0])
+            listed.append(answer)
+        return listed
 
     def _one(self, values: dict[str, str]) -> Row | None:
         found = [row for row in self._inside(values) if row.id == values["id"]]
@@ -250,9 +317,27 @@ class Table(httpx.AsyncBaseTransport):
             "date": None if date is None else str(date),
             **self._marks_of(statement, row),
         }
+        if " AS acl_emails" in statement:
+            answer.update(
+                acl_emails=row.acl_emails,
+                acl_groups=row.acl_groups,
+                acl_domains=row.acl_domains,
+                acl_anyone=None if row.acl_anyone is None else int(row.acl_anyone != 0),
+                acl_at=self._ms(row.acl_checked_at),
+            )
+        if " AS created_at" in statement:
+            answer["created_at"] = self._ms(row.created_at)
+        if " AS body_format" in statement:
+            answer["body_format"] = row.body_format
+        if " AS author" in statement:
+            answer["author"] = row.author
+        if " AS labels" in statement:
+            answer["labels"] = row.labels
+        if " AS derived_from_run" in statement:
+            answer["derived_from_run"] = row.run
         if " AS kept_" in statement:
             named = {COLUMNS["id"]: row.id, "title": row.title, "body": row.body, "link": row.link}
-            named = {**named, "tags": row.tags, **row.extra}
+            named = {**named, "tags": row.tags, "author": row.author, **row.extra}
             kept = [(name, named[name], alias) for name, alias in _KEPT.findall(statement)]
             assert "length(toJSONString(tuple(" in statement, statement
             too_large = _json_size([value for _, value, _ in kept]) > bound
@@ -272,6 +357,13 @@ class Table(httpx.AsyncBaseTransport):
     def _marks(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
         row = self._one(values)
         return [] if row is None else [{"found": 1, **self._marks_of(statement, row)}]
+
+    def _held(self, statement: str, values: dict[str, str]) -> list[dict[str, Any]]:
+        """The newest row of the item of each asked id, `id_<n>`, with its marks."""
+        asked = {name: value for name, value in values.items() if name.startswith("id_")}
+        assert all(f"{{{name}:String}}" in statement for name in asked), statement
+        rows = (self._one({**values, "id": key}) for key in sorted(set(asked.values())))
+        return [{"id": row.id, **self._marks_of(statement, row)} for row in rows if row]
 
     def source(self, held: Profile, **options: Any) -> TableSource:
         """The reader class of `held` over this table."""

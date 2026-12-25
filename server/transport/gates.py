@@ -561,9 +561,8 @@ async def authorize(
 ) -> None:
     """The role + namespace gate for an authenticated call, fail closed, then
     what an admitted call leaves (restricted-access audit, first-write
-    registration). No-op without a principal (auth off), but for `@me`, a mirror's name,
-    on a cell the tenancy check, and a namespace with a default label
-    (`namespace_labels.filter_reach`)."""
+    registration). No-op without a principal (auth off), but for `@me`, a mirror's name
+    and on a cell the tenancy check."""
     from server.auth.sharing import PERSONAL_ALIAS
 
     # HTTP maps `@me` to the end user's personal collection before this gate;
@@ -580,11 +579,6 @@ async def authorize(
     # or writes for the call (docs/architecture/cells.md).
     await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
-        from server.auth import namespace_labels
-
-        # Auth off checks no claim or grant, but a namespace with a default label is still
-        # refused: the label step is the gate's last on every path.
-        await namespace_labels.filter_reach(None, target.org, target.namespace, op.required_role)
         _note_admitted(target)
         return
     bot_flags_gate(op, auth, target, transport=transport)
@@ -881,10 +875,19 @@ async def _replay_recorded(
 
 def _with_per_item_entry(result: Any) -> Any:
     """`result` with the per-item scope's `applied` entry after its own, in a copy; as it
-    is when no read of the request counted or the answer has no `applied`."""
+    is when no read of the request counted or the answer has no `applied`. A dict is the
+    JSON-mode dump of an answer that has `applied`, which an MCP reply measured as sent
+    leaves out when it is empty (`mcp_outcome.reply_adds`)."""
     entry = per_item_scope.applied_entry()
+    if entry is None:
+        return result
+    if isinstance(result, dict):
+        held = result.get("applied", [])
+        if not isinstance(held, list):
+            return result
+        return {**result, "applied": [*held, entry.model_dump(mode="json")]}
     held = getattr(result, "applied", None)
-    if entry is None or not isinstance(result, BaseModel) or not isinstance(held, list):
+    if not isinstance(result, BaseModel) or not isinstance(held, list):
         return result
     return result.model_copy(update={"applied": [*held, entry]})
 
@@ -1118,8 +1121,9 @@ def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, r
     which every reader of the namespace reads. A call that names a user's rows (a
     `user_id`, a token pinned to a user, `own_session`) is refused, a scope the token's
     own claims do not resolve stays refused, and so is an op that cannot keep its answer
-    inside that scope: fail closed."""
-    from server.identity.domain.read_scope import ReadFilters, honours_read_scope, pinned_user
+    inside that scope: fail closed. An op that admits each namespace it reads for the
+    audience itself (`AUDIENCE_SCOPED_OPS`) is served though a pinned token is not."""
+    from server.identity.domain.read_scope import ReadFilters, keeps_audience, pinned_user
 
     user_id = getattr(input_obj, "user_id", None)
     if (
@@ -1134,7 +1138,7 @@ def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, r
         )
     if isinstance(result, Exception):
         raise result
-    if not honours_read_scope(op.name) and op.name not in _REFUSES_AUDIENCE_ITSELF:
+    if not keeps_audience(op.name) and op.name not in _REFUSES_AUDIENCE_ITSELF:
         raise AuthInsufficientError(
             f"{op.name} cannot keep its answer to an audience; call it without one",
             reason="audience_unsupported",

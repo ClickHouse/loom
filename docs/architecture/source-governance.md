@@ -230,7 +230,26 @@ rolling source is never mined: `mine_decisions: true` is refused for one (reason
 refuses a copy of one before any model call. Nothing else is kept apart from a copy:
 a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
 or not, or one whose row was not read) skips the LLM response cache and stores no
-precedent, and the curator drafts no answer from such a copy (`rolling_source`).
+precedent, and the curator drafts no answer from such a copy (`rolling_source`). A query
+Loom composed from records can hold a rolling copy's words, which the search trace log
+would keep to its 180-day TTL and the query nodes with no TTL, so neither stores one
+unless its composer read those records as no copy that may be rolling. The restatement
+check of a mined decision reads the mined document by the response cache's test, so the
+statement of a decision mined from a Drive copy is not stored. The name an entity
+`memory.ask` follows, and the query the judge of a `quality` search writes from its hits'
+excerpts for its retry, are drawn from memories, and no read tells whether a memory
+holds a rolling copy's words, so neither is ever stored. A search that records itself
+still writes its trace row, with its keys, scores and class and an empty query, as for a
+query not captured, and no query node. Any
+query is stored only where its store is on (`search_trace_log_enabled`,
+`memory_query_nodes_enabled`, both off by default) and query capture is on, which a
+namespace's `capture_generation_io` sets, else `langfuse_capture_io_level` (off by
+default). Rows an earlier build wrote, before an upgrade or from a replica still serving
+during one, keep the composed queries they hold: a trace row to the log's TTL, and a
+query node with no TTL, which a provider rebuild embeds again from its stored query. No
+step removes them sooner, since neither store tells a composed query from a caller's in
+every row (a query node keeps no class, and a trace row logged before the log stored one
+names none); only erasing the namespace does.
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
 copy removed at the end of its window.
 
@@ -1318,6 +1337,27 @@ of a quarter of a lane, about 32,000 requests a day, keeps about 13 such sources
 credential on schedule while a check runs and about 50 without one, so every stored
 transcript is asked about at least every 7 days.
 
+## Owner-managed copies
+
+A table or push source copies documents its owner keeps in a system of its own: the
+team's table, or the store the owner's service pushes from. Retention, an exclusion, a
+removal and an erasure remove Loom's copy and never the owner's. Such a source may name
+an owner webhook on its card (`knowledge.source.worker_assign` with `owner_webhook`): a
+webhook of the namespace that takes `source.erasure_notice`, the event that tells the
+owner an erasure removed documents of the source, so the owner erases its own copy. Its
+body names the source, its id, how many documents the erasure reached and the erasure,
+with `raw_copy: "owner_managed"`, and holds no document text, upstream id or person
+([the guide](../guides/document-worker-as-a-service.md#owner-webhook-and-derived-documents)).
+This build stores the webhook and defines the body; it sends no notice.
+
+The card's `derived` flag says the source's documents are produced from Loom reads: every
+document it stores declares the namespaces it came from (`labels`) or a run whose reads
+it derives from (`derived_from_run`), and one that declares neither is refused
+`derivation_required`. Both columns are written only once every live replica runs
+migration 418, which adds them; until then the assignment that sets either answers
+`OVERLOADED` with `reason: "rollout_incomplete"`, as does `webhook.register` of
+`source.erasure_notice`.
+
 ## Rolling upgrades and the fleet gate
 
 Migration 254 adds the three tables. A build a release behind reads neither and never
@@ -1564,9 +1604,11 @@ only for a source whose copies are not in a mirror. A source the list no longer 
 as a connected source whose account was disconnected, has its pending entry in the list's
 `revoked_sources` (its name and `revocation`, the first 100 by name): an assigned source's
 to every reader of the namespace, any other's to a namespace admin alone, as a stopped
-source's details are shown to no one. Once that purge is done it leaves the list, and its
-receipt is in the audit log. The gauge `loom.knowledge.revocation_purge_overdue` counts the
-pending entries past their `due_by` once the leg has run
+source's details are shown to no one. A read narrowed to an audience is answered throughout
+as a reader who is no admin is, so it names no hold. Once such a source's purge is done it
+leaves the list, and its receipt is in the audit log. The gauge
+`loom.knowledge.revocation_purge_overdue` counts the pending entries past their `due_by`
+once the leg has run
 ([`LoomRevocationPurgeOverdue`](../operations/alerts.md#loomrevocationpurgeoverdue)), and
 the worker's `revocations_done` and `revocations_pending` count each pass. A legal hold
 placed on a rolling source answers a warning that its revocation purge waits for the

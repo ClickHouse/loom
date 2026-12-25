@@ -46,6 +46,7 @@ from server.knowledge.app import (
 from server.knowledge.app import restore_reconcile as knowledge_reconcile
 from server.knowledge.domain.restore import RestoreRefused
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import pg_documents
 from server.memory.app import code_link_cursors, offload_restore
 from server.memory.store import restore_backlog
 from server.settings import settings
@@ -115,6 +116,10 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ledger, "abandoned_since", no_rows)
     monkeypatch.setattr(knowledge_reconcile, "held_sources", no_sources)
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", no_lost)
+    # No head past the restore horizon, behind ClickHouse, or behind a newer row.
+    monkeypatch.setattr(pg_documents, "head_page", no_rows)
+    monkeypatch.setattr(knowledge_reconcile, "past_horizon", no_rows)
+    monkeypatch.setattr(knowledge_reconcile, "documents_ahead", _zero_knowledge)
     # No document index state to reset.
     monkeypatch.setattr(index_state, "request_restore_reset", none)
     monkeypatch.setattr(index_state, "build_states", no_rows)
@@ -1477,9 +1482,9 @@ def test_a_clickhouse_restore_erases_then_republishes_then_redacts(
     async def requeue(entry: Any, restored: str, point: datetime) -> None:
         order.append(f"requeue:{restored}")
 
-    async def documents_behind(ch: Any) -> int:
+    async def documents_behind(ch: Any) -> knowledge_reconcile.Behind:
         order.append("documents_behind")
-        return 0
+        return knowledge_reconcile.Behind(0, [])
 
     async def redactions(restored: str, after: datetime) -> list[dict[str, Any]]:
         return [{"memory_id": "m", "version": 1}]
@@ -1652,7 +1657,6 @@ def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
     republished = restore_backlog.Republished(0, 0)
     monkeypatch.setattr(restore_reconcile, "republish", adding("republish", republished))
     monkeypatch.setattr(knowledge_reconcile, "hold", _zero_knowledge)
-    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "publish_held", adding("knowledge_publish", 0))
 
     async def not_followed() -> bool:
@@ -2144,7 +2148,9 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     redaction = {"memory_id": "m", "version": 1}
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", taking(0, [redaction]))
     monkeypatch.setattr(knowledge_reconcile, "hold", taking(2, 1))
-    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", taking(0, 0))
+    monkeypatch.setattr(
+        knowledge_reconcile, "hold_documents_behind", taking(0, knowledge_reconcile.Behind(0, []))
+    )
     monkeypatch.setattr(cli_restore, "_restore_private_sources", taking(3, None))
     monkeypatch.setattr(replay, "copy_refusals", taking(8, 12))
     monkeypatch.setattr(replay, "replay", taking(4, "completed"))
@@ -2501,13 +2507,22 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
                 "index_reset",
                 "records",
                 "redactions",
+                "documents_ahead",
             ],
         ),
         ("clickhouse", False, ["list", "source_cleanup", "legal_holds", "records"]),
         (
             "postgres",
             False,
-            ["list", "source_cleanup", "source_requests", "purged_heads", "legal_holds", "records"],
+            [
+                "list",
+                "documents_ahead",
+                "source_cleanup",
+                "source_requests",
+                "purged_heads",
+                "legal_holds",
+                "records",
+            ],
         ),
     ],
 )
@@ -3010,7 +3025,6 @@ def test_apply_reports_a_private_source_failure_and_holds_publication(
     monkeypatch.setattr(replay, "still_open", none)
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
     monkeypatch.setattr(knowledge_reconcile, "hold", zero)
-    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", zero)
     monkeypatch.setattr(cli_restore, "_restore_private_sources", failing)
     rc = asyncio.run(cli_restore.reconcile("clickhouse", _now(), apply=True, ch=_CH(), steps=[]))
     err = capsys.readouterr().err
@@ -5558,7 +5572,6 @@ def test_a_clickhouse_restore_names_each_knowledge_namespace_to_rechunk(
     monkeypatch.setattr(replay, "completed_since", none)
     monkeypatch.setattr(replay, "still_open", none)
     monkeypatch.setattr(restore_reconcile, "redactions_lost_by", none)
-    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", zero)
     monkeypatch.setattr(knowledge_reconcile, "hold", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "publish_held", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "held_sources", sources)
@@ -5788,7 +5801,6 @@ def test_a_failed_entry_does_not_stop_the_rest(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(replay, "completed_since", completed_since)
     monkeypatch.setattr(replay, "still_open", none)
     monkeypatch.setattr(replay, "replay", boom)
-    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", zero)
     monkeypatch.setattr(restore_reconcile, "republish", republish)
     monkeypatch.setattr(knowledge_reconcile, "hold", _zero_knowledge)
     monkeypatch.setattr(knowledge_reconcile, "publish_held", _zero_knowledge)
@@ -6060,7 +6072,9 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
     it holds at the same version is not, and neither is the head of a document whose
     privacy removal record reads `purged`: one that carries the document id the record
     names, and one the record does not name that was committed before the record entered
-    that state. The next page starts after the last key of the one before."""
+    that state. A head a record matches that was written above the version the record
+    holds is held as any other. Of those held it lists the ones no hold covers. The next
+    page starts after the last key of the one before."""
     from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.store import pg_documents
 
@@ -6083,13 +6097,20 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
     asked: list[Any] = []
     at = _now()
 
-    async def purged_heads(org: str, ns: str, found: Any) -> dict[str, tuple[int, bool]]:
+    async def purged_heads(org: str, ns: str, found: Any) -> dict[str, tuple[int, bool, bool]]:
         asked.append((org, ns, sorted(found)))
-        # The record names the head at kb://c; the one at kb://d carries another id and
-        # was committed before the record entered `purged`.
-        return {"kb://c": (1, True), "kb://d": (4, False)}
+        # The record names the head at kb://c; the one at kb://d carries another id. Each
+        # was committed before its record, which holds no version, entered `purged`. The
+        # head at kb://b stands above the version its record holds.
+        matched = {
+            "kb://b": (3, False, False),
+            "kb://c": (1, True, True),
+            "kb://d": (4, False, True),
+        }
+        return {uri: matched[uri] for uri, _, _, _ in found}
 
-    hashes = {address_sha256(u): u for u in ("kb://c", "kb://d")}
+    below = {"kb://b": 2, "kb://c": 0, "kb://d": 0}
+    hashes = {address_sha256(u): u for u in below}
     newest_of: list[Any] = []
 
     class _Documents:
@@ -6098,18 +6119,38 @@ def test_the_documents_clickhouse_lacks_or_holds_older_are_held_page_by_page(
                 newest_of.append(sorted(k[2] for k in params["keys"]))
                 return [{"org": "o", "namespace": "n", "source_uri": "kb://a", "v": 2}]
             return [
-                {"org": o, "namespace": n, "address_sha256": a, "doc_id": "d-1", "purged_at": at}
+                {
+                    "org": o,
+                    "namespace": n,
+                    "address_sha256": a,
+                    "doc_id": "d-1",
+                    "below": below[hashes[a]],
+                    "purged_at": at,
+                }
                 for o, n, a in params["at"]
                 if a in hashes
             ]
 
+    uncovered_asked: list[Any] = []
+
+    async def uncovered_of(keys: Any) -> list[Any]:
+        uncovered_asked.extend(keys)
+        return []
+
     monkeypatch.setattr(pg_documents, "head_page", doc_page)
     monkeypatch.setattr(pg_documents, "hold_heads", hold_heads)
     monkeypatch.setattr(pg_documents, "purged_heads", purged_heads)
-    assert asyncio.run(knowledge_reconcile.hold_documents_behind(_Documents(), page=2)) == 1
+    monkeypatch.setattr(pg_documents, "uncovered_of", uncovered_of)
+    behind = asyncio.run(knowledge_reconcile.hold_documents_behind(_Documents(), page=2))
+    assert behind == knowledge_reconcile.Behind(1, [])
+    assert uncovered_asked == [("o", "n", "kb://b")]
     assert held_docs == [("o", "n", "kb://b")]
-    assert asked == [("o", "n", [("kb://c", "d-1", at), ("kb://d", "d-1", at)])]
-    # Each page's heads, then the newest version of the head no record names.
+    assert asked == [
+        ("o", "n", [("kb://b", "d-1", 2, at)]),
+        ("o", "n", [("kb://c", "d-1", 0, at), ("kb://d", "d-1", 0, at)]),
+    ]
+    # Each page's heads, then the newest version of the one head that is `timed` and not
+    # `named`: ClickHouse is not asked about the head at kb://b.
     assert newest_of == [["kb://a", "kb://b"], ["kb://c", "kb://d"], ["kb://d"]]
     assert doc_afters == [None, ("o", "n", "kb://b"), ("o", "n", "kb://d")]
 
@@ -6169,7 +6210,7 @@ def test_a_hold_holds_nothing_when_the_removal_records_are_not_read(
             [] if after else [{"org": "o", "namespace": "n", "source_uri": "kb://a", "version": 2}]
         )
 
-    async def purged_at(keys: Any, *, ch: Any) -> list[Any]:
+    async def purges(keys: Any, *, ch: Any) -> list[Any]:
         raise _Unread
 
     sent: list[str] = []
@@ -6189,7 +6230,7 @@ def test_a_hold_holds_nothing_when_the_removal_records_are_not_read(
     monkeypatch.setattr(pg_documents, "head_page", head_page)
     monkeypatch.setattr(pg_documents, "hold_heads", hold_heads)
     monkeypatch.setattr(pg_documents, "hold_for_republish", hold_for_republish)
-    monkeypatch.setattr(document_removals, "purged_at", purged_at)
+    monkeypatch.setattr(document_removals, "purges", purges)
     with pytest.raises(_Unread):
         if which == "committed since":
             asyncio.run(_hold(_now(), _NoRows(), page=2))
@@ -6199,19 +6240,21 @@ def test_a_hold_holds_nothing_when_the_removal_records_are_not_read(
 
 
 def _purged_heads_world(monkeypatch: pytest.MonkeyPatch, calls: list[Any]) -> Any:
-    """Stores for `delete_purged_heads`: heads at kb://a to kb://e in three pages, a
-    purged record at each address but kb://b, and ClickHouse holding kb://d alone, at its
-    head's version. Every Postgres call is appended to `calls`. Answers the ClickHouse
-    client and a function that starts the heads' pages again."""
+    """Stores for `delete_purged_heads`: heads at kb://a to kb://f, each at version 7, in
+    three pages, a purged record at each address but kb://b, the one at kb://f holding
+    the version 5 and the others none, and ClickHouse holding kb://d alone, at its head's
+    version. Every Postgres call is appended to `calls`, and the addresses of every read
+    of the newest versions to the client's `newest_of`. Answers the ClickHouse client and
+    a function that starts the heads' pages again."""
     from server.knowledge.app.removal_audit import address_sha256
     from server.knowledge.store import pg_documents
 
     at = _now()
-    uris = {address_sha256(u): u for u in ("kb://a", "kb://b", "kb://c", "kb://d", "kb://e")}
+    uris = {address_sha256(f"kb://{c}"): f"kb://{c}" for c in "abcdef"}
     pages = [
         [{"org": "o", "namespace": "n", "source_uri": u, "version": 7} for u in ("kb://a", "kb://b")],
         [{"org": "o", "namespace": "n", "source_uri": u, "version": 7} for u in ("kb://c", "kb://d")],
-        [{"org": "o", "namespace": "n", "source_uri": "kb://e", "version": 7}],
+        [{"org": "o", "namespace": "n", "source_uri": u, "version": 7} for u in ("kb://e", "kb://f")],
         [],
     ]  # fmt: skip
 
@@ -6225,8 +6268,12 @@ def _purged_heads_world(monkeypatch: pytest.MonkeyPatch, calls: list[Any]) -> An
         monkeypatch.setattr(pg_documents, "head_page", page)
 
     class _Stores:
+        def __init__(self) -> None:
+            self.newest_of: list[str] = []
+
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
             if "loom.document_removals" not in sql:
+                self.newest_of += sorted(k[2] for k in params["keys"])
                 held = [k for k in params["keys"] if k[2] == "kb://d"]
                 return [{"org": o, "namespace": n, "source_uri": u, "v": 7} for o, n, u in held]
             assert "state = 'purged'" in sql and "kind = 'privacy'" in sql
@@ -6236,17 +6283,21 @@ def _purged_heads_world(monkeypatch: pytest.MonkeyPatch, calls: list[Any]) -> An
                     "namespace": n,
                     "address_sha256": a,
                     "doc_id": f"d-{uris[a][-1]}",
+                    "below": 5 if uris[a] == "kb://f" else 0,
                     "purged_at": at,
                 }
                 for o, n, a in params["at"]
                 if uris[a] != "kb://b"
             ]
 
-    async def found(org: str, ns: str, purged: Any) -> dict[str, tuple[int, bool]]:
-        calls.append(("found", org, ns, [(uri, doc_id) for uri, doc_id, _ in purged]))
+    async def found(org: str, ns: str, purged: Any) -> dict[str, tuple[int, bool, bool]]:
+        calls.append(("found", org, ns, [(uri, doc_id, below) for uri, doc_id, below, _ in purged]))
         # The record names the heads at kb://a and kb://c; those at kb://d and kb://e
-        # carry another id and were committed before their record entered `purged`.
-        return {uri: (7, uri in ("kb://a", "kb://c")) for uri, _, _ in purged}
+        # carry another id. All four were committed before their record, which holds no
+        # version, entered `purged`; the one at kb://f, another id too, stands above the
+        # version its record holds.
+        named = ("kb://a", "kb://c")
+        return {uri: (7, uri in named, below == 0) for uri, _, below, _ in purged}
 
     async def dropped(org: str, ns: str, floors: Any) -> int:
         calls.append(("dropped", org, ns, list(floors)))
@@ -6262,31 +6313,36 @@ def test_the_heads_of_purged_documents_are_counted_or_deleted_a_page_at_a_time(
 ) -> None:
     """After a Postgres restore, a head that carries the document id a purged privacy
     removal record names at its address, and one the record does not name that was
-    committed before the record entered that state and that ClickHouse holds no row at or
-    above, is counted, and with `apply` deleted with every delivery of its address: its
-    floor is one past its version. A head committed before the record that ClickHouse
-    holds stays, and only the deliveries below its version go."""
+    committed before the record, which holds no version, entered that state and that
+    ClickHouse holds no row at or above, is counted, and with `apply` deleted with every
+    delivery of its address: its floor is one past its version. A head committed before
+    the record that ClickHouse holds stays, and only the deliveries below its version go.
+    So does a head above the version its record holds: it is not counted, not listed, and
+    ClickHouse is not asked about it. Fails when such a head is judged by its commit
+    time."""
     calls: list[Any] = []
     stores, paged = _purged_heads_world(monkeypatch, calls)
     paged()
     found = knowledge_reconcile.PurgedHeads(3, (("o", "n", "kb://e"),), 0)
     assert asyncio.run(_delete_purged_heads(stores, apply=False, page=2)) == found
     assert calls == [
-        ("found", "o", "n", [("kb://a", "d-a")]),
-        ("found", "o", "n", [("kb://c", "d-c"), ("kb://d", "d-d")]),
-        ("found", "o", "n", [("kb://e", "d-e")]),
+        ("found", "o", "n", [("kb://a", "d-a", 0)]),
+        ("found", "o", "n", [("kb://c", "d-c", 0), ("kb://d", "d-d", 0)]),
+        ("found", "o", "n", [("kb://e", "d-e", 0), ("kb://f", "d-f", 5)]),
     ]
+    assert stores.newest_of == ["kb://d", "kb://e"]
     calls.clear()
     paged()
     assert asyncio.run(_delete_purged_heads(stores, apply=True, page=2)) == found
     assert calls == [
-        ("found", "o", "n", [("kb://a", "d-a")]),
+        ("found", "o", "n", [("kb://a", "d-a", 0)]),
         ("dropped", "o", "n", [("kb://a", 8)]),
-        ("found", "o", "n", [("kb://c", "d-c"), ("kb://d", "d-d")]),
+        ("found", "o", "n", [("kb://c", "d-c", 0), ("kb://d", "d-d", 0)]),
         ("dropped", "o", "n", [("kb://c", 8), ("kb://d", 7)]),
-        ("found", "o", "n", [("kb://e", "d-e")]),
-        ("dropped", "o", "n", [("kb://e", 8)]),
+        ("found", "o", "n", [("kb://e", "d-e", 0), ("kb://f", "d-f", 5)]),
+        ("dropped", "o", "n", [("kb://e", 8), ("kb://f", 7)]),
     ]
+    assert stores.newest_of == ["kb://d", "kb://e"] * 2
 
 
 @pytest.mark.parametrize("apply, left", [(False, "not counted"), (True, "not all deleted")])
@@ -6796,7 +6852,7 @@ def test_allow_live_leaves_the_shared_step_out_and_fails_naming_it(
     )
     assert rc == 1
     names = [step.step for step in steps]
-    assert names[-1] == "redactions" and "erasures" in names
+    assert names[-1] == "documents_ahead" and "erasures" in names
     follow.assert_not_awaited()
     assert cli_restore.SHARED_NOT_FOLLOWED_LIVE in capsys.readouterr().err
 

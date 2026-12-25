@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, ClassVar, Literal, Protocol, cast
 
-from server.auth import authz, sharing
+from server.auth import authz, reach, sharing
 from server.auth.context import current_auth, principal_of
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.jwt import AuthInfo
@@ -53,6 +53,7 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.read_envelope import (
+    PAGE_MARGIN_CHARS,
     Cut,
     LegCoverage,
     NextCall,
@@ -113,7 +114,6 @@ from server.knowledge.domain.catalog_card import (
 from server.knowledge.domain.catalog_fill import CatalogPosition, Entry, PageTooSmall
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.fetch_page import PAGE_MARGIN_CHARS
 from server.knowledge.domain.source_worker_schedule import parsed_time
 from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
@@ -369,7 +369,10 @@ def may_count(
 
 
 async def _viewer(auth: AuthInfo | None, org: str, namespace: str) -> Viewer:
-    """The caller's admin roles on `namespace`: an unverifiable grant is no grant."""
+    """The caller's admin roles on `namespace`: an unverifiable grant is no grant, and a
+    request narrowed to an audience holds neither role."""
+    if reach.narrowed():
+        return Viewer(namespace_admin=False, platform_admin=False)
     return Viewer(
         namespace_admin=await authz.row_reach(org, namespace, Role.ADMIN) is True,
         platform_admin=authz.is_platform_admin(auth),
@@ -1310,12 +1313,12 @@ async def _namespaces(input: KnowledgeCatalogInput) -> list[str]:
     does not exist; one whose grant could not be read is left out too, and marks the
     answer unverified."""
     extra = [ns for ns in dict.fromkeys(input.namespaces) if ns != input.namespace]
-    reach = await bounded_gather(
+    reached = await bounded_gather(
         NAMESPACES_AT_ONCE, [authz.row_reach(input.org, ns, Role.VIEWER) for ns in extra]
     )
-    if None in reach:
+    if None in reached:
         note_answered_unverified()
-    return [input.namespace, *(ns for ns, r in zip(extra, reach, strict=True) if r is True)]
+    return [input.namespace, *(ns for ns, r in zip(extra, reached, strict=True) if r is True)]
 
 
 async def _repository_cards(
@@ -1421,11 +1424,14 @@ def _without_entries(
     every: Sequence[Entry],
     at_ms: int,
     generations: str,
+    budget: ReplyBudget,
 ) -> int:
-    """What a page takes without its entries, as `units.reply_chars` measures a reply:
-    with the longest cut and `next` it can carry, their `reply_chars`, when the request
-    sends one, at the widest a call may send, so the least budget a refusal names serves
-    the page when it is sent back as `reply_chars`."""
+    """What a page takes without its entries, as `units.text_block_chars` measures a reply
+    written as `budget` sends it (`ReplyBudget.as_sent`), with the lines MCP writes before
+    the JSON (the coverage sentence's, and the one on the markers when it holds one): with
+    the longest cut and `next` it can carry, each as the reply names it, their
+    `reply_chars`, when the request sends one, at the widest a call may send, so the least
+    budget a refusal names serves the page when it is sent back as `reply_chars`."""
     cursor = "0" * catalog_fill.longest_cursor(every, at_ms, generations)
     arguments = _arguments(input, cursor)
     if "reply_chars" in arguments:
@@ -1439,7 +1445,8 @@ def _without_entries(
             "next": nxt,
         }
     )
-    return units.reply_chars(skeleton.model_dump(mode="json"))
+    sent = budget.as_sent(skeleton.model_dump(mode="json"))
+    return units.text_block_chars(sent, budget, skeleton.coverage)
 
 
 def _page(
@@ -1451,13 +1458,14 @@ def _page(
     """The page of `every` after `position`, at most CATALOG_ENTRIES_MAX entries in what
     `budget` leaves once the page's `skeleton` is measured (no bound with no budget). A
     budget that holds not the first entry is refused with the least that serves it."""
+    measure, header = catalog_page.measures(budget)
     fill = functools.partial(
         catalog_fill.fill,
         every,
         start=position.place if position is not None else None,
         most=CATALOG_ENTRIES_MAX,
-        measure=catalog_page.measure(),
-        header=catalog_page.measure_header(),
+        measure=measure,
+        header=header,
     )
     if budget.chars is None:
         return fill(room=None)
@@ -1536,7 +1544,9 @@ async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
         set_changed=True if first != generations else None,
     )
     budget = current_budget()
-    page = _page(every, position, budget, lambda: _without_entries(out, input, every, at_ms, first))
+    page = _page(
+        every, position, budget, lambda: _without_entries(out, input, every, at_ms, first, budget)
+    )
     shown = catalog_page.page_of(page.kept, every)
     out.sources, out.repository_sets = shown.sources, shown.repository_sets
     out.summary, out.pushed_sets = shown.summary, shown.pushed_sets

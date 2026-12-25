@@ -293,6 +293,31 @@ python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
 Each build reads the partition's three excerpt columns once and writes only the index
 files.
 
+## Code search's text index
+
+Migration 413 replaces the text index on `loom.code_chunks.lexemes`: the `splitByNonAlpha`
+index `idx_code_chunks_lexemes` is dropped and `idx_code_chunks_lexeme_tokens`, which splits
+on spaces, takes its place, since a column takes one text index. `code.search`'s lexical leg
+looks each query token up whole in it
+([architecture](../architecture/code-index-architecture.md#query-patterns)). The drop
+removes the old index's files from each part, and the add changes metadata only: inserts and
+merges build the index into every new part. Parts written before it stay without it until it
+is built, out of band; until then the leg reads those parts' `lexemes` and answers the same,
+more slowly than before the upgrade (about three times on ClickHouse 26.8), so run the build
+once the migration has applied, and the `code_text_indexes` check of `ops.health` warns with
+the count of those parts and this command:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table code_chunks \
+  --index idx_code_chunks_lexeme_tokens --yes
+```
+
+`code_chunks` has no partition key, so the build is one mutation over the table, and an
+erasure delete on `code_chunks` issued meanwhile waits for it to end. It reads the `lexemes`
+column once and writes only the index files. A build issued while the previous release
+serves changes nothing it reads: its lexical statement gives the same rows with or without
+the index.
+
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
@@ -608,6 +633,33 @@ uploads no document that carries a list and counts it `withheld_n1`, so no copy 
 reader of the namespace reads is made of it. A worker release that sends no list stops
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
+
+## Source worker settings
+
+A source worker sends a turn's uploads in batches of up to 500
+(`knowledge.source.worker.put_batch`) to a server whose claim answer lists `put_batch`,
+and its `documents_per_turn` default is 500. While an upgrade rolls, a replica of the
+build before answers the op 404, and the worker sends the rest of that turn by
+`knowledge.source.worker.put`, one document a call and a token of the namespace's
+`source.worker.write` bucket each, until the turn's deadline. Such a turn uploads fewer
+documents; the next turn goes on from its checkpoint and sends batches again. Upgrade
+the worker binary before a settings file names `batch_entries`: a worker release without
+the key stops at start on a key it does not know.
+
+## Table walks and turns at once in source workers
+
+A source worker's table reader lists a full walk newest first and writes a checkpoint
+the worker release before does not read. The first turn of each table source after the
+upgrade walks its table once from the newest row; the rows whose copies have their
+revision upload nothing. A release that meets a checkpoint it does not read starts its
+listing over, so a source whose turns alternate between workers of two releases starts
+over at each change of release: upgrade every worker that syncs a source together.
+
+`turn_concurrency` (1 by default, 16 at most) runs that many turns of one worker process
+at once, each for a source of its own. It needs nothing of the server, whose turn lease
+already holds a source to one claim. As with `batch_entries`, upgrade the worker binary
+before a settings file names `turn_concurrency`. The memory a process needs grows with
+its turns; the chart's `sync.memoryLimit` sets the sync Pod's limit, 512 MiB by default.
 
 ## The permission bound's cap
 
@@ -953,6 +1005,44 @@ Before a rollback below this release, remove each binding on Loom's store with
 registry snapshot, so its tracker namespaces read as unconfigured there, and that build
 cannot remove it. The columns the migration adds stay, and an older build ignores them.
 
+## Tracker store switching
+
+`tracker.source.set_mapping` switches the store a tracker binding reads, with `store`,
+`store_spec` and `allow_address_ids`, and each replica of this release serves a switch from
+its next request ([switching stores](../features/tracker/loom-store.md#switching-stores)).
+A switch writes the store columns that bindings on Loom's store use, so a switch to Loom's
+store waits until every replica reads them, as an add on Loom's store does. What a switch
+sent during the rollout does depends on the release it upgrades from:
+
+- **From a release that serves bindings on Loom's store.** Its replicas declare `store` and
+  `store_spec` without serving them: they answer a switch with 422 `VALIDATION_FAILED`,
+  reason `store_switch_unsupported`, and change nothing, so send it again until a replica
+  of this release serves it. They serve a switch made on a replica of this release from
+  their next registry refresh, within `tracker_sources_refresh_seconds`, and still serve a
+  switched binding after a rollback to that release: a switch to Loom's store stores the
+  repositories and audience containers as Loom's addresses spell them, which those
+  replicas read, and keeps the external database's spelling beside them for switching
+  back. An audience one of those replicas sets on a switched binding drops the kept
+  spelling. Where the kind lower-cases its addresses, the binding keeps serving from
+  Loom's store, but a switch back, or a spec whose kinds keep containers as given, then
+  refuses 422 `DATABASE_SPELLING_LOST`, and reading the external database again takes
+  removing the binding, which deletes its tracker namespaces and their grants, and adding
+  it again. Set the audience of a switched binding on a replica of this release.
+- **From a release before bindings on Loom's store.** Send no switch until every replica
+  runs this release: a switch that reaches a replica of the previous release can reset a
+  mapped binding to Loom's views. A replica of this release answers a switch to Loom's
+  store, a dry run included, with 503 `rollout_incomplete` and changes nothing. A replica
+  of the previous release does not know `store`, `store_spec` or `allow_address_ids`. It
+  names them in `ignored_args` and serves the call as a mapping change with no `mapping`,
+  which it stores unless the call is a dry run. A mapped binding whose database also
+  holds Loom's views is reset to those views, and the call answers 200; a mapped binding
+  whose database lacks them is refused with the contract's failure, and a binding on the
+  views stays as it is. The SDKs raise their not-applied error for such an answer and the
+  dashboard's Store… shows it as not applied, but the reset is stored: send the binding's
+  `mapping` again with `tracker.source.set_mapping`.
+
+Once every replica runs this release, a switch is served from the next request.
+
 ## The reserved subject `public`
 
 From this release `public` is a reserved grant subject, kept for writes. No grant is
@@ -1198,8 +1288,8 @@ third replica.
 
 ## Labelled writes
 
-`memory.set`, `memory.pin` and `knowledge.upsert` store a write whose label names a
-namespace in the target's derived shadow
+`memory.set`, `memory.pin`, `knowledge.upsert` and the working-memory writes store a write
+whose label names a namespace in the target's derived shadow
 ([storing a labelled write](../architecture/labels.md#storing-a-labelled-write)), only
 once every live replica runs migration 373. Until then such a write answers 503
 `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30, and stores nothing; a write
@@ -1208,25 +1298,48 @@ build runs migration 373 too, so labelled rows are stored while its replicas sti
 A replica of the previous build serves no shadow row to any read, so a labelled row stays
 hidden from it, but it computes no label: it stores the same write unlabelled in the
 target, where every reader of the target reads it, and names the label fields in
-`ignored_args`. `ops.capabilities` and `GET /v1/whoami` report `write_labels: pending`
-until every live replica runs migration 394, which the previous build does not carry,
-and `enforced` after. A bot whose labelled writes must wait builds its client with
-`require_write_labels`, which holds those three ops until it reads `enforced`; every other
-write of content, such as `knowledge.add` or `memory.bulk_set`, is stored unlabelled
-whatever the option ([headless bots](../guides/headless-bots.md#reads-that-label-writes)).
-Do not roll back below migration 350 once a labelled row is stored: a build before it
-reads a shadow as an ordinary namespace.
+`ignored_args`. A working-memory write whose label names a namespace also waits, the same
+way, for every live replica to run migration 408, the first that reads a block under both
+names; a replica at migration 394 and below 408 stores a working-memory block unlabelled.
+`ops.capabilities` and `GET /v1/whoami` report `write_labels: pending` until every live
+replica runs migration 408, the first that labels each of these writes, and `enforced`
+after. A bot whose labelled writes must wait builds its client with
+`require_write_labels`, which holds `memory.set`, `memory.pin`, `knowledge.upsert`, the
+working-memory writes and the bulk writes (`memory.bulk_set`, `memory.import`,
+`knowledge.bulk_add`) until it reads `enforced`; every other write of content, such as
+`knowledge.add`, is stored unlabelled whatever the option
+([headless bots](../guides/headless-bots.md#reads-that-label-writes)). A replica at
+migration 394 and below 408 answers `enforced` once every live replica runs 394, and the
+client keeps that answer: during an upgrade from such a release, finish the upgrade
+before relying on the option for working-memory writes, or send a label field, which
+such a replica names in `ignored_args`, so the client raises its not-applied error with
+the block stored. A replica of a release that computes no label for a bulk write's
+entries also answers `enforced`: during an upgrade from such a release, finish the
+upgrade before relying on the option for bulk writes, or send a label field on each
+entry, which such a replica answers no `labels_applied` for, so the client raises its
+not-applied error with the entries stored. Do not roll back below migration 408 once a working-memory block is
+stored in a shadow: a build below it keeps only its own text when it appends to that
+block, so the block's earlier text is lost
+([labels](../architecture/labels.md#rolling-upgrades)); `loom doctor --rollback-to`
+names those blocks ([rolling back below the label
+releases](#rolling-back-below-the-label-releases)). A previous build's instance export
+reads no shadow: it leaves a labelled row behind without refusing, so run
+`loom instance export` or `instance.export` once every replica runs this build
+([consolidation](./consolidation.md#procedure), step 3). Do not roll back below migration
+350 once a labelled row is stored: a build before it reads a shadow as an ordinary
+namespace.
 
 ## Person entries and people's writes
 
 A write's label can name a person (`user:<p>` or `user:<p>/<bot>`), and
-`namespace.register` takes `label_person_writes`
+`namespace.register` and `collection.settings_set` take `label_person_writes`
 ([rolling upgrades of labels](../architecture/labels.md#rolling-upgrades)). Two steps
 follow from builds that predate them:
 
 - Turn `label_person_writes` on only once every replica runs this release. An older
-  replica ignores the setting and stores a person's write in that namespace without what
-  their run read.
+  replica ignores the setting and stores a person's write in that namespace or
+  collection without what their run read. An older replica names `label_person_writes`
+  in the `ignored_args` of a `collection.settings_set` and stores nothing for it.
 - Once every replica runs this release, run again each user erasure that ran during the
   rollout. An older replica's erasure finds only the plain `user:<p>` entry, so it leaves
   a label set that holds the user's entry in a bot's form, and its census does not count
@@ -2602,6 +2715,25 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    deactivated and deleted ones too, each page checked the same way: 200,000 took 8 seconds
    on the same stores.
 
+   Under the Postgres authority the step `texts_copied:knowledge_published` ([rolling
+   upgrades](../architecture/rolling-upgrades.md#the-rules), rule 816) reads every document
+   head in key order, keeps the text of each committed within the restore horizon as a
+   published copy and stores every head without its text. It rewrites every head and writes
+   a copy for each one within the horizon, so its time and write volume grow with all the
+   heads, not only the horizon's. This query on Postgres sizes it before the stop
+   (`49 hours` is the horizon at the default daily backup interval: twice
+   `LOOM_CH_BACKUP_INTERVAL_MINUTES` plus an hour):
+
+   ```sql
+   SELECT count(*) AS heads,
+          count(*) FILTER (WHERE committed_at > now() - interval '49 hours') AS copied,
+          pg_size_pretty(sum(pg_column_size(row))) AS stored
+   FROM loom.knowledge_heads
+   ```
+
+   The boot's seal walk and its `VACUUM FULL` run after the step, rewrite the table once
+   more and return the space the heads' text held.
+
    The one-time step that copies the repository registry into Postgres
    (`head_copied:code_repos`) rebuilds `loom.code_repos` in ClickHouse without its sealed
    fetch tokens, which only step 5's ClickHouse backup holds afterwards.
@@ -3581,7 +3713,7 @@ Before rolling back to a build without `loom instance absorb`, wait for every ab
 end (`instance.transfer.list` names each with kind `absorb`), then delete their records: a
 previous build's `instance.transfer.list` answers 500 on one, and its worker runs a queued
 one as an upload. `instance.transfer.delete` keeps each record until its TTL, so remove
-them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 804). Under
+them outright ([rolling upgrades](../architecture/rolling-upgrades.md), rule 846). Under
 the ClickHouse memory authority:
 
 ```sql
@@ -3644,12 +3776,14 @@ upstream ids and mirrors).
 
 ### Rolling back below the label releases
 
-Two releases are named by their migrations: the release that reads labels (migration 350)
-and the release that writes them (migration 394). A build below the writing release stores
-a bot's write without the label its reads call for; a build below the reading release
-serves labelled rows to every reader of the namespace. Before any rollback, run the check
-on the build you roll back from, with the target build's schema version (its `loom doctor
---json` prints `schema_version`):
+Three releases are named by their migrations: the release that reads labels (migration
+350), the release that writes them (migration 394) and the release that reads a
+working-memory block in a shadow (migration 408). A build below the block release reads a
+block under its namespace alone; a build below the writing release stores a bot's write
+without the label its reads call for; a build below the reading release serves labelled
+rows to every reader of the namespace. Before any rollback, run the check on the build you
+roll back from, with the target build's schema version (its `loom doctor --json` prints
+`schema_version`):
 
 ```bash
 loom doctor --rollback-to 340
@@ -3659,9 +3793,9 @@ Follow its lines:
 
 - `rollback_bot_writers` fails while a bot wrote within `--quiet-s` seconds (default 600;
   at least the longest write a bot runs), each write's age read from ClickHouse's clock.
-  It reads the request ledger and the audit rows of the window, so it waits up to
-  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds), and the newest 100 writers
-  of each; a count past what it read says "at least". Stop the named bots' writing jobs,
+  It reads the newest 100 writers of each of the request ledger and the audit rows of the
+  window, waiting up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` (default 600 seconds) for
+  each read; a count past what it read says "at least". Stop the named bots' writing jobs,
   wait, and run the check again.
 - `rollback_registered_writers` warns with every registered bot that can write (a
   platform admin, or a bot with `writer` or `admin` on a namespace that is neither
@@ -3680,6 +3814,13 @@ Follow its lines:
   removal entries or a namespace default label exists. It reads every row of the labelled
   tables, so it waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Declassify or erase
   that state first, or roll forward instead.
+- `rollback_labelled_blocks`, below the block release, fails while a working-memory block
+  is stored in a shadow, read from Postgres under the Postgres authority, and names each
+  block as `<org>/<namespace>/<agent>/<block_key>`, the first 20 of them before it counts
+  the rest. The older build does not read such a block, and its next write to the block
+  drops the block's earlier text. Roll forward instead, or delete those blocks
+  (`working_memory.delete`) first. On ClickHouse it waits up to
+  `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too.
 - `run_reads_durability`, one of the doctor's own lines, which the check prints too,
   warns while a run's reads are stored on two ClickHouse replicas: while one replica is
   down, the reads of bots that can write are refused.

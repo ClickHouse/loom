@@ -109,8 +109,9 @@ _CONFIG_OPS: Final = (
     "knowledge.source.worker_assign", "knowledge.suites.get", "live.source.add",
     "live.source.approve", "live.source.check", "live.source.list", "live.source.rotate",
     "memory.definitions.list", "memory_schema.list", "namespace.confirm_ontology",
-    "namespace.guide_get", "namespace.guide_history", "namespace.list_ontology",
-    "namespace.register_ontology", "namespace.set_inherited_ontology", "org.model_calls",
+    "namespace.export_ontology", "namespace.guide_get", "namespace.guide_history",
+    "namespace.list_ontology", "namespace.register_ontology", "namespace.set_inherited_ontology",
+    "org.model_calls",
     "org.set_model_calls", "policy.list", "policy.set", "stewardship.assign", "stewardship.get",
     "stewardship.list",
 )  # fmt: skip
@@ -166,9 +167,10 @@ _INSPECT_OPS: Final = (
     "knowledge.dedup_list", "knowledge.gaps.list", "knowledge.inspect", "knowledge.source.held",
     "learnings.list",
     "memory.auto_retirements", "memory.backlinks", "memory.chain", "memory.change_requests",
-    "memory.definitions.disputes", "memory.lineage", "memory.proposals", "memory.provenance",
-    "memory.search_trace", "memory.search_trace_log", "memory.suggestions",
-    "memory.user_corrections.list", "namespace.worklist", "run.reliance", "session.receipt",
+    "memory.changes", "memory.clean_up", "memory.definitions.disputes", "memory.lineage",
+    "memory.proposals", "memory.provenance", "memory.search_trace", "memory.search_trace_log",
+    "memory.suggestions", "memory.user_corrections.list", "namespace.worklist", "run.reliance",
+    "session.receipt",
 )  # fmt: skip
 
 _EVIDENCE_OPS: Final = ("memory.evidence",)

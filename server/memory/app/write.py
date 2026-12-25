@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import org_quota, pg
+from server.core import audit_label, org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -69,7 +69,7 @@ from server.memory.app.set_commit import (
     set_peers,
     settled,
 )
-from server.memory.domain import fact_scope, protection, review_policy
+from server.memory.domain import fact_scope, memory_stage, protection, review_policy
 from server.memory.domain import labels as label_rules
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
@@ -108,7 +108,6 @@ from server.memory.domain.memory_types import (  # noqa: E402
     NOT_SEARCHABLE_ADVISORIES,
     is_embedded,
     is_searchable_type,
-    judged_alone,
 )
 
 # Terminal failure shapes of `memory.set`, keyed by the `code` in the HTTPException detail.
@@ -269,7 +268,7 @@ async def _guard_existing_row(
             return restated, None
         if input.dry_run:
             return restated, _pinned_dry_run_output(
-                input, over.extra["memory_id"], retyped_from, over.message
+                input, over.extra["memory_id"], retyped_from, over.message, over.to_detail()
             )
         await change_requests.explain(over)
         raise over
@@ -281,23 +280,30 @@ async def _guard_existing_row(
         holder is None
         # A create over the writer's own row is told that the row exists.
         or (input.if_match_sha256 == "absent" and not _absent(existing))
-        or not pin_guard.refuses(holder, sha, existing if restated else None)
+        or not pin_guard.refuses(
+            holder, sha, existing if restated else None, valid_to=input.valid_to
+        )
     ):
         return restated, None
     else:
         blocker = pin_guard.blocker_id(holder)
         change = pin_guard.held_change(holder, input, input.value)
+    refusal = await pin_guard.offered_refusal(input.memory_key, blocker, change)
     if input.dry_run:
         return restated, _pinned_dry_run_output(
-            input, blocker, retyped_from, pinned_key_text(input.memory_key)
+            input,
+            blocker,
+            retyped_from,
+            pinned_key_text(input.memory_key),
+            labels.refused_detail(refusal),
         )
-    raise await pin_guard.offered_refusal(input.memory_key, blocker, change)
+    raise refusal
 
 
 def _pinned_dry_run_output(
-    input: MemorySetInput, blocker: str, retyped_from: str, why: str
+    input: MemorySetInput, blocker: str, retyped_from: str, why: str, refusal: dict[str, Any]
 ) -> MemorySetOutput:
-    return MemorySetOutput(
+    out = MemorySetOutput(
         retyped_from=retyped_from,
         version=0,
         pinned=False,
@@ -310,6 +316,8 @@ def _pinned_dry_run_output(
         noop=True,
         dry_run=True,
     )
+    out._refusal = refusal
+    return out
 
 
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
@@ -924,6 +932,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         memory_row = memory_repo.build_revision_row(
             existing,
             memory_row,
+            clear_expiry=input.clear_expiry,
             capture_origin=app_provenance.revision_capture_origin(
                 str(existing.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
             ),
@@ -937,6 +946,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     if w.label is not None:
         # The stored label, in place of the one carried from the row it replaces.
         memory_row.update(namespace=_stored_in(input, w.label), **labels.label_columns(w.label))
+        # The request's other audit rows name the row it stores only to its readers.
+        audit_label.note(memory_row)
     w.memory_id = memory_id
     w.had_existing_row = had_existing_row
     w.writer_actor = writer_actor
@@ -1022,10 +1033,9 @@ async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
     """The generations a Postgres-authority verdict is reached at: the check must see
     every commit through them, in the target and, for a write stored apart, in the shadow,
     whose rows of the write's own label set are its peers too (`label_scope.beside_write`);
-    the commit judges both. A verdict judged alone (a definition, requirement, hypothesis
-    or experiment) reads no peer, so it captures only the policy's: no commit to the
-    namespace in between can move it."""
-    if judged_alone(w.input):
+    the commit judges both. A verdict that reads no peer (`memory_stage.reads_no_peer`)
+    captures only the policy's: no commit to the namespace in between can move it."""
+    if memory_stage.reads_no_peer(w.memory_row):
         return dict(w.policy)
     namespaces = dict.fromkeys((w.input.namespace, w.stored_in))
     captured: dict[tuple[str, str], int] = {}
@@ -1167,10 +1177,10 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     if not out.noop:
         out._row = w.memory_row
         if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
-            out.next = out.next or pin_step
+            out.next = " ".join(filter(None, [out.next, pin_step]))
         out._states_facts = graph_holders.states_graph_facts(w.memory_row)
     if review and _waits_for_review(out):
-        out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
+        out.advisories = [review_policy.set_advisory(review), *out.advisories]
     out.advisories = [*out.advisories, *advice]
     if out.status == "proposed" and not out.next:
         out.next = proposal_next_hint(input.namespace)
@@ -1188,8 +1198,8 @@ async def _after_stored(w: _SetWrite) -> None:
     await kind_status.after_set([w.memory_row], [w.existing])
 
 
-async def _review_outcome(w: _SetWrite, ch: Any) -> bool:
-    """Whether the namespace's review rule makes the write continue as a proposal, asked
+async def _review_outcome(w: _SetWrite, ch: Any) -> str:
+    """The rule that makes this write a proposal, or the empty string. Asked
     once a pass. Under the rule a covered write is stored as a proposal, as a write that
     sent `proposed` is; a restatement of the served row is stored as it is. A failed read
     refuses the write with 503. A write that sent `proposed` itself reads no rule: its
@@ -1203,17 +1213,20 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> bool:
         raise _held_apart()
     writer = review_gate.writer()
     if input.proposed or not review_policy.decides(
-        writer, input.user_id, input.session_id, dry_run=input.dry_run
+        input.user_id,
+        input.session_id,
+        dry_run=input.dry_run,
     ):
-        return False
-    rules = await review_gate.rule_of(ch, input.org, input.namespace)
-    rule = rules[(input.org, input.namespace)].review
+        return ""
+    scope = input.org, input.namespace
+    rules = await review_gate.rule_of(ch, *scope)
+    rule = await review_gate.rule_for(*scope, writer, rules[scope])
     if not review_policy.proposes(rule, w.existing, w.restated):
-        return False
+        return ""
     if apart:
         raise _held_apart()
     w.input = input.model_copy(update={"proposed": True})
-    return True
+    return rule
 
 
 async def _agents_pin_step(w: _SetWrite, ch: Any) -> str:
@@ -1240,7 +1253,7 @@ def _waits_for_review(out: MemorySetOutput) -> bool:
 
 
 async def _set_decided(
-    w: _SetWrite, ch: Any, _cfg_task: Any, embedder: Any, *, review: bool
+    w: _SetWrite, ch: Any, _cfg_task: Any, embedder: Any, *, review: str
 ) -> MemorySetOutput:
     """The phases of a pass once the review rule's outcome is known. `review`: the rule
     stores the write as a proposal, so a key that holds a fact refuses it after the
@@ -1251,7 +1264,7 @@ async def _set_decided(
         await _refuse_proposal_over_fact(w)
     await _set_check_if_match(w)
     if review:
-        await _refuse_proposal_over_fact(w, review=True)
+        await _refuse_proposal_over_fact(w, review=review)
     if input.if_match_sha256:
         # The precondition's head was read under the key lock: the version is drawn after
         # it, so only a delete that lands after the read is above it (write_fence).
@@ -1349,7 +1362,7 @@ def _stamp_lifecycle(
     return ""
 
 
-async def _refuse_proposal_over_fact(w: _SetWrite, *, review: bool = False) -> None:
+async def _refuse_proposal_over_fact(w: _SetWrite, *, review: str = "") -> None:
     """A proposal may not land on a key that holds an established fact: under any identity
     of the namespace, or in a version of the key under either name that the request is
     served (`w.pair`) — same-key supersession would retire that fact in favour of an
@@ -1371,7 +1384,7 @@ async def _refuse_proposal_over_fact(w: _SetWrite, *, review: bool = False) -> N
             status_code=409,
             detail={
                 "code": "KEY_HOLDS_FACT",
-                "message": review_policy.SET_OVER_FACT
+                "message": review_policy.over_fact(review)
                 if review
                 else (
                     f"{input.memory_key!r} already holds an accepted fact in "

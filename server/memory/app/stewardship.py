@@ -36,7 +36,7 @@ from typing import Any
 
 from server.auth import aliases, authz, revocation, sharing
 from server.auth.single_user import acting_subject, single_user_person
-from server.core import pg
+from server.core import label_scope, naming, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
 from server.core.error_summary import error_summary
@@ -75,9 +75,8 @@ from server.memory.app.search import pg_validation
 from server.memory.app.verify import current_content_sha256, handle_memory_verify
 from server.memory.domain import stewardship as rules
 from server.memory.domain import trust
-from server.memory.store import pg_memory
 from server.memory.store import stewardship as store
-from server.memory.store.reads import live_revisions
+from server.memory.store.reads import label_heads_by_identity_keys, live_revisions
 from server.observability import degradations
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -123,52 +122,71 @@ async def stewardship_heads(
     org: str, namespace: str, targets: Sequence[HeadKey]
 ) -> dict[HeadKey, rules.Head]:
     """The live head of each memory target, as every stewardship op reads it, so the
-    refusal of an assign and the `missing` of a list cannot disagree. Only a row the
-    namespace shares is a target. Under the Postgres authority the read waits for
+    refusal of an assign and the `missing` of a list cannot disagree. A target whose
+    head the caller's label scope hides reads as ABSENT, as `memory.get` answers it."""
+    heads, hidden = await _memory_heads(org, namespace, targets)
+    return heads | dict.fromkeys(hidden, rules.ABSENT)
+
+
+async def _memory_heads(
+    org: str, namespace: str, targets: Sequence[HeadKey]
+) -> tuple[dict[HeadKey, rules.Head], set[HeadKey]]:
+    """The live head of each memory target the caller's label scope admits, and apart
+    from them the targets whose head it hides, live or deleted (`_unserved`). Only a row
+    the namespace shares is a target. Under the Postgres authority the read waits for
     ClickHouse to hold what was committed and fails with that 503 past the wait, never
     with a wrong state. A target is unsettled when its row was revised between the two
     reads of `live_revisions`, or when ClickHouse trails the authority's live head of
-    its key (`_trailing`). It is read once more; still unsettled, the call asks for a
+    its key (`_unserved`). It is read once more; still unsettled, the call asks for a
     retry."""
     if not targets:
-        return {}
+        return {}, set()
     async with pg_validation.published_reads(org, [namespace]):
-        heads = await _heads_once(org, namespace, targets)
+        heads, hidden = await _heads_once(org, namespace, targets)
         unsettled = [t for t, head in heads.items() if head is None]
         if unsettled:
-            heads.update(await _heads_once(org, namespace, unsettled))
+            again, gone = await _heads_once(org, namespace, unsettled)
+            heads.update(again)
+            for t in gone:
+                del heads[t]
+            hidden |= gone
     settled = {t: head for t, head in heads.items() if head is not None}
     if len(settled) < len(heads):
         raise OverloadedError("a memory changed while its state was read; retry", retry_after_s=1)
-    return settled
+    return settled, hidden
 
 
 async def _heads(org: str, namespace: str, targets: Sequence[_Target]) -> dict[_Target, rules.Head]:
     """The live head of each item, read by its kind: a memory's through
-    `stewardship_heads`, a document's from the hash its row stores."""
+    `_memory_heads`, a document's from the hash its row stores. A target whose head the
+    caller's label scope hides, live or deleted, is left out: every op answers it as a
+    target with no item, never as a `missing` one, which would confirm its key to a
+    caller who may not read it."""
     memories = [t for t in targets if t[0] == "memory"]
     documents = [t for t in targets if t[0] == "document"]
-    by_key = await stewardship_heads(org, namespace, [_head_key(t) for t in memories])
+    by_key, _ = await _memory_heads(org, namespace, [_head_key(t) for t in memories])
     by_uri = await _document_heads(org, namespace, [t[1] for t in documents])
-    return {t: by_key[_head_key(t)] for t in memories} | {t: by_uri[t[1]] for t in documents}
+    return {t: by_key[_head_key(t)] for t in memories if _head_key(t) in by_key} | {
+        t: by_uri[t[1]] for t in documents if t[1] in by_uri
+    }
 
 
 async def _document_heads(org: str, namespace: str, uris: Sequence[str]) -> dict[str, rules.Head]:
-    """The live head of each document target: the version, the stored hash and the
-    revision of the row `knowledge.get` serves, read without its title or text. Only a
-    document the namespace owns is a target, so one user's reads as absent. The read is
-    made where the document's last write is, and under the Postgres authority the
-    source's committed head answers while ClickHouse does not hold it yet, so no head
-    is unsettled."""
+    """The live head of each document target the caller's label scope admits: the
+    version, the stored hash and the revision of the row `knowledge.get` serves, read
+    without its title or text. Only a document the namespace owns is a target, so one
+    user's reads as absent. The read is made where the document's last write is, and
+    under the Postgres authority the source's committed head answers while ClickHouse
+    does not hold it yet, so no head is unsettled."""
     if not uris:
         return {}
-    live = await document_reads.document_heads(org, namespace, list(uris))
-    return {uri: rules.document_head_of(live.get(uri)) for uri in uris}
+    live, hidden = await document_reads.document_heads_split(org, namespace, list(uris))
+    return {uri: rules.document_head_of(live.get(uri)) for uri in uris if uri not in hidden}
 
 
 async def _heads_once(
     org: str, namespace: str, targets: Sequence[HeadKey]
-) -> dict[HeadKey, rules.Head | None]:
+) -> tuple[dict[HeadKey, rules.Head | None], set[HeadKey]]:
     rows = await live_revisions(
         org,
         namespace,
@@ -178,31 +196,64 @@ async def _heads_once(
         hash_max_bytes=rules.REVIEWED_VALUE_MAX_BYTES,
     )
     by_target = {(str(r["agent"]), str(r["memory_key"])): r for r in rows}
-    heads = {t: rules.head_of(by_target.get(t)) for t in targets}
-    for t in await _trailing(org, namespace, [t for t in targets if t not in by_target]):
+    trailing, hidden = await _unserved(org, namespace, [t for t in targets if t not in by_target])
+    heads = {t: rules.head_of(by_target.get(t)) for t in targets if t not in hidden}
+    for t in trailing:
         heads[t] = None
-    return heads
+    return heads, hidden
 
 
-async def _trailing(org: str, namespace: str, unread: Sequence[HeadKey]) -> list[HeadKey]:
-    """The targets among `unread`, which `live_revisions` served no row for, whose key
-    the Postgres authority holds a live head of. A write that commits after the wait
-    for ClickHouse began, or one whose delivery is parked, leaves ClickHouse an older
+async def _unserved(
+    org: str, namespace: str, unread: Sequence[HeadKey]
+) -> tuple[list[HeadKey], set[HeadKey]]:
+    """Of `unread`, the targets `live_revisions` served no row for, those whose head is
+    unsettled and those the caller's label scope hides; any other is absent. Both are
+    told from the key's newest row under the namespace and under its derived shadow, a
+    deleted one included, with its version and label columns alone and no value
+    (`label_heads_by_identity_keys`, the authority's heads under Postgres), each judged
+    by the label scope `live_revisions` reads under (`label_scope.admits`). A key is
+    hidden when it has a live row and the scope admits none, or, with no live row, when
+    the scope does not admit its newest deleted one: a tombstone carries the label of
+    the row it replaced, so a memory deleted or renamed stays hidden from a caller who
+    could not read it. Under the Postgres authority a key whose admitted live head is
+    under the namespace's own name is unsettled: a write that commits after the wait for
+    ClickHouse began, or one whose delivery is parked, leaves ClickHouse an older
     version of the key or none, and `live_revisions` drops a row that is not the
-    authority's head: the memory is live, so its head is unsettled, not absent. Empty
-    on the ClickHouse authority."""
-    if not unread or not pg.enabled():
-        return []
-    keys = {(org, namespace, agent, "-", "-", key): (agent, key) for agent, key in unread}
-    held = await pg_memory.heads_by_keys(list(keys))
-    return [target for key, target in keys.items() if key in held]
+    authority's head. An admitted head of the shadow is not: `live_revisions` judges
+    each row against the authority's head under the namespace's own name, so it serves
+    no shadow row there, and the head would never settle."""
+    if not unread:
+        return [], set()
+    names = (namespace, naming.shadow_of(namespace))
+    held = await label_heads_by_identity_keys(
+        [(org, name, agent, "-", "-", key) for agent, key in unread for name in names],
+        include_tombstoned=True,
+    )
+    if not held:
+        return [], set()
+    scope = await label_scope.scope(org, [namespace])
+    trailing: list[HeadKey] = []
+    hidden: set[HeadKey] = set()
+    for agent, key in unread:
+        rows = [held[k] for name in names if (k := (org, name, agent, "-", "-", key)) in held]
+        live = [r for r in rows if r["tombstoned_at"] is None]
+        judged = live or sorted(rows, key=lambda r: int(r["version"]))[-1:]
+        if judged and not any(label_scope.admits(r, scope) for r in judged):
+            hidden.add((agent, key))
+        elif pg.enabled() and any(
+            r["namespace"] == namespace and label_scope.admits(r, scope) for r in live
+        ):
+            trailing.append((agent, key))
+    return trailing, hidden
 
 
 @dataclass(frozen=True)
 class _Standing:
     """Whether each named steward of `org` can still act: its direct grant on the
     namespace, the revocation list (the org's own SCIM's too), and the org's groups that
-    have a member."""
+    have a member. The list is this process's, at whatever age it has, and no age is
+    judged here: the reminder pass holds before its first read and a request with a token
+    was checked against the same list; any other caller reads it at any age."""
 
     org: str
     roles: dict[str, Role | None]
@@ -379,9 +430,14 @@ class Attention:
 
 
 async def attention(org: str, namespace: str, now: datetime) -> Attention:
-    """Every item of the namespace as of `now`, with the counts over all of them: the
-    one derivation the list and the reminder share, so what a reminder counts is what
-    the list shows."""
+    """Every item of the namespace as of `now` whose target the caller's label scope
+    admits, with the counts over all of them: the one derivation the list and the
+    reminder share. An item whose target the scope hides is left out of the items and of
+    every count, and nothing more is read of it. The reminder pass has no caller and
+    reads the plain filter, so it counts what a reader of no label who holds every
+    removal would: it leaves out an item stored in the namespace's derived shadow, which
+    a reader of its label is listed, and counts one whose row carries a removal, which a
+    caller who lacks it is not."""
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if len(rows) >= _STATE_CAP:
@@ -391,10 +447,12 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     targets: list[_Target] = [
         (r["target_kind"], str(r["target_key"]), str(r["agent"])) for r in listed
     ]
-    heads, counts = await asyncio.gather(
-        _heads(org, namespace, targets), _open_marks(org, namespace, targets)
+    heads = await _heads(org, namespace, targets)
+    shown = [(r, t) for r, t in zip(listed, targets, strict=True) if t in heads]
+    counts, standing = await asyncio.gather(
+        _open_marks(org, namespace, [t for _, t in shown]),
+        _standing(org, namespace, [fallback, *(str(r["steward"]) for r, _ in shown)]),
     )
-    standing = await _standing(org, namespace, [fallback, *(str(r["steward"]) for r in listed)])
     items = tuple(
         _item(
             target,
@@ -406,7 +464,7 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
             now,
             counts,
         )
-        for r, target in zip(listed, targets, strict=True)
+        for r, target in shown
     )
     return Attention(
         items=items,
@@ -517,11 +575,19 @@ async def handle_stewardship_get(input: StewardshipGetInput) -> StewardshipGetOu
 
 
 async def _read_target(
-    org: str, namespace: str, target: _Target, *, assumed: rules.Assignment | None = None
+    org: str,
+    namespace: str,
+    target: _Target,
+    *,
+    assumed: rules.Assignment | None = None,
+    heads: dict[_Target, rules.Head] | None = None,
 ) -> StewardshipGetOutput:
     """One target's item and newest reviews, from the target's own rows and the
     namespace row, read by their key prefixes. `assumed` stands as the target's newest
-    assignment: the row an assign appends after this read, and its dry run does not."""
+    assignment: the row an assign appends after this read, and its dry run does not.
+    `heads` is the target's head as the call already read it (`_heads`). A target whose
+    head the caller's label scope hides answers as one with no item, before anything
+    more is read of it."""
     with own_write_reads():
         rows = await store.target_events(org, namespace, *target, rules.REVIEWS_SHOWN)
     own = [r for r in rows if r["target_kind"] == target[0]]
@@ -531,11 +597,15 @@ async def _read_target(
     fallback = _fallback(rows)
     reviews = [_event_review(r) for r in own if r["event"] == "review"]
     # A namespace target has no head and no marks: each read answers {} without a query.
-    heads, counts = await asyncio.gather(
-        _heads(org, namespace, [target]), _open_marks(org, namespace, [target])
-    )
+    if heads is None:
+        heads = await _heads(org, namespace, [target])
+    if target[0] != "namespace" and target not in heads:
+        return StewardshipGetOutput(found=False)
     head = heads.get(target)
-    standing = await _standing(org, namespace, [assigned.steward, fallback])
+    counts, standing = await asyncio.gather(
+        _open_marks(org, namespace, [target]),
+        _standing(org, namespace, [assigned.steward, fallback]),
+    )
     item = _item(
         target,
         assigned,
@@ -600,13 +670,21 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
         ),
         None,
     )
+    # The target's head, read once for the call when an assignment is stored: a target
+    # whose head the caller's label scope hides answers as one nobody assigned, so the
+    # call ignores the stored assignment and writes nothing.
+    heads = None
+    if stored is not None and target[0] != "namespace":
+        heads = await _heads(org, ns, [target])
+        if target not in heads:
+            stored = None
     was = stored or rules.Assignment(steward="", review_every_days=0, actor="", at=datetime.min)
     steward = was.steward if input.steward is None else await _checked_steward(input, was.steward)
     days = was.review_every_days if input.review_every_days is None else input.review_every_days
     if (steward, days) == (was.steward, was.review_every_days):
-        return _assigned(input, await _read_target(org, ns, target), changed=False)
+        return _assigned(input, await _read_target(org, ns, target, heads=heads), changed=False)
     if target[0] != "namespace" and days > 0 and was.review_every_days == 0:
-        await _admit_item(org, ns, target)
+        heads = await _admit_item(org, ns, target, heads)
     elif target[0] != "namespace" and days == 0 and was.review_every_days == 0:
         raise ValidationError(
             "review_every_days: an item not under stewardship needs an interval of "
@@ -621,7 +699,7 @@ async def handle_stewardship_assign(input: StewardshipAssignInput) -> Stewardshi
     # The item is derived once, with the row as the target's newest assignment, so a dry
     # run and the write answer alike. The insert is the call's last statement: a read
     # that fails leaves no row behind an answer that says the call failed.
-    read = await _read_target(org, ns, target, assumed=assignment)
+    read = await _read_target(org, ns, target, assumed=assignment, heads=heads)
     if not input.dry_run:
         await store.insert_event(
             store.assign_row(
@@ -707,17 +785,25 @@ async def _checked_group(input: StewardshipAssignInput, named: str, stored: str)
     return named
 
 
-async def _admit_item(org: str, namespace: str, target: _Target) -> None:
-    """An item put under stewardship fits under the ceiling and has a reviewable head.
-    The ceiling is read and then written with no claim, so concurrent calls can pass it
-    by a few: it bounds what one list derives, and the list reads past it."""
+async def _admit_item(
+    org: str, namespace: str, target: _Target, heads: dict[_Target, rules.Head] | None
+) -> dict[_Target, rules.Head]:
+    """An item put under stewardship fits under the ceiling and has a reviewable head;
+    answers the head it judged, read unless the call already read it (`heads`). The
+    ceiling is read and then written with no claim, so concurrent calls can pass it by a
+    few: it bounds what one list derives, and the list reads past it. It counts every
+    item, those whose target the caller's label scope hides too: a bound that skipped
+    them would no longer bound the list."""
     with own_write_reads():
         rows = await store.namespace_state(org, namespace, _STATE_CAP)
     if sum(r["target_kind"] in _ITEM_KINDS for r in rows) >= rules.MAX_ITEMS:
         raise ValidationError(
             f"{namespace} has {rules.MAX_ITEMS} items under stewardship; end one first"
         )
-    head = (await _heads(org, namespace, [target]))[target]
+    if heads is None:
+        heads = await _heads(org, namespace, [target])
+    # A head the caller's label scope hides answers as none.
+    head = heads.get(target, rules.ABSENT)
     if head.unavailable == "absent":
         raise NotFoundError(f"no live {target[0]} {target[1]} in {namespace}")
     if head.unavailable == "unhashed":
@@ -731,6 +817,7 @@ async def _admit_item(org: str, namespace: str, target: _Target) -> None:
             f"a memory over {rules.REVIEWED_VALUE_MAX_BYTES} bytes takes no steward; "
             "store it as a document"
         )
+    return heads
 
 
 _UNAVAILABLE = "{key} is unavailable for review"
@@ -761,11 +848,15 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
         rows = await store.target_events(org, ns, *target, 1)
     own = [r for r in rows if r["target_kind"] == target[0]]
     assigned = next((_event_assignment(r) for r in own if r["event"] == "assign"), None)
+    unassigned = (
+        f"{key} is not under stewardship; a namespace admin assigns a review interval first"
+    )
     if assigned is None or assigned.review_every_days == 0:
-        raise ValidationError(
-            f"{key} is not under stewardship; a namespace admin assigns a review interval first"
-        )
-    live = (await _heads(org, ns, [target]))[target]
+        raise ValidationError(unassigned)
+    live = (await _heads(org, ns, [target])).get(target)
+    if live is None:
+        # A head the caller's label scope hides answers as a target nobody assigned.
+        raise ValidationError(unassigned)
     if live.unavailable is not None:
         raise ValidationError(_UNAVAILABLE.format(key=key))
     fallback = _fallback(rows)

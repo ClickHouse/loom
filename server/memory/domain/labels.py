@@ -32,6 +32,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
 from server.core import label_scope, set_ids
+from server.core.errors import LabelledCopyRefusedError
 from server.core.label_scope import (
     PERSON_ENTRY_PREFIX,
     LabelScope,
@@ -41,7 +42,7 @@ from server.core.label_scope import (
 )
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
-from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, SERVICE_ACCOUNT
+from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, bot_of
 
 WriterRule = Literal["bot", "person"]
 WriterKind = Literal[
@@ -105,16 +106,9 @@ class Principal:
 
     @property
     def bot_name(self) -> str:
-        """The registered name of the bot whose family this is; '' for none."""
-        return bot_name_of(self.family)
-
-
-def bot_name_of(family: str) -> str:
-    """The registered name of the bot a run family is (`x` for `sa:x` and its agents
-    `sa:x:<agent>`); '' for a family that is no bot."""
-    if not family.startswith(SERVICE_ACCOUNT):
-        return ""
-    return family.removeprefix(SERVICE_ACCOUNT).partition(":")[0]
+        """The registered name of the bot whose family this is (`x` for `sa:x` and its
+        agents `sa:x:<agent>`); '' for a family that is no bot."""
+        return bot_of(self.family)
 
 
 def writer_of(claims: Claims | None) -> tuple[WriterRule, WriterKind]:
@@ -180,7 +174,7 @@ def token_run_key(p: Principal, audience: str) -> str:
 
 # --- Computing a write's label ------------------------------------------------------------
 
-Declaration = Literal["", "external", "complete"]
+Declaration = Literal["", "external", "implicit", "complete"]
 RefusalReason = Literal[
     "derived_from_mirror", "label_too_wide", "derivation_required", "derivation_pending"
 ]
@@ -197,8 +191,10 @@ class Evidence:
     (`cited_run`, accepted when `cited`), and the audiences of one a companion writer cites
     (`cited_audiences`); the entries the readable `derived_from` items contribute; the
     declared `labels` (`declared`, sent when `labels_given`, `[]` included), of which
-    `unread` are those of namespaces the writer does not read; the audience the write is
-    made for (`request_audience`); and `derived_from_complete` (`complete`)."""
+    `unread` are those of namespaces the writer does not read; whether that `[]` is an
+    ingest op's own, given only when no run of the write recorded a read (`implicit`); the
+    audience the write is made for (`request_audience`); and `derived_from_complete`
+    (`complete`)."""
 
     run: tuple[str, ...] = ()
     run_recorded: bool = False
@@ -215,6 +211,7 @@ class Evidence:
     declared: tuple[str, ...] = ()
     labels_given: bool = False
     unread: tuple[str, ...] = ()
+    implicit: bool = False
     request_audience: str = ""
     complete: bool = False
 
@@ -258,13 +255,14 @@ class LabelSet:
     """A write's label: the entries a reader must hold, the removal entries
     ('<ns>#<inc>:<rule>') of what the removal rules dropped, the writer rule and kind
     (`NOT_COMPUTED` for a label no write computed), the declaration it rests on
-    (`external` for content from outside Loom, `complete` for one built from its
-    declarations alone), whether it was computed (`checked`; false with
-    `unchecked_reason` when the write is stored without one), and the run and items it
-    cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`). The write's audit row keeps
-    those, the namespaces only the bot's token run read, left out because its run recorded
-    reads (`token_run_excluded`), those its runs read that a declared-complete label leaves
-    out (`excluded_reads`), and the bot a public client's delegation reads for (`act`)."""
+    (`external` for content from outside Loom, `implicit` for an ingest write whose runs
+    recorded no read, `complete` for one built from its declarations alone), whether it
+    was computed (`checked`; false with `unchecked_reason` when the write is stored without
+    one), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
+    The write's audit row keeps those, the namespaces only the bot's token run read, left
+    out because its run recorded reads (`token_run_excluded`), those its runs read that a
+    declared-complete label leaves out (`excluded_reads`), and the bot a public client's
+    delegation reads for (`act`)."""
 
     entries: tuple[str, ...]
     reach_removed: tuple[str, ...]
@@ -385,6 +383,9 @@ def compute(
                 return Refusal("derivation_required")
             if not entries and not persons:
                 declaration = "external"
+    if ev.implicit and not ev.complete and not ev.declared:
+        # An ingest write's own `labels: []`, given only when no run of it recorded a read.
+        declaration = "implicit"
     kept = {entry_namespace(e) for e in entries}
     return LabelSet(
         tuple(sorted({*entries, *persons})),
@@ -603,3 +604,18 @@ def stored_label(replaced: RowLabel, computed: LabelSet | None) -> LabelSet | No
         writer_kind=NOT_COMPUTED,
         checked=False,
     )
+
+
+def refuse_labelled_copy(row: object, op: str, *, into: str | None) -> None:
+    """Refuse `op`'s copy of `row` into `into` when the copy would be served wider than
+    `row` is, or carry a removal out of its namespace (`label_scope.copy_widens`): the
+    copy is stored in the destination itself, whose reads check no label set, and whose
+    removal summary lists none of the row's removals, so a removal would never lapse
+    there. `into` None: a store with no label columns, `memory.promote`'s. `derived_from_run`
+    alone is no label: no read checks it."""
+    if label_scope.copy_widens(row, into):
+        raise LabelledCopyRefusedError(
+            f"{op} refuses a memory written from reads of other namespaces or carrying a "
+            "removal: it is served only to readers those namespaces allow, and a copy "
+            "elsewhere carries no such check."
+        )

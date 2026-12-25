@@ -13,6 +13,9 @@
    peer is rejected with 409 PINNED_CONFLICT — pinned is a write-time
    invariant, not a UI badge.
 
+A row past its expiry or its validity, which no search serves, is no peer, pinned or not,
+and a write that is past its own is always clear.
+
 A write merges into, or is a duplicate of, only a peer served in every repository the
 write would be (`fact_scope.covers_repositories`); a peer that says the same and is not
 disputes nothing either, and refuses nothing when it is pinned. A decided write is no
@@ -65,7 +68,7 @@ from server.memory.domain.conflicts import (
     query_max_distance,
     same_content_words,
     substitution_result,
-    templated_substitution,
+    updates_value,
 )
 from server.memory.domain.memory_types import (
     JUDGED_ALONE_TYPES,
@@ -235,8 +238,8 @@ async def same_key_mark(
     so the resolver judges the pair (as bulk writes do). Not under `newest_wins`, which
     retires the older row itself, nor `append_only`, nor for the anonymous user
     (`keys_held_elsewhere`), nor for a row judged alone (a definition, requirement,
-    hypothesis or experiment), whose key is its identity, nor for an undecided row or a
-    distilled event, which disputes nothing. `namespace`: where the row is stored; a row
+    hypothesis or experiment), whose key is its identity, nor for a row that disputes nothing
+    (`memory_stage.disputes_nothing`). `namespace`: where the row is stored; a row
     in a derived shadow, whose rows the resolver never reads, is owed nothing. One query;
     fail-open."""
     from server.memory.app.key_supersession import keys_held_elsewhere
@@ -250,7 +253,7 @@ async def same_key_mark(
     if judged_alone(memory_row):
         return None  # its key is its identity: nothing to judge
     if memory_stage.disputes_nothing(memory_row):
-        return None  # an undecided row or a distilled event: nothing to judge
+        return None
     try:
         ch = get_client()
         policy = policy or await namespace_conflict_policy(org, namespace, ch=ch)
@@ -326,7 +329,7 @@ async def nearest_peer_rows(
     codes-first (a bare distance ORDER BY + LIMIT and `vector_search_settings()`),
     guarded on `embedding.size0` — `length(embedding)` decodes the full-precision
     column and turns codes-first off. Stage B reads the candidates inside `max_dist` by
-    sort key under `FINAL` and applies the row-side filters (type, status, tombstone),
+    sort key under `FINAL` and applies the row-side filters (type, status, tombstone, end),
     which is where the two tables can disagree (vectors of non-live rows, live rows
     whose vector says otherwise). When every candidate is dead, of another type or of
     another scope key, the write weighs fewer peers than `limit`: the read never widens
@@ -436,6 +439,7 @@ def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
         "session_id": r["session_id"],
         "run_id": r.get("run_id") or "-",
         "valid_at": r.get("valid_at"),
+        "source_class": str(r.get("source_class") or ""),
         "undecided": memory_stage.row_stage(r) == "undecided",
         **({} if tags is None else {"scope_tags": fact_scope.scope_tag_subset(tags)}),
     }
@@ -552,6 +556,7 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
         value=str(r.get("value") or ""),
         run_id=str(r.get("run_id") or "-"),
         valid_at=_as_datetime(r.get("valid_at")),
+        source_class=str(r.get("source_class") or ""),
         undecided=bool(r.get("undecided")),
         scope_tags=tuple(r.get("scope_tags") or ()),
         namespace=str(r.get("namespace") or ""),
@@ -561,23 +566,21 @@ def _peer_of(r: dict[str, Any]) -> ConflictPeer:
 async def _substitution_verdict(
     peers: list[ConflictPeer],
     *,
+    near: list[ConflictPeer],
     new_value: str,
+    new_key: str,
     new_valid_at: datetime | None,
     resolved_policy: str | None,
     org: str,
     namespace: str,
 ) -> ConflictResult | None:
-    """The verdict for peers that are templated substitutions of the new value
-    under `newest_wins`, or None when there are none or the policy is another."""
-    # The shape alone pairs two attributes of one subject ("X is 28 years old" /
-    # "X is a software engineer"); the update shape must also hold: the same
-    # subject and predicate, a different object.
-    from server.memory.domain.triples_follow_rows import object_substitution
-
+    """The verdict for peers whose value the new one updates (`updates_value`)
+    under `newest_wins`, or None when there are none or the policy is another. `near`: the
+    peers the write would be a `conflict` with. A `conflict` names them all; beside a
+    `refines`, one it does not replace stays live, unflagged. Either way the conflict
+    resolver is owed the pair of one whose value the write does not update."""
     subst = [
-        p
-        for p in peers
-        if templated_substitution(new_value, p.value) and object_substitution(p.value, new_value)
+        p for p in peers if updates_value(p.value, new_value, old_key=p.memory_key, new_key=new_key)
     ]
     if not subst:
         return None
@@ -592,11 +595,14 @@ async def _substitution_verdict(
     if policy != "newest_wins":
         return None
     result = substitution_result(subst, peers, new_valid_at=new_valid_at)
+    disputed = [p for p in near if p not in subst]
+    result = dataclasses.replace(result, disputed=disputed, review=bool(disputed))
     if result.verdict != "conflict":
         return result
-    # A conflict names no undecided peer; with none left, steps 3a and 3b decide.
-    disputed = [p for p in result.peers if not p.undecided]
-    return dataclasses.replace(result, peers=disputed) if disputed else None
+    # `near` holds no undecided peer; with no updated one in it, steps 3a and 3b decide.
+    if not any(p in subst for p in near):
+        return None
+    return dataclasses.replace(result, peers=near)
 
 
 async def _read_peers(
@@ -675,6 +681,7 @@ async def check_on_commit(
     write_scope: tuple[str, ...],
     write_tags: Sequence[str] = (),
     undecided: bool = False,
+    ended: bool = False,
     label_set_id: int = 0,
 ) -> ConflictResult:
     """Run the 4-step algorithm. Caller raises 409 on verdict=='rejected'
@@ -687,6 +694,9 @@ async def check_on_commit(
 
     `write_tags`, `undecided`: the new row's tags and whether it reads undecided
     (`memory_stage`): which peers may stand for it.
+    `ended`: the new row is past its end as it is written (`memory_stage.row_ended`: a fact
+    stored as over, or a save that only ends one). No search serves it, so it is clear and
+    reads no peer.
     `label_set_id`: the label set the new row is stored with (0: unlabelled). Only rows
     whose readers are the write's are peers: the namespace's own rows, and for a labelled
     write the shadow rows of its own set (`label_scope.beside_write`).
@@ -722,7 +732,7 @@ async def check_on_commit(
     if not new_embedding:
         return ConflictResult(verdict="clear", peers=[])
 
-    if memory_type in JUDGED_ALONE_TYPES:  # judged against no row under another key
+    if ended or memory_type in JUDGED_ALONE_TYPES:  # judged against no row under another key
         return ConflictResult(verdict="clear", peers=[])
     resolved_policy = await _policy_before_gate(resolved_policy, org, namespace)
     if resolved_policy == APPEND_ONLY_POLICY:  # no verdict against a peer
@@ -880,7 +890,9 @@ async def _verdict_on(
     # Deterministic.
     substituted = await _substitution_verdict(
         peers,
+        near=[p for p in disputed if p.similarity >= threshold and not same_fact(p)],
         new_value=new_value,
+        new_key=memory_key,
         new_valid_at=new_valid_at,
         resolved_policy=resolved_policy,
         org=org,
@@ -1034,6 +1046,7 @@ async def apply_refines(
     reason: str = "",
     follows: list[Follow] | None = None,
     refused: list[str] | None = None,
+    replaced: list[ConflictPeer] | None = None,
     flagged: set[str] | None = None,
     by_decision: bool = False,
 ) -> int:
@@ -1050,7 +1063,8 @@ async def apply_refines(
     (`auto_resolution`): into `record_into` (reason -> entries) when the caller
     writes one record for many verdicts (a bulk write), else beside the response,
     under `reason` (default `newest_wins_contradiction`), the retired pairs added to
-    `follows` for the caller to follow once its relations are in.
+    `follows` for the caller to follow once its relations are in. Those peers are added to
+    `replaced`: a locked one, or one only a person may retire, stays live and is in no list.
 
     A peer whose standing is above the new row's (`server.memory.domain.standing`) is
     not retired: the pair is flagged for review, unless stored in a derived shadow, and
@@ -1152,6 +1166,9 @@ async def apply_refines(
             flagged |= landed
         if refused is not None:
             refused.extend(str(r.memory_id) for r in tracker.outranked)
+        if replaced is not None:
+            gone = {v["memory_id"] for v in retired}
+            replaced.extend(p for p in refined_peers if p.memory_id in gone)
         if record_into is not None:
             record_into.setdefault(reason, []).extend(retired)
         else:
@@ -1550,13 +1567,14 @@ def trim_peers(
 def _live_peer(row: Mapping[str, Any]) -> bool:
     """Whether a stored row is live as a peer: not deleted, with a search document (a 'high'
     row is never a peer, so its value never reaches the LLM, and a redacted one holds no
-    value), active or conflicted."""
+    value), active or conflicted, and not past its end (`memory_stage.row_ended`)."""
     from server.memory.store import pg_memory
 
     return (
         row.get("tombstoned_at") is None
         and pg_memory.embedded(row)
         and str(row.get("status") or "active") in ("active", "conflicted")
+        and not memory_stage.row_ended(row)
     )
 
 

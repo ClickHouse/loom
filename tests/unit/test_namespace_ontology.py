@@ -28,9 +28,17 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceRegisterOntologyInput,
     OntologyKind,
 )
+from server.identity.api.models_namespace_tune import NamespaceTuneInput, TuneEvidence
 from server.identity.api.models_ontology_inherited import NamespaceSetInheritedOntologyInput
-from server.identity.app import code_refs, ontology_inherited, ontology_lease, ontology_refs
+from server.identity.app import (
+    code_refs,
+    namespace_tune_ontology,
+    ontology_inherited,
+    ontology_lease,
+    ontology_refs,
+)
 from server.identity.app import namespace_ontology as onto
+from server.identity.app.namespace_tune import TuneRun
 from server.identity.domain import ontology_layers, relation_map, relations
 from server.identity.domain.type_tree import TypeLookup
 from server.identity.domain.vocabulary import (
@@ -159,6 +167,7 @@ class Ontology:
                 for r in self._scoped(params)
                 if r["status"] == "accepted"
                 or r["kind"] == "relation_verb"
+                or (r["kind"], r["status"]) == ("entity_type", "pending")
                 or (r["kind"], r["name"]) in keys
             ],
         )
@@ -338,6 +347,8 @@ async def test_a_registration_stores_every_relation_field(
         "ever_accepted": 1,
         "entity_spec": "",
         "derived_json": "",
+        "parent_type": "",
+        "source": "",
     }
     assert out.previous is not None and out.previous.origin == "seed"
     assert (out.previous.inverse, out.previous.created_by) == ("fixed_by", "")
@@ -3342,6 +3353,29 @@ async def test_a_filtered_list_counts_the_accepted_entity_types(table: Ontology)
     }
 
 
+async def test_a_list_with_counts_counts_every_accepted_entity_type(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the counts miss an accepted type the filter leaves out of the entries,
+    or are read for a list that did not ask for them."""
+    from server.memory.app import type_filter
+
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def counts(org: str, namespace: str, accepted: Any) -> dict[str, int]:
+        asked.append((org, namespace, sorted(accepted)))
+        return {"account": 0, "customer": 7}
+
+    monkeypatch.setattr(type_filter, "type_counts", counts)
+    await _held(table, "customer")
+    await _held(table, "account")
+    await _held(table, "lead", status="pending")
+    out = await _listed(kind="entity_type", status="pending", counts=True)
+    assert out.type_counts == {"account": 0, "customer": 7}
+    assert asked == [("acme", "eng", ["account", "customer"])]
+    assert (await _listed()).type_counts is None and len(asked) == 1
+
+
 async def test_the_list_says_which_entries_agents_are_told(
     table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3485,6 +3519,67 @@ async def test_a_save_over_a_seed_relation_hidden_since_it_was_read_is_told_who_
     )
 
 
+def _draft_writes(name: str) -> tuple[Any, Any]:
+    """The accept and the reject of a tune draft of entity type `name`, as the register
+    reads each."""
+    run = TuneRun(NamespaceTuneInput(org="acme", namespace="eng"))
+    draft = namespace_tune_ontology.ontology_draft(
+        run,
+        "entity_type",
+        name,
+        "",
+        title="t",
+        rationale="r",
+        evidence=TuneEvidence(),
+        limits="",
+        refs=[],
+    )
+    assert draft.reject is not None
+    accept, reject = (
+        NamespaceRegisterOntologyInput(**write.args) for write in (draft.apply, draft.reject)
+    )
+    return accept, reject
+
+
+async def test_a_tune_draft_is_refused_over_an_entry_stored_since_and_a_repeat_writes_nothing(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an accept or a reject sent from drafts read earlier stores over the entry
+    another admin registered since: both writes name the state the draft was read at."""
+    accept, reject = _draft_writes("customer")
+    _as(monkeypatch, "ann@example.com")
+    await _entity(name="customer", status="pending", description="Pays us.")
+    _as(monkeypatch, "bob@example.com")
+    clock[0] += timedelta(minutes=1)
+    for write in (accept, reject):
+        with pytest.raises(PreconditionFailedError) as moved:
+            await onto.handle_namespace_register_ontology(write)
+        assert (moved.value.extra["reason"], moved.value.extra["changed_by"]) == (
+            "ontology_entry_moved",
+            "ann@example.com",
+        )
+    (held,) = table.final()
+    assert (held["status"], held["description"], held["created_by"]) == (
+        "pending",
+        "Pays us.",
+        "ann@example.com",
+    )
+    assert len(table.ch.inserted("namespace_ontology")) == 1
+    # A name the namespace stores nothing of: the accept lands, its repeat writes nothing,
+    # and a reject after it is refused over the accepted entry.
+    accept, reject = _draft_writes("vendor")
+    assert (await onto.handle_namespace_register_ontology(accept)).written
+    assert (await onto.handle_namespace_register_ontology(accept)).written is False
+    with pytest.raises(PreconditionFailedError) as moved:
+        await onto.handle_namespace_register_ontology(reject)
+    assert moved.value.extra["changed_by"] == "bob@example.com"
+    assert [(r["name"], r["status"]) for r in table.final()] == [
+        ("customer", "pending"),
+        ("vendor", "accepted"),
+    ]
+    assert len(table.ch.inserted("namespace_ontology")) == 2
+
+
 async def test_the_audit_row_of_a_save_that_wrote_nothing_says_so(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
@@ -3622,7 +3717,8 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
     with pytest.raises(ValidationError) as refused:
         await _register(name="is_a", status="pending")
     assert refused.value.message == (
-        "Not registered: is_a would be stored as 'a'. Use instance_of or kind_of."
+        "Not registered: is_a would be stored as 'a'. Use instance_of or kind_of, or set a "
+        "parent type on the entity type."
     )
     assert (refused.value.extra["reason"], refused.value.extra["field"]) == (
         "relation_name_unstorable",
@@ -3650,7 +3746,11 @@ async def test_a_spelling_stored_as_another_verbs_or_as_no_verb_is_refused(
 @pytest.mark.parametrize(
     ("fields", "said"),
     [
-        ({"name": "is"}, "is would be stored as ''. Use instance_of or kind_of."),
+        (
+            {"name": "is"},
+            "is would be stored as ''. Use instance_of or kind_of, or set a parent type on the "
+            "entity type.",
+        ),
         (
             {"name": "has"},
             "has would be stored as '', and a stored verb needs two characters or more.",

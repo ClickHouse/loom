@@ -425,10 +425,16 @@ def test_loom_knowledge_sync_without_the_embedders_key_prints_one_line_and_exits
     """A sync pass catches each write's failure and holds on an embedder without its key
     as on one that does not answer: the command refuses before the pass, with the
     refusal and exit 2, where it would print an embedder hold and exit 1. Fails with the
-    check in `_cmd_sync` removed."""
+    check in `_cmd_sync` removed, or with the revocation list or the signing keyring read
+    ahead of it."""
+    from server import boot
     from server.cli import app as cli_app
 
+    async def snapshots() -> list[object]:
+        raise AssertionError("no token state is read without an embedder")
+
     _stub_embedding_command(monkeypatch, lambda: None)
+    monkeypatch.setattr(boot, "start_token_snapshots", snapshots)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
     argv = ["knowledge", "sync", "--org", "acme", "--namespace", "repo"]

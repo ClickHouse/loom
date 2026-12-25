@@ -2164,6 +2164,24 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerPutOutput>, crate::CallFailure> {
         self.call("knowledge.source.worker.put", &request, options)
     }
+    /// Call `knowledge.source.worker.put_batch`.
+    pub fn knowledge_source_worker_put_batch(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutBatchInput,
+    ) -> Result<crate::KnowledgeSourceWorkerPutBatchOutput, crate::Error> {
+        self.knowledge_source_worker_put_batch_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.put_batch` with per-request options and metadata.
+    pub fn knowledge_source_worker_put_batch_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerPutBatchInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerPutBatchOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker.put_batch", &request, options)
+    }
     /// Call `knowledge.source.worker.put_identities`.
     pub fn knowledge_source_worker_put_identities(
         &self,
@@ -5180,6 +5198,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceRegisterCategoryOutput>, crate::CallFailure> {
         self.call("namespace.register_category", &request, options)
     }
+    /// Call `namespace.remove_category`.
+    pub fn namespace_remove_category(
+        &self,
+        request: crate::NamespaceRemoveCategoryInput,
+    ) -> Result<crate::NamespaceRemoveCategoryOutput, crate::Error> {
+        self.namespace_remove_category_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.remove_category` with per-request options and metadata.
+    pub fn namespace_remove_category_with_options(
+        &self,
+        request: crate::NamespaceRemoveCategoryInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceRemoveCategoryOutput>, crate::CallFailure> {
+        self.call("namespace.remove_category", &request, options)
+    }
     /// Call `namespace.list_categories`.
     pub fn namespace_list_categories(
         &self,
@@ -5503,6 +5538,23 @@ impl crate::blocking::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::NamespaceOntologyVerbsOutput>, crate::CallFailure> {
         self.call("namespace.ontology_verbs", &request, options)
+    }
+    /// Call `namespace.export_ontology`.
+    pub fn namespace_export_ontology(
+        &self,
+        request: crate::NamespaceExportOntologyInput,
+    ) -> Result<crate::NamespaceExportOntologyOutput, crate::Error> {
+        self.namespace_export_ontology_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.export_ontology` with per-request options and metadata.
+    pub fn namespace_export_ontology_with_options(
+        &self,
+        request: crate::NamespaceExportOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceExportOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.export_ontology", &request, options)
     }
     /// Call `mentor.brief`.
     pub fn mentor_brief(

@@ -682,6 +682,13 @@ export interface SourceAssignment {
   /** The `preview_sha256` of this assignment's preview: confirms a switch to
    *  `namespace`, which widens who reads the copies. */
   preview_sha256?: string;
+  /** Of a `table` or `push` source: the webhook_id of a namespace webhook that takes
+   *  `source.erasure_notice`, told when an erasure removes the source's documents; ""
+   *  clears it. Left out, the source keeps its own. */
+  owner_webhook?: string;
+  /** Of a `table` or `push` source: its documents are produced from Loom reads, so each
+   *  declares what it came from. Left out, the source keeps its own. */
+  derived?: boolean;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the
@@ -760,6 +767,8 @@ export interface WorkerAccountChoice {
   approved_team_access: boolean;
   /** Who creates an account on the profile; a server that does not say reads as `operator`. */
   authorization?: "person" | "operator";
+  /** Whether the profile's worker enrolls accounts; absent from a server that does not say. */
+  enrollment_configured?: boolean;
   account_linked: boolean;
   connection_id?: string | null;
   /** Exact decimal text; "0" when the caller has no account. */
@@ -801,6 +810,63 @@ export function disconnectWorkerAccount(
     { org, namespace, worker_id: workerId, profile_digest: profileDigest },
     opts.signal,
   );
+}
+
+export interface WorkerEnrollResult {
+  status: "ok" | "denied" | "overloaded" | "timeout" | "unavailable";
+}
+
+/** Enroll the connection an operator provisions for the caller on one approved profile.
+ *  The generation is the typed decimal text: a number would round one above 2^53. Like
+ *  the link and the unlink below, the call takes no abort signal, since the server may
+ *  have applied a write whose answer the caller stopped waiting for, and no idempotency
+ *  key. */
+export function enrollWorkerAccount(
+  org: string,
+  namespace: string,
+  account: { workerId: string; profileDigest: string; connectionId: string; connectionGeneration: string },
+): Promise<WorkerEnrollResult> {
+  return post("/v1/knowledge.source.worker_enroll", {
+    org,
+    namespace,
+    worker_id: account.workerId,
+    profile_digest: account.profileDigest,
+    connection_id: account.connectionId,
+    connection_generation: account.connectionGeneration,
+  });
+}
+
+export interface WorkerLinkResult {
+  status: "ok" | "denied" | "overloaded" | "unavailable";
+}
+
+/** Read the team source `name` through the caller's own account `connectionId`. */
+export function linkWorkerSource(
+  org: string,
+  namespace: string,
+  name: string,
+  connectionId: string,
+): Promise<WorkerLinkResult> {
+  return post("/v1/knowledge.source.worker_link", { org, namespace, name, connection_id: connectionId });
+}
+
+/** End the caller's own link to the worker source `name`, or, with `reader`, the links of
+ *  that reader, which the server takes from a collection administrator. `ok` says none of
+ *  them is active, whether or not this call ended one. A reader that is given is sent as
+ *  it is, an empty one included, which the server refuses: only a call that passes no
+ *  reader is the caller's own unlink. */
+export function unlinkWorkerSource(
+  org: string,
+  namespace: string,
+  name: string,
+  reader?: string,
+): Promise<WorkerLinkResult> {
+  return post("/v1/knowledge.source.worker_unlink", {
+    org,
+    namespace,
+    name,
+    ...(reader === undefined ? {} : { reader }),
+  });
 }
 
 /** One worker profile the operator provisions for the organization, or a stored approval

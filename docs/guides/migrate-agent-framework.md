@@ -102,8 +102,8 @@ addresses ([live queries](../features/live-queries.md#call-an-operation)).
 ## 5. Move memory stores
 
 Export each memory store as JSON lines, one memory a line, with `value` and, as each row
-has them, `tags`, `valid_at`, `valid_to`, `source_trace`, `category` and `sensitivity`.
-Then:
+has them, `tags`, `valid_at`, `valid_to`, `source_trace`, `category` and `sensitivity`. A
+bot that imports gives each row `labels: []`, content from outside Loom. Then:
 
 1. `loom memory import --dry-run` makes every check of `memory.import` and writes
    nothing. It prints the rows, the duplicates and the rows held for a credential, which
@@ -220,14 +220,15 @@ will read the post ([choosing an audience](audience-scoped-retrieval.md#choosing
 
 ## 12. Write under labels
 
-Three writes compute a label: `memory.set`, `memory.pin` and `knowledge.upsert`. A bot's
-write through one of them carries the namespaces of what its run read, so the row is
-served only to readers of all of them
+Six writes compute a label: `memory.set`, `memory.pin`, `knowledge.upsert` and the
+working-memory writes `working_memory.set`, `working_memory.append` and
+`working_memory.replace`. A bot's write through one of them carries the namespaces of what
+its run read, so the row is served only to readers of all of them
 ([labelling a write from its run](../features/runs.md#labelling-a-write-from-its-run)).
 Every other write of content, such as `memory.import`, `memory.bulk_set` or
 `knowledge.add`, is stored unlabelled and served to every reader of the target
 ([declaring what a write came from](headless-bots.md#declaring-what-a-write-came-from)),
-so a bot writes what it derived from Loom reads through the three.
+so a bot writes what it derived from Loom reads through them.
 
 - Begin one run per workflow run with `run.begin`, never one per token, and pass
   `parent_run` to the `run.begin` of each stage started as a new process.
@@ -279,16 +280,17 @@ and a read by a bot that can write with nothing the read found reaching the bot.
 sent again after `Retry-After`.
 
 A bot's write that declares nothing after reading nothing is refused 422
-`derivation_required` by `memory.pin` and `knowledge.upsert`, and stored by `memory.set`,
-which is stable. `memory.set` stores it without a label, so every reader of the target is
-served it, and answers `label_checked: false` with `label_unchecked_reason`
-`derivation_required`. A client treats that answer as the 422. `labels: []` after the run
-read another namespace is refused 422 `derivation_required` by all three.
+`derivation_required` by `memory.pin`, `knowledge.upsert`, `working_memory.append` and
+`working_memory.replace`, and stored by `memory.set` and `working_memory.set`, which are
+stable. They store it without a label, so every reader of the target is served it, and
+answer `label_checked: false` with `label_unchecked_reason` `derivation_required`. A
+client treats that answer as the 422. `labels: []` after the run read another namespace is
+refused 422 `derivation_required` by all six.
 
 **Surface:** `run.begin` (`parent_run`), `memory.set`, `memory.pin` and
 `knowledge.upsert` (`labels`, `derived_from`, `derived_from_run`, `derived_from_complete`,
-`label_checked`, `label_unchecked_reason`, `input_namespaces`), and `require_write_labels`
-and `coalesce_sets`.
+`label_checked`, `label_unchecked_reason`, `input_namespaces`), the working-memory writes
+(the same fields but `derived_from`), and `require_write_labels` and `coalesce_sets`.
 
 ## What stays with the framework
 
@@ -374,6 +376,9 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `memory.pin`                     | op      | `loom_op`             | 12      |
 | `memory.bulk_set`                | op      | —                     | 12      |
 | `knowledge.add`                  | op      | `loom_op`             | 12      |
+| `working_memory.set`             | op      | `loom_op`             | 12      |
+| `working_memory.append`          | op      | `loom_op`             | 12      |
+| `working_memory.replace`         | op      | `loom_op`             | 12      |
 | `mcp_reply_max_chars`            | setting | —                     | 2       |
 | `mcp_toolset`                    | setting | —                     | 2       |
 | `identity_members_in_per_minute` | setting | —                     | 11      |

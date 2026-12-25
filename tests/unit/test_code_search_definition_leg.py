@@ -1958,6 +1958,19 @@ def _search(repo: _Repo, query: str, *, top_k: int = 5, **kw: Any) -> Any:
         )
 
 
+def test_active_paths_change_the_served_window_without_extra_reads() -> None:
+    repo = _Repo()
+    query = "how does quota enforcement work"
+    plain = _search(repo, query)
+    focused = _search(repo, query, focus_paths=["src/b.cpp"])
+    assert repo.calls == []
+    assert focused.retrieval_confidence == plain.retrieval_confidence
+    assert [u.unit_id for u in plain.units] == ["a", "c", "b"]
+    assert [u.unit_id for u in focused.units] == ["a", "b", "c"]
+    assert {u.unit_id: u.score for u in focused.units} == {u.unit_id: u.score for u in plain.units}
+    assert focused.retrieval_work["focus_swaps"] == 1
+
+
 def test_a_query_of_plain_words_adds_no_reads() -> None:
     repo = _Repo()
     res = _search(repo, "how does quota enforcement work")

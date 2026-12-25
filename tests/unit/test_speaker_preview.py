@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from loom.erasure import speaker_request_from_preview
 from pydantic import ValidationError as PydanticValidationError
 
 from server.auth import authz, sharing
@@ -513,6 +514,16 @@ def _ana(ns: str = "eng", uri: str = "zoom://1/a", **kw: Any) -> Doc:
 
 async def _preview(world: World, caller: AuthInfo | None = NS_ADMIN, **kw: Any) -> Any:
     return await sp.speaker_preview(_input(**kw), caller=caller)
+
+
+def built_uid_hashes(identifiers: dict[str, Any], answer: Any) -> list[str]:
+    """The upstream id hashes of the request `speaker_request_from_preview` builds from
+    the answer to a preview of `identifiers`: what the confirmation of it judges the
+    copies earlier erasures left by. ValueError when it names the person by nothing."""
+    preview = {"request": {"identifiers": identifiers}, "answer": answer.model_dump(mode="json")}
+    body = speaker_request_from_preview(preview, requester="ops@acme.com")
+    uids = json.loads(body["scope_value"])["identifiers"].get("upstream_ids") or []
+    return sorted(person_hash(ORG, "uid", u) for u in uids)
 
 
 # ============================================================
@@ -1502,15 +1513,18 @@ async def test_each_page_hands_its_rows_to_the_writer_before_the_next_page_loads
 async def test_a_namespace_answered_with_nothing_listed_keeps_its_marker(world: World) -> None:
     out = await _preview(world)
     assert out.namespaces[0].documents == []
-    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_NAMESPACE, "eng", "")]
+    assert sorted(k[1:] for k in world.record) == [
+        (speaker_items.PREVIEW_NAMESPACE, "eng", ""),
+        (speaker_items.PREVIEW_PERSON, "", ""),
+    ]
 
 
-async def test_a_namespace_left_unchecked_writes_no_record(world: World) -> None:
+async def test_a_namespace_left_unchecked_writes_only_the_person_row(world: World) -> None:
     world.docs = [_ana()]
     world.owed_too_many = {"eng"}
     out = await _preview(world)
     assert out.unchecked_namespaces == ["eng"]
-    assert world.record == {}
+    assert [k[1:] for k in world.record] == [(speaker_items.PREVIEW_PERSON, "", "")]
 
 
 async def test_the_record_keeps_every_decision_listed_past_its_cap_or_outside(

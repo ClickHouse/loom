@@ -11,9 +11,11 @@ behind; it runs the export and import below in one command.
 import` lands the bundle in another deployment, by a plan the operator reviews first.
 Run both with the CLI where each deployment's servers run, with their settings, or ask
 the servers to run them
-([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). To
-move a whole deployment onto other stores, see
-[moving a deployment to other stores](deployment-moves.md) instead.
+([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). On
+Loom Lite the CLI also takes
+[the sealing root Lite starts with](backup-and-recovery.md#restoring-lite),
+which opens the model settings saved in the dashboard. To move a whole deployment onto
+other stores, see [moving a deployment to other stores](deployment-moves.md) instead.
 
 Consolidation joins deployments of one type and one version. Before a team's deployment is
 absorbed or merged, it runs the release the central deployment runs, on the type the central
@@ -110,7 +112,7 @@ write of their grants.
 | What it needs                 | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The same version on both      | the rows are copied as stored: each store's migration ledger is compared, and the older side upgrades first                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| This deployment rolled out    | the last pass refuses while a replica of this deployment runs below migration 405 or no heartbeat is read, and is run again after the rollout: it lands the orgs' bots with their flags, which a build before the flags leaves out of a bot's tokens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| This deployment rolled out    | the last pass refuses while a replica of this deployment runs below migration 420 or no heartbeat is read, and is run again after the rollout: it lands the orgs' bots with their flags, which a build before the flags leaves out of a bot's tokens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | One type on both              | both on ClickHouse, or both on ClickHouse and Postgres, whose Postgres the absorb reads with `--from-postgres`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | The team's stores as they are | a team's deployment that a [deployment move](deployment-moves.md) took to other stores is absorbed from those: the stores it left hold its copy of the move's time, and the absorb refuses them, naming where it went. So are stores whose every org another deployment's absorb took, and the orgs such an absorb took while the team kept others: absorb those from that deployment. Where an absorb of them here landed before the move or that absorb, or committed its Postgres copy, and the team's stores did not refuse its orgs since, both deployments serve those orgs, and the refusal names them: keep each org on one and delete it on the other with `org.delete`, and absorb from where they went the team's other orgs, which the refusal names, leaving out those an absorb landed here. Under the Postgres authority, a `--from-postgres` whose deployment or epoch is not its ClickHouse's is refused: name the Postgres the team's servers use now |
 | Orgs that are new here        | each team's org lands under its own name; to merge into an org that exists, or to rename one, use `loom instance merge`; an org with any row here (a token minted here for it left one) is refused too; so is an org another team's absorb brings here before it lands, which no merge, import or new org may take meanwhile: bring yours under another name with `loom instance merge --from-env <the team's settings file> --org <org>=<name>` and the others with `--org`, and one the team took on after its absorb began is also deleted on the team's deployment (suspended with `org.update`, deleted with `org.delete` and `immediate`, and the absorb run again once `org.get` reads it `deleted`); under the Postgres authority, where an absorb brings every org and the team's deployment lets none go, merge all of the team's orgs instead                                                                                                                |
@@ -311,18 +313,24 @@ there.
 
 ## What moves
 
-| Moves                                                                                                                                                             | Stays behind                                                                                                                                                                                                                                                                                           |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Memory namespaces, with their settings, per-type settings, policies, guide and identity decisions on names                                                        | Code-index and mirror namespaces, and collections: the target indexes the repositories again                                                                                                                                                                                                           |
-| Password accounts, with their argon2id hash, so the person signs in with their old password, and single sign-on accounts with their links under `sso_same_issuer` | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                                                                                                                                                        |
-| Live grants, under the mapped subjects, with the import as `granted_by`                                                                                           | Pending join requests, open invitations (`grants.invite` links: an admin invites again on the target), revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                                                                  |
-| Blacklist entries, before any content, each on the created namespaces it reaches                                                                                  | Conversations, session briefs, tasks, promoted shared memories, records, memory evidence, working memory blocks, memory links, category assignments and entity types: the manifest counts them per namespace                                                                                           |
-| Deletion refusals, after the content, so the target refuses what the source deleted                                                                               | Extraction policies (the org's own too), the conflict allowlist, ontology entries, profile schemas, memory webhooks, categories, record schemas and dataset approvals: the manifest counts them per namespace for the owners to set up again                                                           |
-| Live memories with their validity, plus `created_at` and attestation in a created namespace                                                                       | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                                                                                                      |
-| Documents with their originals, embedded again by the target's embedder                                                                                           | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents                                                                                  |
-|                                                                                                                                                                   | A memory's earlier versions and its deleted memories: on the target, its history and a rollback start at the imported version                                                                                                                                                                          |
-|                                                                                                                                                                   | Embeddings, the alias map, the entity graph, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                                            |
-|                                                                                                                                                                   | Entity records, open entity suggestions and decisions on entity addresses: the catalogues and identity streams write the records again, the target's suggestion pass proposes suggestions from them under its own entity hash key, and its admins decide again; the manifest counts each per namespace |
+| Moves                                                                                                                                                             | Stays behind                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Memory namespaces, with their settings, per-type settings, policies, guide and identity decisions on names                                                        | Code-index and mirror namespaces, with the org's repository groups and each repository's audiences and coverage watches, and collections: the target indexes the repositories again, and their maintainers set the rest again                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Password accounts, with their argon2id hash, so the person signs in with their old password, and single sign-on accounts with their links under `sso_same_issuer` | Tokens, signing keys and the service accounts', bots' and connected accounts' credentials: the receipt lists each for its owner to set up again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Live grants, under the mapped subjects, with the import as `granted_by`                                                                                           | Pending join requests, open invitations (`grants.invite` links: an admin invites again on the target), revoked grants, groups and the grants of groups, agents and `everyone`, which collections hold                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Blacklist entries, before any content, each on the created namespaces it reaches                                                                                  | Conversations, session briefs, tasks, promoted shared memories, records, memory evidence with a session's verbatim chunks and digests, working memory blocks, context an agent offloaded, memory links, category assignments, entity types, a long value's chunks, the operands `memory.bulk_set` wrote from an entry's `derived` list, the relations a write stated beside its value or its extraction gave, and the entity summaries search reads, which no module writes: the manifest counts them per namespace. `memory.export_evidence` and `memory.import_evidence` move a session's chunks and digests, and the import writes a long value whole and cuts none of its chunks |
+| Deletion refusals, after the content, so the target refuses what the source deleted                                                                               | Extraction policies (the org's own too), the conflict allowlist, ontology entries, profile schemas, memory webhooks, categories, record schemas, dataset approvals, copy rules, document rules other than the defaults, live and query-history sources, the org's tracker sources, its model-call switch while it is off and its default retention, task inboxes (under their owner's namespace), stewardship assignments and composite reads: the manifest counts them per namespace for the owners to set up again, and a person approves each composite read again                                                                                                                |
+| Live memories with their validity, plus `created_at` and attestation in a created namespace                                                                       | Documents an end user wrote, which the target could not erase as theirs: the manifest counts them                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Documents with their originals, embedded again by the target's embedder                                                                                           | Knowledge sources with a remote, and the documents a registered source syncs again or a removed one retires, except recording transcripts: the manifest lists the sources to register again, and counts the documents                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+|                                                                                                                                                                   | A memory's earlier versions, its deleted memories and a decision's review records: on the target, its history and a rollback start at the imported version, and a decision's attestation reads as its confirmation                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+|                                                                                                                                                                   | Embeddings, the alias map, the rest of the entity graph, caches, traces, rollups, the audit log and agent events: the target builds what it needs again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+|                                                                                                                                                                   | Entity records, open entity suggestions and decisions on entity addresses: the catalogues and identity streams write the records again, the target's suggestion pass proposes suggestions from them under its own entity hash key, and its admins decide again; the manifest counts each per namespace                                                                                                                                                                                                                                                                                                                                                                               |
+|                                                                                                                                                                   | Skills and regression suites, with a skill's reviews and a suite's drafts and results: the import writes neither, so a skill's authors save it again and an admin sets each suite again; the manifest counts each skill that holds a revision and each suite per namespace                                                                                                                                                                                                                                                                                                                                                                                                           |
+|                                                                                                                                                                   | Work that waits for a person: change requests agents asked of memories, pending learnings, corrections still open or with a plan that waits for review or was applied in part, open knowledge reports, open document drafts and marks, and pending memory suggestions. Each names the source's rows by their ids and hashes, so the manifest counts them per namespace for the target's people to raise again where they still apply                                                                                                                                                                                                                                                 |
+|                                                                                                                                                                   | The sources a page's writer named in its fields (`derived_from` and `replaces`), each at its revision on the source, and the links a person or an agent asserted on an item, a finding's confirmation among them: no build writes them again, so their writers name them again on the target, and the manifest counts them per namespace. The import writes the page's text, whose frontmatter declares its other links again, and the target derives the links a source's rules assert                                                                                                                                                                                              |
+|                                                                                                                                                                   | Legal holds and speaker suppressions: the target's admins place each hold, and run each speaker erasure, again on the target before the sources they cover write there (step 6); the manifest counts the active ones per namespace                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+|                                                                                                                                                                   | The addresses a user erasure keeps out of the org's directory: the target's org identity source lists them again while the upstream directory still does, until each erasure runs again there (step 6); the manifest counts them with the org's own settings                                                                                                                                                                                                                                                                                                                                                                                                                         |
+|                                                                                                                                                                   | The org's own record on the source: its directory row and the admins an owner claim made there, which the target's org keeps for itself, its finished erasures and transfers there, and what each person last saw and set in the dashboard                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 A namespace's settings move except those naming the source's services or rows:
 `rerank_endpoint`, `classify_endpoint`, `budget_alert_inbox`, `reminder_inbox` and
@@ -356,14 +364,37 @@ vector search once the worker's walk over every memory reaches them, one slice o
 
 ## Procedure
 
-1. Finish the source's erasures: the export refuses while one has not completed. Under
-   the Postgres memory authority it also refuses while a selected namespace has
-   documents waiting for publication, and until the upgrade's one-time steps have passed
-   (`loom migrate` runs them).
-2. Stop writes to the source. The bundle holds the rows at the moment each section is
-   read. An erasure requested while the export reads refuses the export at its end,
-   which removes what it wrote. One the source runs after the export does not reach the
-   bundle: export again, or run the same erasure on the target once the import finishes.
+1. Finish the source's erasures: the export refuses while one has not completed. It also
+   refuses in these cases. The first two are checked before it writes and again after
+   its last read, and reported in one refusal that names every selected namespace holding
+   either, then what it found there:
+   - An erasure or a removal a legal hold kept back still owes a document of a selected
+     namespace. The erasure rewrites the document; the removal deletes it and retires the
+     decisions the extractor took from it, which the target would keep. Export once each
+     has run after its hold's release, or without that namespace:
+     `loom holds list --namespace <ns> --include-released` names the holds, and
+     `loom holds show <hold> --namespace <ns> --waiting` lists what each keeps waiting. A
+     deferred removal whose cause has no evaluator waits past the release.
+   - A person erasure left a copy in a selected namespace that quotes or names the
+     person, and no confirmation has judged it: the bundle would carry it, and nothing on
+     the target finds it again. The refusal names the erasures. Export the namespace
+     once an admin whose reach holds it has previewed and confirmed the person's erasure
+     again with the identifiers its first request gave, which judges each copy; an org
+     admin's confirmation reaches every namespace. Copies left by an erasure that named
+     the person by upstream ids alone are listed only by a preview that matches one of
+     those ids in a namespace it searches, such as a namespace that holds a source of
+     the id's kind, or a repository namespace for a login. The person's identifiers come
+     from whoever asked for the erasure, since the ledger keeps none in the clear;
+     `erasure.list` with `person_email` finds a person's erasures by an email.
+   - Under the Postgres memory authority, a selected namespace has documents waiting for
+     publication, or the upgrade's one-time steps have not passed (`loom migrate` runs
+     them).
+2. Stop writes to the source, and let the work it queued finish: document ingestions,
+   memory extraction and webhook deliveries. The bundle holds the rows at the moment each
+   section is read. An erasure requested while the export reads refuses the export at its
+   end, which removes what it wrote. One the source runs after the export does not reach
+   the bundle: export again, or run the same erasure on the target once the import
+   finishes.
 3. Export, on the source:
 
    ```bash
@@ -374,13 +405,30 @@ vector search once the worker's walk over every memory reaches them, one slice o
    With `--namespace`, the bundle carries that namespace's content, and the account rows
    its grants and owner name, so the plan can place them, each with its blacklist
    entries and single sign-on links. Those accounts' own content, their per-type
-   settings, policies, guide and identity decisions included, moves with a later export that selects them,
-   which the target reads as the same landing. An org or namespace with nothing to
-   export refuses the export, and so does a memory or a document that carries a label
-   or a removal, which a bundle does not carry
-   ([labels](../architecture/labels.md#every-rewrite-carries-them)). The manifest names
-   the bundle's format version, and an import refuses a bundle of another: export with
-   a build whose bundles the target's build reads, such as the same release.
+   settings, policies, guide and identity decisions included, moves with a later export
+   that selects them, which the target reads as the same landing. An org or namespace
+   with nothing to export refuses the export. The manifest names the bundle's format
+   version, and an import refuses a bundle of another: export with a build whose bundles
+   the target's build reads, such as the same release.
+
+   A bundle carries no label, removal or cited run
+   ([labels](../architecture/labels.md#every-rewrite-carries-them)), so a memory or a
+   document of the namespace that carries one refuses the export. A write whose label
+   holds an entry, a namespace or a person, is stored in the derived shadow of the
+   namespace it is written to (`<namespace>~derived`). A deletion of such a memory that
+   refuses its value again, as `memory.delete` does, and an erasure of it record their
+   refusals under the shadow. A namespace whose shadow holds a live memory or document,
+   or such a refusal, refuses the export before anything is written, and the refusal
+   names each such namespace. Deleting the shadow's memories with `memory.delete` does
+   not lift the refusal, since each such deletion records one under the shadow.
+
+   A bundle carries no label settings either: a namespace to export whose settings
+   differ from the defaults refuses the export before anything is written. So does such
+   an account that a namespace to export brings as its owner or for a grant on it, in an
+   export of the whole org too: the refusal names the account's own namespace when its
+   content moves, and those that bring it. After any refusal for what a bundle does not
+   carry, export the other namespaces, each named with `--namespace`, and leave on the
+   source the refused ones and those that bring a refused account.
 
    A bundle holds password hashes and `high` memories: it is written readable by its
    owner only, and is copied to the target whole, the way a database dump is. An export
@@ -414,14 +462,35 @@ vector search once the worker's walk over every memory reaches them, one slice o
    loom instance import --bundle ./acme-bundle --map map.yaml --apply --expect-plan 5e25ef6da948b233
    ```
 
-6. Hand out the receipt's `set_up_again` list (the source org's service accounts, bots
-   and connected accounts, whichever namespaces the bundle selects), and register the
-   repositories and knowledge sources the manifest's `left_behind` names. A source
-   registered again writes its documents again, and keeps them up to date. A source
-   removed with its documents kept writes them no more, so they move with the bundle,
-   and a source retiring its documents takes them with it. A recording source lists only
-   its last weeks of meetings, so its transcripts move with the bundle instead: they
-   never change once written, and the source leaves each address it finds held as it is.
+6. Place on the target each legal hold the manifest's `left_behind` counts, and run each
+   speaker erasure it counts again, before registering any source: a source registered
+   again can retire documents a hold covers, and write again the turns a speaker erasure
+   keeps out. A hold names only what the target already holds, so place each one on the
+   documents it covers that the bundle carried: on the source deployment,
+   `loom holds show <hold> --namespace <ns> --documents` lists the documents a hold
+   covers, and on the target `place` refuses an address it does not hold, naming it
+   (`unknown_document`). Then register first each source and repository a hold names, and
+   add it to the hold at once
+   (`loom holds update <hold> --namespace <ns> --add-source <name>`, or
+   `--add-repository <repo>`), or place the hold on it there if the hold covers no carried
+   document. Where it counts `directory_erasures`, the target's org identity source lists
+   those people again while the upstream directory does: the source keeps only a hash of
+   each address, and only a user erasure writes the keep-out. In a target org this import
+   alone fills, run each user erasure the source completed for the org again there before
+   its identity source loads the directory (`erasure.list` on the source names the user
+   ids), once for each of the person's addresses in the upstream directory, with the
+   address as `scope_value`: an erasure keeps out the address it names and those of the
+   target accounts tied to it. In an org that already serves others, such an erasure also
+   erases what the person's account holds there, so run it only where the person's
+   request covers that org too. Then hand out the receipt's `set_up_again` list (the
+   source org's service accounts, bots and connected accounts, whichever namespaces the
+   bundle selects), and register the repositories and knowledge sources `left_behind`
+   names. A source registered again writes its documents again, and keeps them up to
+   date. A source removed with its documents kept writes them no more, so they move with
+   the bundle, and a source retiring its documents takes them with it. A recording source
+   lists only its last weeks of meetings, so its transcripts move with the bundle
+   instead: they never change once written, and the source leaves each address it finds
+   held as it is.
 
 Imported memories do not retain capture provenance. Capture credentials are issued by
 the destination deployment and apply to new writes there.
@@ -584,7 +653,11 @@ once the delete completes.
 
 During a rolling upgrade, `instance.export`, `instance.import` and an upload's first
 part answer 503 until every replica serves the transfer tables
-([rolling upgrades](../architecture/rolling-upgrades.md)). `instance.export`,
+([rolling upgrades](../architecture/rolling-upgrades.md)). A replica of a build without
+the derived shadow check of [step 3](#procedure) exports a namespace without its shadow
+and leaves behind a labelled write stored there: during an upgrade to a build with the
+check, export once every replica runs it
+([labelled writes](./upgrades.md#labelled-writes)). `instance.export`,
 `instance.import`, `instance.absorb`, `instance.transfer.delete` and each
 `instance.bundle.put_part` and `instance.bundle.get_part` write an audit row; the map file
 and an absorb's credentials stay out of it.
@@ -693,13 +766,14 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   user; a user erasure's apply to the mapped user across the target org. A dropped
   user's do not land. A merge stores only a named user's refusals, not a namespace
   erasure's nor those of rows with no user: the target namespace is not the source's to
-  refuse for. A source row that a later deletion's fingerprint matches lands as the
-  source served it. The receipt counts each source refusal of a namespace the run lands,
-  and each of a user erasure in an org it lands in, as landed (`deletion_refusals`),
-  held by the target already (`deletion_refusals_the_target_holds`) or left out
-  (`deletion_refusals_left_out`). A source memory whose value the target's writers
-  deleted is left out, since the deletion is theirs, and the receipt counts it as
-  `memories_forgotten`.
+  refuse for. A refusal recorded under a namespace's derived shadow refuses the export
+  instead ([procedure](#procedure), step 3). A source row that a later deletion's
+  fingerprint matches lands as the source served it. The receipt counts each source
+  refusal of a namespace the run lands, and each of a user erasure in an org it lands
+  in, as landed (`deletion_refusals`), held by the target already
+  (`deletion_refusals_the_target_holds`) or left out (`deletion_refusals_left_out`). A
+  source memory whose value the target's writers deleted is left out, since the deletion
+  is theirs, and the receipt counts it as `memories_forgotten`.
 - **Documents.** A document whose `source_uri` the target namespace holds or has held is
   left as it is, read just before its write, and of two namespaces merged into one, the
   first in the bundle brings an address both hold. Under the Postgres authority a
@@ -804,12 +878,15 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   under any spelling the directory ties to the subject or on the row it would write. No
   grant lands under the reserved subject `public`: a source grant to it, or to an email
   the target ties to an account whose login handle is `public`, is counted as
-  `grants_public_reserved` on its namespace. A
-  person is matched as the gate matches them, with the ASCII letters of a stored
-  subject folded to lower case and other letters left as they are. As with
-  `grants.create`, a request to raise a grant the person holds there past the new role
-  stays pending, and the grant answers any other request on its row, a request to join
-  included; one under another spelling stays for the target's admins.
+  `grants_public_reserved` on its namespace. A grant keeps its expiry and reason: one
+  past its expiry is left out (`grants_expired`), and so is one that would replace a
+  live grant there that ends later or never (`grants_outlasted_on_target`). An expiry
+  before 1970 or from 2100 on, or a reason with a NUL character, refuses the plan. A
+  person is matched as the gate matches them, with the ASCII letters of a stored subject
+  folded to lower case and other letters left as they are. As with `grants.create`, a
+  request to raise a grant the person holds there past the new role stays pending, and
+  the grant answers any other request on its row, a request to join included; one under
+  another spelling stays for the target's admins.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again

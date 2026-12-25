@@ -178,6 +178,8 @@ async def grant_self_admin(org: str, namespace: str, subject: str) -> None:
             "granted_at": now,
             "granted_by": grantee,
             "revoked_at": None,
+            "expires_at": None,
+            "reason": "",
             "version": time.time_ns(),
         }
     )

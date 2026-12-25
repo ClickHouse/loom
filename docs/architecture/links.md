@@ -464,7 +464,13 @@ An inverse spelling swaps the ends and stores the link under the relation's name
 does a forward spelling whose ends fit the relation's direction only the other way
 round. A link from an address to itself is refused `self_link`, and an end outside the
 relation's types `endpoint_type`. An end whose item kind is unknown passes a list that
-names any item kind; an entity end never passes an item-only list.
+names any item kind; an entity end never passes an item-only list. An `entity:<type>` end
+passes a list naming a type above it, at most three levels up (`RelationIndex.subtypes`,
+from the namespace's [parent types](team-vocabulary.md#parent-types)), so a relation from
+`entity:service` takes a link from an `entity:microservice` once that type is a kind of
+`service`. Both tokens find their type by `key_text` of its name and aliases, as the
+type tree resolves a spelling, so `entity:sales_order` names a type `Sales Order`. An end
+of the listed type itself passes only as listed, whether or not that type has a subtype.
 
 `check_attributes` reads a link's attributes as canonical text by their declared types
 (`attribute_unknown`, `attribute_type`, `attribute_missing`): a number without a
@@ -1007,32 +1013,35 @@ and the links its text states. The re-derivation's first lap derives the copies 
 source whose turns compare none.
 
 **Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
-stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
-and runs the writer's plan on each with the candidate profile (`preview_plan`), writing
-nothing. It reads the heads of the sample as a links read does (`head_rows`), keeps an
-item where that read's visibility check admits its head, and reads its text only at the
-version that check read, so an item written again in between is left out; the answer
-retains the proof of each mirrored copy among the drawn items the caller may read, so a
-copy written again, or access to one that ends, before the answer is sent refuses it. It
-answers the rule changes by key, the sums over the sample, and up to 50 items with up to
-20 links of each side: `added` (a key the item does not hold), `changed` (a key it holds
-whose authority, trust entry or attributes the change rewrites, shown as it would be
-stored) and `removed`. With extractors, each listed item also holds its first 10 matches,
-each extractor's in the title, then in the body, in text order, each with its span, its
-text and up to 60 characters either side, the end it asserted and its outcome, and the
-sums gain `matched`, `read_in_part` (the items an extractor read in part) and
-`match_<reason>` for each drop reason. The plan, its matches and keys read each item as a
-write's derive and key step read it (`source_profile._as_served`, the text
-`item_links_write.served_text` gives, counted as a read by `hidden_reads.served`;
-`key_outputs.key_text`), so a passage a read leaves out gives no match, link, key, facet
-value or count in either, and every span is an offset into the text a read serves. A
-match across the place a passage was cut gives the dry run the link or key it gives the
-write. The write reads machine blocks over the stored text, so a block written as an
-HTML comment gives the write links and facet values the dry run does not list. A range
-check reads the highest number among the drawn items the caller may read, never the
-stored highest, which would count the items hidden from the caller. The answer carries
-the titles and match context of the items it lists, so the dry run is receipted as a
-read of each listed item at the revision it read
+stored addresses that the caller's label scope admits, in a stable order (`cityHash64`),
+keeps the first 200 the caller reads, and runs the writer's plan on each with the
+candidate profile (`preview_plan`), writing nothing. It reads the heads of the sample as
+a links read does (`head_rows`), keeps an item where that read's visibility check admits
+its head, a mirrored copy only where search and listing also show it to the caller
+([who discovers a copy](access-lists.md#who-discovers-a-copy)), and reads its text only
+at the version that check read, so an item written again in between is left out; the
+answer retains the proof of each mirrored copy among the drawn items that pass these
+checks, so a copy written again, or access to one that ends, before the answer is sent
+refuses it. It answers the rule changes by key, the sums over the sample, and up to 50
+items with up to 20 links of each side: `added` (a key the item does not hold),
+`changed` (a key it holds whose authority, trust entry or attributes the change
+rewrites, shown as it would be stored) and `removed`. With extractors, each listed item
+also holds its first 10 matches, each extractor's in the title, then in the body, in
+text order, each with its span, its text and up to 60 characters either side, the end it
+asserted and its outcome, and the sums gain `matched`, `read_in_part` (the items an
+extractor read in part) and `match_<reason>` for each drop reason. The plan, its matches
+and keys read each item as a write's derive and key step read it
+(`source_profile._as_served`, the text `item_links_write.served_text` gives, counted as
+a read by `hidden_reads.served`; `key_outputs.key_text`), so a passage a read leaves out
+gives no match, link, key, facet value or count in either, and every span is an offset
+into the text a read serves. A match across the place a passage was cut gives the dry
+run the link or key it gives the write. The write reads machine blocks over the stored
+text, so a block written as an HTML comment gives the write links and facet values the
+dry run does not list. A range check reads the highest number among the drawn items the
+visibility check admits and, for a mirrored copy, search and listing show the caller,
+never the stored highest, which would count the items hidden from the caller. The answer
+carries the titles and match context of the items it lists, so the dry run is receipted
+as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the
@@ -1578,20 +1587,24 @@ The graph is fitted in what the reply budget leaves (`answer_graph`, `Room`), so
 transport never cuts the answer again, which would drop the page's own `next`. A read
 of one document measures every other field it keeps first, and with text the least
 page of it (`fetch_page.PAGE_MIN_CHARS`), so the graph never leaves the text no room;
-the page is then fitted with the graph in place. A read of several fits its items beside
-the least graph the answer serves, the items read and no link with the `reply_budget`
-cut and its `next`, and the graph then takes what the items leave. A graph cut to the
-budget serves the items read and the most links that fit; one that fits not even the
-items read is refused with `ReplyBudgetTooSmallError`, as a graph alone that fits no
-link is. The graph is kept whatever `fields` names. A read with `links` whose `fields`
-name `source_uri` alone, as each graph's `next` does, asks for the graph alone and reads
-no document: of one item, it finds the item as a read of several finds each (`seed_refs`)
-and answers `found` and the graph. Any other `fields` read the document whole
-(`item_links_read.graph_only`). Where it finds no live
-item the reader may read, as before every live replica reads the link tables, and for a
-read that asks for a draft or reads its source (`fresh`), the whole read answers, so a
-renamed address keeps `replaced_by` and a document held as a draft its drafts. The
-`cut.next` of a page of the text sends no `links`.
+the page is then fitted with the graph in place. The graph is measured as dumped, with
+each continuation in it as the reply names it (`item_links_read.graph_chars`): over MCP
+a continuation names a tool, and through `loom_op` it is longer than its dump. A read of
+several fits its items beside the least graph the answer serves, measured the same way:
+the items read and no link, cut with the room's reason and its `next`, and the graph
+then takes what the items leave. A graph cut to the budget serves the items read and the
+most links that fit; one that fits not even the items read is refused with
+`ReplyBudgetTooSmallError`, as a graph alone that fits no link is. The least budget a
+refusal names measures each continuation at the widest `reply_chars`
+(`widest_continuations`), so the call sent back with it is served. The graph is kept
+whatever `fields` names. A read with `links` whose `fields` name `source_uri` alone, as
+each graph's `next` does, asks for the graph alone and reads no document: of one item,
+it finds the item as a read of several finds each (`seed_refs`) and answers `found` and
+the graph. Any other `fields` read the document whole (`item_links_read.graph_only`).
+Where it finds no live item the reader may read, as before every live replica reads the
+link tables, and for a read that asks for a draft or reads its source (`fresh`), the
+whole read answers, so a renamed address keeps `replaced_by` and a document held as a
+draft its drafts. The `cut.next` of a page of the text sends no `links`.
 
 Three bounds are read once a request (`WalkLimits`): `knowledge_links_traverse_max_hops`
 clamps `depth` and is named in `applied`; `knowledge_links_traverse_max_nodes` caps the

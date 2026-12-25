@@ -1126,10 +1126,11 @@ in.
   `out_of_date.items` (`lib/out-of-date.mjs`): the user's own memories of the
   checkout's repository that a merged or closed PR or issue made out of date.
   The pack is sent with `attention_slot: true` and `X-Loom-Repo`; the server
-  renders each line and leaves those memories out of the pack's sections. Up to
-  two print under Claude Code and one under Codex, with the pack's `instruction`
-  as the slot's trailer and the rest counted in `Also waiting`; a printed one
-  is the session's one question. With none listed, the pack's
+  renders each line and leaves those memories out of the pack's sections, except
+  as one of the other definitions printed after a disputed definition. Up to two
+  print under Claude Code and one under Codex, with the pack's `instruction` as
+  the slot's trailer and the rest counted in `Also waiting`; a printed one is
+  the session's one question. With none listed, the pack's
   `out_of_date.gap` is a last-slot item behind the others, weekly per
   repository and cause, or once per namespace and cause where no memory could
   be checked yet. Under Codex the hook waits for `namespace.get` and the
@@ -1159,7 +1160,13 @@ in.
   is printed when the offer first appears, again only when its count of
   sessions rose and its last print is a week old, and at the next start after
   `memory.user_corrections.undecline` reopened it (its `reopened_at` makes it a
-  new item); one counted in "Also waiting" brings no such line. The notice, the first due by priority: a start
+  new item); one counted in "Also waiting" brings no such line. An offer whose
+  `source_class` is not `""` (`imported`, `external`, or none from a server
+  that does not send it) is copied text: its line leaves its words out, and
+  they print in a recalled-data block of their own above the section, only
+  when the offer's line printed. Its notice for the person keeps them only as
+  a systemMessage (Claude Code); as a line of the section, which the agent
+  reads, it leaves them out. The notice, the first due by priority: a start
   that could keep no record of a session continuing an off-the-record one, at
   every such start;
   a shared namespace that
@@ -1329,29 +1336,32 @@ in.
   block left with no row, and no line naming rows it left out, is not sent,
   though its file counts as asked. A row's line is its file's: it says the
   state of the record's code in that file, so a record whose code changed
-  in the second file is printed there. A row the server marks `binding` (a
-  team row, a decision, a constraint) is never taken out: the block's
-  header is what says it holds for that file. In a block sent without some
-  of its rows the header's count is still the server's, of the rows it
-  printed and those its closing lines count, and the sentence on what was
-  compared (told from a legend of labels by its words) goes when no row left
-  says a code state. A file's block, its memory rows and its documents
-  together, prints the sentence on the markers of copied text once, and none
-  when no line left fences copied text; edit lines that fence a copied
-  document's path lead with it. Before an edit a line or a record counts as held for the
-  same 30 min as a file, and PreCompact forgets them with the files. A
-  block from a server that names no rows is sent whole. After a read a
-  file already asked about is
-  not asked about again, and costs no git call and no request. Before an
-  edit a file asked about in the last 30 min (LOOM_FILE_CONTEXT_TTL_MIN) is
-  not asked about again; one the server did not answer for stays unseen, so its
-  next edit or read asks. An empty answer counts
-  as asked, except while the checkout's last repository lookup is one the
-  server did not answer: the request then lacks the id of a fork's parent
-  that only the server names, so the file's next read or edit asks again.
-  Where the mode runs the code index, a read or an edit that asks renews
-  first a repository lookup that is ten minutes old, or that went unanswered
-  in less time than this one has, since the team-rules
+  in the second file is printed there. A row the server prints with lines
+  under it (its check lines, or the other definitions of a disputed
+  definition) is taken out with those lines, which its line spans, and only
+  when the context holds that line: a record a recall gave whole holds its
+  own text, not those lines. A row the server marks `binding` (a team row, a
+  decision, a constraint) is never taken out: the block's header is what
+  says it holds for that file. In a block sent without some of its rows the
+  header's count is still the server's, of the rows it printed and those its
+  closing lines count, and the sentence on what was compared (told from a
+  legend of labels by its words) goes when no row left says a code state. A
+  file's block, its memory rows and its documents together, prints the
+  sentence on the markers of copied text once, and none when no line left
+  fences copied text; edit lines that fence a copied document's path lead
+  with it. Before an edit a line or a record counts as held for the same 30
+  min as a file, and PreCompact forgets them with the files. A block from a
+  server that names no rows is sent whole. After a read a file already asked
+  about is not asked about again, and costs no git call and no request.
+  Before an edit a file asked about in the last 30 min
+  (LOOM_FILE_CONTEXT_TTL_MIN) is not asked about again; one the server did
+  not answer for stays unseen, so its next edit or read asks. An empty
+  answer counts as asked, except while the checkout's last repository lookup
+  is one the server did not answer: the request then lacks the id of a
+  fork's parent that only the server names, so the file's next read or edit
+  asks again. Where the mode runs the code index, a read or an edit that
+  asks renews first a repository lookup that is ten minutes old, or that
+  went unanswered in less time than this one has, since the team-rules
   namespace comes from it and under Claude Code only a shell read, search or
   issue search the code hook judges looks the checkout up before a shell
   command: 1 s for its first request and what is left of it, 0.5 s at

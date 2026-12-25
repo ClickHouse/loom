@@ -968,22 +968,29 @@ says; then:
    `conflict` for a write or a delete with `expected_revision`) and a privacy removal that
    names it (409, with no removal record written); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
-   removal record reads `purged`, with the deliveries of its address and its source's
-   content key, and takes a live one from the org's document count; the dry run counts them
-   ("heads of documents whose privacy removal is purged"). The record is in ClickHouse,
-   which that restore left as it was. The reconcile of a ClickHouse restore does not
-   publish such a head.
+   removal record reads `purged`, with the deliveries and published copies of its address
+   and its source's content key, and takes a live one from the org's document count; the
+   dry run counts them ("heads of documents whose privacy removal is purged"). The record
+   is in ClickHouse, which that restore left as it was. The reconcile of a ClickHouse
+   restore does not publish such a head.
    The delivery worker and that reconcile's publication send no delivery of such a
    document: it is parked with the `last_error`
    `not published: a purged privacy removal at its address`
    ([parked deliveries](postgres.md#what-the-boot-checks)), and the reconcile of the
    Postgres restore, with `--apply`, deletes it where it deletes the head.
-   After the count the command lists the heads it matched by commit
-   time alone, the first twenty and a count of the rest, in the dry run too: have the
-   source of a document written at such an address after the removal write it again once
-   the reconcile ended; the holds of the reconcile of a ClickHouse restore leave such a
-   head out as well. With both stores restored, reconcile Postgres first, then
-   ClickHouse.
+   The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
+   that text.
+   A record holds the version of the head its removal read: a document written at the
+   address above that version is not the purged document's, so its head is kept, its
+   delivery is sent, and the reconcile of a ClickHouse restore publishes it, or, past the
+   [horizon](#the-postgres-journal-and-a-clickhouse-restore), handles it as that section
+   says.
+   After the count the command lists the heads it matched by commit time alone, each at
+   the address of a record that holds no such version, the first twenty and a count of
+   the rest, in the dry run too: have the source of a document written at such an
+   address after the removal write it again once the reconcile ended; the holds of the
+   reconcile of a ClickHouse restore leave such a head out as well. With both stores
+   restored, reconcile Postgres first, then ClickHouse.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with
@@ -1209,7 +1216,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   knowledge head committed after the point (less a writer's lease and an insert's bound, the
   margin a write drawn before the point may still commit after it) and every knowledge head
   ClickHouse holds at an older version or not at all, leaving out the head of a document
-  whose privacy removal record reads `purged`; then runs the erasures, skipping their Postgres
+  whose privacy removal record reads `purged` and a head whose delivery of its version is
+  parked with `not published: a purged privacy removal at its address`; then runs the
+  erasures, skipping their Postgres
   steps (they hold, and running them again would delete what the user wrote after the
   erasure); republishes the memory revisions ClickHouse may lack, in bulk
   ([republication](#republication)), and publishes the held knowledge deliveries only
@@ -1279,34 +1288,46 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   kept. The dry run prints the count;
 - after a Postgres restore, after those requests (step `purged_heads`): deletes the head,
   live or deleted, of each document whose privacy removal record in ClickHouse reads
-  `purged`, with the deliveries of its address and its source's content key, keeps the
-  document's id as deletion evidence and takes a live head from the org's document
-  count. A head is such a document's when it carries the document id the record names,
-  or when it was committed before the record entered `purged` and ClickHouse holds no
-  row of the address at or above its version, as the head of a text written before the
-  one the record names is. A document written at the address between the removal and
-  the purge, whose row ClickHouse holds, or since the purge, is kept; under a head
-  committed before the purge that is kept, the deliveries of older versions are
-  deleted. One written between the removal and the purge whose delivery ClickHouse has
-  not taken carries another id, was committed before the record entered `purged` and
-  has no row in ClickHouse, so its head, that delivery and its key are deleted.
+  `purged`, with the deliveries and published copies of its address and its source's
+  content key, keeps the document's id as deletion evidence and takes a live head from
+  the org's document count. A record holds the version of the head its removal read
+  (`removed_version`, 0 on a record that holds none). A head is such a document's when
+  it carries the document id the record names; when it was committed before the record
+  entered `purged` at a version at or below the one the record holds, as the head of a
+  text written before the one the record names is, whatever ClickHouse holds; or, for a
+  record that holds no version, when it was committed before the record entered `purged`
+  and ClickHouse holds no row of the address at or above its version. A document written
+  at the address above the version the record holds, or since the purge, is kept, and
+  the reconcile of a ClickHouse restore holds it, and publishes it unless its delivery
+  is one a publication does not send (below), or, where its text is past the
+  [horizon](#the-postgres-journal-and-a-clickhouse-restore), handles it as that section
+  says; under a head committed before the purge that is kept, the deliveries and
+  published copies of older versions are deleted. At the address of a record that holds
+  no version, a document written between the removal and the purge whose row ClickHouse
+  holds is kept, and one whose delivery ClickHouse has not taken carries another id, was
+  committed before the record entered `purged` and has no row in ClickHouse, so its
+  head, that delivery and its key are deleted.
   A publication (the delivery worker's pass, and the publication of a ClickHouse
-  restore's reconcile) sends no delivery at such an address whose row carries the
-  document id the record names, or a version older than the moment the record entered
-  `purged`: it parks the delivery with the `last_error`
+  restore's reconcile) judges a delivery as this step judges a head: it sends no
+  delivery at such an address whose row carries the document id the record names, or a
+  version older than the moment the record entered `purged` that is at or below the
+  version the record holds, or any such version for a record that holds none. It parks
+  the delivery with the `last_error`
   `not published: a purged privacy removal at its address`,
   and this step deletes it where it deletes its head; under a head that stays,
-  [parked deliveries](postgres.md#what-the-boot-checks) says what removes it. A
-  delivery ClickHouse has not taken of a
+  [parked deliveries](postgres.md#what-the-boot-checks) says what removes it. At the
+  address of a record that holds no version, a delivery ClickHouse has not taken of a
   document written between the removal and the purge is parked the same way.
+  The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
+  that text.
   Each
   delete of a key marks its org owed a retirement of its wrap, which the
   `content_key_retire` worker runs
   ([content keys](../architecture/storage-authority.md#content-keys)).
   The dry run prints the count. After the count, either run prints one line for each
-  head it matched by commit time alone, with its org, namespace and source address: the
-  first twenty, then how many more there are. If the step fails, nothing else runs, and
-  the reconcile exits 1;
+  head it matched by commit time alone, at the address of a record that holds no
+  version, with its org, namespace and source address: the first twenty, then how many
+  more there are. If the step fails, nothing else runs, and the reconcile exits 1;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the
   refusal rows the captures of each erasure it lists recorded, and of each abandoned since
   the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where
@@ -2022,6 +2043,24 @@ the journal. The journal's partition worker stops with the deployment at step 1 
 [restoring one store](#restoring-one-store), so choose a backup that started less than the
 horizon minus 60 minutes before that stop. Older history is in ClickHouse alone.
 
+Knowledge documents follow the same horizon. A document head holds no text, so Postgres
+keeps a published version's text, sealed, in `loom.knowledge_published` for the horizon
+after its publication
+([published copies](../architecture/storage-authority.md#published-copies)), dropped by the
+knowledge retention worker's partition pass. After a ClickHouse restore `loom reconcile`
+publishes again each head committed since the point, or that the restored ClickHouse holds
+at an older version, from the delivery still held for its version or from its version's
+copy. A head with neither was published before the horizon. One the restored ClickHouse
+holds at its version or a newer one keeps that row; for the others neither store holds the
+text, and the dry run counts them, deleted and live. Once the erasures ran, a deleted one is
+published again without text, so the document stays deleted and `knowledge.restore` answers
+`not_restorable` for it; a live one moves onto the row the restored ClickHouse holds of its
+source, or is dropped where it holds none, the run counting the two apart, and prints it
+with its writer (`to write again: ...`): ingest the file again, or sync its source in full.
+After a Postgres restore, `loom reconcile --restored postgres` moves each head ClickHouse
+holds a newer row of onto that row, whether or not a delivery is still owed for it, read in
+one scan of the rows written since the point (`documents_ahead`).
+
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse backup
 starts. The journal keeps a revision for the horizon after its commit, or after its
 delivery when that came more than 15 minutes later. The horizon is
@@ -2214,9 +2253,21 @@ removed since. The restore ends both before any client reaches it:
    `loom revoke-token --list --json` prints every unexpired revocation,
    `loom signing-key list` every key with its `retired_at` and `loom bot list` every bot,
    active or disabled, run on the directory with the settings file Lite reads (a
-   `LOOM_ENV_FILE` you set in place of `loom.env`); none needs the root secret. The `loom`
-   command comes with Lite, and uvx runs it as
-   `uvx --python 3.13 --from clickhouse-loom-lite loom`:
+   `LOOM_ENV_FILE` you set in place of `loom.env`) and the sealing root Lite is given,
+   `LOOM_SEALING_SECRET` or a key manager's `LOOM_SEALING_KMS_KEY` with its
+   `LOOM_SEALING_KMS_COMMAND`, in that file or Lite's environment. Each first opens the
+   model settings saved in the dashboard, and stops when they do not open. None needs the
+   signing root. The `loom` command comes with Lite, and uvx runs it as
+   `uvx --python 3.13 --from clickhouse-loom-lite loom`. A root Lite's environment gives
+   takes precedence over the file's, so export it in this shell as that environment sets
+   it. For a `LOOM_SEALING_SECRET`, run this line alone first and type the value;
+   `read -s` keeps it off the screen and out of the shell's history:
+
+   ```bash
+   read -rs LOOM_SEALING_SECRET && export LOOM_SEALING_SECRET
+   ```
+
+   Then:
 
    ```bash
    export LOOM_STORAGE=chdb LOOM_CHDB_PATH=~/.loom/lite LOOM_ENV_FILE=~/.loom/lite/loom.env
@@ -2288,13 +2339,14 @@ removed since. The restore ends both before any client reaches it:
 
    Then, for each key the copy holds whose `retired_at` is later than the backup,
    `default` included, run `loom signing-key retire <kid>`, or every token it signed
-   verifies again. It needs the roots: when the settings set no `LOOM_JWT_SECRET`, pass
-   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`, and the same value as
-   `LOOM_SEALING_SECRET` when they set no sealing root. A retire that would leave the
-   copy no key to sign with is refused: `loom signing-key rotate` first, and retire once
-   the new key signs (after `--activate-in`, five minutes by default). A key rotated in
-   after the backup is not in the copy: the tokens it signed stop verifying, and their
-   holders get new ones.
+   verifies again. Besides step 2's settings it needs the signing root. Lite's environment
+   takes precedence over the settings file: pass the `LOOM_JWT_SECRET` it gives. When it
+   gives none, the file's applies, and when neither sets one, pass
+   `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the copy
+   no key to sign with is refused: `loom signing-key rotate` first, and retire once the
+   new key signs (after `--activate-in`, five minutes by default). A key rotated in after
+   the backup is not in the copy: the tokens it signed stop verifying, and their holders
+   get new ones.
 
 4. Start the copy with its workers off, on a port no client is configured for, and issue
    again every delete, erasure, refusal and grant revocation recorded in step 1: the same

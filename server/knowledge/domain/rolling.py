@@ -16,7 +16,9 @@ copy from its own derivation, so a shorter one never makes a copy due or expire 
 The governance pass removes every copy, retired copy and older version that reached its
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
-`DERIVED_STORES`, with why it needs no step.
+`DERIVED_STORES`, with why it needs no step: its class says what this build writes and
+its reason why. Where an earlier build wrote text of such a copy there, the reason also
+says what those rows keep and what removes them.
 """
 
 from __future__ import annotations
@@ -101,7 +103,20 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
         "vectors only, and a worker call has no request org, so it skips the cache",
     ),
     "loom.search_misses": (NO_COPY_TEXT, "the asker and the normalized query"),
-    "loom.search_trace_log": (NO_COPY_TEXT, "the query, the returned keys and their scores"),
+    "loom.search_trace_log": (
+        NEVER_WRITTEN,
+        "the returned keys and their scores; a query Loom composed is stored as not captured "
+        "unless its composer read its records as no copy that may be rolling. A row an "
+        "earlier build logged keeps such a query to the log's 180-day TTL, and no step but "
+        "a namespace's erasure removes it sooner",
+    ),
+    "loom.query_nodes": (
+        NEVER_WRITTEN,
+        "past queries; a query Loom composed writes no node unless its composer read its "
+        "records as no copy that may be rolling. A node an earlier build wrote keeps such a "
+        "query with no TTL, and a provider rebuild embeds it again; no step but a namespace's "
+        "erasure removes it",
+    ),
     "loom.code_search_trace": (NO_COPY_TEXT, "ids, paths and scores"),
     "loom.knowledge_gaps": (NO_COPY_TEXT, "the questions asked, as samples"),
 }

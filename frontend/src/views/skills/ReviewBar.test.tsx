@@ -107,11 +107,15 @@ const MOVED: SkillDetail = {
   history: [...(DRAFT.history ?? []), { act: "save", revision: 4, actor: "human:carol", at: "2026-01-03 00:00:00" }],
 };
 
+// An admin claim here is a `*` claim, which the server admits past what the token names
+// (`reads_org`).
 const person = (subject: string, roles = ["admin"]): WhoAmI => ({
   authenticated: true,
   subject,
   org: "dev",
   roles,
+  namespaces: roles.includes("admin") ? ["*"] : undefined,
+  reads_org: roles.includes("admin"),
   is_service_account: false,
 });
 
@@ -349,11 +353,12 @@ describe("The decision bar", () => {
         /^Written by a token you created, or on top of a draft you saved, and ns requires independent review\. Another administrator must approve or publish it\.$/,
     },
     {
-      // A writer publishes nothing whatever the rule: the rule is not named.
+      // A peer vote alone leaves the author waiting for an administrator.
       who: "an author who does not administer the namespace",
       whoami: { ...person("bob", ["viewer"]), namespaces: ["ns"] },
       grants: [grant("ns", "writer")],
-      reason: /^You wrote this revision\. Another administrator can approve or publish it\.$/,
+      reason:
+        /You can publish once an administrator of ns approves this revision\. They can also publish it for you\.$/,
     },
     {
       // The role is the one on the skill's namespace: the header's namespace is another,

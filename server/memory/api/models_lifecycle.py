@@ -209,7 +209,9 @@ class DefinitionClaim(BaseModel):
     applies_to_invalid: bool = False
     # Who wrote the current version: `human:<subject>` or `process:<subject>`.
     actor: str = ""
-    # How the current version's content entered memory, as the row stores it.
+    # How the current version's content entered memory: the row's class, or `imported`
+    # for a row that stores none or one Loom does not know, so that a reader fences
+    # its text as copied (`provenance.fenced_class`).
     source_class: str = ""
     # The resource the current version was lifted from; '' when none.
     source_resource_id: str = ""
@@ -343,7 +345,8 @@ class MemoryCrossPromoteInput(BaseModel):
     copy is embedded in the call under the deployment's embedder, so a search finds it
     once the call answers. A 'high' or episodic copy gets no search document, as from
     memory.set, and no search returns it. A profile copy gets none either, and
-    loom_search's profile leg finds it as it finds any profile section.
+    loom_search's profile leg finds it as it finds any profile section. A row refused by
+    memory.copy_to as labelled is refused here too (422 LABELLED_COPY_REFUSED).
     """
 
     from_org: str = Field(..., description="Source namespace's org.")
@@ -390,10 +393,14 @@ class MemoryCopyToInput(BaseModel):
     The user-facing counterpart to memory.cross_promote (which is operator-only:
     ADMIN on both ends, addressed by UUID). Here ANY user may copy a memory they
     can READ into any namespace they can WRITE — no ADMIN — and it is addressed
-    by (namespace, memory_key), the way the dashboard holds a memory. Non-destructive:
-    the source stays; the target records cross_promoted_from_* lineage and is
-    embedded in the call under the deployment's embedder, so a search finds it once the
-    call answers. A 'high' or episodic copy gets no search document, as from memory.set,
+    by (namespace, memory_key), the way the dashboard holds a memory. A memory written
+    from reads of other namespaces, or one that carries a removal, is refused (422
+    LABELLED_COPY_REFUSED): the copy would be served to every reader of the target. A
+    removal of the target itself is refused too, since it would stop the target's snapshot
+    and export; a copy into the memory's own namespace keeps its removals.
+    Non-destructive: the source stays; the target records cross_promoted_from_* lineage
+    and is embedded in the call under the deployment's embedder, so a search finds it
+    once the call answers. A 'high' or episodic copy gets no search document, as from memory.set,
     and no search returns it. A profile copy gets none either, and loom_search's profile
     leg finds it as it finds any profile section.
     """
@@ -545,7 +552,9 @@ class MemoryProvenanceOutput(AudienceEcho):
     # Stored at write time: who wrote the live version and
     # asserted | extracted | observed | derived | imported | external.
     actor: str = ""
-    # The row's stamped provenance class (`asserted`, `extracted`, …); see `actor` above.
+    # The row's stamped provenance class (`asserted`, `extracted`, …), and `imported` for a
+    # row that stores none or one this build does not know (`provenance.fenced_class`), so
+    # over MCP its trace and the words for it are fenced as copied; see `actor` above.
     source_class: str = ""
     # The origin in words: Loom's for a trace convention it knows, else the trace as
     # its writer wrote it (`_source_label`).
@@ -647,9 +656,9 @@ class _StackEntry(DecisionTrustOptional, KindStateOptional):
     event: EventFlag | None = None
     # `imported` or `external` when the entry's text was copied from outside Loom: the
     # memory's for a pinned, recent or procedure entry, the document's for a knowledge one,
-    # `imported` for a row that names no class (`provenance.fenced_class`), as its
-    # `use_guidance.source_class` then reads too. "" for Loom's own text and for the
-    # profile, which is rendered from many memories.
+    # `imported` for a row that names no class (`provenance.fenced_class`), whose
+    # `use_guidance.source_class` names `unknown` and is read by this class. "" for Loom's
+    # own text and for the profile, which is rendered from many memories.
     source_class: str = ""
 
     @model_serializer(mode="wrap")

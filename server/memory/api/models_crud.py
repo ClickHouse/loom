@@ -44,12 +44,7 @@ from server.memory.api.models_common import (
 )
 from server.memory.api.models_instructions import InstructionRef
 from server.memory.api.models_kinds import KindStateOptional
-from server.memory.api.models_labels import (
-    DERIVED_FROM_REFS_MAX,
-    DerivedRef,
-    LabelFields,
-    LabelReply,
-)
+from server.memory.api.models_labels import DerivedFrom, LabelFields, LabelReply
 from server.memory.api.models_replaced import NamesReplaced, without_names_replaced
 from server.memory.api.models_trust import (
     DecisionTrustOptional,
@@ -92,8 +87,9 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_key: str
     # Version precondition: the version the caller already
     # holds. When the live row still carries it, the response is
-    # `unchanged: true` with the version and no body — a poll that holds the
-    # row pays one point read and no payload. None = always return the body.
+    # `unchanged: true` with the row's id, version, type, class, `updated_at` and `pinned`
+    # and no body — a poll that holds the row pays one point read and no payload. None =
+    # always return the body.
     if_version: int | None = None
     # Opt-in: the per-agent read breakdown and served_count / last_served_at; off by
     # default to keep get cheap.
@@ -315,7 +311,8 @@ class MemoryGetOutput(
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
-    # True when `if_version` matched the live row: version below, no body.
+    # True when `if_version` matched the live row: id, version, type, class, `updated_at`
+    # and `pinned` below, no body.
     unchanged: bool = False
     # Stable row id, surfaced so a key-recalled row can record an outcome
     # without a second lookup.
@@ -364,7 +361,8 @@ class MemoryGetOutput(
     # imported | external).
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; '' when not found.
+    # imported | external; `imported` for a row that stores none or an unknown one; for a
+    # `chunk:` key its copied class, '' for Loom's own text; '' when not found.
     source_class: str = ""
     # How the writer knows the fact: firsthand | reported | inferred; left out when the
     # writer stated none.
@@ -510,9 +508,9 @@ class MemoryGetOutput(
     # for a row kept for one session, branch or person. Left out on a row that applies
     # everywhere.
     fact_scope: FactScope = "everywhere"
-    # The branch a branch row is kept for, its `branch:` tag as stored when that is a
-    # branch name in the form a line names one; left out on any other row and tag, whose
-    # label reads `(applies to one branch)` (`fact_scope.wire_of`).
+    # The branch a branch row is kept for: its first `branch:` tag, as stored, that is a
+    # branch name in the form a line names one (`fact_scope.wire_of`); left out on any
+    # other row and when no tag is in that form.
     fact_branch: str = ""
     # Whose a person row is: `(applies to you)` for the caller's, `(applies to <writer>)`
     # when its last writer is its person, else `(applies to one person)`; left out on any
@@ -771,16 +769,7 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # both columns, so neither proves a review.
     _grounding: str = PrivateAttr(default="")
     _evidence: str = PrivateAttr(default="")
-    derived_from: list[DerivedRef] | None = Field(
-        default=None,
-        max_length=DERIVED_FROM_REFS_MAX,
-        json_schema_extra=MCP_HIDDEN,
-        description=(
-            "Items this write was derived from, as memory:<namespace>/<key> or "
-            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. "
-            "Default none."
-        ),
-    )
+    derived_from: DerivedFrom = None
     # Not on the wire: the row's `source_trace` when the server writes one of the
     # prefixes `source_trace` refuses, as the accept of a correction plan does, or the
     # move marker, as memory.move does. The field's validator runs for a model the server
@@ -800,6 +789,12 @@ class MemorySetInput(LabelFields, _Identity, PerItemInput, AudienceInput):
     # Not on the wire: the label `memory.set` computed for the write before it ran, which
     # its audit row records; None for an in-process caller that computes none.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: whether a `merge` verdict reinforces the row merged into; off for
+    # an entry of a bulk write that reinforces nothing (memory.import) written alone.
+    _reinforce: bool = PrivateAttr(default=True)
+    # Not on the wire: the op its audit row names; a bulk write's entry written alone for
+    # its label is audited as the bulk op.
+    _audited_as: str = PrivateAttr(default="memory.set")
 
     @field_validator("expire_reason")
     @classmethod
@@ -884,10 +879,10 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, the key to read on a merge into another key, memory.set with
-    # pinned=true on a merge the store has seen before, who decides a row stored as a
-    # proposal, who can protect an agent's pin where only people change protected
-    # memories, "" otherwise.
+    # conflict, memory.restore of each other key the write replaced, the key to read on
+    # a merge into another key, memory.set with pinned=true on a merge the store has seen
+    # before, who decides a row stored as a proposal, who can protect an agent's pin where
+    # only people change protected memories, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -936,6 +931,10 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # Not on the wire: the label the write stored, or would store: its own with the
     # replaced version's added (`labels.stored_label`), which the answer names.
     _label: LabelSet | None = PrivateAttr(default=None)
+    # Not on the wire: the detail of the refusal the write raises where its dry run answers
+    # the verdict `rejected` (a pinned key, a pinned peer, or an agent's pin beside a
+    # protected memory); None for any other answer.
+    _refusal: dict[str, Any] | None = PrivateAttr(default=None)
 
 
 class MemoryDeleteInput(_Identity):
@@ -1474,7 +1473,7 @@ class _MemoryListEntry(
     # applies everywhere.
     fact_scope: FactScope = "everywhere"
     # The branch a branch row is kept for, from `tags`, as on memory.get: left out on any
-    # other row and on a tag that is no branch name in a line's form.
+    # other row and when no `branch:` tag is a branch name in a line's form.
     fact_branch: str = ""
     # Whose a person row is, as on memory.get, which the list sets; left out on any other
     # row.
@@ -1507,7 +1506,8 @@ class _MemoryListEntry(
     # (`valid_to`), only on an entry of a list at another time; how its content came to
     # be held (`source_class`, `server.core.ifc`) there, and on an entry of today's list
     # when the row was copied from outside Loom (`imported`, `external`), by which the
-    # prompt fence tells its text.
+    # prompt fence tells its text. A row that stores no class, or one this build does not
+    # know, names `imported` (`provenance.fenced_class`).
     actor: str = ""
     source_class: str = ""
     valid_to: datetime | None = None
@@ -1719,7 +1719,8 @@ class MemoryGetByIdOutput(
     # Who wrote the live version and how it entered memory.
     actor: str = ""
     # How the content entered memory: asserted | extracted | observed | derived |
-    # imported | external; '' when not found.
+    # imported | external; `imported` for a row that stores no class or an unknown one
+    # (`provenance.fenced_class`); '' when not found.
     source_class: str = ""
     # Lock in force and expiry post-action.
     lock_mode: str = ""
@@ -1900,7 +1901,7 @@ class MemoryApplyEverywhereOutput(BaseModel):
     scope_after: str = ""
     # The branch of the branch scope the call removed or restored, or of the one the
     # memory keeps when nothing was written, as memory.get serves it; '' for any other
-    # scope and for a tag that is no branch name in a line's form.
+    # scope and when no `branch:` tag is a branch name in a line's form.
     fact_branch: str = ""
     # The written version; None when nothing was written.
     new_version: int | None = None
@@ -2147,7 +2148,7 @@ class MemorySweepExpiredInput(BaseModel):
     # The namespace swept; required, so the gate checks the caller's admin role
     # there (the worker sweeps every namespace).
     namespace: str
-    # At most this many expired rows handled in the pass.
+    # Maximum rows due for expiry or a scheduled confidence change in this pass.
     limit: int = Field(default=500, ge=1, le=5000)
     # True counts and samples what the pass would do, writing nothing.
     dry_run: bool = False
@@ -2162,24 +2163,24 @@ class MemorySweepExpiredInput(BaseModel):
 
 
 class MemorySweepExpiredOutput(BaseModel):
-    # Expired live rows the pass read.
+    # Candidates read for expiry or a scheduled confidence change.
     scanned: int = 0
     # Rows tombstoned (or that would be, under `dry_run`).
     tombstoned: int = 0
-    # Rows demoted: expiry cleared, confidence scaled down (or would be, under `dry_run`).
+    # Rows processed for demotion, including observation timers. A dry run counts candidates.
     demoted: int = 0
     # Rows anonymized: value replaced by a marker, embeddings tombstoned, the shell row
     # kept (or would be, under `dry_run`).
     anonymized: int = 0
-    # Rows left as they are because a lock refuses their post-action; reads still
-    # hide them.
+    # Rows skipped when the pass encounters a lock. An expiry hides a row from reads.
+    # An observation timer alone leaves the row readable.
     locked_skipped: int = 0
     # Candidates skipped after renewal, deletion or source-head contention, including
     # unchanged candidates left in a batch refused again.
     moved_skipped: int = 0
     # Echo of the request's `dry_run`.
     dry_run: bool = False
-    # Up to 20 handled rows: memory_key, namespace, agent, action, expired_at.
+    # Up to 20 handled rows. `expired_at` gives the expiry or the observation timer's deadline.
     sample: list[dict[str, Any]] = Field(default_factory=list)
     # Errors of the pass (`scan:`, `insert:`, `mirror:`); empty on a clean run.
     failures: list[str] = Field(default_factory=list)

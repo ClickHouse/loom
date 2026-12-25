@@ -29,7 +29,7 @@ import pytest
 
 from server.auth import authz, machines, service_accounts
 from server.core import grant_cache, leases, ratelimit, shielded
-from server.core.errors import LoomServerError, OverloadedError
+from server.core.errors import LoomServerError, ModelCallRefused, OverloadedError
 from server.core.hashing import sha256_document_text
 from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, Limiter, op_class_for
 from server.knowledge.api.models_source_worker import (
@@ -43,7 +43,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_sync, suite_checks
+from server.knowledge.app import conformance, source_push_turns, source_sync, suite_checks
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
@@ -71,7 +71,8 @@ from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.sources import SUBJECT_SOURCES_MAX, SubjectSource
 from server.memory.domain import trust
-from server.observability import ledger
+from server.memory.domain.labels import LabelSet
+from server.observability import ledger, metrics
 from server.observability.budget_shape import current_budget_shape
 from server.observability.events import AgentEvent
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -93,6 +94,8 @@ DIGEST = "ab" * 32
 START = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 BOUND = 600
 INTERVAL = 900
+# The op of an upload, whose stored copy leaves one audit row.
+PUT = "knowledge.source.worker.put"
 
 
 class _World:
@@ -458,6 +461,28 @@ def test_a_service_worker_claims_across_namespaces(world: _World) -> None:
     assert _claim(_service("sa:wiki-sync")).status == "none"
 
 
+def test_a_claim_that_names_a_source_weighs_it_alone(world: _World) -> None:
+    """Fails when a claim that names a source, in any case, is handed another of the
+    caller's due sources or one of that name in another namespace, or when a claim that
+    names a source the caller holds none of takes a turn."""
+    world.assign("notes")
+    world.assign("maps")
+    world.assign("guide", namespace=DOCS, worker_subject=SERVICE)
+    world.assign("manual", namespace=OPS, worker_subject=SERVICE)
+    for named in ({"namespace": HOME, "name": "absent"}, {"namespace": DOCS, "name": "notes"}):
+        assert _claim(**named).status == "none"
+    # The name is read as knowledge.source.sync_now reads it.
+    named = _claim(namespace=HOME, name="Notes")
+    assert (named.status, named.source.namespace, named.source.name) == ("claimed", HOME, "notes")
+    # Its turn runs, and `maps`, due as well, is not offered in its place.
+    assert _claim(namespace=HOME, name="notes").status == "none"
+    assert _claim().source.name == "maps"
+    # A service worker names one of its sources across namespaces, by its namespace.
+    assert _claim(_service(), namespace=OPS, name="guide").status == "none"
+    theirs = _claim(_service(), namespace=DOCS, name="guide")
+    assert (theirs.source.namespace, theirs.source.name) == (DOCS, "guide")
+
+
 def test_a_service_worker_is_offered_no_source_its_token_cannot_write(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -704,6 +729,20 @@ def test_a_call_with_no_auth_context_or_an_acting_for_token_claims_nothing(world
     assert world.state_writes == writes
     # An agent's own token is the worker beside an account host: it is not refused.
     assert _commit(claim, 2, auth=_worker(agent_principal="scout")).status == "ok"
+
+
+def test_a_claim_names_the_page_step_the_settings_hold(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a claimed turn does not carry the floor and the retries a failing
+    listing page is asked again with, as the live settings hold them at the claim."""
+    world.assign()
+    monkeypatch.setattr(settings, "knowledge_page_size_floor", 5)
+    monkeypatch.setattr(settings, "knowledge_page_retries", 3)
+    source = _claim().source
+    assert (source.page_size_floor, source.page_retries) == (5, 3)
+    wire = source.model_dump(mode="json")
+    assert (wire["page_size_floor"], wire["page_retries"]) == (5, 3)
 
 
 def test_one_turn_per_source(world: _World) -> None:
@@ -1059,6 +1098,7 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "over_budget",
                 "absent",
                 "access_missing",
+                "acl_stale",
                 "withheld_n1",
                 "fields_dropped",
                 "redactions_domain",
@@ -1076,7 +1116,9 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
     # diagnostic keeps what a claim was answered with.
     claim_op = OPERATIONS_BY_NAME["knowledge.source.worker.claim"]
     assert claim_op.retains_no_payload and not claim_op.idempotent and not op.idempotent
-    # A claim names no namespace; a commit names one, which the transport gates first.
+    # A claim's namespace only narrows its offers beside a source's name, and the handler
+    # offers a turn only where the caller writes; a commit names one, which the transport
+    # gates first.
     assert (claim_op.row_scoped, op.row_scoped, op.audit, claim_op.audit) == (
         True,
         False,
@@ -1084,7 +1126,8 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
         False,
     )
     assert "namespace" in op.input_model.model_fields
-    assert "namespace" not in claim_op.input_model.model_fields
+    assert claim_op.input_model.model_fields["namespace"].default == ""
+    assert claim_op.skip_namespace_authz and not op.skip_namespace_authz
     for model in (claim_op.input_model, op.input_model):
         assert model.model_config.get("hide_input_in_errors") is True
 
@@ -1409,6 +1452,38 @@ def test_sync_now_writes_one_request_for_an_assigned_source(world: _World) -> No
             _sync_now()
         assert (refused.value.status_code, refused.value.to_detail()["code"]) == refusal
     assert world.state_writes == 1
+
+
+def test_a_full_request_over_a_waiting_plain_one_starts_a_full_turn(world: _World) -> None:
+    """Fails when a full sync request leaves a plain one that waits as it is, so the turn
+    it starts lists only what changed, or takes over the stamp of the plain request a
+    running turn started with, so that turn's commits read it as full."""
+    world.assign()
+    _done(_claim().claim)  # the first turn lists everything
+    world.tick(60)
+    _sync_now()
+    plain = world.detail()["requested_at"]
+    world.tick(60)
+    _sync_now(full=True)
+    asked = world.detail()
+    assert asked["full"] is True and asked["requested_at"] != plain
+    turn = _claim()
+    assert turn.source.full
+    _done(turn.claim)
+    # A plain request a running turn started with keeps its stamp, and the full one
+    # waits beside it until that turn ends.
+    world.tick(60)
+    _sync_now()
+    running = _claim()
+    assert not running.source.full
+    stamp = world.detail()["requested_at"]
+    world.tick(5)
+    _sync_now(full=True)
+    during = world.detail()
+    assert (during["requested_at"], during["full"], during["full_again"]) == (stamp, False, True)
+    _done(running.claim)
+    assert world.detail()["full"] is True
+    assert _claim().source.full
 
 
 def test_list_and_inspect_show_every_viewer_the_turns_state(
@@ -1898,6 +1973,15 @@ class _Library:
     async def get_many(self, org: str, namespace: str, uris: list[str], **_: Any) -> list[Any]:
         return [documents_repo._hydrate(self.docs[uri]) for uri in uris if uri in self.docs]
 
+    async def head_reach(
+        self, org: str, namespace: str, uris: list[str], **_: Any
+    ) -> dict[str, dict[str, Any]]:
+        return {
+            uri: {**self.docs[uri], "namespace": namespace}
+            for uri in uris
+            if uri in self.docs and self.docs[uri].get("superseded_at") is None
+        }
+
     async def insert_one(self, row: Any, **_: Any) -> None:
         self.writes += 1
         self.docs[row["source_uri"]] = dict(row)
@@ -2014,6 +2098,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
         setattr(world, name, getattr(fake, name))
     monkeypatch.setattr(documents_repo, "get_one", fake.get_one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", fake.get_many)
+    monkeypatch.setattr(documents_repo, "head_reach", fake.head_reach)
     monkeypatch.setattr(documents_repo, "insert_one", fake.insert_one)
     monkeypatch.setattr(documents_repo, "insert_many", fake.insert_many)
     monkeypatch.setattr(knowledge_repo, "insert_chunks", fake.insert_chunks)
@@ -2259,7 +2344,10 @@ def test_an_inflating_payload_is_refused_at_the_bound(world: _World, library: _L
     assert library.writes == writes and library.embedder.calls == 1
     # A text at the bound inflates whole, and the bounds are the ones the op states.
     at = "a" * MAX_LIVE_TEXT_BYTES
-    assert observations.inflate(_gzip(at), "gzip", limit=MAX_LIVE_TEXT_BYTES) == at
+    assert observations.inflate(_gzip(at), "gzip", limit=MAX_LIVE_TEXT_BYTES) == (
+        at,
+        MAX_LIVE_TEXT_BYTES,
+    )
     assert (MAX_LIVE_TEXT_BYTES, observations.MAX_PAYLOAD_CHARS) == (4_000_000, 8_000_000)
 
 
@@ -2669,7 +2757,9 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
         HOME,
     )
     assert entry.assigned and entry.queued_at
-    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    ((event, subject),) = [
+        (row["event_type"], row["subject"]) for row in library.audits if row["event_type"] != PUT
+    ]
     hashes = subject.pop("address_sha256s")
     assert subject.pop("pass_id").startswith("p_")
     assert (event, subject) == (
@@ -2945,7 +3035,7 @@ def test_a_turn_leaves_no_document_id_title_link_or_hash_in_the_audit_log(
 
     subject = asyncio.run(call())
     assert (subject["retired"], subject["counts"]["uploaded"]) == (1, 1)
-    (audited,) = [row["subject"] for row in library.audits]
+    (audited,) = [row["subject"] for row in library.audits if row["event_type"] != PUT]
     assert audited.pop("pass_id").startswith("p_")
     assert audited == {
         "source_id": src.source_id,
@@ -3615,3 +3705,128 @@ def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:
     UNKNOWN_ARGUMENT, instead of naming the field in `ignored_args`."""
     before = sorted(set(KnowledgeSourceWorkerCommitInput.model_fields) - {"qualification"})
     assert arg_check.closest_field("qualification", before) is None
+
+
+def test_a_derived_sources_upload_declares_what_it_came_from(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload of a table source whose card says `derived` is stored without
+    `labels` or `derived_from_run`, when one that sends `labels: []` is refused, when its
+    audit row names the copy's address, or when the flag is read for an upload that
+    declares, which it cannot change, or for another reader."""
+    src = world.assign(reader="table")
+    cards: list[tuple[str, str, str]] = []
+
+    async def card_derived(org: str, namespace: str, key: str, source_id: str, **_: Any) -> bool:
+        cards.append((namespace, key, source_id))
+        return True
+
+    monkeypatch.setattr(source_push_turns.catalog_store, "card_derived", card_derived)
+    claim = _claim(readers=["table"]).claim
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    assert refused.value.status_code == 422
+    assert refused.value.to_detail()["reason"] == "derivation_required"
+    assert refused.value.to_detail()["cause"] == "derived_source"
+    assert library.copies(src.source_id) == []
+    assert _put(claim, _upload("page-1", labels=[])).status == "stored"
+    (uri,) = library.copies(src.source_id)
+    # The declaration is audited, the copy named by its address's hash alone.
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    assert (event, subject["declaration"]) == ("knowledge.source.worker.put", "external")
+    assert subject["address_sha256"] == address_sha256(uri) and uri not in json.dumps(subject)
+    assert cards == [(HOME, src.name, src.source_id)]
+    # A source of another reader keeps no such flag: its card is not read.
+    world.assign("maps")
+    claim = _claim().claim
+    assert _put(claim, {**_upload("page-1"), "name": "maps"}).status == "stored"
+    assert len(cards) == 1
+
+
+def test_an_undeclared_upload_is_stored_under_the_implicit_declaration_and_audited(
+    world: _World, library: _Library
+) -> None:
+    """Fails when an upload that declares nothing, from a worker no run of which recorded
+    a read, is refused, labelled, or stored without the audit row of its implicit
+    declaration."""
+    src = world.assign()
+    claim = _claim().claim
+    assert _put(claim, _upload("page-1")).status == "stored"
+    (uri,) = library.copies(src.source_id)
+    ((event, subject),) = [(row["event_type"], row["subject"]) for row in library.audits]
+    assert (event, subject["declaration"], subject["label_checked"]) == (PUT, "implicit", True)
+    assert subject["address_sha256"] == address_sha256(uri)
+
+
+def test_a_copy_whose_label_names_a_namespace_is_refused(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload whose label names a namespace is stored: a copy is listed,
+    counted and retired in its home alone, so one in the derived shadow would outlive
+    its document's removal upstream."""
+    src = world.assign()
+    claim = _claim().claim
+
+    async def read_r1(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return LabelSet(("r1#0",), (), "bot", "service_account")
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", read_r1)
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim, _upload("page-1"))
+    detail = refused.value.to_detail()
+    assert (refused.value.status_code, detail["reason"], detail["cause"], detail["limit"]) == (
+        422,
+        "label_too_wide",
+        "source_copy",
+        0,
+    )
+    assert detail["namespaces"] == ["r1"]
+    assert library.copies(src.source_id) == [] and library.audits == []
+
+
+def test_an_upload_that_stores_nothing_reads_no_label(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload answered `unchanged` computes a label: it would read the run
+    records, refuse the upload when they cannot be read, and count a declaration with no
+    copy stored and no audit row."""
+    world.assign()
+    claim = _claim().claim
+    labelled: list[Any] = []
+    label_for_write = turns.write_labels.label_for_write
+
+    async def counted(ctx: Any, declared: Any, **options: Any) -> LabelSet:
+        labelled.append(declared)
+        return await label_for_write(ctx, declared, **options)
+
+    monkeypatch.setattr(turns.write_labels, "label_for_write", counted)
+    assert _put(claim).status == "stored" and _put(claim).status == "unchanged"
+    assert len(labelled) == 1
+    assert [row["event_type"] for row in library.audits] == [PUT]
+
+
+def test_an_upload_counts_its_declaration_once_its_copy_is_stored(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an upload's implicit declaration is counted before its copy is written:
+    one the embedding call's refusal answers `over_budget` would count a declaration with
+    no copy stored and no audit row."""
+    world.assign()
+    claim = _claim().claim
+    counted: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        metrics,
+        "count_write_label_declared_empty",
+        lambda op, declaration: counted.append((op, declaration)),
+    )
+    upsert = kh.handle_knowledge_upsert
+
+    async def over_budget(*_: Any, **__: Any) -> Any:
+        raise ModelCallRefused("over its budget")
+
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", over_budget)
+    assert _put(claim).status == "over_budget"
+    assert counted == [] and library.audits == []
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", upsert)
+    assert _put(claim).status == "stored"
+    assert counted == [(PUT, "implicit")]
