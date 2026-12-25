@@ -2,8 +2,8 @@
 
 `genai.llm_stage` maps an unknown name to "other" so the metric label set
 stays bounded — which also means an unregistered helper disappears from
-cost and latency attribution. This test makes the
-registry the source of truth: a new `llm_stage("x")`, `@staged("x")`, `stage="x"` or
+cost and latency attribution. This test makes the registry the source of
+truth: a new `llm_stage("x")`, `@staged("x")`, `stage="x"` or
 `kwargs["stage"] = "x"` literal must be added to `_KNOWN_STAGES` to ship.
 """
 

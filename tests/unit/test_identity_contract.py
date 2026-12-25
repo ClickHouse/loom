@@ -27,13 +27,13 @@ MAP_STATEMENTS = frozenset(
 )
 
 # Every other literal that names the table, by module. Each module holds an inventory
-# that lists the table and spells no statement on it. A second literal in one of them
+# that lists the table and spells no statement on it. Another literal in one of them
 # fails, a statement that spells the table out included; a statement built from an
 # inventory's own entry adds no literal.
 MAP_NAMES = {
     # the `decision.purge` journal path's table set
     "server/core/governance_journal.py": ["loom.entity_canonical_map"],
-    # the label census
+    # the tables that carry no label columns
     "server/core/label_scope.py": ["loom.entity_canonical_map"],
     # the tenant-partitioned tables
     "server/core/schema/partition_layout.py": ["entity_canonical_map"],

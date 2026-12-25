@@ -745,10 +745,10 @@ def _no_fleet_question(monkeypatch: pytest.MonkeyPatch) -> None:
     heartbeats that tries Postgres and answers False unread, so the attempts a case
     counts are those of the poll's own reads."""
 
-    async def unread_fleet(_migration: int) -> bool:
+    async def not_asked(_migration: int) -> bool:
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", unread_fleet)
+    monkeypatch.setattr(machines, "fleet_at_cached", not_asked)
 
 
 def test_a_poll_of_no_worker_is_answered_none_and_writes_no_row(
