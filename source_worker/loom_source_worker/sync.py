@@ -118,12 +118,13 @@ changed profile sends each document again at the next pass that lists it. Each c
 of such a turn carries what the profile dropped and redacted.
 
 A document's declared links and facets (`SyncDocument.entry_links`, `.entry_facets`)
-ride its put, and the server keeps the well-formed ones with the copy. Those the reader
-could not read and those the server did not keep count `links_invalid` and
-`facets_invalid`. A reader that reads under a table contract (`sync_types.ReportsContract`)
-has every last commit of the turn carry it as `table_contract`, with what the turn's
-contract checks found, also when they ended the turn. An older server ignores all three
-and names them ignored.
+ride its upload, by put or in a batch, and the server keeps the well-formed ones with the
+copy. Those the reader could not read and those the server did not keep count
+`links_invalid` and `facets_invalid`. A reader that reads under a table contract
+(`sync_types.ReportsContract`) has every last commit of the turn carry it as
+`table_contract`, with what the turn's contract checks found, also when they ended the
+turn, unless the turn binds a revision of the spec. An older server ignores all three and
+names them ignored.
 """
 
 from __future__ import annotations
