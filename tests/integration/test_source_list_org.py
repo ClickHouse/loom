@@ -8,9 +8,10 @@ admin refused and a platform admin listed; a standing registration's live leg ou
 caller's scope left out; the first page's totals and the state and kind filters within the
 same scope; a kind filter matching each row by the kind it shows; a backfill whose documents
 done, estimate and write rate read alike on the namespace's list, the org-wide list and
-`loom knowledge source list --progress`, the org-wide list refused to a namespace admin; and
-a registration whose breaker three failing `live.query` calls opened in this process, listed
-open with its outcomes by another server process on the same stores."""
+`loom knowledge source list --progress` given the list's answer, the org-wide list refused
+to a namespace admin; and a registration whose breaker three failing `live.query` calls
+opened in this process, listed open with its outcomes by another server process on the
+same stores."""
 
 from __future__ import annotations
 
@@ -357,11 +358,11 @@ async def test_a_backfill_reads_alike_on_both_lists_and_the_cli(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """During a backfill, one refresh of the source's namespace list, of the org-wide list
-    as an org admin and of `loom knowledge source list --progress` answers the same
-    documents done, estimate and write rate, and no complete listing yet. A namespace admin
-    who is no org admin is refused the org-wide list and reads the same figures from the
-    namespace's list."""
+    """During a backfill, the source's namespace list and the org-wide list as an org admin
+    answer the same documents done, estimate and write rate, and no complete listing yet;
+    `loom knowledge source list --progress`, given the namespace list's answer, sends that
+    list's request and prints the same figures. A namespace admin who is no org admin is
+    refused the org-wide list and reads the same figures from the namespace's list."""
     from server.cli import knowledge_source as cli
     from server.knowledge.domain import source_passes as passes
     from server.knowledge.store import source_passes as passes_store

@@ -17,8 +17,9 @@ that fails reads empty with a degraded note. Neither fails the page; a failed st
 fails it, since no state can be shown without it. A synced row also answers what the
 same source's `knowledge.source.list` entry answers the caller of its listings: the
 first and last complete listing, the current listing's progress and the last good
-passes, from one `source_passes.coverage` read per namespace of the page; pass records
-that cannot be read leave the rate and the passes out, noted `passes_unread`.
+passes, read only for the rows a page keeps, with one `source_passes.coverage` read per
+namespace of them; pass records that cannot be read leave the rate and the passes out,
+noted `passes_unread`.
 
 A synced call may filter by `kinds`, which the registry read applies, and by `states`,
 which each row's state decides: a filtered page reads at most `SCAN_PAGES` pages of
@@ -38,6 +39,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection
 from typing import Any, cast
 
 from server.auth import authz, context
@@ -157,22 +159,27 @@ async def _synced_page(
             input.org, scope, after, limit=size + 1, kinds=input.kinds
         )
         batch = found[:size]
-        more = len(found) > size
-        for at, row in enumerate(await _synced_rows(input.org, batch)):
-            after = (row.namespace, row.name)
-            if wanted and row.state not in wanted:
-                continue
+        if not batch:
+            return out, None
+        more, end = len(found) > size, (batch[-1].namespace, batch[-1].name)
+        for row in await _synced_rows(input.org, batch, wanted):
             out.sources.append(row)
             if len(out.sources) == size:
-                return out, (after if more or at + 1 < len(batch) else None)
+                last = (row.namespace, row.name)
+                return out, (last if more or last != end else None)
         if not more:
             return out, None
+        after = end
     return out, after
 
 
-async def _synced_rows(org: str, rows: list[domain.KnowledgeSource]) -> list[OrgSourceRow]:
-    """The rows of `rows`, in order, from one read of their sync states and one of their
-    budgets, beside their namespaces' admin checks."""
+async def _synced_rows(
+    org: str, rows: list[domain.KnowledgeSource], wanted: Collection[str]
+) -> list[OrgSourceRow]:
+    """The rows of `rows` in a state of `wanted` (any state when it is empty), in order,
+    from one read of their sync states and one of their budgets, beside their namespaces'
+    admin checks. Only the rows kept then take the sync-block check of each and one
+    `source_passes.coverage` read per namespace of them (`_coverage`)."""
     if not rows:
         return []
     spaces = sorted({s.namespace for s in rows})
@@ -207,12 +214,15 @@ async def _synced_rows(org: str, rows: list[domain.KnowledgeSource]) -> list[Org
     health = sync_health.health_of_details(
         rows, details, {i: r.paused_until for i, r in budgets.items()}, now
     )
-    synced, covered = await _coverage(org, rows, details)
+    # A row's state decides whether the page keeps it; its listings are read only if so.
+    kept = [s for s in rows if not wanted or health[s.source_id].state in wanted]
+    synced = await sources.sync_blocks_shown(kept)
+    covered = await _coverage(org, kept, details, synced)
     out: list[OrgSourceRow] = []
-    for s in rows:
+    for s in kept:
         h = health[s.source_id]
         sync = domain.sync_shown_state(s, details[s.source_id])
-        # Its full-listing times only where knowledge.source.list shows it its sync block.
+        # The full-listing times only where knowledge.source.list shows the caller the sync block.
         times = sync if s.source_id in synced else {}
         out.append(
             OrgSourceRow(
@@ -246,13 +256,15 @@ async def _synced_rows(org: str, rows: list[domain.KnowledgeSource]) -> list[Org
 
 
 async def _coverage(
-    org: str, rows: list[domain.KnowledgeSource], details: dict[str, dict[str, Any]]
-) -> tuple[set[str], dict[str, source_passes.Coverage]]:
-    """The ids of `rows` whose sync block the caller is shown, and each row's `progress`
-    and last good passes by id, from the sync-state `details` by id, as
-    knowledge.source.list answers them in the row's namespace: one
-    `source_passes.coverage` call per namespace of the page, `COVERAGE_READS` at once."""
-    synced = await sources.sync_blocks_shown(rows)
+    org: str,
+    rows: list[domain.KnowledgeSource],
+    details: dict[str, dict[str, Any]],
+    synced: set[str],
+) -> dict[str, source_passes.Coverage]:
+    """Each row's `progress` and last good passes by id, from the sync-state `details` by
+    id, as knowledge.source.list answers them in the row's namespace, the passes only of
+    the ids in `synced`, whose sync block the caller is shown: one
+    `source_passes.coverage` call per namespace of `rows`, `COVERAGE_READS` at once."""
     platform_admin = authz.is_platform_admin(context.current_auth())
     spaces: dict[str, list[domain.KnowledgeSource]] = {}
     for s in rows:
@@ -277,7 +289,7 @@ async def _coverage(
         for srcs, answer in zip(spaces.values(), answers, strict=True)
         for s in srcs
     }
-    return synced, covered
+    return covered
 
 
 async def _budgets(

@@ -9,8 +9,8 @@ that stand in the active namespaces. A state filter reads at most `SCAN_PAGES` p
 sources, and the first synced page's totals read the page's scope, null with a note when
 that read fails. A row answers the full-listing times, listing progress and last good
 passes the same source's `knowledge.source.list` entry answers, from one
-`source_passes.coverage` read per namespace of the page. The Postgres page and totals bind
-their key and the scope; the ClickHouse statements are pinned in
+`source_passes.coverage` read per namespace of the rows a page keeps. The Postgres page and
+totals bind their key and the scope; the ClickHouse statements are pinned in
 `test_knowledge_sources_ch_path`. CH-free."""
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceDisabled,
     ProbeOut,
 )
-from server.knowledge.app import mirrors, source_health, source_passes, sync_health
+from server.knowledge.app import mirrors, source_health, source_passes, sources, sync_health
 from server.knowledge.app.sync_health import RateState
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain.source_probe_state import REASONS
@@ -1087,6 +1087,53 @@ async def test_a_row_answers_the_listings_its_namespace_list_answers(world: Worl
     assert (private.first_full_at, private.last_full_at, private.last_good_pass) == ("", "", [])
     # Only the source whose sync block the caller is shown has its passes read.
     assert world.pass_reads == [(("a",), ("a/docs",))]
+
+
+async def test_an_assigned_source_shows_its_listings_and_a_worker_registration_none(
+    world: World,
+) -> None:
+    """Fails when a source assigned to a worker subject, whose sync block
+    knowledge.source.list shows though its details are hidden, loses its full-listing times
+    or last good pass, or a source worker's registration, whose sync block it hides, shows
+    either."""
+    world.auth = _ORG_ADMIN
+    world.sources = [
+        _source("a", "assigned", credential_mode="worker", worker_subject="sa:bot"),
+        _source("a", "registered", kind="mcp", credential_mode="worker"),
+    ]
+    for name in ("assigned", "registered"):
+        world.states[("a", name)] = _completed(_state("ok", NOW - timedelta(minutes=10)))
+    world.good = [_good_row("a/assigned", "a"), _good_row("a/registered", "a")]
+    rows = {r.name: r for r in (await _list()).sources}
+    assigned = rows["assigned"]
+    assert (assigned.first_full_at, assigned.last_full_at) == (FIRST.isoformat(), LAST.isoformat())
+    [good] = assigned.last_good_pass
+    assert (good.pass_id, good.written) == ("pass-a", 4)
+    registered = rows["registered"]
+    assert (registered.first_full_at, registered.last_full_at) == ("", "")
+    assert registered.last_good_pass == []
+    assert world.pass_reads == [(("a",), ("a/assigned",))]
+
+
+async def test_a_state_filter_reads_listings_only_for_the_rows_it_keeps(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a page filtered by state checks the sync block or reads the pass records
+    of a row its state drops."""
+    _filtered(world, {"r01", "r03"}, 4)
+    checked: list[str] = []
+    shown = sources.sync_blocks_shown
+
+    async def sync_blocks_shown(srcs: Any) -> set[str]:
+        srcs = list(srcs)
+        checked.extend(s.name for s in srcs)
+        return await shown(srcs)
+
+    monkeypatch.setattr(sources, "sync_blocks_shown", sync_blocks_shown)
+    out = await _list(page_size=4, states=["not_syncing"])
+    assert [r.name for r in out.sources] == ["r01", "r03"] and out.next is None
+    assert checked == ["r01", "r03"]
+    assert world.pass_reads == [(("a",), ("a/r01", "a/r03"))]
 
 
 async def test_a_mirrored_source_shows_its_counts_to_a_platform_admin_alone(

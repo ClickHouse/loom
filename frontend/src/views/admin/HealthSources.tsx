@@ -129,12 +129,11 @@ interface LiveRow {
 
 /**
  * Health → Sources: every source's state, last sync, first complete listing, listing
- * progress, success age against its bound, rate, failed items and last probe, with the totals
- * of the caller's scope, and each live source's
- * breaker and outcomes. An org or platform admin reads the org's pages
- * (`knowledge.source.list_org`), which a State filter narrows; a namespace admin, or an org
- * admin the server refuses, reads each namespace they administer. Both refresh every 30 s
- * while the tab is shown.
+ * progress, success age against its bound, rate, failed items and last probe, with the
+ * totals of the caller's scope, and each live source's breaker and outcomes. An org or
+ * platform admin reads the org's pages (`knowledge.source.list_org`), which a State filter
+ * narrows; a namespace admin, or an org admin the server refuses, reads each namespace they
+ * administer. Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
   const { org } = useIdentity();

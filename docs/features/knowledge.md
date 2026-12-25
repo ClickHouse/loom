@@ -4961,8 +4961,9 @@ A document source's row holds:
   passes, the figures the source's `knowledge.source.list` entry answers the same caller
   ([Coverage: passes and backfill progress](#coverage-passes-and-backfill-progress)). The
   times are empty, and `last_good_pass` is `[]`, for a source whose `sync` that entry does
-  not show the caller; a mirrored source's `progress` answers `admitted` to anyone but a
-  platform admin. A page reads the pass records once for each of its namespaces.
+  not show the caller; a source whose counts not every reader of its namespace sees
+  answers `progress` scope `admitted` to anyone but a platform admin. A page reads the pass
+  records of the rows it keeps, once for each of their namespaces.
 
 Each page also carries `sync_concurrency`, the sync turns each process that runs them
 runs at once (`LOOM_KNOWLEDGE_SOURCE_SYNC_CONCURRENCY`), as the answering server reads it.
@@ -5005,9 +5006,9 @@ page at a time, and reads the page shown again every 30 seconds. Each row shows 
 error under its state, the first 120 characters with the rest behind **Show all**, its
 success age against its bound ("2h 0m / 3h 0m"), its failed items by class, its last
 probe with why it failed and when, **First complete**, when its first complete listing
-ended ("—" while it still backfills), and **Progress**, the words of the Library's
-Progress column; an open breaker shows the failing outcome it most
-likely opened on. The first page's totals ("7 sources · 2 failing") stay above the synced
+ended ("—" until its first complete listing, and for a source whose sync you are not
+shown), and **Progress**, its current listing in the words the Library's Progress column
+gives a listing; an open breaker shows the failing outcome it most likely opened on. The first page's totals ("7 sources · 2 failing") stay above the synced
 table while paging. The **State** filter lists the sources of one state from the first
 page; a page that matched none says so, and while `next` is set **Next** reads on. A
 namespace admin's tab reads the namespaces they administer five at a time with
