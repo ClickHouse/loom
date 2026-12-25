@@ -903,6 +903,8 @@ describe("ReviewQueue", () => {
     "keeps bulk confirmation only for an unchanged selection after switching to %s and back (%s checked)",
     async (route, checked) => {
       const { hashC, hashD } = twoResolverSuggestions();
+      // Another replica's fresh count can still include the decided pair.
+      vi.mocked(countReview).mockResolvedValue({ total: 4, open_conflicts: 2 });
       let finish: () => void = () => {};
       vi.mocked(resolveConflict).mockImplementationOnce(
         () =>
@@ -939,6 +941,8 @@ describe("ReviewQueue", () => {
       await user.click(accept());
       const signal = confirmAction.mock.calls[0][0].signal;
       await act(async () => finish());
+      expect(screen.getByText("1 of 1 loaded")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
       expect(screen.getByText(checked === "first" ? "0 selected" : "1 selected")).toBeVisible();
       await act(async () => confirm(true));
       if (checked !== "second") {
@@ -956,6 +960,175 @@ describe("ReviewQueue", () => {
       ]);
     },
   );
+
+  it("keeps a settled bulk pair off a lagging replica's count while a pair remains", async () => {
+    twoResolverSuggestions();
+    vi.mocked(countReview).mockResolvedValue({ total: 4, open_conflicts: 2 });
+    vi.mocked(acceptResolverSuggestions).mockResolvedValue({
+      requested: 1,
+      resolved: 1,
+      stale: 0,
+      failed: 0,
+      results: [{ memory_id: "a", peer_id: "b", status: "resolved" }],
+    });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    await user.click(await screen.findByRole("checkbox", { name: /Keep a and retire b/ }, WAIT));
+    await user.click(screen.getByRole("button", { name: "Accept selected" }));
+    expect(countReview).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("1 of 1 loaded")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+  });
+
+  it("keeps checked pairs on the second suggestion page when a first-page decision lands", async () => {
+    const pairs = Array.from({ length: 102 }, (_, i) =>
+      pairOf(`new-${i}`, `old-${i}`, 500 - 2 * i).map((row) => ({ ...row, content_sha256: row.memory_key })),
+    );
+    const rows = pairs.flat();
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pairs[0], next_before_version: null })
+      .mockResolvedValueOnce({ rows: rows.slice(0, 50), next_before_version: 450 })
+      .mockResolvedValue({ rows: rows.slice(50), next_before_version: null });
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: pairs.map(([a, b]) => ({
+        ts: a.created_at,
+        event_type: "memory.conflict_resolver",
+        actor: "process:loom",
+        request_id: "",
+        row_hash: a.memory_id,
+        subject: JSON.stringify({
+          memory_id: a.memory_id,
+          content_sha256: a.content_sha256,
+          pairs: [
+            {
+              peer_id: b.memory_id,
+              memory_sha256: a.content_sha256,
+              peer_sha256: b.content_sha256,
+              action: "flag",
+              verdict: "update",
+              same_entity: true,
+              same_attribute: true,
+              confidence: 0.99,
+            },
+          ],
+        }),
+      })),
+      next_cursor: null,
+    });
+    vi.mocked(countReview).mockResolvedValue({ total: 202, open_conflicts: 101 });
+    let finish: () => void = () => {};
+    vi.mocked(resolveConflict).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          finish = () =>
+            done({
+              resolved: true,
+              affected_memory_ids: pairs[0].map((r) => r.memory_id),
+              total: 202,
+              open_conflicts: 101,
+            });
+        }),
+    );
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Keep A" }, WAIT));
+    await user.click(screen.getByRole("button", { name: "Exceptions" }));
+    await user.click(screen.getByRole("button", { name: "Open conflicts" }));
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    fireEvent.click(await screen.findByText("Next suggestions", {}, WAIT));
+    fireEvent.click(screen.getByText("Select this page"));
+    let confirm: (answer: boolean) => void = () => {};
+    confirmAction.mockImplementationOnce(() => new Promise<boolean>((done) => (confirm = done)));
+    fireEvent.click(screen.getByText("Accept selected"));
+    const signal = confirmAction.mock.calls[0][0].signal;
+    await act(async () => finish());
+    expect(signal?.aborted).toBe(false);
+    expect(screen.getByText("2 selected")).toBeVisible();
+    expect(screen.getAllByRole("checkbox", { checked: true })).toHaveLength(2);
+    await act(async () => confirm(false));
+    fireEvent.click(screen.getByText("Previous suggestions"));
+    expect(screen.getByText("0 selected")).toBeVisible();
+    expect(screen.getAllByRole("checkbox")).toHaveLength(99);
+    fireEvent.click(screen.getByText("Next suggestions"));
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+    expect(acceptResolverSuggestions).not.toHaveBeenCalled();
+  }, 20000);
+
+  it.each([false, true])(
+    "keeps a settled version off a pending page after returning from Exceptions (newer version %s)",
+    async (newer) => {
+      twoResolverSuggestions();
+      const settled = pairOf("later", "old", 6);
+      const [first, second] = pairOf("c", "d", 20).map((r, i) => ({
+        ...r,
+        memory_id: i ? "d" : "c",
+        conflict_with: [i ? "c" : "d"],
+        content_sha256: (i ? "e" : "d").repeat(64),
+      }));
+      let page: () => void = () => {};
+      vi.mocked(listConflicts)
+        .mockResolvedValueOnce({ rows: settled, next_before_version: null })
+        .mockResolvedValueOnce({ rows: [first], next_before_version: 21 })
+        .mockResolvedValueOnce({ rows: [second], next_before_version: 20 })
+        .mockImplementationOnce(
+          () =>
+            new Promise((done) => {
+              page = () => done({ rows: newer ? pairOf("later", "old", 9) : settled, next_before_version: null });
+            }),
+        );
+      let finish: () => void = () => {};
+      vi.mocked(resolveConflict).mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            finish = () =>
+              done({
+                resolved: true,
+                affected_memory_ids: settled.map((r) => r.memory_id),
+                total: 2,
+                open_conflicts: 1,
+              });
+          }),
+      );
+      seed("ns-a", "admin");
+      const user = userEvent.setup();
+      render(<ReviewQueue />);
+      await user.click(await screen.findByRole("button", { name: "Keep A" }, WAIT));
+      await user.click(screen.getByRole("button", { name: "Exceptions" }));
+      await user.click(screen.getByRole("button", { name: "Open conflicts" }));
+      await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+      await user.click(await screen.findByRole("button", { name: "Select this page" }, WAIT));
+      await user.click(screen.getByRole("button", { name: "Load more" }));
+      await act(async () => finish());
+      await act(async () => page());
+      expect(!!screen.queryByRole("button", { name: "later and old" })).toBe(newer);
+      expect(screen.getByRole("button", { name: "c and d" })).toBeVisible();
+      expect(listConflicts).toHaveBeenCalledTimes(4);
+    },
+  );
+
+  it("offers refresh for a missing flagged memory even when the pair count matches", async () => {
+    const pair = pairOf("a", "b", 10);
+    vi.mocked(listConflicts)
+      .mockResolvedValueOnce({ rows: pair.slice(0, 1), next_before_version: null })
+      .mockResolvedValue({ rows: pair, next_before_version: null });
+    vi.mocked(countReview).mockResolvedValue({ total: 2, open_conflicts: 1 });
+    seed("ns-a", "admin");
+    const user = userEvent.setup();
+    render(<ReviewQueue />);
+    await screen.findByText("value of a", {}, WAIT);
+    expect(screen.queryByText("1 of 1 loaded")).toBeNull();
+    expect(screen.getByText("Flagged memories · 1 of 2 loaded")).toBeVisible();
+    expect(screen.getByText(/Use Refresh conflicts to check for the other side/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Refresh conflicts" }));
+    expect(await screen.findByRole("button", { name: "a and b" }, WAIT)).toBeVisible();
+    expect(screen.getByText("1 of 1 loaded")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Refresh conflicts" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Keep A" })).toBeEnabled();
+    expect(resolveConflict).not.toHaveBeenCalled();
+  });
 
   it("accepts selected current resolver suggestions and reports partial outcomes", async () => {
     const { hashA, hashB, hashC, hashD } = twoResolverSuggestions();

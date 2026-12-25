@@ -23,7 +23,6 @@ import {
   auditInstant,
   CLEAN_UP_REASONS,
   isSingleUser,
-  openConflicts,
   autoResolveReasonText,
   type AutoResolvedRow,
   type ConflictRow,
@@ -1100,6 +1099,7 @@ export function ReviewQueue() {
 
 const CONFLICT_PAGE = 50;
 const CONFLICT_LIMIT = 500;
+const SUGGESTION_PAGE = 100;
 
 // Counts refresh across the dashboard. Only the affected namespace should
 // interrupt an open comparison or refresh its list of exceptions.
@@ -1326,24 +1326,40 @@ interface DecisionScope {
   stop: AbortController;
 }
 
+interface ResolverSuggestion extends ResolverAcceptItem {
+  key: string;
+  target: ConflictRow;
+  peer: ConflictRow;
+  confidence: number;
+}
+
 function keepConfirmation(previous: DecisionScope | undefined, scope: string) {
   if (previous?.scope === scope && !previous.stop.signal.aborted) return previous;
   previous?.stop.abort();
   return scope ? { scope, stop: new AbortController() } : undefined;
 }
 
-// A replica can report only flagged memories. Two memories can make one
-// conflict, and three can make two. Deduct decisions in the unit we received.
-type ConflictCount = { unit: "memories" | "conflicts"; value: number };
+// A pair can look complete when only one side loaded. Keep both counts even
+// when they describe the same queue, and deduct decisions in their own units.
+type ConflictCount = { memories: number | null; conflicts: number | null };
 type Removed = { conflicts: number; memories: number };
 
 function conflictCount(r: Pick<ReviewCounts, "total" | "open_conflicts">): ConflictCount | null {
-  const value = openConflicts(r);
-  return value === null ? null : { unit: r.open_conflicts == null ? "memories" : "conflicts", value };
+  if (r.total == null && r.open_conflicts == null) return null;
+  return { memories: r.total ?? null, conflicts: r.open_conflicts ?? null };
 }
 
 function remainingCount(count: ConflictCount | null, taken: Removed) {
-  return count && { ...count, value: Math.max(count.value - taken[count.unit], 0) };
+  return (
+    count && {
+      memories: count.memories === null ? null : Math.max(count.memories - taken.memories, 0),
+      conflicts: count.conflicts === null ? null : Math.max(count.conflicts - taken.conflicts, 0),
+    }
+  );
+}
+
+function hasConflicts(count: ConflictCount | null) {
+  return !!(count?.memories || count?.conflicts);
 }
 
 function ConflictsPanel() {
@@ -1366,7 +1382,7 @@ function ConflictsPanel() {
   const [loadingResolver, setLoadingResolver] = useState(false);
   // The resolver's judgements are read when asked for: a page of audit rows is no read for every visit.
   const [suggestionsAsked, setSuggestionsAsked] = useState(false);
-  const [suggestionPage, setSuggestionPage] = useState(0);
+  const [suggestionPage, setSuggestionPage] = useState<{ order: string[]; start: number } | null>(null);
   const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
   const [bulkResults, setBulkResults] = useState<
     (ResolverAcceptResult & { targetKey: string; peerKey: string })[] | null
@@ -1474,6 +1490,8 @@ function ConflictsPanel() {
   // The rows on screen as of the latest render, for an answer from another visit.
   const rowsNow = useRef(rows);
   rowsNow.current = rows;
+  const totalNow = useRef(total);
+  totalNow.current = total;
 
   const reread = useCallback((preserveSelection: boolean) => {
     if (preserveSelection && rowsNow.current?.length) {
@@ -1522,7 +1540,7 @@ function ConflictsPanel() {
       setHistoryIncomplete(false);
       peersLoaded.current = false;
       setSuggestionsAsked(false);
-      setSuggestionPage(0);
+      setSuggestionPage(null);
       setBulkSelected(new Set());
       setUnsettled(new Set());
       const goneHere = new Set<string>();
@@ -1573,7 +1591,7 @@ function ConflictsPanel() {
   const refilling =
     rows?.length === 0 &&
     lastDecision !== null &&
-    (lastDecision === "uncounted" || next !== null || (total?.value ?? 0) > 0);
+    (lastDecision === "uncounted" || next !== null || hasConflicts(total));
   useEffect(() => {
     if (!lastDecision || rows === null) return;
     setLastDecision(null);
@@ -1634,6 +1652,11 @@ function ConflictsPanel() {
     return { conflicts: before.length - after.length, memories: shown.length - kept.length };
   };
 
+  // Another replica can still count a settled pair. Keep the deduction while
+  // rows remain, including on a return visit. Always refresh the backlog.
+  const needsTotal = (dropped: Removed) =>
+    !totalNow.current || !dropped.memories || dropped.memories >= (rowsNow.current?.length ?? 0);
+
   const refreshCounts = (myVisit: number, myQueue: string, refreshTotal: boolean) => {
     const request = ++countRefresh.current;
     const countHere = { conflicts: 0, memories: 0, stale: false };
@@ -1647,7 +1670,7 @@ function ConflictsPanel() {
           // A queue read started before this refresh may still be in flight.
           for (const out of countsOut.current) if (out !== countHere) out.stale = true;
           setTotal(remaining);
-          if (remaining && remaining.value > 0 && rowsNow.current?.length === 0) setLastDecision("counted");
+          if (hasConflicts(remaining) && rowsNow.current?.length === 0) setLastDecision("counted");
         }
         if (!countHere.stale && countHere.memories === 0) setBacklog(r.backlog ?? null);
       })
@@ -1665,6 +1688,12 @@ function ConflictsPanel() {
     // A full reload clears the resolver history and any unrelated checks.
     // Apply a single known change in place while reviewing suggestions.
     const versions = decisions?.resolved;
+    // A page still in flight can contain a settled version we haven't seen.
+    // Another write under the same ID must remain eligible.
+    if (versions) {
+      for (const [key, version] of versions)
+        if (version > (decidedAt.current.get(key) ?? -1)) decidedAt.current.set(key, version);
+    }
     if (
       !bulkSelected.size ||
       !rows?.length ||
@@ -1683,7 +1712,7 @@ function ConflictsPanel() {
       setTotal((total) => remainingCount(total, dropped));
     }
     for (const out of countsOut.current) out.stale = true;
-    refreshCounts(visit.current, queueKey, true);
+    refreshCounts(visit.current, queueKey, needsTotal(dropped));
   });
 
   // A late answer can replace the comparison or remove a checked suggestion.
@@ -1762,7 +1791,7 @@ function ConflictsPanel() {
         setSuggestionsAsked(false);
         setResolverEvents([]);
         setBulkSelected(new Set());
-        setSuggestionPage(0);
+        setSuggestionPage(null);
       }
       // Against the rows as they are now: a conflict decided while this read was out stays gone.
       const added = r.rows.filter(undecided);
@@ -1859,15 +1888,7 @@ function ConflictsPanel() {
   const flip = picked.peer !== undefined && swapped === selection;
   const current = flip && picked.peer ? picked.peer : picked.row;
   const other = flip ? picked.row : picked.peer;
-  const suggestions = new Map<
-    string,
-    ResolverAcceptItem & {
-      key: string;
-      target: ConflictRow;
-      peer: ConflictRow;
-      confidence: number;
-    }
-  >();
+  const suggestions = new Map<string, ResolverSuggestion>();
   const firstByPair = new Map<string, { ts: string; hash: string }>();
   const manual = new Map<string, string>();
   for (const event of resolverEvents) {
@@ -1912,9 +1933,21 @@ function ConflictsPanel() {
       });
     }
   }
-  const uniqueSuggestions = [...suggestions.values()];
-  const visiblePage = Math.min(suggestionPage, Math.max(0, Math.ceil(uniqueSuggestions.length / 100) - 1));
-  const selectableSuggestions = uniqueSuggestions.slice(visiblePage * 100, (visiblePage + 1) * 100);
+  // Keep page boundaries while a reviewer moves between batches. If an
+  // earlier pair disappears, the checked pairs must stay together on screen.
+  const order = suggestionPage?.order ?? [...suggestions.keys()];
+  const pages: { start: number; items: ResolverSuggestion[] }[] = [];
+  for (let start = 0; start < order.length; start += SUGGESTION_PAGE) {
+    const items = order.slice(start, start + SUGGESTION_PAGE).flatMap((key) => suggestions.get(key) ?? []);
+    if (items.length) pages.push({ start, items });
+  }
+  const currentPage = pages.find((page) => page.start >= (suggestionPage?.start ?? 0)) ?? pages.at(-1);
+  const visiblePage = currentPage ? pages.indexOf(currentPage) : 0;
+  const selectableSuggestions = currentPage?.items ?? [];
+  const showSuggestions = (index: number) => {
+    setSuggestionPage({ order, start: pages[index].start });
+    setBulkSelected(new Set());
+  };
   // A manual decision can remove a checked pair while the rest of the page stays open.
   const selectedItems = selectableSuggestions.filter((s) => bulkSelected.has(s.key));
   if (selectedItems.length)
@@ -2014,10 +2047,9 @@ function ConflictsPanel() {
         const dropped = removeResolvedRows(gone);
         if (dropped.memories > 0) setLastDecision("uncounted");
         setTotal((total) => remainingCount(total, dropped));
-        // A count already in flight may have observed either side of this write. Discard
-        // every older answer and let the fresh read below become authoritative.
+        // A count already in flight may have observed either side of this write.
         for (const out of countsOut.current) out.stale = true;
-        refreshCounts(myVisit, myQueue, true);
+        refreshCounts(myVisit, myQueue, needsTotal(dropped));
       }
     } catch (e) {
       if (signal.aborted || visit.current !== myVisit || queueNow.current !== myQueue) return;
@@ -2065,15 +2097,17 @@ function ConflictsPanel() {
   draftScope = JSON.stringify([selection, current.memory_id, peerId, allConflicts, !!restate]);
   const reason = draft?.scope === draftScope ? draft.text : "";
   const decideReason = resolveReason ?? (cut ? CUT_PEER_REASON : null);
-  // A memory count can reveal missing rows. Only the complete list tells us
-  // how many conflicts those rows form.
-  const missing = total && total.value > (total.unit === "memories" ? rows.length : queued.length);
+  const missingMemories = (total?.memories ?? 0) > rows.length;
+  const missingConflicts = (total?.conflicts ?? 0) > queued.length;
+  const missing = missingMemories || missingConflicts;
   const held =
-    total?.unit === "conflicts"
-      ? Math.max(total.value, queued.length)
-      : total && next === null && !missing
-        ? queued.length
-        : null;
+    missingMemories && !missingConflicts
+      ? null
+      : total?.conflicts != null
+        ? Math.max(total.conflicts, queued.length)
+        : total && next === null
+          ? queued.length
+          : null;
 
   // Side B by key, for the delete's confirm and a decision's notice, as its card names it:
   // the value that replaced a restated one, else the peer the queue lists or the card read
@@ -2220,7 +2254,8 @@ function ConflictsPanel() {
         }
       }
       if (!sameVisit) {
-        if (reported !== null && !queueSignal.current?.aborted) refreshCounts(visit.current, myQueue, true);
+        if (reported !== null && !queueSignal.current?.aborted)
+          refreshCounts(visit.current, myQueue, needsTotal(dropped));
         return;
       }
       // While rows remain, keep the estimate that deducted this decision. A count
@@ -2257,7 +2292,7 @@ function ConflictsPanel() {
           </Button>
         </div>
       )}
-      {suggestionsAsked && uniqueSuggestions.length === 0 && (
+      {suggestionsAsked && suggestions.size === 0 && (
         <p role="status" className="m-0 mb-4 text-sm text-text-muted">
           {historyIncomplete ? (
             "Could not check the full resolver history. Review each conflict individually."
@@ -2355,27 +2390,21 @@ function ConflictsPanel() {
               </li>
             ))}
           </ul>
-          {uniqueSuggestions.length > 100 && (
+          {pages.length > 1 && (
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
                 type="secondary"
                 htmlType="button"
                 disabled={visiblePage === 0 || busy}
-                onClick={() => {
-                  setSuggestionPage(visiblePage - 1);
-                  setBulkSelected(new Set());
-                }}
+                onClick={() => showSuggestions(visiblePage - 1)}
               >
                 Previous suggestions
               </Button>
               <Button
                 type="secondary"
                 htmlType="button"
-                disabled={(visiblePage + 1) * 100 >= uniqueSuggestions.length || busy}
-                onClick={() => {
-                  setSuggestionPage(visiblePage + 1);
-                  setBulkSelected(new Set());
-                }}
+                disabled={visiblePage + 1 >= pages.length || busy}
+                onClick={() => showSuggestions(visiblePage + 1)}
               >
                 Next suggestions
               </Button>
@@ -2414,6 +2443,8 @@ function ConflictsPanel() {
                   {loadingMore ? "Checking…" : "Check next page"}
                 </Link>
               </>
+            ) : missingMemories && next === null ? (
+              "Some flagged memories are missing from this list. Use Refresh conflicts to check for the other side. A decision here covers all open conflicts involving A."
             ) : (
               "The queue has no matching pair for A. A decision here covers all open conflicts involving A."
             )}
@@ -2589,8 +2620,8 @@ function ConflictsPanel() {
         caption={
           held !== null
             ? `${queued.length} of ${held} loaded`
-            : missing && total.unit === "memories"
-              ? `Flagged memories · ${rows.length} of ${total.value} loaded`
+            : missingMemories
+              ? `Flagged memories · ${rows.length} of ${total?.memories} loaded`
               : `${queued.length} loaded`
         }
         actions={!staleResults && next === null && missing && refreshConflicts}
