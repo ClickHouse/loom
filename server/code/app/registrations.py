@@ -171,7 +171,7 @@ def _reason(row: Row) -> str:
 def _same_object(rows: Iterable[Row], row: Row) -> list[Row]:
     """Those of `rows` whose emitter or list has a token of `row`'s."""
     tokens = set(row["receiver"].split())
-    return [r for r in rows if not tokens.isdisjoint(r["receiver"].split())]
+    return [r for r in rows if not _conditional(r) and not tokens.isdisjoint(r["receiver"].split())]
 
 
 def _any(member: str) -> str:
@@ -180,7 +180,9 @@ def _any(member: str) -> str:
 
 
 def _conditional(row: Row) -> bool:
-    return row["role"] == "on" and str(row["receiver"]).startswith(CONDITIONAL_RECEIVER)
+    return row["role"] in ("on", "list_add") and str(row["receiver"]).startswith(
+        CONDITIONAL_RECEIVER
+    )
 
 
 def _event_receiver(row: Row) -> str:
@@ -241,7 +243,7 @@ def _doors_to(row: Row, facts: _Facts) -> Iterator[_Door]:
             common = any(facts.cut(row, "field_call", k) for k in called)
             yield _Door(row, reason, member, calls, entries, common)
     elif row["role"] == "on":
-        handlers = _same_object((r for r in facts.at(row, "on") if not _conditional(r)), row)
+        handlers = _same_object(facts.at(row, "on"), row)
         for a in _same_object(facts.at(row, "list_add"), row):
             calls = facts.at(row, "list_call", a["container"], a["receiver"])
             yield _Door(row, reason, a["container"], calls, handlers)

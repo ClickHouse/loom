@@ -68,11 +68,14 @@ class CodeClient:
         namespaces: list[str] | None = None,
         repo_group: str | None = None,
         focus_paths: list[str] | None = None,
+        delivered_ranges: list[dict[str, Any]] | None = None,
         connectivity: Literal["off", "support", "pagerank", "weighted"] = "off",
         include_lessons: bool = True,
     ) -> dict[str, Any]:
         """Hybrid code search (symbol-shaped queries answer exactly from
-        the symbol table). Read three fields on every answer: `abstain`
+        the symbol table). Set delivered_ranges only for inline source
+        still visible at the stated Git head and blob. Drop those hints on
+        compaction, edits and rechecks. Read three fields on every answer: `abstain`
         (an answer, not a failure — `abstain_code == "not_covered"` means the
         path is outside the index, so read the file yourself),
         `retrieval_risk`, and `as_of.stale` (index trails master by more
@@ -116,6 +119,8 @@ class CodeClient:
             body["repo_group"] = repo_group
         if focus_paths:
             body["focus_paths"] = list(focus_paths)
+        if delivered_ranges:
+            body["delivered_ranges"] = list(delivered_ranges)
         if connectivity != "off":
             body["connectivity"] = connectivity
         if not include_lessons:

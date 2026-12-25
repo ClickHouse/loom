@@ -77,6 +77,18 @@ class _NamedNamespace(_CodeIdentity, _KeepsNamedNamespace):
     """The identity block, with `namespace` kept as the request named it."""
 
 
+def _relative_hint(path: str) -> bool:
+    return (
+        len(path) <= 1024
+        and _safe_path(path)
+        and "." not in path.split("/")
+        and "\\" not in path
+        and ":" not in path
+        and path.isprintable()
+        and bool(path.strip())
+    )
+
+
 class _FocusPaths(BaseModel):
     """Paths supplied by this caller for the current lookup only."""
 
@@ -90,15 +102,7 @@ class _FocusPaths(BaseModel):
     @model_validator(mode="after")
     def _relative_focus(self) -> Self:
         for path in self.focus_paths:
-            if (
-                len(path) > 1024
-                or not _safe_path(path)
-                or "." in path.split("/")
-                or "\\" in path
-                or ":" in path
-                or not path.isprintable()
-                or not path.strip()
-            ):
+            if not _relative_hint(path):
                 raise ValueError("expected a repository-relative focus path up to 1024 characters")
         return self
 

@@ -135,7 +135,7 @@ that answered, and their matches stay.
 | `live`               | Default false. Add ephemeral hits from the asker's connected sources and the namespaces' live sources on a first-page search without tags, excluded tags or a date window.                                                                                                                                               |
 | `live_deadline_ms`   | Milliseconds the live section may take, 1–600,000; unset uses `LOOM_KNOWLEDGE_LIVE_SEARCH_TIMEOUT_S` ([below](#live-connected-sources)).                                                                                                                                                                                 |
 | `reviewed_only`      | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                                                                                                                                                                  |
-| `include_superseded` | Default false. Also serve the facts a later write replaced, each labelled as replaced ([below](#replaced-facts)). Over MCP it is served but not listed.                                                                                                                                                                  |
+| `include_superseded` | Default false. Also serve the facts a later write replaced, each labelled as replaced ([below](#replaced-facts)).                                                                                                                                                                                                        |
 | `snippet_chars`      | 40–4,000: cut each document hit's text to a window around the match ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                               |
 | `fields`             | Only these hit fields; each hit keeps what addresses it ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                                                           |
 | `format`             | `objects` (default) or `table`: each section's hits as `columns`, `rows` and `constants` ([shaping a reply](#shaping-a-reply)).                                                                                                                                                                                          |
@@ -1087,8 +1087,8 @@ and one kept for one user comes only behind a fact of that user.
 
 A value its writer rewrote under the same key is read with `memory.history`. For what held on a day, send `as_of`, with
 `include_superseded: true` when the fact may have been replaced since; `known_as_of` answers what Loom served then
-([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read the field, a later page
-keeps the replaced facts its first page found, and no MCP listing names it.
+([the three reads](./memory/search-and-ask.md#replaced-facts)). The other sections do not read the field, and a later
+page keeps the replaced facts its first page found.
 
 ## `loom_search` or `memory.search`
 
