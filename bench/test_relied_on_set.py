@@ -5,15 +5,19 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bench.relied_on_set import (
     NamespaceSet,
     _fetch_documents,
+    _prior_days_in_force,
     dedupe_pairs,
     document_pairs,
     pair_traces,
@@ -259,6 +263,30 @@ async def test_the_runs_crediting_gold_are_read_within_the_priors_window() -> No
     sql, params = reads[-1]
     assert "ts >= now() - toIntervalDay({prior_days:UInt16})" in sql
     assert params["prior_days"] == 190
+
+
+async def test_the_priors_window_defaults_to_the_deployments_stored_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the default window is this process's started-with value, while a stored
+    override of the LIVE setting makes a server's prior read a longer one."""
+    from server.core import settings_overrides as so
+    from server.settings import settings
+
+    for name, fresh in (("_applied", {}), ("_started_with", {}), ("_derived", set())):
+        monkeypatch.setattr(so, name, fresh)
+    monkeypatch.setattr(so, "_warned", set())
+    monkeypatch.setattr(so, "_adopted", False)
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")  # overrides in ClickHouse
+    monkeypatch.setattr(settings, "retention_read_receipts_days", 190)
+
+    class FakeCH:
+        async def query_all(self, sql: str) -> list[dict]:
+            assert "runtime_overrides" in sql
+            key = json.dumps(["retention_read_receipts_days"])
+            return [{"kind": so.KIND, "key": key, "value": "365", "deleted": 0, "version": 1}]
+
+    assert await _prior_days_in_force(FakeCH()) == 365
 
 
 def test_the_queries_file_keeps_the_last_question_of_each_run(tmp_path: Path) -> None:

@@ -40,9 +40,10 @@ pair when the run credited at least `--min-relied` of the documents its read
 receipts say it was served; a credit for a document the run was not served is
 dropped and counted. Each question also names the gold documents a run that did
 not ask it credited too (`gold_credited_elsewhere`), within the window a search's
-citation prior reads (`--prior-days`, default the server's
-`retention_read_receipts_days`): the prior counts the asking run's own credit of
-its gold, and the sweep reads the prior's lift again on these alone.
+citation prior reads (`--prior-days`, default the deployment's
+`retention_read_receipts_days`, its stored override included): the prior counts
+the asking run's own credit of its gold, and the sweep reads the prior's lift
+again on these alone.
 
     python bench/relied_on_set.py --org <org> --days 7 --kind document \\
         --queries runs.jsonl --out-dir bench/datasets/relied_on_documents
@@ -436,11 +437,19 @@ async def _fetch_documents(
     return [dict(r) for r in served], [dict(c) for c in credited], runs_by_doc, instrument
 
 
-async def _documents_main(args: argparse.Namespace, namespaces: list[str] | None, ch: Any) -> int:
+async def _prior_days_in_force(ch: Any) -> int:
+    """The days a server's citation prior reads credits in: `retention_read_receipts_days`
+    with the deployment's stored override laid over it, as a server's refresh lays it."""
+    from server.core import settings_overrides
     from server.settings import settings
 
+    await settings_overrides.refresh(ch=ch)
+    return int(settings.retention_read_receipts_days)
+
+
+async def _documents_main(args: argparse.Namespace, namespaces: list[str] | None, ch: Any) -> int:
     queries = read_queries(Path(args.queries))
-    prior_days = args.prior_days or int(settings.retention_read_receipts_days)
+    prior_days = args.prior_days or await _prior_days_in_force(ch)
     served, credited, runs_by_doc, instrument = await _fetch_documents(
         args.org, namespaces, args.days, sorted(queries), ch, prior_days=prior_days
     )
@@ -574,8 +583,8 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=0,
         help="With --kind document: the days back other runs' credits of a gold document "
-        "are read, as a search's citation prior reads them; default (0) the server's "
-        "retention_read_receipts_days.",
+        "are read, as a search's citation prior reads them; default (0) the deployment's "
+        "retention_read_receipts_days, its stored override included.",
     )
     args = p.parse_args(argv)
     if args.kind == "document" and not args.queries:

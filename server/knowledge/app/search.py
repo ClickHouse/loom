@@ -25,6 +25,7 @@ from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.chunk_metadata import read_structure
+from server.knowledge.domain.citation_prior import RRF_K
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.docset import DocSetFilter, docset_sql, literal_any
 from server.knowledge.domain.live_chunks import live_chunk_at_sql, live_chunk_sql
@@ -178,7 +179,6 @@ class ChunkHit:
         return " > ".join(self.section_path)
 
 
-RRF_K = 60.0
 # What a hit's place in each leg says matched it (`ChunkHit.matched`).
 _LEG_MATCH: dict[str, str] = {
     "semantic": "meaning",

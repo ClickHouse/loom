@@ -3,14 +3,14 @@ of each hit's document, the one reader of citation credits.
 
 `knowledge.search` applies it to its results and `search.query` to its knowledge section,
 each after every step that drops hits, so the prior reorders only the hits the reader
-receives. A hit another step placed keeps its slot, and no hit moves across it: a
-glossary passage, a noise section, and a hit `hit_marks.apply` moved below its fresh peers
-(an open mark ranked it lower, or a live document replaces it). A prior of 0 reads nothing
-and returns the very list it was given. The count is read for the request's org, within
-the receipts' retention, and no answer carries it: a credited hit only gains the match
-reason `citation_prior`. A credit store that cannot be read, or not within the time the
-caller has left, keeps the served order, noted in `degraded` (docs/features/knowledge.md,
-"Citation prior").
+receives. A pinned hit keeps its slot, and no hit moves across it: a glossary passage, a
+hit `hit_marks.apply` moved below its fresh peers (an open mark ranked it lower, or a live
+document replaces it), and a noise section, whether the noise filter moved it or not. A
+prior of 0 reads nothing and returns the very list it was given. The count is read for the
+request's org, of the free hits' documents alone, within the receipts' retention, and no
+answer carries it: a credited hit only gains the match reason `citation_prior`. A credit
+store that cannot be read, or not within the time the caller has left, keeps the served
+order, noted in `degraded` (docs/features/knowledge.md, "Citation prior").
 """
 
 from __future__ import annotations
@@ -63,15 +63,17 @@ async def _ranked[H](
     within_s: float,
 ) -> list[tuple[H, bool]] | None:
     """`hits` reordered by the prior, each with whether it carries the reason; None when
-    no hit's document has a credit or the store is unread within `within_s` seconds, so
-    the order stands."""
+    every hit is pinned, no free hit's document has a credit or the store is unread within
+    `within_s` seconds, so the order stands. Only the free hits' credits are read: a
+    pinned hit's count moves nothing."""
 
     def key(hit: H) -> Key:
         return ("document", field(hit, "namespace"), field(hit, "source_uri"))
 
     def level(hit: H) -> tuple[str, float] | None:
-        # What ordered the hit and its value there: the reranker's score, else the fused
-        # one; None for a hit a reranker ordered without a score (`builtin:openai`).
+        # What ordered the hit and its value there: the reranker's score, else its ranking
+        # score (`score`); None for a hit a reranker ordered without a score
+        # (`builtin:openai`).
         by, rerank = field(hit, "ranked_by") or "", field(hit, "rerank_score")
         if rerank is None and by.startswith("rerank:"):
             return None
@@ -84,7 +86,8 @@ async def _ranked[H](
     def literal(hit: H) -> bool:
         return "literal" in (field(hit, "matched_by") or ())
 
-    counts = await _counts(org, [key(h) for h in hits], within_s)
+    free = [key(h) for h in hits if not pinned(h)]
+    counts = await _counts(org, free, within_s) if free else None
     if not counts:
         return None
     return citation_prior.reorder(

@@ -2,12 +2,13 @@
 people and agents cited and checked each hit's document.
 
 The prior reorders only the hits a reader already receives, after every step that drops
-hits, and never changes which hits. A pinned hit, one another step placed (a glossary
-passage, a noise section, a hit an open mark ranked lower or a live document replaces),
-keeps its exact slot. The free hits move only within their run: consecutive free hits,
-with no pinned hit between them, that agree on whether they matched the literal. So no
-hit crosses a pinned one, and a literal-first page stays literal first. Pure: the app
-layer reads the counts (docs/features/knowledge.md, "Citation prior").
+hits, and never changes which hits. A pinned hit keeps its exact slot: one another step
+placed (a glossary passage, a hit an open mark ranked lower or a live document replaces),
+and a noise section, whether the noise filter moved it or not. The free hits move only
+within their run: consecutive free hits, with no pinned hit between them, that agree on
+whether they matched the literal. So no hit crosses a pinned one, and a literal-first
+page stays literal first. Pure: the app layer reads the counts
+(docs/features/knowledge.md, "Citation prior").
 """
 
 from __future__ import annotations
@@ -23,7 +24,9 @@ Key = tuple[str, str, str]
 # The match kind a hit the prior raised carries.
 REASON: Final[MatchedBy] = "citation_prior"
 
-# A free hit's place is weighed as fusion weighs a leg's rank: 1 / (RRF_K + place).
+# Reciprocal-rank fusion's constant: a hit at rank r of a knowledge search's leg adds
+# 1 / (RRF_K + r) to its fused score (`search.fuse_rrf`), and a free hit's place weighs
+# the same here.
 RRF_K: Final = 60.0
 
 

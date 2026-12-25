@@ -27,6 +27,7 @@ from server.knowledge.store import citation_credits as credits_store
 from server.memory.api.models_loom_search import SearchInput
 from server.memory.app.loom_search import fanout, handler
 from server.memory.app.loom_search import sections as loom_sections
+from server.memory.app.loom_search.sections import SearchPlan
 from server.observability import degradations
 from server.settings import settings
 from tests.unit._search_plan import NO_DEADLINE, search_plan
@@ -110,8 +111,9 @@ async def test_a_credited_hit_moves_and_gains_the_reason_last(credits: Any) -> N
 async def test_a_hit_another_step_placed_keeps_its_slot_and_carries_no_reason(
     credits: Any,
 ) -> None:
-    """The free hits on each side of the placed ones reorder there: z passes a, y passes b."""
-    credits({uri: 9 for uri in ("g", "lowered", "replaced", "noise", "y", "z")})
+    """The free hits on each side of the placed ones reorder there: z passes a, y passes b.
+    Only the free hits' credits are read."""
+    read = credits({uri: 9 for uri in ("g", "lowered", "replaced", "noise", "y", "z")})
     placed = [
         _hit("g", 0.1, glossary_name="ARR"),
         _lowered(_hit("lowered", 0.1)),
@@ -126,6 +128,10 @@ async def test_a_hit_another_step_placed_keeps_its_slot_and_carries_no_reason(
     out = await citation_prior.apply_to_models(ORG, hits, 1.0)
     assert [h.source_uri for h in out] == ["z", "a", "g", "lowered", "replaced", "noise", "y", "b"]
     assert all(h is p for h, p in zip(out[2:6], placed, strict=True))
+    assert [items for _, items, _ in read.reads] == [[("document", NS, u) for u in "abyz"]]
+    # A page of placed hits alone reads nothing: the prior cannot move any of them.
+    assert await citation_prior.apply_to_models(ORG, placed, 1.0) is placed
+    assert len(read.reads) == 1
 
 
 async def test_no_hit_crosses_a_noise_section_or_a_lowered_hit(credits: Any) -> None:
@@ -275,21 +281,22 @@ async def test_knowledge_search_reads_credits_within_its_budget(
     assert asked == ["knowledge.search"]
 
 
-@pytest.fixture
-def documents(monkeypatch: pytest.MonkeyPatch) -> list[_SearchHit]:
+def _stand_ins(monkeypatch: pytest.MonkeyPatch, *, marked: bool) -> list[_SearchHit]:
     """`search.query` over stand-ins under a folder filter, so its knowledge section alone
-    runs: the knowledge search answers the hits the test puts in the list."""
+    runs: the knowledge search answers the hits the test puts in the list. `marked`: its
+    read plan reads mirrored items, as private work."""
     served: list[_SearchHit] = []
 
     async def resolve(inp: Any) -> knowledge_search.SearchRequest:
         return knowledge_search.SearchRequest(inp.model_copy(deep=True), (inp.namespace,), ())
 
     async def prepare(org: str, _ns: Any, *, keeps_stale: bool = False) -> Any:
-        return source_access.ReadPlan(org, keeps_stale=keeps_stale)
+        return source_access.ReadPlan(org, keeps_stale=keeps_stale, marked=marked)
 
     async def knowledge(_request: Any, _plan: Any) -> knowledge_search.CheckedSearch:
         output = KnowledgeSearchOutput(results=list(served), embedding_model="fake")
-        return knowledge_search.CheckedSearch(output, None, SimpleNamespace(marked=False), [], 0)
+        renderer = SimpleNamespace(marked=marked)
+        return knowledge_search.CheckedSearch(output, None, renderer, [], 0)
 
     async def namespaces(_org: str, namespace: str, *_a: Any) -> tuple[list[str], list[str]]:
         return [namespace], []
@@ -306,15 +313,18 @@ def documents(monkeypatch: pytest.MonkeyPatch) -> list[_SearchHit]:
     return served
 
 
-@pytest.mark.parametrize("prior", [0.0, 0.5])
-async def test_search_query_reorders_its_knowledge_section_and_keeps_a_lowered_hit(
-    credits: Any, documents: list[_SearchHit], prior: float
-) -> None:
-    read = credits({"b": 2, "lowered": 9, "c": 9})
-    documents.extend(
-        [_hit("a", 0.6), _hit("b", 0.6), _lowered(_hit("lowered", 0.5)), _hit("c", 0.4)]
-    )
-    plan = await search_plan(
+@pytest.fixture
+def documents(monkeypatch: pytest.MonkeyPatch) -> list[_SearchHit]:
+    return _stand_ins(monkeypatch, marked=False)
+
+
+@pytest.fixture
+def mirrored_documents(monkeypatch: pytest.MonkeyPatch) -> list[_SearchHit]:
+    return _stand_ins(monkeypatch, marked=True)
+
+
+async def _knowledge_plan(prior: float) -> SearchPlan:
+    return await search_plan(
         org=ORG,
         namespace=NS,
         query="q",
@@ -323,7 +333,17 @@ async def test_search_query_reorders_its_knowledge_section_and_keeps_a_lowered_h
         min_similarity=0.0,
         citation_prior=prior,
     )
-    payload, _ = await fanout.search_sections(plan, NO_DEADLINE)
+
+
+@pytest.mark.parametrize("prior", [0.0, 0.5])
+async def test_search_query_reorders_its_knowledge_section_and_keeps_a_lowered_hit(
+    credits: Any, documents: list[_SearchHit], prior: float
+) -> None:
+    read = credits({"b": 2, "lowered": 9, "c": 9})
+    documents.extend(
+        [_hit("a", 0.6), _hit("b", 0.6), _lowered(_hit("lowered", 0.5)), _hit("c", 0.4)]
+    )
+    payload, _ = await fanout.search_sections(await _knowledge_plan(prior), NO_DEADLINE)
     served = [(h["source_uri"], h["matched_by"][-1]) for h in payload["knowledge"]["results"]]
     if prior == 0:
         assert served == [
@@ -341,6 +361,35 @@ async def test_search_query_reorders_its_knowledge_section_and_keeps_a_lowered_h
             ("lowered", "meaning"),
             ("c", "citation_prior"),
         ]
+
+
+async def test_search_query_over_mirrored_items_keeps_a_lowered_hits_slot(
+    credits: Any, mirrored_documents: list[_SearchHit], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the hits an open mark ranked lower are lost on the way through the
+    section's last step (`finish_section`), which a read of mirrored items runs once every
+    section answered, under private work that notes none of them on the request: the most
+    cited c would then cross the lowered hit."""
+    finished: list[str] = []
+    finish_section = fanout.finish_section
+
+    async def finish(result: Any, *args: Any) -> Any:
+        finished.append(result.name)
+        return await finish_section(result, *args)
+
+    monkeypatch.setattr(fanout, "finish_section", finish)
+    credits({"b": 2, "lowered": 9, "c": 9})
+    mirrored_documents.extend(
+        [_hit("a", 0.6), _hit("b", 0.6), _lowered(_hit("lowered", 0.5)), _hit("c", 0.4)]
+    )
+    payload, _ = await fanout.search_sections(await _knowledge_plan(0.5), NO_DEADLINE)
+    assert finished == ["knowledge"]
+    assert [(h["source_uri"], h["matched_by"][-1]) for h in payload["knowledge"]["results"]] == [
+        ("b", "citation_prior"),
+        ("a", "meaning"),
+        ("lowered", "meaning"),
+        ("c", "citation_prior"),
+    ]
 
 
 class _AfterSections:
@@ -368,15 +417,7 @@ async def test_search_query_reads_credits_within_its_deadline(
     monkeypatch.setattr(fanout, "run_sections", sections)
     credits({"b": 2}, delay_s=60)
     documents.extend([_hit("a", 0.6), _hit("b", 0.6)])
-    plan = await search_plan(
-        org=ORG,
-        namespace=NS,
-        query="q",
-        namespace_scope="this",
-        uri_prefix=["docs/"],
-        min_similarity=0.0,
-        citation_prior=0.5,
-    )
+    plan = await _knowledge_plan(0.5)
     degradations.begin()
     async with asyncio.timeout(30):
         payload, _ = await fanout.search_sections(plan, deadline)
