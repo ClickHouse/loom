@@ -67,6 +67,7 @@ class CodeClient:
         langs: list[str] | None = None,
         namespaces: list[str] | None = None,
         repo_group: str | None = None,
+        focus_paths: list[str] | None = None,
         connectivity: Literal["off", "support", "pagerank", "weighted"] = "off",
         include_lessons: bool = True,
     ) -> dict[str, Any]:
@@ -113,6 +114,8 @@ class CodeClient:
             body["namespaces"] = list(namespaces)
         if repo_group:
             body["repo_group"] = repo_group
+        if focus_paths:
+            body["focus_paths"] = list(focus_paths)
         if connectivity != "off":
             body["connectivity"] = connectivity
         if not include_lessons:
@@ -161,6 +164,7 @@ class CodeClient:
         *,
         regex: bool = False,
         path_prefix: str = "",
+        focus_paths: list[str] | None = None,
         limit: int | None = None,
         context_lines: int | None = None,
         include_body: bool | None = None,
@@ -225,6 +229,8 @@ class CodeClient:
             body["repo_group"] = repo_group
         if limit is not None:
             body["limit"] = limit
+        if focus_paths:
+            body["focus_paths"] = list(focus_paths)
         if context_lines is not None:
             body["context_lines"] = context_lines
         if include_body is not None:

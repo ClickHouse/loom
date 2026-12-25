@@ -28,6 +28,7 @@ import loom_source_worker
 import pytest
 from loom_source_worker import sync
 from loom_source_worker.loom_client import ToolCallerLoom
+from loom_source_worker.page_step import PageStep
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_binding import SyncBinding
 from loom_source_worker.sync_types import (
@@ -166,6 +167,8 @@ class _Server:
         # Asked for each batch entry before the put it stands for: a result to answer in
         # its place, or None. It is given the entry and the batch.
         self.entry_result: Callable[[dict[str, Any], list[dict[str, Any]]], Any] | None = None
+        # The claim's page step fields; empty leaves them out, as a build before them does.
+        self.page_step: dict[str, Any] = {}
         self.copies: dict[str, dict[str, Any]] = {}
         # How many times each (document id, revision) was written.
         self.writes: Counter[tuple[str, str]] = Counter()
@@ -291,6 +294,7 @@ class _Server:
             source["access"] = self.access
         if self.lag_bound_s is not None:
             source["permission_lag_bound_s"] = self.lag_bound_s
+        source.update(self.page_step)
         answer = {
             "status": "claimed",
             "claim": self.claim,
@@ -640,6 +644,28 @@ async def test_a_turn_uploads_what_changed_and_skips_what_is_stored(lean: bool) 
             items=("space",),
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("fields", "step"),
+    [
+        ({"page_size_floor": 5, "page_retries": 3}, PageStep(5, 3)),
+        ({"page_size_floor": 100, "page_retries": 0}, PageStep(100, 0)),
+        ({}, PageStep()),
+        ({"page_size_floor": 5}, PageStep()),
+    ],
+)
+async def test_the_reader_is_bound_to_the_page_step_the_claim_names(
+    fields: dict[str, Any], step: PageStep
+) -> None:
+    """Fails when the claim's page step does not reach the binding the reader is bound
+    to, or a claim without it fails the turn instead of asking no failing page again."""
+    server = _Server()
+    server.page_step = fields
+    backend = _Backend(_four())
+    report = await _turn(server, backend)
+    assert report.outcome == "done"
+    assert [binding.page_step for binding in backend.bindings] == [step]
 
 
 async def test_a_listing_without_revisions_fetches_and_uploads_only_what_changed() -> None:
@@ -1497,7 +1523,8 @@ async def test_each_reader_error_ends_the_turn_or_counts_one_document(code: str)
 
 @pytest.mark.parametrize(
     ("raised", "committed"),
-    [(code, code) for code in (*_ENDS_THE_TURN, "protocol")] + [("denied", "protocol")],
+    [(code, code) for code in (*_ENDS_THE_TURN, "protocol")]
+    + [("denied", "protocol"), ("too_large", "protocol")],
 )
 async def test_a_refused_binding_or_a_failed_listing_is_the_turns_error(
     raised: str, committed: str

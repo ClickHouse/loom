@@ -7,9 +7,10 @@ import logging
 
 from server.code.app import fan_in as code_fan_in
 from server.code.app import history as code_history
-from server.code.app.search.priors import asks_for_tests
+from server.code.app.search.priors import asks_for_tests, query_names_file
 from server.code.app.search.state import _POOL_KEEP, _SearchState
 from server.code.app.spans import code_span, span_attrs
+from server.code.domain.focus import PathFocus
 from server.code.domain.idents import embedded_idents
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
@@ -32,6 +33,7 @@ async def _order_window(
     sort_by: str,
     min_fan_in: int,
     exclude_unit_ids: list[str] | None,
+    focus_paths: list[str] | None = None,
 ) -> list[CodeUnit]:
     """After relevance: history anchors, the caller's fan-in ordering and
     floor, the seen-set, per-symbol diversity and per-file saturation;
@@ -132,9 +134,43 @@ async def _order_window(
     if result.pick_confidence and (not ranked or ranked[0].unit_id != first):
         result.pick_confidence = ""
 
+    ranked = _focus_window(st, ranked, query, focus_paths, sort_by, min_fan_in)
+
     # Cursor offsets must address the order used for the served page.
     result.pool = ranked[:_POOL_KEEP]
     st.fan_in_explain, st.saturation_explain = fan_in_explain, saturation_explain
+    return ranked
+
+
+def _focus_window(
+    st: _SearchState,
+    ranked: list[CodeUnit],
+    query: str,
+    focus_paths: list[str] | None,
+    sort_by: str,
+    min_fan_in: int,
+) -> list[CodeUnit]:
+    result = st.result
+    # Explicit session context only breaks ties in a plain relevance ranking.
+    # Never move a picked unit, named definition, history anchor or exact lookup.
+    if (
+        focus_paths
+        and sort_by == "score"
+        and not min_fan_in
+        and not st.constrained
+        and st.shape != "symbol"
+        and not result.route.startswith("symbol")
+        and not result.abstain
+        and not result.partial
+        and not result.pick_confidence
+        and not st.history_units
+        and not st.definition_rows
+        and not st.reranked
+        and not query_names_file(query)
+    ):
+        ranked, swaps = PathFocus(focus_paths).near_ties(ranked)
+        st.work["focus_paths"] = len(set(focus_paths))
+        st.work["focus_swaps"] = swaps
     return ranked
 
 

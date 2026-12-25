@@ -130,9 +130,10 @@ def qualify_revision(
     assert ended.json()["qualification"] == "stored_revision"
 
 
-def _claimed(base: str, worker: str, org: str) -> dict[str, Any]:
-    """The turn a claim of the org's one source answers."""
-    answer = _post(base, worker, "knowledge.source.worker.claim", {"org": org, **POLL})
+def _claimed(base: str, worker: str, org: str, *, reader: str = "pages") -> dict[str, Any]:
+    """The turn a claim of the org's one source of `reader` answers."""
+    poll = {"org": org, **POLL, "readers": [reader]}
+    answer = _post(base, worker, "knowledge.source.worker.claim", poll)
     assert answer.status_code == 200, answer.text[:300]
     assert answer.json()["status"] == "claimed", answer.text[:300]
     return dict(answer.json())
