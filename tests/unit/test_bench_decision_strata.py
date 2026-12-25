@@ -320,7 +320,8 @@ def test_served_people_fields_read_as_stated_unless_the_basis_says_nobody_stated
 class FakeServer:
     """The server's answers the run reads. Ingests end in `ingest` at once, and the review
     queue serves the recorded answer in pages, from `fill_at` on the clock and empty
-    before; it refuses with 422 an `origin` outside `queue_origins`."""
+    before; it refuses with 422 an `origin` outside `queue_origins`. The `failing` op raises
+    `error`, a refused connection by default, and the `bare` op answers an empty object."""
 
     def __init__(
         self,
@@ -333,20 +334,23 @@ class FakeServer:
         queue_origins: Sequence[str] = STRATUM_ORIGINS,
         ignored: Mapping[str, list[str]] | None = None,
         failing: str = "",
+        error: BaseException | None = None,
+        bare: str = "",
         spent: float = 3.3,
     ) -> None:
         self.rows, self.clock, self.fill_at = list(rows), clock, fill_at
         self.ingest, self.markdown, self.spent = ingest, markdown, spent
         self.queue_origins = queue_origins
-        self.ignored, self.failing = dict(ignored or {}), failing
+        self.ignored, self.failing, self.error = dict(ignored or {}), failing, error
+        self.bare = bare
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.uploads: list[str] = []
 
     async def call(self, op: str, body: dict[str, Any]) -> Any:
         self.calls.append((op, body))
         if op == self.failing:
-            raise httpx.ConnectError("connection refused")
-        answer = self._answer(op, body)
+            raise self.error or httpx.ConnectError("connection refused")
+        answer = {} if op == self.bare else self._answer(op, body)
         if op in self.ignored:
             answer["ignored_args"] = self.ignored[op]
         return answer
@@ -498,7 +502,10 @@ def test_a_paid_run_scores_the_served_decisions_into_results(
     setup = ["knowledge.formats", "collection.settings_set", "decision.review_queue"]
     assert [op for op in ops if op in setup][:3] == setup
     assert ops.index("decision.review_queue") < ops.index("knowledge.ingest")
-    assert ops.count("collection.settings_set") == 1  # one setting for both origins
+    # On once for both origins, and off once the queue is read, just before the erase.
+    settings = [body for op, body in server.calls if op == "collection.settings_set"]
+    assert [body["mine_uploads"] for body in settings] == [True, False]
+    assert ops[-2:] == ["collection.settings_set", "erasure.request"]
     queue = [body for op, body in server.calls if op == "decision.review_queue"]
     assert [body.get("origin") for body in queue[:2]] == list(RUN)
     assert {body.get("origin") for body in queue[2:]} == {None}
@@ -560,11 +567,38 @@ def test_a_namespace_spending_past_the_cap_breaks_the_run_and_turns_mining_off(
     results = json.loads((tmp_path / "out" / "results.json").read_text())
     assert (results["state"], results["reason"]) == ("broken", "budget")
     assert all(e["figures"] == {} for e in results["origins"].values())
+    # The spend is read after each upload, so the run breaks before it loads the rest.
+    assert server.uploads == ["meeting-1.vtt"]
     # Off before the erase, and in a kept namespace the last call, so mining spends no more.
     settings = [body for op, body in server.calls if op == "collection.settings_set"]
     assert [body["mine_uploads"] for body in settings] == [True, False]
     last = "collection.settings_set" if keep else "erasure.request"
     assert server.calls[-1][0] == last
+
+
+@pytest.mark.parametrize(
+    ("server", "error"),
+    [
+        (FakeServer(SERVED["rows"], bare="knowledge.ingest"), KeyError),
+        (
+            FakeServer(
+                SERVED["rows"], failing="knowledge.ingest_status", error=asyncio.CancelledError()
+            ),
+            asyncio.CancelledError,
+        ),
+    ],
+)
+def test_a_kept_run_that_ends_on_an_answer_without_its_id_or_a_cancel_turns_mining_off(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    server: FakeServer,
+    error: type[BaseException],
+) -> None:
+    with pytest.raises(error):
+        _paid(tmp_path, monkeypatch, server, "--keep")
+    op, body = server.calls[-1]
+    assert (op, body["mine_uploads"]) == ("collection.settings_set", False)
 
 
 def test_a_broken_run_names_the_upload_mining_it_could_not_turn_off(
@@ -767,6 +801,8 @@ def test_a_kept_run_registers_a_namespace_the_idle_gc_leaves_and_erases_nothing(
     op, registered = server.calls[0]
     assert op == "namespace.register" and registered["kind"] == "memory"
     assert not any(op == "erasure.request" for op, _ in server.calls)
+    op, body = server.calls[-1]  # a kept namespace mines no later upload
+    assert (op, body["mine_uploads"]) == ("collection.settings_set", False)
 
 
 def test_the_http_client_retries_a_5xx_and_waits_out_a_rate_limited_upload(

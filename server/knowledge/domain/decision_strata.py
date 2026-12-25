@@ -18,11 +18,12 @@ second mined decision on it is a split, counted wrong for precision. Gold on an 
 the `items` given counts nowhere and still joins its group, so two items a run scores join
 through one it does not load.
 
-Gold that no person checked, which `match`, `figures` and the coverage counts take as
-`unchecked`, is evidence neither way: it counts in no recall figure or coverage count, a
-mined decision whose quotes state only such gold counts in no precision or lineage figure,
-one whose quotes also state checked gold pairs with that first, and an item whose quotes
-state only such gold joins no lineage pair.
+Gold that no person checked, which `match` and `figures` take as `unchecked`, is evidence
+neither way: it counts in no recall figure, a mined decision whose quotes state only such
+gold counts in no precision or lineage figure, one whose quotes also state checked gold
+pairs with that first, and an item whose quotes state only such gold joins no lineage pair.
+`origin_problems` leaves out the gold it is passed as `unchecked`; `check_gold` passes none,
+so a set's coverage counts every gold decision.
 """
 
 from __future__ import annotations

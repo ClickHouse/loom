@@ -2458,12 +2458,13 @@ review queue, read with `origin` unset, must list a decision and read the same f
 `--settle-s` (600), longer than the mining worker's period. Past `--timeout-s` (3600), with
 the namespace's spend past the cap, a failed ingest, a request that failed after its
 retries, or a decision served under an origin the run did not load or other than that of
-the item it was mined from, the run is `broken`, scores nothing, turns upload mining off
-and exits 2. The run reads the spend at each 30-second poll and sets no cap on the server,
-so it can pass the cap by what mining spends between two polls. It writes `results.json`
-and `report.md` to `--out` and erases the namespace unless `--keep`, which registers it so
-the idle cleanup leaves it. `--origins meeting` runs one origin; `--org` defaults to
-`LOOM_ORG`, else `bench`.
+the item it was mined from, the run is `broken`, scores nothing and exits 2. However the
+run ends, it turns upload mining off, so a namespace kept with `--keep` mines nothing more.
+The run reads the spend after each upload and at each 30-second poll and sets no cap on the
+server, so it can pass the cap by what mining spends between two reads. It writes
+`results.json` and `report.md` to `--out` and erases the namespace unless `--keep`, which
+registers it so the idle cleanup leaves it. `--origins meeting` runs one origin; `--org`
+defaults to `LOOM_ORG`, else `bench`.
 
 To gate a run and commit its result:
 

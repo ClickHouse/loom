@@ -1406,14 +1406,14 @@ loads, held by verified gold. Gold on an item a run does not load counts in no f
 still joins its `same_as` group, so a meeting and a document that each restate an issue's
 decision are one decision. An origin passes only with at least 100 `person_verified` gold
 decisions and every figure passing or not measured; with fewer it reads `unverified`. A run
-cut by its timeout, its spend cap, a failed ingest or a failed request reads `broken`,
-scores nothing and turns upload mining off, so a cut never reads as low recall; a review
-queue that lists no decision by the timeout reads `broken` the same way. The run reads the
-namespace's spend every 30 seconds, so it can pass the cap by what mining spends between
-two reads. A run whose server serves a decision under an origin it did not load, or under
-another origin than that of the item the decision was mined from, is `broken` too:
-precision counts under the served origin, so such a run would score one origin's decisions
-under another.
+cut by its timeout, its spend cap, a failed ingest or a failed request reads `broken` and
+scores nothing, so a cut never reads as low recall; a review queue that lists no decision by
+the timeout reads `broken` the same way. However a run ends, it turns upload mining off. The
+run reads the namespace's spend after each upload and every 30 seconds while it waits, so it
+can pass the cap by what mining spends between two reads. A run whose server serves a
+decision under an origin it did not load, or under another origin than that of the item the
+decision was mined from, is `broken` too: precision counts under the served origin, so such
+a run would score one origin's decisions under another.
 
 **Why no model grades.** Quote positions answer the question exactly, so a judge would add
 cost and its own error without adding information, and would need its own fingerprint and

@@ -919,7 +919,8 @@ async def _served(client: Client, op: str, body: dict[str, Any]) -> Any:
 
 @dataclass
 class UploadLoader:
-    """Uploads each item as a file into a collection that mines its uploads."""
+    """Uploads each item as a file into a collection that mines its uploads, reading the
+    namespace's spend after each, so a load past the cap breaks the run before it is done."""
 
     origin: str
     suffix: str
@@ -934,6 +935,7 @@ class UploadLoader:
             body = {"org": ctx.org, "namespace": ctx.namespace, "upload_id": upload["upload_id"]}
             body |= {"source_uri": it.id, "title": it.title, "source_modified_at": it.said_at}
             self.jobs[(await client.call("knowledge.ingest", body))["ingestion_id"]] = it.id
+            await _check_spend(client, ctx)
 
     async def ingested(self, client: Client, ctx: RunContext) -> bool:
         """Whether every upload is ingested; a failed one breaks the run."""
@@ -996,21 +998,25 @@ async def _cost(client: Client, ctx: RunContext, **extra: Any) -> dict[str, Any]
     return dict(await client.call("cost.summary", body))
 
 
+async def _check_spend(client: Client, ctx: RunContext) -> None:
+    """Broken when the namespace spent more than the run's cap."""
+    if (await _cost(client, ctx)).get("total_cost_usd", 0) > ctx.max_spend_usd:
+        raise Broken("budget")
+
+
 async def wait_mined(
     client: Client, ctx: RunContext, run: Sequence[UploadLoader], timeout_s: float
 ) -> list[dict[str, Any]]:
     """Polls every 30 s until every upload is ingested, then until the review queue lists a
     decision and has read the same for the settle (`SETTLE_S`). An empty queue never
     settles, so a miner that has not started reads broken, never as recall 0. Broken past
-    the timeout, or when the namespace spent more than the cap, read at each poll, so the
-    spend can pass the cap by what mining spends between two polls."""
+    the timeout, or when the namespace spent more than the cap, read at each poll."""
     deadline = _clock() + timeout_s
     last: list[str] | None = None
     since = 0.0
     while _clock() <= deadline:
         ingested = [await loader.ingested(client, ctx) for loader in run]
-        if (await _cost(client, ctx)).get("total_cost_usd", 0) > ctx.max_spend_usd:
-            raise Broken("budget")
+        await _check_spend(client, ctx)
         if all(ingested):
             rows = await read_queue(client, ctx)
             key = _queue_key(rows)
@@ -1059,9 +1065,9 @@ async def _setup(client: Client, ctx: RunContext, run: Sequence[UploadLoader]) -
 
 
 async def _stop_mining(client: Client, ctx: RunContext) -> None:
-    """Turns upload mining off in a broken run's namespace, so a kept namespace stops
-    spending on the uploads not mined yet; a call that fails is named, since the run is
-    already broken."""
+    """Turns upload mining off in the run's namespace however the run ends, so a kept
+    namespace spends nothing more on uploads not mined yet; a call that fails is named
+    rather than raised, so it cannot hide how the run ended."""
     body = {"org": ctx.org, "namespace": ctx.namespace, "mine_uploads": False}
     try:
         await client.call("collection.settings_set", body)
@@ -1075,8 +1081,9 @@ async def paid_run(
     """Sets mining up in a bench namespace (`_setup`, which refuses a server that does not
     serve what the run sends), loads each origin's items, waits for mining to settle, reads
     the mined decisions and scores them; a failed ingest or request, or a decision served
-    under another origin than its item's (`check_served_origins`), breaks the run and turns
-    upload mining off. Erases the namespace unless `keep`."""
+    under another origin than its item's (`check_served_origins`), breaks the run. Turns
+    upload mining off however the load, the wait and the read end, and erases the namespace
+    unless `keep`."""
 
     async def post(path: str, body: dict[str, Any]) -> Any:
         return await client.call(path.removeprefix("/v1/"), body)
@@ -1107,8 +1114,10 @@ async def paid_run(
             cut = e if isinstance(e, Broken) else Broken("error", f"a request failed: {e}")
             if cut.detail:
                 print(cut.detail, file=sys.stderr)
-            await _stop_mining(client, ctx)
             return broken_results(data, ctx.origins, cut.reason)
+        finally:
+            # A cancelled run or an answer of an unexpected shape passes the except above.
+            await _stop_mining(client, ctx)
         return score(data, ctx.origins, mined, unplaced, model)
 
 
@@ -1124,8 +1133,8 @@ def plan_lines(data: Dataset, origins: Sequence[str], args: argparse.Namespace) 
         lines.append(f"  {o}: {counts}; {LOADERS[o]().how}")
     keep = "kept" if args.keep else "erased"
     return lines + [
-        f"mining: upload mining on in the bench namespace, its spend read every {POLL_S} s"
-        f" against {cap}, and off once the run breaks",
+        f"mining: upload mining on in the bench namespace, its spend read after each upload"
+        f" and every {POLL_S} s against {cap}, and off once the run ends",
         f"wait: every {POLL_S} s until every upload is ingested, then until the review queue"
         f" lists a decision and reads the same for {args.settle_s} s; cap {args.timeout_s} s",
         f"out: {args.out}/results.json and report.md; the bench namespace is {keep}",
