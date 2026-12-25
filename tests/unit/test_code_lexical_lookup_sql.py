@@ -1,4 +1,6 @@
-"""The lexical gate admits every scored identifier and rejects partial tokens."""
+"""The lexical leg finds every stored identifier whole, under the settings it sends,
+leaves a chunk that holds only part of one, and keeps a scope's rows as the skip-index
+read does."""
 
 from __future__ import annotations
 
@@ -7,8 +9,10 @@ import uuid
 import pytest
 
 from server.code.domain.extract.tokenize import code_tokens, lexemes_text
+from server.code.domain.search_scope import build_scope
 from server.code.store.index import CodeRepo
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from server.code.store.index import search as search_store
+from tests.unit.clickhouse_local import CLICKHOUSE, SentCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -25,7 +29,7 @@ def _row(path: str, lexemes: str, *, org: str = "o", ns: str = "n", model: str =
 
 def _repo(*rows: str) -> CodeRepo:
     return CodeRepo(  # type: ignore[arg-type]
-        LocalCH("SET enable_quantized_codec = 1", ddl("code_chunks"), *rows)
+        SentCH("SET enable_quantized_codec = 1", ddl("code_chunks"), *rows)
     )
 
 
@@ -33,7 +37,7 @@ def _repo(*rows: str) -> CodeRepo:
     "identifier", ["__init__", "_private", "_x", "__", "quota_store", "parseQuotaKey"]
 )
 @pytest.mark.asyncio
-async def test_stored_identifier_survives_the_text_index_gate(identifier: str) -> None:
+async def test_the_leg_finds_a_stored_identifier_whole(identifier: str) -> None:
     tokens = code_tokens(identifier)
     repo = _repo(_row("src/target.py", lexemes_text(identifier)))
     rows = await repo.lexical_search_chunks("o", "n", "m", tokens, [1.0] * len(tokens))
@@ -45,16 +49,14 @@ async def test_stored_identifier_survives_the_text_index_gate(identifier: str) -
     "query,partial", [("__init__", "init"), ("_private", "private"), ("_x", "x")]
 )
 @pytest.mark.asyncio
-async def test_gate_subtokens_without_an_exact_lexeme_do_not_become_hits(
-    query: str, partial: str
-) -> None:
+async def test_a_part_of_an_identifier_alone_is_no_hit(query: str, partial: str) -> None:
     repo = _repo(_row("src/partial.py", partial))
     rows = await repo.lexical_search_chunks("o", "n", "m", code_tokens(query), [1.0])
     assert rows == []
 
 
 @pytest.mark.asyncio
-async def test_identifier_gate_keeps_identity_model_prefix_and_pool() -> None:
+async def test_an_identifier_lookup_keeps_identity_model_prefix_and_pool() -> None:
     repo = _repo(
         _row("src/one.py", "__init__"),
         _row("src/two.py", "__init__"),
@@ -108,3 +110,46 @@ async def test_rows_of_one_score_come_in_file_order_whatever_part_holds_them() -
         ("src/b.py", 1),
         ("src/b.py", 40),
     ]
+
+
+def _scoped(path: str, content: str, lexemes: str) -> str:
+    """One chunk of `path` holding `content` and `lexemes`."""
+    cid = uuid.uuid5(uuid.NAMESPACE_URL, path)
+    return (
+        "INSERT INTO loom.code_chunks (org, namespace, embedding_model, path, chunk_id, "
+        "content, lexemes, embedding) VALUES "
+        f"('o', 'n', 'm', '{path}', '{cid}', '{content}', '{lexemes}', "
+        "arrayResize([0.1], 3072, 0.1))"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_pattern_and_glob_scope_keep_the_rows_of_the_skip_index_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the lookups, read off the index beside a pattern on `content` and its
+    n-gram guard and a path glob in the WHERE, give other rows than with the direct read
+    off."""
+    rows = [
+        _scoped("src/a.py", "def quota_store(): pass", "def quota_store pass"),
+        _scoped("src/b.py", "x = 1", "quota_store x"),
+        _scoped("lib/c.py", "quota_store()", "quota_store"),
+        _scoped("src/d.py", "QUOTA_STORE = 2", "quota_store"),
+        _scoped("src/e.py", "quota_store", "other"),
+    ]
+    scope = build_scope(pattern="quota_store", path_globs=["src/**"])
+
+    async def leg() -> list[str]:
+        found = await _repo(*rows).lexical_search_chunks(
+            "o", "n", "m", ["quota_store"], [1.0], scope=scope
+        )
+        return [r["path"] for r in found]
+
+    direct = await leg()
+    # The pattern is case-insensitive; b.py lacks it, c.py is outside the glob and e.py
+    # lacks the token.
+    assert direct == ["src/a.py", "src/d.py"]
+    direct_off = {"query_plan_direct_read_from_text_index": 0}
+    off = {**search_store._LEXICAL_INDEX_SETTINGS, **direct_off}
+    monkeypatch.setattr(search_store, "_LEXICAL_INDEX_SETTINGS", off)
+    assert await leg() == direct

@@ -100,6 +100,7 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_HISTORY_SHARE` | `float` | `0.3` | live | Share of assistant_max_context_bytes the caller's earlier messages may fill, counted in UTF-8 bytes; a request's history_budget_chars may only lower it. |
 | `LOOM_ASSISTANT_PARALLEL_TOOL_CALLS` | `int` | `4` | live | Tool calls of one model turn sent at once; they share the answer's cost allowance and are kept in call order. 1 sends them one at a time. |
 | `LOOM_ASSISTANT_REASONING_EFFORT` | `'' \| 'low' \| 'medium' \| 'high'` | `''` |  | Reasoning effort of an answer whose request names none ("" sends none), a default and not a limit; refused as effort_unsupported on any provider but anthropic or openai. |
+| `LOOM_ASSISTANT_THINKING` | `'' \| 'adaptive'` | `''` | live | Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it. |
 | `LOOM_ASSISTANT_PROVIDER_COMPACTION` | `bool` | `False` | live | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
 
@@ -554,6 +555,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | --- | --- | --- | --- | --- |
 | `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` | `int` | `10000` |  | A bulk `loom code` pass that wrote at least this many chunk rows ends by compacting the prefix/twin vector tables past code_compact_min_ratio. 0 = off; loom.code_chunks is compacted only by the CLI. |
 | `LOOM_CODE_COMPACT_MIN_RATIO` | `float` | `1.5` |  | Copies per key (active rows / distinct keys) at which a code vector table is OPTIMIZE ... FINAL'd. |
+| `LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` | `int` | `21600` |  | Seconds between the ingest pass's purges of the prefix twin rows FINAL no longer serves. 0 = off; otherwise at least 3600 and `code_ingest_max_pass_seconds`. |
+| `LOOM_CODE_TWIN_PURGE_MIN_RATIO` | `float` | `1.5` |  | Rows per live key at which the ingest pass purges a namespace's prefix twin. |
 
 ### An index another Loom instance ships
 
@@ -757,7 +760,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` | `bool` | `True` |  | After a commit, re-extract edges only on untouched files whose call sites or edges reference symbols it added, removed or tombstoned (or, opt-in, that include a touched header). Capped per commit; overflow drains through reconcile. A replay closed every gap at 20% of the ingest wall. |
+| `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` | `bool` | `True` |  | Recompute edges for files that depend on changed symbols or import changed Python, JavaScript or TypeScript modules. Reconciliation drains the overflow. |
 | `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES` | `int` | `200` |  | Dependent files re-extracted per commit; the overflow queues for reconcile. |
 | `LOOM_CODE_INGEST_DEPENDENTS_CONCURRENCY` | `int` | `4` |  | Dependents re-extracted at once; the batch is bound by ClickHouse read throughput, so more is not faster. |
 | `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` | `int` | `5000` |  | Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted. |
@@ -1154,7 +1157,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_METHOD_DEFAULT_CONVERSATIONS` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of conversations and session summaries: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_ENTITIES` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of entities: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
 | `LOOM_VECTOR_METHOD_DEFAULT_TRACKER` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
-| `LOOM_VECTOR_METHOD_DEFAULT_OTHER` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of categories, query nodes and events: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
+| `LOOM_VECTOR_METHOD_DEFAULT_OTHER` | `'exact' \| 'codes_first'` | `'codes_first'` | live | The default vector search method of categories and query nodes: `exact` or `codes_first` (exact on a table without a codec). No search reads it. |
 | `LOOM_VECTOR_IVF_PROBES` | `int` | `64` | live | Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's recall check raises it for the namespace. |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` | `int` | `10000` | live | Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768. |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER` | `int` | `50` | live | Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace. |
@@ -1164,7 +1167,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_METHOD_THRESHOLD_CONVERSATIONS` | `int` | `1070000` | live | The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_ENTITIES` | `int` | `1070000` | live | The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_VECTOR_METHOD_THRESHOLD_TRACKER` | `int` | `1070000` | live | The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_OTHER` | `int` | `1070000` | live | The scan threshold of categories, query nodes and events, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_OTHER` | `int` | `1070000` | live | The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
 | `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS` | `int` | `604800` | live | Seconds a replaced chunk version of a document of class `imported` is kept before knowledge_retired_purge deletes it (a deleted one's, at least 90 days after the delete); 0 keeps every version, 1 to 3599 is refused. Other classes keep every version. |
 | `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `300` |  | Seconds knowledge_retired_purge waits, instead of its 3600, after a pass that stopped at its 16 lists of versions or at its time budget (1 to 3600). |
 | `LOOM_KNOWLEDGE_DOCUMENT_PURGE_BEHIND_INTERVAL_SECONDS` | `int` | `30` |  | Seconds knowledge_document_purge waits, instead of its 600, after a pass that left due records: 16 batches done, the page cut, or the deadline share reached (1 to 600). |

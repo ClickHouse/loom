@@ -123,8 +123,9 @@ export function ErasuresPanel() {
   const eraseHere: ScopeKind[] = role === "admin" && hasWriterClaim(whoami) ? here : [];
   const eraseScopes: ScopeKind[] = [...eraseHere, ...orgWide];
   const eraseChoices: Choice[] = [...eraseScopes, ...(eraseHere.length || orgWide.length ? ["speaker" as const] : [])];
-  // A namespace export needs an admin claim and admin here, which a flat admin claim always
-  // is; the gate caps a delegated token's claim at its creator's grant (`roleOnNamespace`).
+  // A namespace export needs an admin claim and admin here. The claim alone is not admin
+  // here: its role is the namespace's row's, unless the server admits the token past its
+  // claim (`roleOnNamespace`).
   const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) && role === "admin" ? here : []), ...orgWide];
   // Both stay in view for whoever reaches no scope, with what the token or the role lacks:
   // export gates on an admin claim and admin here, erasure on admin here and a writer claim.

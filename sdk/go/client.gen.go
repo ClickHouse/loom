@@ -2087,6 +2087,9 @@ type ExperimentRecordOutput = wire.ExperimentRecordOutput
 // ExportMatchedID is a model used by Loom operations.
 type ExportMatchedID = wire.ExportMatchedID
 
+// ExportPartial is a model used by Loom operations.
+type ExportPartial = wire.ExportPartial
+
 // ExportPersonScope is a model used by Loom operations.
 type ExportPersonScope = wire.ExportPersonScope
 
@@ -3095,6 +3098,9 @@ type KnowledgeSourceAssignment = wire.KnowledgeSourceAssignment
 // KnowledgeSourceBlockIssue is a model used by Loom operations.
 type KnowledgeSourceBlockIssue = wire.KnowledgeSourceBlockIssue
 
+// KnowledgeSourceBotThreads is a model used by Loom operations.
+type KnowledgeSourceBotThreads = wire.KnowledgeSourceBotThreads
+
 // KnowledgeSourceChannel is a model used by Loom operations.
 type KnowledgeSourceChannel = wire.KnowledgeSourceChannel
 
@@ -3344,6 +3350,12 @@ type KnowledgeSourceWorkerAssignPreviewOutput = wire.KnowledgeSourceWorkerAssign
 // KnowledgeSourceWorkerAttention is a model used by Loom operations.
 type KnowledgeSourceWorkerAttention = wire.KnowledgeSourceWorkerAttention
 
+// KnowledgeSourceWorkerBatchEntry is a model used by Loom operations.
+type KnowledgeSourceWorkerBatchEntry = wire.KnowledgeSourceWorkerBatchEntry
+
+// KnowledgeSourceWorkerBatchResult is a model used by Loom operations.
+type KnowledgeSourceWorkerBatchResult = wire.KnowledgeSourceWorkerBatchResult
+
 // KnowledgeSourceWorkerBudget is a model used by Loom operations.
 type KnowledgeSourceWorkerBudget = wire.KnowledgeSourceWorkerBudget
 
@@ -3418,6 +3430,12 @@ type KnowledgeSourceWorkerProfilesInput = wire.KnowledgeSourceWorkerProfilesInpu
 
 // KnowledgeSourceWorkerProfilesOutput is the response from knowledge.source.worker_profiles.
 type KnowledgeSourceWorkerProfilesOutput = wire.KnowledgeSourceWorkerProfilesOutput
+
+// KnowledgeSourceWorkerPutBatchInput is the request to knowledge.source.worker.put_batch.
+type KnowledgeSourceWorkerPutBatchInput = wire.KnowledgeSourceWorkerPutBatchInput
+
+// KnowledgeSourceWorkerPutBatchOutput is the response from knowledge.source.worker.put_batch.
+type KnowledgeSourceWorkerPutBatchOutput = wire.KnowledgeSourceWorkerPutBatchOutput
 
 // KnowledgeSourceWorkerPutIdentitiesInput is the request to knowledge.source.worker.put_identities.
 type KnowledgeSourceWorkerPutIdentitiesInput = wire.KnowledgeSourceWorkerPutIdentitiesInput
@@ -4676,6 +4694,12 @@ type NamespaceDeleteOutput = wire.NamespaceDeleteOutput
 // NamespaceEntry is a model used by Loom operations.
 type NamespaceEntry = wire.NamespaceEntry
 
+// NamespaceExportOntologyInput is the request to namespace.export_ontology.
+type NamespaceExportOntologyInput = wire.NamespaceExportOntologyInput
+
+// NamespaceExportOntologyOutput is the response from namespace.export_ontology.
+type NamespaceExportOntologyOutput = wire.NamespaceExportOntologyOutput
+
 // NamespaceFindingsHistoryInput is the request to namespace.findings_history.
 type NamespaceFindingsHistoryInput = wire.NamespaceFindingsHistoryInput
 
@@ -4792,6 +4816,12 @@ type NamespaceRegisterOntologyOutput = wire.NamespaceRegisterOntologyOutput
 
 // NamespaceRegisterOutput is the response from namespace.register.
 type NamespaceRegisterOutput = wire.NamespaceRegisterOutput
+
+// NamespaceRemoveCategoryInput is the request to namespace.remove_category.
+type NamespaceRemoveCategoryInput = wire.NamespaceRemoveCategoryInput
+
+// NamespaceRemoveCategoryOutput is the response from namespace.remove_category.
+type NamespaceRemoveCategoryOutput = wire.NamespaceRemoveCategoryOutput
 
 // NamespaceRestoreInput is the request to namespace.restore.
 type NamespaceRestoreInput = wire.NamespaceRestoreInput
@@ -6967,6 +6997,9 @@ type TuneApplyProposal = wire.TuneApplyProposal
 
 // TuneApplyResult is a model used by Loom operations.
 type TuneApplyResult = wire.TuneApplyResult
+
+// TuneCategoryUndo is a model used by Loom operations.
+type TuneCategoryUndo = wire.TuneCategoryUndo
 
 // TuneCodeSkip is a model used by Loom operations.
 type TuneCodeSkip = wire.TuneCodeSkip
@@ -11291,6 +11324,17 @@ func (s KnowledgeService) SourceWorkerPut(ctx context.Context, in KnowledgeSourc
 	return callOperation[KnowledgeSourceWorkerPutOutput](s.client, ctx, "knowledge.source.worker.put", in)
 }
 
+// SourceWorkerPutBatch calls knowledge.source.worker.put_batch.
+func (s KnowledgeService) SourceWorkerPutBatch(ctx context.Context, in KnowledgeSourceWorkerPutBatchInput) (*KnowledgeSourceWorkerPutBatchOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerPutBatchOutput](s.client, ctx, "knowledge.source.worker.put_batch", in)
+}
+
 // SourceWorkerPutIdentities calls knowledge.source.worker.put_identities.
 func (s KnowledgeService) SourceWorkerPutIdentities(ctx context.Context, in KnowledgeSourceWorkerPutIdentitiesInput) (*KnowledgeSourceWorkerPutIdentitiesOutput, error) {
 	if in.Namespace == "" {
@@ -13379,6 +13423,19 @@ func (s NamespaceService) Delete(ctx context.Context, namespace string, opts ...
 	return callOperation[NamespaceDeleteOutput](s.client, ctx, "namespace.delete", in)
 }
 
+// ExportOntology calls namespace.export_ontology.
+// Use WithInput to supply additional request fields.
+func (s NamespaceService) ExportOntology(ctx context.Context, opts ...Option[NamespaceExportOntologyInput]) (*NamespaceExportOntologyOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceExportOntologyOutput](s.client, ctx, "namespace.export_ontology", in)
+}
+
 // FindingsHistory calls namespace.findings_history.
 // Use WithInput to supply additional request fields.
 func (s NamespaceService) FindingsHistory(ctx context.Context, opts ...Option[NamespaceFindingsHistoryInput]) (*NamespaceFindingsHistoryOutput, error) {
@@ -13621,6 +13678,17 @@ func (s NamespaceService) RegisterOntology(ctx context.Context, in NamespaceRegi
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[NamespaceRegisterOntologyOutput](s.client, ctx, "namespace.register_ontology", in)
+}
+
+// RemoveCategory calls namespace.remove_category.
+func (s NamespaceService) RemoveCategory(ctx context.Context, in NamespaceRemoveCategoryInput) (*NamespaceRemoveCategoryOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceRemoveCategoryOutput](s.client, ctx, "namespace.remove_category", in)
 }
 
 // Restore calls namespace.restore.
@@ -15996,6 +16064,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.commit":         {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.worker.put":            {idempotent: false, readOnly: false, replays: false},
+	"knowledge.source.worker.put_batch":      {idempotent: true, readOnly: false, replays: true},
 	"knowledge.source.worker.put_identities": {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.renew":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.stored":         {idempotent: true, readOnly: false, replays: true},
@@ -16151,6 +16220,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.cancel_request":               {idempotent: true, readOnly: false, replays: true},
 	"namespace.confirm_ontology":             {idempotent: true, readOnly: false, replays: true},
 	"namespace.delete":                       {idempotent: true, readOnly: false, replays: true},
+	"namespace.export_ontology":              {idempotent: true, readOnly: true, replays: true},
 	"namespace.findings_history":             {idempotent: true, readOnly: true, replays: true},
 	"namespace.get":                          {idempotent: true, readOnly: true, replays: true},
 	"namespace.guide_get":                    {idempotent: true, readOnly: true, replays: true},
@@ -16170,6 +16240,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.register":                     {idempotent: true, readOnly: false, replays: true},
 	"namespace.register_category":            {idempotent: false, readOnly: false, replays: true},
 	"namespace.register_ontology":            {idempotent: true, readOnly: false, replays: true},
+	"namespace.remove_category":              {idempotent: true, readOnly: false, replays: true},
 	"namespace.restore":                      {idempotent: true, readOnly: false, replays: true},
 	"namespace.rollback":                     {idempotent: false, readOnly: false, replays: true},
 	"namespace.search_categories":            {idempotent: true, readOnly: true, replays: true},
@@ -16436,14 +16507,16 @@ var appliedFieldOperations = map[string][]appliedField{
 	"decision.record":                        {{"depends_on", ""}, {"supersedes", ""}, {"audience", "audience"}},
 	"delegation.consent_link":                {{"audiences", "audiences"}},
 	"erasure.list":                           {{"person_email", ""}, {"reply_offset", ""}},
-	"facts.traverse":                         {{"closure", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"facts.list":                             {{"object_type", ""}, {"subject_type", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"facts.related":                          {{"neighbor_type", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"facts.traverse":                         {{"closure", ""}, {"node_types", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"grants.create":                          {{"field_classes", ""}},
 	"grants.revoke":                          {{"dry_run", "dry_run"}},
 	"insights.query":                         {{"doc_sets", "doc_sets"}, {"audience", "audience"}},
-	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"classification", "classification"}, {"clean_up_auto", ""}, {"declassify_review", ""}, {"declassify_role", ""}, {"default_label", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"facet_person_grouping", ""}, {"label_person_writes", "label_person_writes"}, {"link_suggestions", ""}, {"memory_protection", "memory_protection"}, {"writer_proposals", "writer_proposals"}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}, {"working_for", ""}},
 	"namespace.list_mine":                    {{"include_review_counts", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.register_ontology":            {{"code_refs", ""}, {"if_match_sha256", ""}, {"parent_type", ""}, {"transitive", ""}, {"usage_notes", ""}, {"audience", "audience"}},
-	"namespace.list_ontology":                {{"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"namespace.list_ontology":                {{"counts", ""}, {"names", ""}, {"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}, {"audience", "audience"}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"profile", ""}, {"audience", "audience"}},
 	"knowledge.source.list":                  {{"unresolved", ""}, {"reply_offset", ""}, {"audience", "audience"}},
@@ -16585,9 +16658,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"erasure.status":                         {{"reply_offset", ""}},
 	"experiment.record":                      {{"audience", "audience"}},
 	"extraction_policy.get":                  {{"reply_offset", ""}},
-	"facts.list":                             {{"reply_offset", ""}, {"audience", "audience"}},
 	"facts.path":                             {{"reply_offset", ""}, {"audience", "audience"}},
-	"facts.related":                          {{"reply_offset", ""}, {"audience", "audience"}},
 	"grants.list":                            {{"reply_offset", ""}},
 	"grants.pending_for_me":                  {{"reply_offset", ""}},
 	"help.get":                               {{"reply_offset", ""}},
@@ -16699,6 +16770,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.audit":                        {{"reply_offset", ""}},
 	"namespace.browse":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.confirm_ontology":             {{"audience", "audience"}},
+	"namespace.export_ontology":              {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.findings_history":             {{"reply_offset", ""}},
 	"namespace.get":                          {{"reply_offset", ""}, {"audience", "audience"}},
 	"namespace.guide_get":                    {{"reply_offset", ""}, {"audience", "audience"}},

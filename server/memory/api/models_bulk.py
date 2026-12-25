@@ -618,6 +618,9 @@ class _BulkSetResult(LabelReply):
     # Empty when the entry was not checked (non-searchable, past the cap).
     conflict_verdict: str = ""
     peers: list[MemorySetPeer] = Field(default_factory=list)
+    # The op to reach for, as memory.set's `next`. For an entry a later one of this call
+    # replaced (stored `superseded`): that entry's key, and the memory.restore call that
+    # brings this one back.
     next: str = ""
     # With `pinned`, `memory_protected` or `rejected`: the row that refused the entry, as
     # memory.set's refusal names it ('' when it is outside the read scope).
@@ -674,9 +677,9 @@ class MemoryBulkSetOutput(AudienceEcho):
     # results for that hash with knowledge.suites.submit_results, the same entry is
     # written. One per entry, so a key sent twice with two held texts is listed twice.
     skipped_checks_required: list[ChecksHeld] = Field(default_factory=list)
-    # Where the namespace requires independent review, for a batch from a writer who is
-    # not a person: the keys that hold an accepted fact, whose entries are not written
-    # (result version=0), where memory.set would answer 409 KEY_HOLDS_FACT.
+    # When the namespace requires proposals from this caller, the keys that hold
+    # an accepted fact. Their entries are skipped (result version=0) where memory.set
+    # would answer 409 KEY_HOLDS_FACT.
     skipped_review_required: list[str] = Field(default_factory=list)
     # The keys of the entries stored as a proposal (`status=proposed`), in entry order:
     # under the same rule every other entry of such a batch, served once an admin

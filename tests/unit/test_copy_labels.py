@@ -395,7 +395,8 @@ async def test_a_labelled_copy_beside_a_pinned_row_of_the_target_is_refused(
 
     monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
     stored["live"] = []
-    src = _every_column_row()
+    # A text whose validity ended stands beside another identity's pin (`pin_guard.refuses`).
+    src = _every_column_row().model_copy(update={"valid_to": None})
     with pytest.raises(HTTPException) as refused:
         await copy_ops._shared_row(src, _LABELLED, "-", **_fields(src))
     assert refused.value.status_code == 409 and looked_in == ["u"]

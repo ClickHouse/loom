@@ -1038,6 +1038,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
+    "knowledge.source.worker.put_batch": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.source.worker.put_identities": ("sdk_method",),
     "knowledge.source.worker.renew": ("sdk_method",),
     "knowledge.source.worker.stored": (
@@ -1603,6 +1607,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "namespace.export_ontology": (
+        "sdk_method",
+        "dashboard",
+    ),
     "namespace.findings_history": (
         "sdk_method",
         "dashboard",
@@ -1682,6 +1690,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "namespace.register_ontology": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
+    ),
+    "namespace.remove_category": (
+        "sdk_method",
         "dashboard",
     ),
     "namespace.restore": (

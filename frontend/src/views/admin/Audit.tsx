@@ -1030,6 +1030,19 @@ export function Audit() {
             rows.length === 0 &&
             (narrowed ? (
               <ListState kind="filtered" things="events" onClear={clearFilters} />
+            ) : older ? (
+              // The server can answer a page with no row for this caller while older pages remain.
+              <ListState
+                kind="empty"
+                icon="history"
+                title={
+                  termIgnored
+                    ? words.NO_EVENTS_LOADED
+                    : term
+                      ? words.noEventsLoadedFor(term.name)
+                      : words.noEventsLoadedIn(periodName)
+                }
+              />
             ) : term ? (
               <ListState kind="empty" icon="history" title={words.noEventsFor(term.name)}>
                 {/* The registry is the namespace's: an org-wide read names no one namespace. */}

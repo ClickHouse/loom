@@ -367,14 +367,15 @@ async def _judged(
         cfg_task=config,
         op=OP,
         undecided=memory_stage.row_stage(row) == "undecided",
+        ended=False,  # `_note` finds no note past its end
         new_valid_at=conflict_date(row["valid_at"], row["valid_to"]),
     )
     if verdict.verdict == "merge":
         held = await _first_served(row["org"], row["namespace"], [str(verdict.existing_memory_id)])
         if held is not None and canonical(json.dumps(held.value)) == canonical(row["value"]):
             return verdict, None, held
-        # The check judges ended memories too, and this one may have changed since: the team
-        # is not served the text, so the note's becomes its memory.
+        # It ended or changed since the check read it: the team is not served the text, so the
+        # note's becomes its memory.
         verdict = ConflictResult(verdict="clear", peers=[])
     verdict = memory_stage.undisputed(
         verdict, row["memory_type"], row["tags"], source_trace=row["source_trace"]

@@ -146,8 +146,8 @@ export function CopyRulePreviewDialog({
   const whoami = useStore((s) => s.whoami);
   const roleRead = useNamespaceRoleRead(identity.namespace);
   // An administrator, who decides the copies a run proposes, is shown the way to the queue
-  // after a run; a writer decides only the session memories it wrote. A delegated token's
-  // admin claim counts only where it acts as admin (`adminEverywhere`, `roleOnNamespace`).
+  // after a run; a writer decides only the session memories it wrote. An admin claim counts
+  // only where the server admits it (`adminEverywhere`, `roleOnNamespace`).
   const decides = adminEverywhere(whoami) || roleRead.role === "admin";
   const [attempt, setAttempt] = useState(0);
   const [read, setRead] = useState<PreviewRead | null>(null);

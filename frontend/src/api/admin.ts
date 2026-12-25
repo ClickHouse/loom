@@ -304,6 +304,10 @@ export interface NamespaceInfo {
    *  never set, else the stored word, which reads as on and can be one a newer server
    *  stored. A server that does not serve the rule sends no field. */
   review_policy?: string | null;
+  /** Whether new shared memories from writers and agents wait for an admin. */
+  writer_proposals?: string | null;
+  writer_proposals_ready?: boolean;
+  writer_proposals_exempt?: boolean;
   /** Whether only a person may change a memory a person pinned or verified: `off` when never
    *  set, else the stored word (`people`), which can be one a newer server stored. A server
    *  that does not serve the rule sends no field. */
@@ -392,6 +396,14 @@ export interface LabelPreview {
   admins_losing: string[];
   admins_losing_total: number;
   caller_keeps: boolean;
+  /** What the bots a `working_for` change names read there in their runs for people:
+   *  the live rows under the caller's label scope, those the bots did not write, and their
+   *  delegators with no grant (a lower bound when capped); null unless `working_for`
+   *  changes to a non-empty list. */
+  working_for_rows?: number | null;
+  working_for_rows_not_by_named_bots?: number | null;
+  working_for_delegators_without_grant?: number | null;
+  working_for_delegators_capped?: boolean;
   preview_sha256: string;
 }
 
@@ -553,6 +565,7 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
   curator_mode?: CuratorMode;
   /** Omit to keep the stored rule. */
   review_policy?: "off" | "independent";
+  writer_proposals?: "off" | "required";
   /** Omit to keep the stored rule. */
   memory_protection?: MemoryProtection;
   /** The repository the namespace's documents describe when they name none; "" clears it.
@@ -567,6 +580,7 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
 }
 
 export type RegisterResult = {
+  writer_proposals?: string;
   registered: boolean;
   namespace: string;
   updated_at: string;
@@ -645,6 +659,9 @@ export async function registerNamespace(
   if (opts.review_policy !== undefined) {
     body["review_policy"] = opts.review_policy;
   }
+  if (opts.writer_proposals !== undefined) {
+    body["writer_proposals"] = opts.writer_proposals;
+  }
   if (opts.memory_protection !== undefined) {
     body["memory_protection"] = opts.memory_protection;
   }
@@ -684,6 +701,21 @@ export async function reregisterNamespace(
     requires_approval: ns.requires_approval ?? false,
     capture_generation_io: ns.capture_generation_io,
     ...patch,
+  });
+}
+
+/** Changing who can add shared memories must leave unrelated settings intact. */
+export async function setWriterProposals(
+  id: Pick<Identity, "org" | "namespace">,
+  row: Pick<NamespaceInfo, "owner_email">,
+  writer_proposals: NonNullable<NamespaceRegisterFields["writer_proposals"]>,
+): Promise<RegisterResult> {
+  return post("/v1/namespace.register", {
+    org: id.org,
+    namespace: id.namespace,
+    owner_email: row.owner_email,
+    expected_owner_email: row.owner_email,
+    writer_proposals,
   });
 }
 

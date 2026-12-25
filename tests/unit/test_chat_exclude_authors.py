@@ -111,6 +111,9 @@ def test_a_stored_list_this_build_does_not_write_is_unreadable(
         "secret_policy": "",
         "secret_allow_patterns": [],
         "exclude_authors": authors,
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
         "version": 7,
     }
     if readable:

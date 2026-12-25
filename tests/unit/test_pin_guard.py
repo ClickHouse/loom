@@ -6,7 +6,6 @@ from __future__ import annotations
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -159,8 +158,29 @@ async def test_a_create_over_the_writers_own_row_is_told_the_row_exists() -> Non
 
 
 def test_a_copy_never_replaces_the_pinned_row_itself() -> None:
-    assert not pin_guard.refuses(_holder(), sha256_value(_PINNED))
-    assert pin_guard.refuses(_holder(own=True), sha256_value(_PINNED))
+    assert not pin_guard.refuses(_holder(), sha256_value(_PINNED), valid_to=None)
+    assert pin_guard.refuses(_holder(own=True), sha256_value(_PINNED), valid_to=None)
+
+
+@pytest.mark.pinned_holders
+async def test_a_text_past_its_own_end_is_refused_over_the_pinned_row_itself_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No search serves it beside the pin, but over the pin it would replace what one serves."""
+    over, later = _set(_OTHER, valid_to=_PAST), _set(_OTHER, valid_to=_PAST + timedelta(days=2))
+    held = _holder()
+
+    async def holders(*_: Any, **__: Any) -> dict[tuple[str, str], PinnedHolder]:
+        return {(_KEY, "everywhere"): held}
+
+    monkeypatch.setattr(conflict_candidates, "pinned_key_holders", holders)
+    assert await _guard_existing_row(None, over, "", held) == (False, None)
+    await pin_guard.refuse_beside_pin(_version(_OTHER, valid_to=_PAST), ch=None)
+    await _refusal(None, later, held)
+    await _refusal(_head(_PINNED, pinned=True), over, held)
+    held = _holder(own=True)
+    with pytest.raises(HTTPException):
+        await pin_guard.refuse_beside_pin(_version(_OTHER, valid_to=_PAST), ch=None)
 
 
 @pytest.mark.pinned_holders
@@ -244,7 +264,7 @@ async def test_an_agents_new_pin_stands_beside_no_row_a_person_stands_behind() -
         assert await _guard_existing_row(None, pin, "", persons) == (False, None)
     for people_only, blocked in ((True, [_KEY]), (False, [])):
         state = _BulkWriteState(people_only=people_only)
-        item = SimpleNamespace(memory_key=_KEY, pinned=True)
+        item = _BulkSetEntry(memory_key=_KEY, value=_OTHER, pinned=True)
         assert _bulk_skip_gate(item, sha256_value(_OTHER), state, None, persons) == people_only
         assert (state.skipped_protected, state.skipped_pinned) == (blocked, [])
 
@@ -421,7 +441,7 @@ async def test_a_new_text_under_an_agents_own_pin_asks_who_else_holds_the_key(
 def test_bulk_entry_beside_another_agents_pin_is_skipped() -> None:
     def skipped(value: str, **entry: Any) -> _BulkWriteState | None:
         state = _BulkWriteState()
-        item = SimpleNamespace(memory_key=_KEY, **entry)
+        item = _BulkSetEntry(memory_key=_KEY, value=value, **entry)
         return state if _bulk_skip_gate(item, sha256_value(value), state, None, _holder()) else None
 
     state = skipped(_OTHER)
@@ -430,6 +450,7 @@ def test_bulk_entry_beside_another_agents_pin_is_skipped() -> None:
     assert (result.version, result.conflict_verdict) == (0, "pinned")
     assert result.pinned_blocker_id == "pin-1"
     assert skipped(_PINNED) is None and skipped(_OTHER, pinned=True) is None
+    assert skipped(_OTHER, valid_to=_PAST) is None
 
 
 async def _batch(
@@ -499,6 +520,13 @@ async def test_a_batch_entry_meets_the_pin_over_what_landed_before_it(
     assert [row["content_sha256"] for row in replaced.memory_rows] == [sha256_value(_PINNED)]
 
 
+async def test_a_batch_entry_past_its_own_end_lands_beside_the_pin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = await _batch(monkeypatch, {"value": _OTHER, "valid_to": _PAST})
+    assert (state.skipped_pinned, len(state.memory_rows)) == ([], 1)
+
+
 @pytest.mark.parametrize(
     "first",
     [{"ttl_seconds": 3600}, {"valid_to": datetime.now(UTC) + timedelta(days=1)}],
@@ -532,6 +560,7 @@ def _rows() -> list[dict[str, Any]]:
         {"agent": "a7", "memory_id": 7, "version": 9, "expires_at": now - timedelta(days=1)},
         {"agent": "a8", "memory_id": 8, "version": 9, "tombstoned_at": now, **shared},
         {"agent": "a9", "memory_id": 9, "version": 9, "memory_key": "another", **shared},
+        {"agent": "ended", "memory_id": 10, "version": 9, "valid_to": now - timedelta(days=1)},
     ]
     return [
         build_first_version_row(
@@ -596,6 +625,10 @@ async def test_other_scope_key_passes(store: Any, monkeypatch: pytest.MonkeyPatc
     own = _WRITER.model_copy(update={"agent": "first", "session_id": "-", "user_id": "-"})
     (holder,) = (await pinned_key_holders(store, own, [_KEY], ["everywhere"])).values()
     assert holder.own and holder.content_sha256 == sha256_value("first")
+    # A row past its `valid_to` holds the key for its own writer alone.
+    ended = _WRITER.model_copy(update={"agent": "ended", "session_id": "s-1"})
+    (holder,) = (await pinned_key_holders(store, ended, [_KEY], ["everywhere"])).values()
+    assert holder.own and holder.content_sha256 == sha256_value("ended")
     # What an agent's pinned text may not stand beside: another's row, never the writer's.
     held = await pinned_key_holders(store, own, [_KEY], ["everywhere"], others=True)
     assert held == {}

@@ -480,11 +480,14 @@ A searchable `memory.set` runs these checks in order:
      value is written);
    - under `newest_wins`, a peer that states the same subject and predicate with a
      different object → `refines`: the peer is retired, unless its `valid_at` is later
-     than the new row's, which answers `conflict`;
+     than the new row's or
+     [each key names its own value](../features/memory/conflicts-and-refusal.md#members-of-a-set-under-newest_wins),
+     which answers `conflict`;
    - cosine at or above the duplicate threshold with the same content words, no
      differing value (a number, time, amount or unit; "27:10" / "26:30") and the same
      negations ("supports resumable uploads" / "does not support resumable uploads"
-     differ; "doesn't" and "does not" count as the same negation) → `duplicate`;
+     differ; "doesn't" and "does not" count as the same negation), and not one span
+     replaced by another ("dark_mode is enabled" / "dark_mode is disabled") → `duplicate`;
    - cosine at or above the conflict threshold but different → `conflict`, both rows
      `conflicted`;
    - no close peer → `clear`.

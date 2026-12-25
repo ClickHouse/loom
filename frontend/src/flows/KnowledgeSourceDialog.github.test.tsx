@@ -54,7 +54,7 @@ beforeEach(() => {
     authed: true,
     sessionExpired: false,
     identity: { ...NS, agent: "loom-ui" },
-    whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] },
+    whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"], namespaces: ["*"], reads_org: true },
   });
 });
 afterEach(() => {

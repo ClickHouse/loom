@@ -150,7 +150,6 @@ from server.knowledge.domain.sources import (
     KnowledgeSource,
     data_sets,
     home,
-    item_data_sets,
     json_object,
     mirror_uri_suffix,
 )
@@ -446,29 +445,16 @@ def _issue_teams(src: KnowledgeSource, teams: Mapping[str, dict[str, str]]) -> l
     return list(teams) if named is None else [i for i in named if i in teams]
 
 
-def _sets_of(src: KnowledgeSource) -> dict[str, tuple[str, ...]]:
-    """{team id: the data sets its item names}; the workspace item's under '*'."""
-    found: dict[str, tuple[str, ...]] = {}
-    for item in src.items:
-        if item.get("type") == "workspace":
-            found["*"] = item_data_sets(item)
-        elif item.get("type") == "team" and item.get("id"):
-            found[str(item["id"])] = item_data_sets(item)
-    return found
-
-
 def _set_teams(t: _Turn, data_set: str) -> list[str]:
-    """The visible teams whose items name `data_set` and whose issues the source shows its
-    readers alike: public ones, and on a source that attested its private teams those
-    too. On a source in the mirror a private team reaches no other data set: those
-    copies admit anyone."""
-    sets = _sets_of(t.src)
+    """The visible teams the turn reads `data_set` through (`kind.reads_set_team`, which a
+    fresh read of a project document shares): of those whose items name it, the public
+    ones, and on a source that attested its private teams those too. On a source in the
+    mirror a private team reaches no other data set: those copies admit anyone."""
     return [
         i
         for i, entry in t.teams.items()
         if entry["status"] in _READ
-        and not (t.mirrored and entry["private"])
-        and data_set in sets.get("*", sets.get(i, ()))
+        and kind.reads_set_team(t.src, data_set, i, private=bool(entry["private"]))
     ]
 
 
@@ -492,12 +478,6 @@ def _cut(t: _Turn) -> bool:
         t.result.mark(sync.TurnMark.PASS_BOUND, bound=bound)
         return True
     return False
-
-
-def _later(*stamps: str) -> str:
-    """The latest of `stamps` read as times; '' when none reads as one."""
-    timed = [(at, s) for s in stamps if (at := parse_iso_aware(s)) is not None]
-    return max(timed)[1] if timed else ""
 
 
 def _skewed_now() -> str:
@@ -618,7 +598,7 @@ async def _stream(
             return out
         if not after:
             # The run's first page holds its newest change; a run starting over waits anew.
-            newest = _later(*(str(n.get("updatedAt") or "") for n in nodes))
+            newest = kind.later(*(str(n.get("updatedAt") or "") for n in nodes))
             state[top_key] = sync.capped(newest, started) if nodes else _skewed_now()
             state.pop(waited_key, None)
         out = await handle(nodes)
@@ -663,7 +643,7 @@ async def _commented(t: _Turn, comments: Nodes) -> str:
         issue = c.get("issue")
         issue_id = str(issue.get("id") or "") if isinstance(issue, dict) else ""
         if linear.valid_id(issue_id) and issue_id not in t.handled:
-            hints[issue_id] = _later(hints.get(issue_id, ""), str(c.get("updatedAt") or ""))
+            hints[issue_id] = kind.later(hints.get(issue_id, ""), str(c.get("updatedAt") or ""))
     if not hints:
         return "ok"
     try:
@@ -706,7 +686,7 @@ async def _issue(t: _Turn, node: dict[str, Any], hint: str, *, refetch: bool = F
     f = {
         "id": node_id,
         "name": f"{node.get('identifier') or ''} {node.get('title') or ''}".strip(),
-        "modifiedTime": kind.revision_of(node, _later(hint, held)),
+        "modifiedTime": kind.revision_of(node, kind.later(hint, held)),
         "webViewLink": str(node.get("url") or ""),
     }
     meta = ItemMeta(
@@ -826,6 +806,10 @@ async def _write_issue(t: _Turn, node: dict[str, Any], f: dict[str, Any], team_i
     extra = {
         source_fields.SOURCE_CONTAINER: team_id,
         source_fields.SOURCE_COMMENT_COUNT: sum(1 for c in comments if not c.get("archivedAt")),
+        # A fresh read compares the issue's newest comment with it (`kind.issue_revision`).
+        source_fields.SOURCE_COMMENTED_AT: kind.later(
+            *(str(c.get("updatedAt") or "") for c in comments)
+        ),
     }
     return await _write(t, f, _placed(t, doc, team_id), extra)
 
@@ -1160,7 +1144,7 @@ def _stale(t: _Turn, node: Mapping[str, Any], uri: str) -> bool:
     if prior is None or (uri and prior["source_uri"] != uri):
         return True
     stored = prior["source_revision"]
-    return _later(str(node.get("updatedAt") or ""), stored) != stored
+    return kind.later(str(node.get("updatedAt") or ""), stored) != stored
 
 
 async def _reconcile(
@@ -1583,8 +1567,7 @@ async def _rescope(t: _Turn) -> bool:
     marked = [i for i, entry in t.teams.items() if entry.get(_RESCOPE)]
     if not marked:
         return True
-    sets = _sets_of(t.src)
-    named = {d for i in marked for d in sets.get("*", sets.get(i, ()))}
+    named = {d for i in marked for d in kind.team_data_sets(t.src, i)}
     left = False
     for data_set in kind.OTHER_SETS:
         if data_set not in named or not t.counts.get(data_set):

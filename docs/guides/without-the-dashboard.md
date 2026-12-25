@@ -512,7 +512,7 @@ $ loom call namespace.tune namespace=<ns> > drafts.json
 $ jq '.proposals[] | select(.target == "namespace.guide") | {id, current_revision, proposed}' drafts.json
 $ loom call namespace.tune_apply namespace=<ns> \
     proposals:='[{"target":"namespace.guide","id":"<id>","current_revision":<n>}]' \
-    | jq '.results[] | {target, status, code, detail, revision, undo}'
+    | jq '.results[] | {target, status, code, detail, revision, undo, undo_category}'
 ```
 
 Pass the `min_rows` and `max_category_proposals` the first call was made with when they
@@ -530,6 +530,18 @@ $ loom call namespace.guide_get namespace=<ns> revision:=<restore_revision> | jq
 $ jq '. + {namespace: "<ns>", expected_revision: <expected_revision>}' earlier.json > undo.json
 $ loom call namespace.guide_set --data @undo.json
 ```
+
+An applied category draft answers `undo_category` with the `if_match_sha256` of the
+description it registered. To take the category back, send it with the draft's name;
+the call is refused while a memory is filed under the category, or when its description
+changed since:
+
+```console
+$ loom call namespace.remove_category namespace=<ns> name=<name> if_match_sha256=<if_match_sha256>
+```
+
+`loom namespace tune <ns> --from drafts.json --apply` prints that command under each
+category draft it applied.
 
 ## Work the report queue
 

@@ -26,7 +26,7 @@ from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide
 from server.code.app.audit_names import listed_namespaces
-from server.core import ch, mode_steps, pg, request_work
+from server.core import audit_label, ch, mode_steps, pg, request_work
 from server.core.ch_params import has_one_of, one_of
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor, not_issued
 from server.core.datetimes import naive_utc_now, to_naive_utc
@@ -554,6 +554,8 @@ async def _export_memory(
     return _page(rows, limit, erasure_exports.MEMORY_KEY)
 
 
+# The label columns a memory row is read with, for its audit row alone (`_audit_high_rows`).
+_MEMORY_LABEL = ("input_namespaces", "label_set_id", "reach_removed")
 # Conversation rows carry no label; their text decides, as for raw evidence.
 _CONVERSATION_TEXT = ("content", "reasoning", "metadata")
 _THREAD_TEXT = ("title", "metadata")
@@ -573,15 +575,18 @@ _HIGH_SUBJECTS: dict[str, Mapping[str, str]] = {
 
 
 async def _audit_high_rows(
-    org: str, rows: list[dict[str, object]], subject: Mapping[str, str]
+    org: str, rows: list[dict[str, object]], subject: Mapping[str, str], *, labelled: bool
 ) -> None:
     """The export serves high rows on purpose; each one it serves is audited as a key read
-    is, its subject's fields read from the row's fields `subject` names."""
+    is, its subject's fields read from the row's fields `subject` names, and with
+    `labelled`, a memory section's row, with its label (`audit_label.subject_field`): the
+    other sections' rows carry no label columns."""
     by_ns: dict[str, list[dict[str, object]]] = {}
     for r in rows:
         if r.get("sensitivity") == "high":
             audited = {name: r[field] for name, field in subject.items()}
-            by_ns.setdefault(str(r["namespace"]), []).append(audited)
+            labels = audit_label.subject_field(r) if labelled else {}
+            by_ns.setdefault(str(r["namespace"]), []).append({**audited, **labels})
     for ns, subjects in by_ns.items():
         await audit.emit_many(
             "memory.sensitive_read",
@@ -741,11 +746,14 @@ async def _export_audit_log(
 async def _as_the_caller_reads(
     org: str, evt_rows: list[dict[str, object]], aud_rows: list[dict[str, object]]
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    """The ledger and audit sections as the caller reads them: an erasure failure an
-    older build wrote with the driver's text is cut, a copy's source is named only to a
-    caller who reads it, with one check per source of both sections, and a repository
-    group edit's members, or a trunk access change's branches, only to one `code.repos`
-    lists them to."""
+    """The ledger and audit sections as the caller reads them: an audit row that names a
+    labelled row only when the caller's label scope admits its label
+    (`audit_label.served`), an erasure failure an older build wrote with the driver's text
+    is cut, a copy's source is named only to a caller who reads it, with one check per
+    source of both sections, and a repository group edit's members, or a trunk access
+    change's branches, only to one `code.repos` lists them to."""
+    shown = await audit_label.served(org, [str(r.get("subject")) for r in aud_rows])
+    aud_rows = [r for r, kept in zip(aud_rows, shown, strict=True) if kept]
     events = [(str(r.get("event_type")), str(r.get("subject"))) for r in aud_rows]
     readable = await readable_sources(org, events, op="erasure.export", ledger_rows=evt_rows)
     listed = await listed_namespaces(org, events)
@@ -884,7 +892,10 @@ async def _section_page(export: _Export, section: str, after: Mapping[str, Any] 
     else:
         page = await _user_page(export, section, after)
     if subject := _HIGH_SUBJECTS.get(section):
-        await _audit_high_rows(export.org, page[0], subject)
+        await _audit_high_rows(export.org, page[0], subject, labelled=section == "memory")
+    if section == "memory":
+        # Read for the audit rows alone: no reader is served a row's label columns.
+        page = ([{k: v for k, v in r.items() if k not in _MEMORY_LABEL} for r in page[0]], page[1])
     return page
 
 

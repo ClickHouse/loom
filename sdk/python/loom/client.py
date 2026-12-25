@@ -2666,6 +2666,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker.put", body, **options),
         )
 
+    async def source_worker_put_batch(
+        self, body: _ops.KnowledgeSourceWorkerPutBatchBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerPutBatchOutput:
+        """`knowledge.source.worker.put_batch`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerPutBatchOutput",
+            await self._agent.call("knowledge.source.worker.put_batch", body, **options),
+        )
+
     async def source_worker_put_identities(
         self, body: _ops.KnowledgeSourceWorkerPutIdentitiesBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerPutIdentitiesOutput:
@@ -4042,6 +4051,15 @@ class NamespaceOps:
             await self._agent.call("namespace.delete", body, **options),
         )
 
+    async def export_ontology(
+        self, body: _ops.NamespaceExportOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceExportOntologyOutput:
+        """`namespace.export_ontology`."""
+        return cast(
+            "_ops.NamespaceExportOntologyOutput",
+            await self._agent.call("namespace.export_ontology", body, **options),
+        )
+
     async def findings_history(
         self, body: _ops.NamespaceFindingsHistoryBody | None = None, /, **options: Any
     ) -> _ops.NamespaceFindingsHistoryOutput:
@@ -4207,6 +4225,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceRegisterOntologyOutput",
             await self._agent.call("namespace.register_ontology", body, **options),
+        )
+
+    async def remove_category(
+        self, body: _ops.NamespaceRemoveCategoryBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceRemoveCategoryOutput:
+        """`namespace.remove_category`."""
+        return cast(
+            "_ops.NamespaceRemoveCategoryOutput",
+            await self._agent.call("namespace.remove_category", body, **options),
         )
 
     async def restore(

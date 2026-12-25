@@ -107,10 +107,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every erasure the caller may see, as though each
     # were the person's, and names `person_email` in `ignored_args`.
     "erasure.list": {"person_email": ""},
+    # A server a release behind answers every row, every neighbour or every node, of any
+    # entity type, and names the type filters in `ignored_args`.
+    "facts.list": {"object_type": "", "subject_type": ""},
+    "facts.related": {"neighbor_type": ""},
     # A server a release behind answers a closure with a plain walk of the relation, both
     # directions, trimmed per parent, with no chains, and names `closure` in
-    # `ignored_args`.
-    "facts.traverse": {"closure": ""},
+    # `ignored_args`; it walks nodes of every entity type and names `node_types` there.
+    "facts.traverse": {"closure": "", "node_types": ""},
     # A server a release behind writes the grant without the field classes and names
     # `field_classes` in `ignored_args`, so a caller never believes a grant lists classes
     # an older replica dropped.
@@ -150,6 +154,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
+        "writer_proposals": "writer_proposals",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
         "working_for": "",
@@ -167,8 +172,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "usage_notes": "",
     },
     # A server a release behind answers every entry, unfiltered, and names `names` in
-    # `ignored_args`.
-    "namespace.list_ontology": {"names": ""},
+    # `ignored_args`; it counts no entity and names `counts` there. A count that failed
+    # answers `type_counts: null` with the entries, which is no refusal of the field.
+    "namespace.list_ontology": {"counts": "", "names": ""},
     # A server a release behind drafts from the namespace's memories alone, none from
     # code, and names the three fields in `ignored_args`.
     "namespace.tune": {"code_repos": "", "max_code_proposals": "", "sources": ""},

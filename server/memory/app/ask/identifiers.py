@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import nullcontext
 from typing import Any
 
@@ -17,7 +17,7 @@ from server.memory.app.ask.question_shapes import (
     is_mention_time_question,
 )
 from server.memory.app.ask.result import _is_chunk_hit
-from server.memory.domain.provenance import chunk_class
+from server.memory.domain.provenance import chunk_class, fenced_class
 from server.memory.domain.query_planner import IDENTIFIER_STOP_WORDS, technical_identifiers
 from server.memory.domain.search_types import row_identity, row_label, row_namespace
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
@@ -100,11 +100,19 @@ def _is_chunk_row(row: Any) -> bool:
     return str(row.get("memory_key") or "").startswith("chunk:")
 
 
+def _repeats_unattested(row: Mapping[str, Any]) -> bool:
+    """Whether memory.ask's probation holds a chunk `row` out of synthesis: one of its
+    parent key's rows is an `external` row nobody attested, or the parent read that says
+    so did not run (`_with_chunk_parents`)."""
+    return bool(row.get("parent_unattested_external", True))
+
+
 async def _with_chunk_parents(search_input: Any, rows: list[Any]) -> list[Any]:
-    """`rows` with the classes of every chunk's parent key, read once over all the chunks
-    among them (`with_parent_classes`). A failed read leaves the chunks with no parent
-    named, so each is served as copied text (`provenance.chunk_class`). The chunks join the
-    pool after its probation, so no attestation is read for them."""
+    """`rows` with the classes of every chunk's parent key and whether one of its rows is an
+    `external` row nobody attested, read once over all the chunks among them
+    (`with_parent_classes`). A failed read leaves the chunks with no parent named, so each
+    is served as copied text (`provenance.chunk_class`) and held out of synthesis
+    (`_repeats_unattested`)."""
     import server.memory.store as memory_repo
 
     chunks = [r for r in rows if _is_chunk_row(r)]
@@ -222,6 +230,7 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
             continue
         hit._row_namespace = row_namespace(r)
         hit._row_label = row_label(r)  # what the window's note records it with
+        hit._repeats_unattested_external = _repeats_unattested(r)
         out.append(hit)
     return out
 
@@ -324,12 +333,15 @@ async def _chase_identifiers(
     ranked: list[Any],
     hops: int,
     cap: int,
+    keep: Callable[[list[Any]], list[Any]],
 ) -> tuple[list[Any], int]:
     """Walk identifier → memories → new identifiers for up to `hops` hops.
     Each hop is one `_inject_identifier_memories` read over
     the identifiers the previous hop's memories named; chased rows rank just
-    under the direct injections (0.9) so the direct hit stays first. Stops
-    when a hop names nothing new, adds nothing new, or `cap` rows are held.
+    under the direct injections (0.9) so the direct hit stays first. A hop's rows
+    pass `keep` (memory.ask's probation) first, so a row it drops names no identifier
+    to the next hop and counts against no cap. Stops when a hop names nothing new,
+    adds nothing new, or `cap` rows are held.
     Returns (rows added, hops walked). Fail-open: an error ends the walk."""
     added: list[Any] = []
     seen_all = list(seen)
@@ -341,7 +353,7 @@ async def _chase_identifiers(
             break
         seen_all.extend(idents)
         try:
-            rows = await _inject_identifier_memories(search_input, idents, have + added)
+            rows = keep(await _inject_identifier_memories(search_input, idents, have + added))
         except Exception as e:  # noqa: BLE001 — additive, never fatal
             degradations.partial("memory.ask", "identifier_chase_cut", e)
             logger.debug("identifier chase stopped: %s", e)
@@ -364,6 +376,8 @@ async def _chase_identifiers(
             # The caps left nothing to add: the hop did no work.
             walked -= 1
             break
+        # Only the rows the caps keep join the pool, so only they count as injected.
+        note_injected_rows(rows)
         for r in rows:
             try:
                 r.rank_score = 0.9
@@ -521,9 +535,11 @@ async def _read_latest_word(
 
 
 def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
-    """The rows `ranked` does not hold yet as hits, deduped by key: a fact at rank 1.0 and a
-    chunk just under it, which names the class its text is served under
-    (`provenance.chunk_class`)."""
+    """The rows `ranked` does not hold yet as hits, deduped by key: a fact at rank 1.0,
+    which names the class its row stores (`provenance.fenced_class`) and whether an
+    attestation binds its text, and a chunk just under it, which names the class its text
+    is served under (`provenance.chunk_class`) and carries whether it repeats an `external`
+    row nobody attested. memory.ask's probation reads both."""
     have = {getattr(h, "memory_key", "") for h in ranked}
     out: list[Any] = []
     for r in rows:
@@ -542,7 +558,10 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
                 # Injected chunks rank just under the injected facts.
                 rank_score=0.95 if chunk else 1.0,
                 source="chunk" if chunk else "fact",
-                source_class=chunk_class(r) if chunk else "",
+                source_class=(
+                    chunk_class(r) if chunk else fenced_class(str(r.get("source_class") or ""))
+                ),
+                verified=not chunk and bool(int(r.get("verified") or 0)),
                 # A chunk's row is the memory it was cut from: its receipt and the run's record.
                 parent_memory_key=str(r.get("parent_memory_key") or ""),
                 # The fact's own clock (valid_at), not the ingest wall-clock:
@@ -558,6 +577,8 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
         hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
         hit._row_namespace = row_namespace(r)
         hit._row_label = row_label(r)  # what the window's note records it with
+        if chunk:
+            hit._repeats_unattested_external = _repeats_unattested(r)
         out.append(hit)
     return out
 
@@ -677,14 +698,16 @@ async def _inject_identifier_memories(
         logger.debug("identifier injection failed: %s", e)
         return []
 
-    out = _injected_hits(rows, ranked)
+    return _injected_hits(rows, ranked)
+
+
+def note_injected_rows(hits: list[Any]) -> None:
+    """Count `hits`, the rows an exact read put in memory.ask's pool once probation held
+    out what it holds, as injected facts and verbatim chunks (`request_work.note_injected`)."""
     try:
         from server.core import request_work as _rw
 
-        _n_chunk_rows = sum(
-            1 for h in out if str(getattr(h, "memory_key", "")).startswith("chunk:")
-        )
-        _rw.note_injected(facts=len(out) - _n_chunk_rows, chunks=_n_chunk_rows)
+        chunks = sum(1 for h in hits if _is_chunk_hit(h))
+        _rw.note_injected(facts=len(hits) - chunks, chunks=chunks)
     except Exception:  # noqa: BLE001 — a counter never fails an answer
         pass
-    return out

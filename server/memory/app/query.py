@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any, Literal, TypedDict
@@ -16,7 +17,7 @@ from typing import Any, Literal, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import label_scope, pg, usage_counters
+from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
@@ -1249,7 +1250,7 @@ async def handle_memory_bulk_get(
             continue
         answered[str(row.memory_id)] = row
     high = [
-        {"memory_key": r.memory_key, "memory_id": mid}
+        {"memory_key": r.memory_key, "memory_id": mid, **audit_label.subject_field(r)}
         for mid, r in answered.items()
         if r.sensitivity == "high"
     ]
@@ -1319,6 +1320,15 @@ async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> 
     import server.memory.store as memory_repo
 
     return await memory_repo.live_row_count(org, namespace, ch=ch)
+
+
+async def live_row_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str]
+) -> tuple[int, int]:
+    """`live_row_count`, and how many of those rows no actor in `not_by` wrote."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.live_row_counts_by_writer(org, namespace, not_by=not_by)
 
 
 async def shared_memory_count(org: str, namespace: str) -> int:

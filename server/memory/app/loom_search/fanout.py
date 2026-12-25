@@ -117,6 +117,7 @@ from server.memory.app.loom_search.tracker_leg import tracker_leg
 from server.memory.app.profile_search import search_profile
 from server.memory.app.search.hit_labels import label_memory_hits
 from server.memory.app.serve_line import drop_off_line_search_hits
+from server.memory.app.served_superseded import replaced_facts
 from server.memory.domain import code_change
 from server.memory.domain.assistant_rules import serves_agent
 from server.memory.domain.context_block import keeps_served_place
@@ -296,18 +297,23 @@ def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
     when at least one row is not flagged. The floor (`floor_mode`) and the abstain
     calibration are two thresholds: `drop` removes rows under the similarity floor,
     while the calibration flags rows under its own, higher bar — the reader is told to
-    ignore those, so the agent surface does not serve them. The reader block loses their
+    ignore those, so the agent surface does not serve them. A flagged replaced fact whose
+    successor stays is served last (`replaced_facts`) without the flag: it is what the
+    question asks for, not a weak hit to ignore. The reader block loses the dropped rows'
     paragraphs when `search_sections` renders the block from the final rows. When
     every row is flagged the section is left as is: an abstain-shaped answer keeps its
     evidence."""
     hits = memory.get("results")
     if not isinstance(hits, list) or not hits:
         return memory
-    flagged = [h for h in hits if isinstance(h, dict) and h.get("below_threshold")]
-    if not flagged or len(flagged) == len(hits):
-        return memory
     kept = [h for h in hits if not (isinstance(h, dict) and h.get("below_threshold"))]
-    return {**memory, "results": kept, "below_threshold_dropped": len(flagged)}
+    if not kept or len(kept) == len(hits):
+        return memory
+    replaced = replaced_facts(hits, kept)
+    for h in replaced:
+        del h["below_threshold"]  # in place: `_served_models` finds a row's model by its id
+    kept += replaced
+    return {**memory, "results": kept, "below_threshold_dropped": len(hits) - len(kept)}
 
 
 def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -> dict[str, Any]:
@@ -648,6 +654,7 @@ def _memory_input(plan: SearchPlan) -> MemorySearchInput:
         # excerpts), rebuilt below from the rows kept; this render gives its instructions.
         render="reader",
         reviewed_only=plan.input.reviewed_only,
+        include_superseded=plan.input.include_superseded,
         since=plan.input.since,
         until=plan.input.until,
         exclude_keys=list(plan.exclude.keys),
@@ -717,6 +724,7 @@ async def _memory_at(plan: SearchPlan, instants: Instants) -> SectionResult:
                 tags_every=plan.input.tags_every,
                 exclude_tags=list(plan.input.exclude_tags),
                 exclude_keys=list(plan.exclude.keys),
+                include_superseded=plan.input.include_superseded,
                 **_memory_mode(plan.input),
                 **memory_shaping(plan.input),
             ),

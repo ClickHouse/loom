@@ -1676,7 +1676,14 @@ describe("RetireSourceDialog", () => {
     const before = useStore.getState().whoami;
     onTestFinished(() => useStore.setState({ whoami: before }));
     useStore.setState({
-      whoami: { authenticated: true, subject: "ana@example.com", org: "acme", roles: ["admin"] },
+      whoami: {
+        authenticated: true,
+        subject: "ana@example.com",
+        org: "acme",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
     });
     vi.mocked(removeKnowledgeSource)
       .mockRejectedValueOnce(

@@ -87,8 +87,9 @@ class MemoryGetInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     memory_key: str
     # Version precondition: the version the caller already
     # holds. When the live row still carries it, the response is
-    # `unchanged: true` with the version and no body — a poll that holds the
-    # row pays one point read and no payload. None = always return the body.
+    # `unchanged: true` with the row's id, version, type, class, `updated_at` and `pinned`
+    # and no body — a poll that holds the row pays one point read and no payload. None =
+    # always return the body.
     if_version: int | None = None
     # Opt-in: the per-agent read breakdown and served_count / last_served_at; off by
     # default to keep get cheap.
@@ -310,7 +311,8 @@ class MemoryGetOutput(
     # What an answer for another time covers and what it may leave out; only on an
     # answer to a request that sent a time field.
     coverage: Coverage | None = None
-    # True when `if_version` matched the live row: version below, no body.
+    # True when `if_version` matched the live row: id, version, type, class, `updated_at`
+    # and `pinned` below, no body.
     unchanged: bool = False
     # Stable row id, surfaced so a key-recalled row can record an outcome
     # without a second lookup.
@@ -877,10 +879,10 @@ class MemorySetOutput(LabelReply, AudienceEcho):
     # holds. Empty on `clear`.
     peers: list[MemorySetPeer] = Field(default_factory=list)
     # A short machine hint naming the op to reach for: memory.update(key) on a
-    # conflict, the key to read on a merge into another key, memory.set with
-    # pinned=true on a merge the store has seen before, who decides a row stored as a
-    # proposal, who can protect an agent's pin where only people change protected
-    # memories, "" otherwise.
+    # conflict, memory.restore of each other key the write replaced, the key to read on
+    # a merge into another key, memory.set with pinned=true on a merge the store has seen
+    # before, who decides a row stored as a proposal, who can protect an agent's pin where
+    # only people change protected memories, "" otherwise.
     next: str = ""
     # True when this call wrote nothing: a `merge` (the store already held the
     # fact; its row was reinforced instead) or a dry run.
@@ -2146,7 +2148,7 @@ class MemorySweepExpiredInput(BaseModel):
     # The namespace swept; required, so the gate checks the caller's admin role
     # there (the worker sweeps every namespace).
     namespace: str
-    # At most this many expired rows handled in the pass.
+    # Maximum rows due for expiry or a scheduled confidence change in this pass.
     limit: int = Field(default=500, ge=1, le=5000)
     # True counts and samples what the pass would do, writing nothing.
     dry_run: bool = False
@@ -2161,24 +2163,24 @@ class MemorySweepExpiredInput(BaseModel):
 
 
 class MemorySweepExpiredOutput(BaseModel):
-    # Expired live rows the pass read.
+    # Candidates read for expiry or a scheduled confidence change.
     scanned: int = 0
     # Rows tombstoned (or that would be, under `dry_run`).
     tombstoned: int = 0
-    # Rows demoted: expiry cleared, confidence scaled down (or would be, under `dry_run`).
+    # Rows processed for demotion, including observation timers. A dry run counts candidates.
     demoted: int = 0
     # Rows anonymized: value replaced by a marker, embeddings tombstoned, the shell row
     # kept (or would be, under `dry_run`).
     anonymized: int = 0
-    # Rows left as they are because a lock refuses their post-action; reads still
-    # hide them.
+    # Rows skipped when the pass encounters a lock. An expiry hides a row from reads.
+    # An observation timer alone leaves the row readable.
     locked_skipped: int = 0
     # Candidates skipped after renewal, deletion or source-head contention, including
     # unchanged candidates left in a batch refused again.
     moved_skipped: int = 0
     # Echo of the request's `dry_run`.
     dry_run: bool = False
-    # Up to 20 handled rows: memory_key, namespace, agent, action, expired_at.
+    # Up to 20 handled rows. `expired_at` gives the expiry or the observation timer's deadline.
     sample: list[dict[str, Any]] = Field(default_factory=list)
     # Errors of the pass (`scan:`, `insert:`, `mirror:`); empty on a clean run.
     failures: list[str] = Field(default_factory=list)

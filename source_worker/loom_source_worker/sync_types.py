@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
@@ -22,21 +22,61 @@ ReaderCode = Literal[
     "protocol",
     "too_large",
     "denied",
+    # The upstream answers that the document is not there. It costs that document and
+    # is no evidence of a removal.
+    "not_found",
+    # The upstream answers that an upstream admin turned its API off: a person there
+    # must turn it on again.
+    "upstream_disabled",
     # The record does not have the shape the reader's field profile needs: none of it
     # left the worker.
     "profile_refused",
+    # The document carries no access list the reader can read, or one read upstream
+    # longer ago than the source's permission lag: none of it left the worker.
+    "access_missing",
+    "acl_stale",
 ]
+# The codes that concern one document: the engine counts it and goes on with the turn.
+ONE_DOCUMENT: Final[frozenset[ReaderCode]] = frozenset(
+    {
+        "protocol",
+        "too_large",
+        "denied",
+        "not_found",
+        "profile_refused",
+        "access_missing",
+        "acl_stale",
+    }
+)
 
 
 class ReaderError(Exception):
     """Only a fixed code leaves a reader: no upstream text, id or argument. With
     `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
-    headers alone (`budget.observation`), which the turn reports to the server."""
+    headers alone (`budget.observation`), which the turn reports to the server. `detail`
+    is text the approved mapping itself holds, never the upstream's: with
+    `upstream_disabled`, what an upstream admin does to turn the API on again."""
 
-    def __init__(self, code: ReaderCode, *, observation: Observation | None = None) -> None:
+    def __init__(
+        self, code: ReaderCode, *, observation: Observation | None = None, detail: str = ""
+    ) -> None:
         self.code = code
         self.observation = observation
+        self.detail = detail
         super().__init__(code)
+
+
+class StepSpent(ReaderError):
+    """The reader's own pace lets its next request start only at or past the step's
+    deadline, so it sends none. No request is in flight: the turn reads it as its time
+    spent, as when its share answers `budget.Step.SPENT`, and ends the step at once; the
+    conformance harness reads it as its deadline. `wait_s` is how long until the pace
+    lets that request start, and `timeout_s` how long the request may take from its
+    start. Anything else reads it as a `timeout`."""
+
+    def __init__(self, wait_s: float, timeout_s: float) -> None:
+        super().__init__("timeout")
+        self.wait_s, self.timeout_s = wait_s, timeout_s
 
 
 @dataclass(frozen=True)
@@ -56,10 +96,12 @@ class Listed:
 class Page:
     """One page of a listing. `complete` is true only on the last page of a listing
     that the call read from its start and that named every document of its scope: a
-    call that resumes a listing names only the rest of it. `more` is true when the
-    listing has pages after this one, so a call that stops before the listing's end
-    leaves it true on its last page. `gone` names ids the upstream reported removed.
-    The checkpoint resumes the listing after this page."""
+    call that resumes a listing names only the rest of it. A `ConfirmsAbsence` reader's
+    complete listing may leave out a document that moved while it ran, which the engine
+    asks `still_held` about. `more` is true when the listing has pages after this one,
+    so a call that stops before the listing's end leaves it true on its last page.
+    `gone` names ids the upstream reported removed. The checkpoint resumes the listing
+    after this page."""
 
     items: list[Listed]
     gone: list[str]
@@ -156,9 +198,10 @@ class ToolResult:
 
 
 class ToolCaller(Protocol):
-    """The whole of a reader's reach. A failed listing or call raises `ReaderError`."""
+    """The whole of a reader's reach. A failed listing or call raises `ReaderError`;
+    `deadline` is when one ends at the latest, on the running loop's clock."""
 
-    async def list_tools(self) -> list[ToolDefinition]: ...
+    async def list_tools(self, *, deadline: float) -> list[ToolDefinition]: ...
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], *, deadline: float
@@ -171,6 +214,10 @@ class SourceReader(Protocol):
     # answers no rate limit to learn from, such as a database: the reader is paced only
     # when a namespace admin declared the source's rate, and paces itself otherwise.
     budgeted: ClassVar[bool]
+    # True: a document a complete full listing no longer names is reported absent, and
+    # its copy retired. False, for an upstream that marks each removed document and may
+    # drop a row it no longer keeps: only a document the upstream reports gone is.
+    absence_retires: bool
 
     def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
@@ -243,6 +290,31 @@ class IdentityReader(Protocol):
 
 
 @runtime_checkable
+class CallsPerStep(Protocol):
+    """A reader whose one step (a page, a fetch, a removal check) may send the upstream
+    more than one call, such as a listing level or a follow-up. The turn sets
+    `before_call` to wait for its share of the upstream budget, and the reader awaits it
+    before each call of a step after the first, which the turn's own step allowed: every
+    call the upstream gets is then one step of the share. A removal check is no step of
+    the turn: the reader awaits `before_call` before its first call too, so a check that
+    calls nothing spends none. `calls` counts the calls it handed on to be sent (a
+    mapped reader's to its binder), which the turn's log line names."""
+
+    before_call: Callable[[], Awaitable[None]]
+    calls: int
+
+
+@runtime_checkable
+class Paced(Protocol):
+    """A reader with a pace of its own, which ends a step whose next request it would
+    start only past the step's deadline (`StepSpent`). `paced_s` grows by the pace's
+    interval with each request the reader starts: over a run of requests, how long
+    after the first of them the pace alone lets the next start at the soonest."""
+
+    def paced_s(self) -> float: ...
+
+
+@runtime_checkable
 class ReportsOptions(Protocol):
     """A reader that reports its profile's options and its own counts for the turn,
     which the turn's last commit carries for the source's readers to see. Neither holds
@@ -273,6 +345,16 @@ class Profiled(Protocol):
 
 
 @runtime_checkable
+class RevisionCarriesAccess(Protocol):
+    """A reader whose listed revision names when each document's access list was read
+    upstream, when `revision_carries_access` is True: a list read again is a new
+    revision, so a copy at the listed revision holds the newest list the upstream has,
+    and a mirrored turn never fetches it again only to read its list."""
+
+    revision_carries_access: bool
+
+
+@runtime_checkable
 class FollowsMoves(Protocol):
     """A reader whose `fetch` may answer a document under another id than the one it
     was listed at, when `follows_moves` answers True. A listing names where a document
@@ -294,4 +376,23 @@ class FollowsMoves(Protocol):
         """The id this turn's fetch or `locate` of `document_id` found the document
         moved to, also when that call failed there; None when it found no move, or
         found nothing at that id."""
+        ...
+
+
+@runtime_checkable
+class ConfirmsAbsence(Protocol):
+    """A reader whose complete listing may leave out a document that moved while it ran,
+    as a walk newest first leaves out a row an edit moved above its cursor. Before the
+    engine reports absent the copies a full listing did not name, it asks `still_held`
+    about them, one of `held_batches` a call, and reports only those the upstream no
+    longer holds."""
+
+    def held_batches(self, document_ids: list[str]) -> Iterator[list[str]]:
+        """`document_ids` in order, cut into batches that one request to the upstream
+        can name, each of one id at least."""
+        ...
+
+    async def still_held(self, document_ids: list[str], *, deadline: float) -> set[str]:
+        """The ids of `document_ids` the upstream still holds, in one request. A
+        failure raises `ReaderError`, which ends the turn as at any step."""
         ...

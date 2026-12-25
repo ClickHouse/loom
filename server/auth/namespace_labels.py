@@ -173,6 +173,14 @@ async def settings_of(org: str, names: Iterable[str]) -> dict[str, NamespaceLabe
     return {name: settings.get(name, _DEFAULT) for name in dict.fromkeys(names)}
 
 
+async def working_for_bot(org: str, bot: str) -> list[str]:
+    """The namespaces whose stored settings carry a default label and name `bot` in
+    `working_for`, sorted, from the org's cached settings. Raises `LabelStateUnavailable`
+    when unread."""
+    state = await _state(org)
+    return sorted(name for name in state.labelled if bot in state.settings[name].working_for)
+
+
 async def hidden_names(
     auth: AuthorizationClaims | None, org: str, among: Iterable[str] | None = None
 ) -> list[str]:

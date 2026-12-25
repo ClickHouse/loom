@@ -156,6 +156,34 @@ class LabelPreview(BaseModel):
             "the call."
         ),
     )
+    working_for_rows: int | None = Field(
+        default=None,
+        description=(
+            "Live rows of the namespace and its shadow under the caller's label scope, "
+            "counted whatever read scope serves them, which the bots in `working_for` read "
+            "in their runs for people; null unless `working_for` changes to a non-empty list."
+        ),
+    )
+    working_for_rows_not_by_named_bots: int | None = Field(
+        default=None,
+        description=(
+            "Of them, those the named bots did not write themselves; every typed record "
+            "counts, since a record keeps no writer. Null unless `working_for` changes to a "
+            "non-empty list."
+        ),
+    )
+    working_for_delegators_without_grant: int | None = Field(
+        default=None,
+        description=(
+            "People whose live consent lets a named bot read as them and who hold no grant "
+            "on the namespace under the name they consented with; null unless `working_for` "
+            "changes to a non-empty list."
+        ),
+    )
+    working_for_delegators_capped: bool = Field(
+        default=False,
+        description="True when more people consented than one dry run reads: a lower bound.",
+    )
     preview_sha256: str = Field(
         default="",
         description="Send it back to confirm the change; '' on the answer that wrote it.",

@@ -711,9 +711,25 @@ answers the filter from the index's posting lists and can drop rows under
 `ORDER BY … LIMIT`; the skip-index read keeps the gain of skipping the granules no posting
 names and reads the rows of the rest.
 
-`memory_embeddings` also names `embedding_hnsw_idx` in that setting, an index no migration
-declares. The setting does nothing unless an operator adds a vector index of that name by
-hand, and then keeps merges from rebuilding its graph, so no migration resets it.
+The lexical leg of code.search and its candidate count turn the direct read on for
+`code_chunks` (`server/code/store/index/search.py`), with `use_skip_indexes_if_final`,
+without which a `FINAL` read uses no skip index and reads every part's `lexemes`, and
+`use_skip_indexes_if_final_exact_mode`: for each range the index keeps, ClickHouse also
+reads the other parts' rows of the same keys, so `FINAL` keeps each key's newest version and
+the lookups decide on it. A key's versions can hold different `lexemes`, since a chunk
+restored after a tombstone is written again with fresh ones, and without exact mode a part
+holding only a newer version that matches no token is skipped, and `FINAL` keeps an older
+one that does. Their lookups name no tokenizer, since ClickHouse 26.8 reads only such a
+lookup from the index. `tests/unit/test_code_text_index.py` compares the rows and counts of
+both with the skip-index read's over versions spread across parts with and without the
+index, a restore with new `lexemes` among them, with more matches than the `LIMIT`, and
+checks that neither serves an older version beside a part that holds only the newer one, as
+both do with exact mode off.
+
+`memory_embeddings` also names `embedding_hnsw_idx` in
+`exclude_materialize_skip_indexes_on_merge`, an index no migration declares. The setting
+does nothing unless an operator adds a vector index of that name by hand, and then keeps
+merges from rebuilding its graph, so no migration resets it.
 
 ## The write → derive loop
 
@@ -2239,17 +2255,17 @@ within an index worker's pass, and a command writes none.
 
 ## Text indexes and lexical search
 
-| Table               | Index                        | Indexed expression      | Tokenizer         | Merged parts                               |
-| ------------------- | ---------------------------- | ----------------------- | ----------------- | ------------------------------------------ |
-| `chunks`            | `content_text`               | `content_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
-| `chunks`            | `context_text`               | `context_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
-| `code_chunks`       | `idx_code_chunks_content_ng` | `lower(content)`        | `ngrams(3)`       | yes                                        |
-| `code_chunks`       | `idx_code_chunks_lexemes`    | `lexemes`               | `splitByNonAlpha` | yes                                        |
-| `conversations`     | `content_text`               | `lowerUTF8(content)`    | `splitByNonAlpha` | yes                                        |
-| `memory_embeddings` | `content_excerpt_text`       | `content_excerpt_lc`    | `splitByNonAlpha` | yes                                        |
-| `memory_embeddings` | `content_excerpt_stem_text`  | `content_excerpt_stem`  | `splitByNonAlpha` | yes                                        |
-| `memory_embeddings` | `content_excerpt_lemma_text` | `content_excerpt_lemma` | `splitByNonAlpha` | yes                                        |
-| `memory_evidence`   | `content_lc_text`            | `content_lc`            | `splitByNonAlpha` | yes                                        |
+| Table               | Index                           | Indexed expression      | Tokenizer         | Merged parts                               |
+| ------------------- | ------------------------------- | ----------------------- | ----------------- | ------------------------------------------ |
+| `chunks`            | `content_text`                  | `content_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `chunks`            | `context_text`                  | `context_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `code_chunks`       | `idx_code_chunks_content_ng`    | `lower(content)`        | `ngrams(3)`       | yes                                        |
+| `code_chunks`       | `idx_code_chunks_lexeme_tokens` | `lexemes`               | `splitByString`   | yes                                        |
+| `conversations`     | `content_text`                  | `lowerUTF8(content)`    | `splitByNonAlpha` | yes                                        |
+| `memory_embeddings` | `content_excerpt_text`          | `content_excerpt_lc`    | `splitByNonAlpha` | yes                                        |
+| `memory_embeddings` | `content_excerpt_stem_text`     | `content_excerpt_stem`  | `splitByNonAlpha` | yes                                        |
+| `memory_embeddings` | `content_excerpt_lemma_text`    | `content_excerpt_lemma` | `splitByNonAlpha` | yes                                        |
+| `memory_evidence`   | `content_lc_text`               | `content_lc`            | `splitByNonAlpha` | yes                                        |
 
 All nine use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
 
@@ -3907,7 +3923,8 @@ Postgres authority), each a decision statement in the hold read that asks it, so
 caller, the check under a tombstone write and the read by address beside a rewrite or a
 version purge of a source's pass among them (`server/knowledge/store/legal_holds.py`), the
 directory read of a person's spellings, the revocation snapshot and the keyed and outright
-revocation reads, the grant load, the reads of the restricted or closed directory rows of
+revocation reads, the grant load, the namespace rules that decide a shared write
+(`review_gate._read_or_refuse`), the reads of the restricted or closed directory rows of
 one org and of several, the read of an org's namespace kinds and soft-deleted
 namespaces, which an op addressed by a memory id alone leaves out of the holders of the
 id (a Postgres statement under the Postgres authority), the provisioning decision of a

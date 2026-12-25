@@ -224,6 +224,11 @@ server/knowledge/app/hold_release.py::_guarded::1                               
 server/knowledge/app/identity_stream.py::write_cap_keyed::1                            fail_closed  # an over-cap count that cannot be read stores '*', which caps every reader under the key until a later turn counts it
 server/knowledge/app/ingest.py::_media_format::timeout::1                              answer  # a transcriber not read in time is listed with available null, the value knowledge.formats answers for a service it could not read
 server/knowledge/app/ingest.py::_queue_media::timeout::1                               answer  # a transcriber not read in time queues the job pending, as one that cannot be read: the transcribe stage reads its route again
+server/knowledge/app/ingest_lane.py::_decided::1                                       answer  # one entry's failure ends the batch: that entry answers its error and each later one not_attempted
+server/knowledge/app/ingest_lane.py::_put_batch::1                                     answer  # one entry's failure ends the batch: that entry answers its error and each later one not_attempted
+server/knowledge/app/ingest_lane.py::_put_batch::2                                     fail_closed  # an unreadable keep-out list writes nothing: the first planned entry answers its error and the rest not_attempted
+server/knowledge/app/ingest_lane.py::_screened::1                                      fail_closed  # a screen that cannot run writes nothing: the first entry to screen answers its error and the rest not_attempted
+server/knowledge/app/ingest_lane.py::_write::1                                         answer  # the write is whole or absent: its first entry answers the error and the rest not_attempted
 server/knowledge/app/ingest_run.py::_map_published::1                                  logged_only_nonanswer  # the ingest worker's turn-map step for a published transcript: the job ends ready and its document reads its 5-minute sections
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
 server/knowledge/app/ingest_run.py::_transcribe_once::1                                logged_only_nonanswer  # the transcribe worker's job run; the job ends in a state (_after_failure)
@@ -429,6 +434,7 @@ server/knowledge/app/vector_ivf_maintenance.py::_count::1                       
 server/knowledge/app/vector_ivf_maintenance.py::run_once::1                            logged_only_nonanswer  # the index worker's ivf maintenance: one namespace's failure is noted on the pass and counted, and its clusters stay as they are
 server/knowledge/app/vector_reuse.py::_lookup::1                                       cache_fallback  # stored vectors a write reuses: a lookup that cannot answer embeds every input it did not find, and loom.embed.reuse counts them `lookup_failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
+server/knowledge/app/writes.py::_bulk_write::refused::1                                answer  # a source worker's batch answers each entry to write `refused` with MODEL_CALL_REFUSED, which put_batch answers over_budget as a put does; nothing is written
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
 server/knowledge/app/writes.py::_remove_hidden::1                                      write  # a hidden document's removal; the delete answers as without it
@@ -457,7 +463,7 @@ server/memory/app/ask/handler.py::_schedule_deferred_consistency._bg::1         
 server/memory/app/ask/handler.py::_schedule_deferred_consistency._bg::2                telemetry
 server/memory/app/ask/handler.py::_synth_accounting::1                                 telemetry
 server/memory/app/ask/identifiers.py::_chase_identifiers::2                            full_answer_fallback
-server/memory/app/ask/identifiers.py::_inject_identifier_memories::4                   telemetry
+server/memory/app/ask/identifiers.py::note_injected_rows::1                            telemetry  # the request's injected-row counter; a failed count never fails an answer
 server/memory/app/ask/pipeline.py::_generate_answer::1                                 fail_closed  # the ask's rolling-copy check: an unread mark counts as rolling, so the answer stores no precedent and its calls skip the response cache; the answer is whole
 server/memory/app/ask/rendering.py::_assemble_prompt::1                                telemetry
 server/memory/app/ask/source_context.py::cancel_and_drain::1                           logged_only_nonanswer

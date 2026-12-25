@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import hashlib
 import ipaddress
 import os
@@ -29,14 +30,18 @@ from pydantic import ValidationError
 
 from . import link_pattern
 from ._startup import read_file, read_token
-from ._syntax import canonical, https_origin, loads_once, loopback_http_origin
-from .conformance.fake_upstream import Faults, Recorded
+from ._syntax import ProfileRefused, canonical, https_origin, loads_once, loopback_http_origin
+from .conformance.fake_upstream import NO_FAULTS, Faults, Recorded
 from .conformance.harness import Subject
 from .conformance.spec import Conformance
-from .readers.sitemap import Resolver, SitemapSite
+from .readers.http_mapped import HttpSite
+from .readers.mapped import Binder, MappedOperation, MappedSite, bound_reader
+from .readers.mcp_mapped import McpBinder, McpSite
+from .readers.sitemap import SitemapSite
 from .readers.table import TableSource
 from .sync_binding import SyncBinding
 from .sync_types import ReaderError, SourceReader
+from .upstream_http import Resolver, Spacing
 
 # The profiles one claim names at most, and the reader names.
 MAX_PROFILES = 64
@@ -97,6 +102,16 @@ class Upstream:
             )
         return self._client
 
+    async def token(self) -> str:
+        """The bearer token the credential file holds now. A file that holds none, and a
+        profile that names none, raise `reconnect_required`."""
+        if self._credential_file is None:
+            raise ReaderError("reconnect_required")
+        try:
+            return read_token(self._credential_file)
+        except OSError:
+            raise ReaderError("reconnect_required") from None
+
     async def get(self, path: str, *, deadline: float) -> httpx.Response:
         """The answer to a GET of `path`, which starts with one `/`. `deadline` is on
         the running loop's clock, and the call ends by it. A failure raises
@@ -105,10 +120,7 @@ class Upstream:
             raise ReaderError("protocol")
         headers = {}
         if self._credential_file is not None:
-            try:
-                headers["Authorization"] = f"Bearer {read_token(self._credential_file)}"
-            except OSError:
-                raise ReaderError("reconnect_required") from None
+            headers["Authorization"] = f"Bearer {await self.token()}"
         left = deadline - asyncio.get_running_loop().time()
         if left <= 0:
             raise ReaderError("timeout")
@@ -137,7 +149,8 @@ class Profile:
     """One approved profile. `config` holds the reader's own keys: the file without
     `reader`, `origin`, `credential_file`, `conformance` and `link_pattern`. `upstream`
     is None for a profile that names no origin, `conformance` for one that claims no
-    word; `link_pattern` is '' for one that declares none."""
+    word; `link_pattern` is '' for one that declares none. `name` is the file it was read
+    from, '' for one read from no directory."""
 
     reader: str
     digest: str
@@ -145,6 +158,7 @@ class Profile:
     upstream: Upstream | None
     conformance: Conformance | None = None
     link_pattern: str = ""
+    name: str = ""
 
 
 class ProfileReader(Protocol):
@@ -159,10 +173,11 @@ class ProfileReader(Protocol):
 
 class ReaderClass(Protocol):
     """A reader a service runs: called with a profile, it answers that profile's reader
-    or raises `ValueError` for a profile it does not admit. `transport`, `resolve` and
-    `sleep` take the network's place: what every request is sent with, the origin's
-    name resolved with and any delay between requests waited with. The conformance
-    harness passes all three to read a recording, which reaches no origin to wait for."""
+    or raises `ValueError` for a profile it does not admit. `transport` and `resolve`
+    take the network's place: what every request is sent with and the origin's name
+    resolved with. Not `paced`, no request waits for a delay or a pace of the upstream.
+    The conformance harness passes all three to read a recording, which answers each
+    request at once."""
 
     def __call__(
         self,
@@ -170,21 +185,27 @@ class ReaderClass(Protocol):
         *,
         transport: httpx.AsyncBaseTransport | None = ...,
         resolve: Resolver = ...,
-        sleep: Callable[[float], Awaitable[None]] = ...,
+        paced: bool = ...,
     ) -> ProfileReader: ...
 
 
+# The mapped readers, whose profile holds a read mapping and whose every upstream call
+# ends by its own deadline.
+MAPPED_READERS: dict[str, type[MappedSite]] = {"mcp_mapped": McpSite, "http_mapped": HttpSite}
 # The readers a service runs, by the name a profile and an assignment give them.
-READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource}
+READERS: dict[str, ReaderClass] = {"sitemap": SitemapSite, "table": TableSource, **MAPPED_READERS}
 
 
-class ProfileRefused(ValueError):
-    """A profile `parse_profile` refuses: `where` is the JSON path of the key at fault,
-    `$` for the whole file. The message names no value."""
-
-    def __init__(self, message: str, where: str) -> None:
-        super().__init__(message)
-        self.where = where
+def reader_classes(
+    *, call_timeout_s: float, sleep: Callable[[float], Awaitable[None]]
+) -> dict[str, ReaderClass]:
+    """`READERS`, with each upstream call of a mapped reader ended `call_timeout_s`
+    after it starts, and each wait of its pace waited with `sleep`."""
+    timed = {
+        name: functools.partial(mapped, call_timeout_s=call_timeout_s, sleep=sleep)
+        for name, mapped in MAPPED_READERS.items()
+    }
+    return {**READERS, **timed}
 
 
 def parse_profile(raw: bytes, *, transport: httpx.AsyncBaseTransport | None = None) -> Profile:
@@ -239,10 +260,6 @@ async def _recorded_address(host: str) -> ipaddress.IPv6Address:
     return _RECORDED_ADDRESS
 
 
-async def _no_delay(seconds: float) -> None:
-    """A recorded epoch answers each request itself, so a replay waits for no origin."""
-
-
 def load_profiles(directory: Path) -> dict[str, Profile]:
     """The profiles of `directory`, one a `*.json` file, by file name. A directory that
     cannot be listed raises `OSError`, a file that is no profile `ValueError` or
@@ -250,7 +267,9 @@ def load_profiles(directory: Path) -> dict[str, Profile]:
     # `os.listdir` raises for a path that is absent, no directory or not readable; a
     # glob answers nothing for one, which would start a worker that claims nothing.
     profiles = {
-        name: parse_profile(read_file(directory / name, PROFILE_BYTES))
+        name: dataclasses.replace(
+            parse_profile(read_file(directory / name, PROFILE_BYTES)), name=name
+        )
         for name in sorted(os.listdir(directory))
         if name.endswith(".json")
     }
@@ -261,10 +280,22 @@ def load_profiles(directory: Path) -> dict[str, Profile]:
     return profiles
 
 
+def _reader_of(reader: ReaderClass, profile: Profile) -> ProfileReader:
+    """`reader` of `profile`. A refusal names the profile's file."""
+    try:
+        return reader(profile)
+    except ProfileRefused as refused:
+        if not profile.name:
+            raise
+        named = f"{profile.name}: {refused}"
+        raise ProfileRefused(named, refused.where, code=refused.code) from None
+
+
 class ServiceBackend:
     """`SyncBackend` over the profiles a service holds. Each profile whose reader has a
     class in `readers` is built here, so a profile its reader does not admit raises
-    `ValueError` before the first claim."""
+    `ValueError` before the first claim, and one that breaks its table contract
+    `ProfileRefused` with the rule's code, whose message names the profile's file."""
 
     def __init__(
         self, profiles: Iterable[Profile], readers: Mapping[str, ReaderClass] = READERS
@@ -272,7 +303,7 @@ class ServiceBackend:
         self._profiles = {profile.digest: profile for profile in profiles}
         self._readers = readers
         self._built = {
-            digest: readers[profile.reader](profile)
+            digest: _reader_of(readers[profile.reader], profile)
             for digest, profile in self._profiles.items()
             if profile.reader in readers
         }
@@ -324,35 +355,59 @@ class ServiceBackend:
 
     def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         """The bound profile as the conformance harness qualifies it: over a recorded
-        epoch, a new reader of the profile whose requests the epoch answers with no delay
-        between them, bound to the container item the recording lists; live, the reader
-        `bind` answers. A replayed reader's profile has an `upstream` that sends to the
-        recording too, so a reader that sends its credential through it reaches no
-        origin. None for a profile with no `conformance` block, or whose reader this
-        service does not run."""
+        epoch, a new reader of the profile whose requests the epoch answers with no
+        delay or pace between them, bound to the container item the recording lists and,
+        for a mapped profile, reading its clock at the recording's time; live, the
+        reader `bind` answers. A mapped profile's live operations call the recorded
+        epoch through such a reader class, and the upstream itself through the profile's
+        own, at the pace of its readers. A replayed reader's profile has an `upstream`
+        that sends to the recording too, so a reader that sends its credential through
+        it reaches no origin. A tool recording holds the tool calls, not the HTTP
+        exchanges of a session, so an `mcp_mapped` profile's reader and live operations
+        call the recorded tools instead, as a host's qualification does. None for a
+        profile with no `conformance` block, or whose reader this service does not
+        run."""
         profile = self._profiles.get(binding.profile_digest)
         if profile is None or profile.conformance is None or profile.digest not in self._built:
             return None
-        replayed = self._readers[profile.reader]
+        reader_class = self._readers[profile.reader]
+        site = self._built[profile.digest]
+        tools = site if isinstance(site, McpSite) else None
         # What the replayed readers hold, closed once the harness is done with them.
         held: list[Upstream | ProfileReader] = []
+
+        def replay(upstream: Recorded, faults: Faults) -> ProfileReader:
+            """The profile's reader class over the recorded epoch `upstream`."""
+            transport = upstream.transport(faults)
+            replayed = profile
+            if profile.upstream is not None:
+                recorded = profile.upstream.over(transport)
+                held.append(recorded)
+                replayed = dataclasses.replace(profile, upstream=recorded)
+            built = reader_class(
+                replayed, transport=transport, resolve=_recorded_address, paced=False
+            )
+            held.append(built)
+            return built
 
         async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
             if upstream is None:
                 return await self.bind(binding)
-            transport = upstream.transport(faults)
-            replay = profile
-            if profile.upstream is not None:
-                recorded = profile.upstream.over(transport)
-                held.append(recorded)
-                replay = dataclasses.replace(profile, upstream=recorded)
-            built = replayed(
-                replay, transport=transport, resolve=_recorded_address, sleep=_no_delay
-            )
-            held.append(built)
             # The recording lists its own container item.
             scope = (upstream.scope,) if upstream.scope else binding.items
-            return built.reader(dataclasses.replace(binding, items=scope))
+            scoped = dataclasses.replace(binding, items=scope)
+            # A mapped reader reads its clock at the recording's time, as beside a host:
+            # a changed-since listing then names the time the recording asked.
+            if tools is not None:
+                binder = McpBinder(tools.mapping, upstream.caller(faults))
+                unpaced = Spacing(timeout_s=tools.call_timeout_s)
+                return bound_reader(
+                    tools.mapping, binder, scoped, now=upstream.now, spacing=unpaced
+                )
+            replayed = replay(upstream, faults)
+            if isinstance(replayed, MappedSite):
+                return replayed.reader(scoped, now=upstream.now)
+            return replayed.reader(scoped)
 
         async def aclose() -> None:
             # A reader class closes before the upstream it was built on.
@@ -361,12 +416,30 @@ class ServiceBackend:
                 if close is not None:
                     await close()
 
+        live_ops: tuple[MappedOperation, ...] = ()
+        if isinstance(site, MappedSite):
+            mapped = site
+
+            def binder_of(upstream: Recorded | None) -> Binder:
+                if upstream is None:
+                    return mapped.turn_binder()
+                if tools is not None:
+                    return McpBinder(tools.mapping, upstream.caller())
+                recorded = replay(upstream, NO_FAULTS)
+                assert isinstance(recorded, MappedSite)  # the class that built `mapped`
+                return recorded.turn_binder()
+
+            live_ops = tuple(
+                MappedOperation(op, mapped.mapping, binder_of, spacing=mapped.spacing)
+                for op in mapped.mapping.live_ops
+            )
         service = profile.upstream is not None and profile.upstream.sends_credential
         return Subject(
             spec_digest=profile.digest,
             conformance=profile.conformance,
             make_reader=make_reader,
             credential_mode="service" if service else "none",
+            live_ops=live_ops,
             aclose=aclose,
             link_pattern=profile.link_pattern,
         )

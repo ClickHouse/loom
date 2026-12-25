@@ -1,9 +1,9 @@
 // The tune card's apply: a guide or category draft is ticked, "Apply selected" shows the
 // ticked drafts once with what can be undone, and its confirm sends them by id in one
 // namespace.tune_apply under one idempotency key. Each draft then shows what the answer
-// said; an applied guide draft is undone with its previous text. Every call here goes
-// through the dashboard's own request path to a stubbed fetch, so the header and the body
-// are the ones a server receives.
+// said; an applied guide draft is undone with its previous text, an applied category draft
+// with the removal its answer names. Every call here goes through the dashboard's own
+// request path to a stubbed fetch, so the header and the body are the ones a server receives.
 import { cleanup, render, screen, waitFor, within } from "../../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,6 +135,19 @@ const GUIDE_APPLIED = result(GUIDE, {
   undo: { op: "namespace.guide_set", restore_revision: 2, expected_revision: 3 },
 });
 
+/** The digest an applied category draft answers: of the description it registered. */
+const DIGEST = "d".repeat(64);
+const BILLING_APPLIED = result(BILLING, {
+  detail: "Undone by removing the category while no memory is filed under it.",
+  undo_category: { op: "namespace.remove_category", if_match_sha256: DIGEST },
+});
+/** The removal's refusal, with its reason and what else its detail carries. */
+const removalRefused = (reason: string, more: Record<string, unknown> = {}) =>
+  new Response(
+    JSON.stringify({ detail: { code: "PRECONDITION_FAILED", message: "m", reason, current_sha256: "", ...more } }),
+    { status: 409 },
+  );
+
 type Call = { path: string; body: Record<string, unknown>; key: string | null; keepalive: boolean };
 let calls: Call[] = [];
 /** What the stubbed server answers each op with; a function that throws is a lost connection. */
@@ -142,6 +155,7 @@ let serve: Record<string, (body: Record<string, unknown>) => unknown> = {};
 const sentTo = (path: string) => calls.filter((c) => c.path === path);
 const APPLY = "/v1/namespace.tune_apply";
 const GUIDE_SET = "/v1/namespace.guide_set";
+const REMOVE_CATEGORY = "/v1/namespace.remove_category";
 
 const row = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
   namespace: "team",
@@ -293,7 +307,7 @@ describe("the tune card's apply", () => {
     });
   });
 
-  it("says before the confirm which drafts have no undo", async () => {
+  it("says before the confirm how each draft is undone", async () => {
     const card = await openTune();
     const dialog = await review(card, BILLING, GUIDE);
     const billing = dialog.querySelector(`[data-draft="${BILLING.id}"]`) as HTMLElement;
@@ -301,7 +315,7 @@ describe("the tune card's apply", () => {
     expect(within(billing).getByText("billing")).toBeInTheDocument();
     expect(within(billing).getByText("(none)")).toBeInTheDocument();
     expect(within(billing).getByText("Memories tagged billing.")).toBeInTheDocument();
-    expect(within(billing).getByText("No undo: corrected by registering it again")).toBeInTheDocument();
+    expect(within(billing).getByText("Undo: available while no memory is filed under it")).toBeInTheDocument();
     const guide = dialog.querySelector(`[data-draft="${GUIDE.id}"]`) as HTMLElement;
     expect(within(guide).getByText("Namespace guide")).toBeInTheDocument();
     expect(within(guide).getByText("Undo: available")).toBeInTheDocument();
@@ -433,6 +447,86 @@ describe("the tune card's apply", () => {
     expect(within(guide).getByText("Applied")).toBeInTheDocument();
     expect(within(guide).queryByText("Undone")).toBeNull();
     expect(screen.queryByText("Guide restored")).toBeNull();
+  });
+
+  it("undoes an applied category draft with its name and the answer's digest", async () => {
+    serve[APPLY] = () => ({ results: [BILLING_APPLIED, GUIDE_APPLIED] });
+    serve[REMOVE_CATEGORY] = () => ({ removed: true, category_id: "c".repeat(32) });
+    const card = await openTune();
+    await confirm(await review(card, BILLING, GUIDE));
+    await userEvent.click(await within(card).findByRole("button", { name: "Undo Register billing" }));
+    expect(await screen.findByText("Remove the category billing this draft registered?")).toBeInTheDocument();
+    expect(sentTo(REMOVE_CATEGORY)).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("Category removed")).toBeInTheDocument();
+    const sent = sentTo(REMOVE_CATEGORY);
+    expect(sent).toHaveLength(1);
+    // The draft's name and the digest the answer carried, and nothing of the guide's undo.
+    expect(sent[0].body).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "team",
+      name: "billing",
+      if_match_sha256: DIGEST,
+    });
+    expect(sentTo(GUIDE_SET)).toEqual([]);
+    const billing = draftOf(card, BILLING);
+    expect(within(billing).getByText("Undone")).toBeInTheDocument();
+    expect(within(billing).queryByRole("button", { name: /^Undo/ })).toBeNull();
+    // The guide draft keeps its own undo.
+    expect(within(draftOf(card, GUIDE)).getByRole("button", { name: "Undo Name the prefixes" })).toBeInTheDocument();
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  it("shows Undone for a category that is already gone", async () => {
+    serve[APPLY] = () => ({ results: [BILLING_APPLIED] });
+    serve[REMOVE_CATEGORY] = () => ({ removed: false, category_id: "" });
+    const card = await openTune();
+    await confirm(await review(card, BILLING));
+    await userEvent.click(await within(card).findByRole("button", { name: "Undo Register billing" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(await within(draftOf(card, BILLING)).findByText("Undone")).toBeInTheDocument();
+    expect(screen.getByText("The category was already removed")).toBeInTheDocument();
+  });
+
+  it("says how many memories are filed under it when the undo is refused", async () => {
+    serve[APPLY] = () => ({ results: [BILLING_APPLIED] });
+    serve[REMOVE_CATEGORY] = () => removalRefused("category_in_use", { item_count: 3 });
+    const card = await openTune();
+    await confirm(await review(card, BILLING));
+    await userEvent.click(await within(card).findByRole("button", { name: "Undo Register billing" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(await screen.findByText("3 memories are filed under billing now; it was not removed.")).toBeInTheDocument();
+    // Nothing was removed: the draft still reads applied and can be undone.
+    const billing = draftOf(card, BILLING);
+    expect(within(billing).getByText("Applied")).toBeInTheDocument();
+    expect(within(billing).queryByText("Undone")).toBeNull();
+    expect(within(billing).getByRole("button", { name: "Undo Register billing" })).toBeInTheDocument();
+    expect(screen.queryByText("Category removed")).toBeNull();
+  });
+
+  it("says the category changed when the undo is refused as moved", async () => {
+    serve[APPLY] = () => ({ results: [BILLING_APPLIED] });
+    serve[REMOVE_CATEGORY] = () => removalRefused("category_moved");
+    const card = await openTune();
+    await confirm(await review(card, BILLING));
+    await userEvent.click(await within(card).findByRole("button", { name: "Undo Register billing" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    expect(
+      await screen.findByText("billing changed since the draft was applied; it was not removed."),
+    ).toBeInTheDocument();
+    const billing = draftOf(card, BILLING);
+    expect(within(billing).getByText("Applied")).toBeInTheDocument();
+    expect(within(billing).queryByText("Undone")).toBeNull();
+  });
+
+  it("an applied category draft of a server that answers no undo has no Undo", async () => {
+    serve[APPLY] = () => ({ results: [result(BILLING, {})] });
+    const card = await openTune();
+    await confirm(await review(card, BILLING));
+    const billing = draftOf(card, BILLING);
+    expect(await within(billing).findByText("Applied")).toBeInTheDocument();
+    expect(within(billing).queryByRole("button", { name: /^Undo/ })).toBeNull();
   });
 
   it("a draft the op cannot apply has no tick box", async () => {

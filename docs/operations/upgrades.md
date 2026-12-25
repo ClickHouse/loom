@@ -267,6 +267,31 @@ python -P -m scripts.ops.materialize_partitions --table memory_embeddings \
 Each build reads the partition's three excerpt columns once and writes only the index
 files.
 
+## Code search's text index
+
+Migration 413 replaces the text index on `loom.code_chunks.lexemes`: the `splitByNonAlpha`
+index `idx_code_chunks_lexemes` is dropped and `idx_code_chunks_lexeme_tokens`, which splits
+on spaces, takes its place, since a column takes one text index. `code.search`'s lexical leg
+looks each query token up whole in it
+([architecture](../architecture/code-index-architecture.md#query-patterns)). The drop
+removes the old index's files from each part, and the add changes metadata only: inserts and
+merges build the index into every new part. Parts written before it stay without it until it
+is built, out of band; until then the leg reads those parts' `lexemes` and answers the same,
+more slowly than before the upgrade (about three times on ClickHouse 26.8), so run the build
+once the migration has applied, and the `code_text_indexes` check of `ops.health` warns with
+the count of those parts and this command:
+
+```bash
+python -P -m scripts.ops.materialize_partitions --table code_chunks \
+  --index idx_code_chunks_lexeme_tokens --yes
+```
+
+`code_chunks` has no partition key, so the build is one mutation over the table, and an
+erasure delete on `code_chunks` issued meanwhile waits for it to end. It reads the `lexemes`
+column once and writes only the index files. A build issued while the previous release
+serves changes nothing it reads: its lexical statement gives the same rows with or without
+the index.
+
 ## The conflict check's vector method
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
@@ -582,6 +607,33 @@ uploads no document that carries a list and counts it `withheld_n1`, so no copy 
 reader of the namespace reads is made of it. A worker release that sends no list stops
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
+
+## Source worker settings
+
+A source worker sends a turn's uploads in batches of up to 500
+(`knowledge.source.worker.put_batch`) to a server whose claim answer lists `put_batch`,
+and its `documents_per_turn` default is 500. While an upgrade rolls, a replica of the
+build before answers the op 404, and the worker sends the rest of that turn by
+`knowledge.source.worker.put`, one document a call and a token of the namespace's
+`source.worker.write` bucket each, until the turn's deadline. Such a turn uploads fewer
+documents; the next turn goes on from its checkpoint and sends batches again. Upgrade
+the worker binary before a settings file names `batch_entries`: a worker release without
+the key stops at start on a key it does not know.
+
+## Table walks and turns at once in source workers
+
+A source worker's table reader lists a full walk newest first and writes a checkpoint
+the worker release before does not read. The first turn of each table source after the
+upgrade walks its table once from the newest row; the rows whose copies have their
+revision upload nothing. A release that meets a checkpoint it does not read starts its
+listing over, so a source whose turns alternate between workers of two releases starts
+over at each change of release: upgrade every worker that syncs a source together.
+
+`turn_concurrency` (1 by default, 16 at most) runs that many turns of one worker process
+at once, each for a source of its own. It needs nothing of the server, whose turn lease
+already holds a source to one claim. As with `batch_entries`, upgrade the worker binary
+before a settings file names `turn_concurrency`. The memory a process needs grows with
+its turns; the chart's `sync.memoryLimit` sets the sync Pod's limit, 512 MiB by default.
 
 ## The permission bound's cap
 

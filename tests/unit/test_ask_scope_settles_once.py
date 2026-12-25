@@ -10,6 +10,8 @@ import pytest
 
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.ask import pool
+from server.memory.app.search.telemetry import _build_trace_row
+from server.observability import genai
 from server.settings import settings
 
 COMPOUND = "How many cats do I have? Additionally, how many dogs do I have?"
@@ -70,13 +72,16 @@ async def test_the_entity_follow_search_names_the_class_of_the_pool_it_was_drawn
     monkeypatch: pytest.MonkeyPatch, pooled: list[str], stored: str
 ) -> None:
     """The follow search's query holds a name drawn from the pool's hits, so its trace row
-    stores their class: copied when a pooled hit is, or names none, else `derived`.
-    Fails when the search is sent with no class, which the trace log reads as the
-    caller's own query."""
-    sent: list[str] = []
+    stores their class: copied when a pooled hit is, or names none, else `derived`. No
+    read tells whether a memory holds a rolling copy's words, so the row stores no query
+    text, even where the namespace captures text. Fails when the search is sent with no
+    class, which the trace log reads as the caller's own query, or marked as holding no
+    rolling copy."""
+    sent: list[tuple[str, str]] = []
 
     async def _search(search_input: MemorySearchInput) -> NS:
-        sent.append(search_input._query_class)
+        row = _build_trace_row(search_input, NS(results=[]), NS(model_name="m"), 1)
+        sent.append((row["source_class"], row["query"]))
         return NS(results=[])
 
     async def _no_rows(*_: Any, **__: Any) -> list[Any]:
@@ -94,5 +99,9 @@ async def test_the_entity_follow_search_names_the_class_of_the_pool_it_was_drawn
         recency_weight=0.0,
     )
     run.ranked = [NS(memory_key=f"k{i}", source_class=cls) for i, cls in enumerate(pooled)]
-    await pool._widen_by_question(run, llm=None, llm_cheap=None, decompose=None)
-    assert sent == [stored]
+    genai.set_identity(org="o", namespace="ns", capture_level="all")
+    try:
+        await pool._widen_by_question(run, llm=None, llm_cheap=None, decompose=None)
+    finally:
+        genai.set_identity()
+    assert sent == [(stored, "")]

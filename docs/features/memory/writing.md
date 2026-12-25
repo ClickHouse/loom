@@ -179,6 +179,24 @@ id, content hash, actor, source class, verdict; never the value, and no content 
 
 ### The review rule
 
+For a team that wants an admin to check new shared memories, choose **Require proposals
+from writers** in the namespace settings (`writer_proposals: "required"`). Writers and
+agents can use `memory.set` as usual. An answer of `status: "proposed"` means the
+suggestion is waiting in **Review queue → Proposals**. It enters team recall only after
+an admin reads and accepts that version. For a change to an accepted fact, open a
+correction with `knowledge.corrections.open`. A batch lists the new proposals in
+`proposed` and the protected keys it left alone in `skipped_review_required`.
+
+An admin using their own sign-in can save directly or choose `proposed: true`. An MCP
+client or a delegated agent acting for the admin submits proposals. This setting starts
+off and leaves user and session scopes and skill publishing alone. Turning it off leaves
+pending proposals in the queue.
+
+With this setting on, only an admin signed in directly can edit or restore the guide.
+`namespace.get` reports `writer_proposals_exempt` for that caller. When updating settings
+with `namespace.register`, send the owner you read as both `owner_email` and
+`expected_owner_email`. If another admin transferred the namespace, the server returns 409. Read the new owner before retrying.
+
 A namespace whose `review_policy` is `independent`
 ([registering a namespace](../namespaces-and-sharing.md#registering-a-namespace)) serves
 new shared memory only once a person wrote or accepted it. The rule is off by default,
@@ -279,14 +297,13 @@ is not a person where the rule is on:
 A background pass that the rule refuses counts the refusal as `review_required` in its
 result and goes on to its next row: the code-link pass that follows a rename.
 
-The rule is read at every write by a writer who is not a person and is never cached, so
-a write that begins after the rule was turned on is not served through any replica. When
-the rule cannot be read, such a write answers 503 `OVERLOADED` with `retry_after_s: 1`
-and stores nothing, whether the rule is on or off; a person's write is stored. A
-`conflicts.bulk_accept` pair and a `namespace.tune_apply` guide draft answer `failed` in
-place of the 503: the pair with a reason that says to
-[send it again](./conflicts-and-refusal.md#resolving-conflicts), the draft with
-`code: "OVERLOADED"` and the 503's message in `detail`.
+Every shared write reads both review rules without a cache, including a write by a person.
+A write that begins after an admin changes a rule uses the new rule on every replica.
+If the read fails, the server stores nothing and returns 503 `OVERLOADED` with
+`retry_after_s: 1`, even when both rules are off. `conflicts.bulk_accept` marks the pair
+`failed` and asks the caller to [send it again](./conflicts-and-refusal.md#resolving-conflicts).
+`namespace.tune_apply` marks the guide draft `failed` with `code: "OVERLOADED"` and
+the message in `detail`.
 
 ## Racing writers: `if_match_sha256`
 
@@ -496,7 +513,14 @@ recorded by then) from the version history, with what the answer covers
   keeps none is in [entities on a revision](../entity-graph.md#entities-on-a-revision).
 - `files` names up to 32 repository files the fact is about; `memory.for_file` serves it
   before an edit, and `memory.get` and `memory.bulk_get` return the list. Unset, files are
-  detected from the value. The coding plugins' file block
+  detected from the value. In a memory tagged `repo:<id>` for an indexed repository, or
+  written in its code namespace, write each function or class the fact is about in
+  backticks (`` `record` ``) or as `record()`: the memory is then linked to it and marked
+  when it changes. A one-word name in plain prose is read as a word, which leaves the link
+  to the file. A name under four letters, or one the files define more than once, needs its
+  class or module, as in `` `Worker.run` ``
+  ([memories linked to code](../../concepts/memory.md#memories-linked-to-code)).
+  The coding plugins' file block
   asks the session's namespace for rows that carry one of the checkout's `repo:<id>` tags
   (the `project:` tag in a checkout with no remote), so a row saved there with `files` and
   without that tag is not in the block. The plugins' own captures carry the tag, and a
@@ -769,11 +793,10 @@ the same entries. The import says `refused`, never `held`, for a suite's refusal
 means another memory holds the fact.
 
 Under `newest_wins`, two entries of one request that state the same attribute differently
-keep only the newer: the later `valid_at`, then the later in the request. An entry with no
-`valid_at` whose `valid_to` has passed counts as said a second before that end, so the
-fact that replaced it stays; any other entry with no `valid_at` counts as said at the
-time of the import. The other still answers `written`, and its row is stored
-`superseded`.
+keep only the newer: the later `valid_at`, then the later in the request; an entry with no
+`valid_at` counts as said at the time of the import. The other still answers `written`,
+and its row is stored `superseded`. An entry whose `valid_to` has passed retires no other
+entry, and none retires it.
 
 An entry with the same text as an earlier one must be identical to it (otherwise the
 request is a 422 naming both indexes), and answers as that entry did, except after a
@@ -1967,6 +1990,10 @@ They answer predicate questions without parsing text.
   their other characters share one key. Any other field with no letter or digit
   (punctuation, symbols or marks alone) is refused with 400 `MISSING_IDENTITY_FIELD`.
 - Each field value carries a `state` (`value`, `unknown`, `rejected`, `absent`).
+- A record stores where its text came from (`source_class`): `asserted`, or the `derived`,
+  `external` or `imported` the write declares. A read names the class of a copied record,
+  whose text the fence passes to a model as data
+  ([provenance](../provenance.md#copied-text-reaching-a-model)).
 - `memory.set_from_messages` with `record_schema` and `memory_key` extracts one record.
 
 ### Findings as links

@@ -113,7 +113,8 @@ its code namespace, comes back with the definition, marked if that code changed 
 On conceptual questions over the ClickHouse repository, the right file was among the files
 Claude Code ended on for 96.4% of runs with the plugin, against 91.4% without it. The
 session's model cost was $0.076 per question against $0.096
-([results](benchmarks/results.md#with-and-without-loom)).
+([results](benchmarks/results.md#with-and-without-loom)). Only the sessions without
+Loom requested other agents, so the cost difference cannot isolate the effect of the index.
 
 ### Does Loom work with Gemini CLI?
 

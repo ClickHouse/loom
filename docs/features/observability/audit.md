@@ -290,7 +290,8 @@ id such as a sign-in, has an empty `request_id`.
 
 `audit.list`, `erasure.export` and `namespace.snapshot` return an `erasure.failed` or
 `erasure.abandoned` row's subject with its failure reason cut to the step and the error's
-kind, so a hash recomputed from those rows can differ from the stored one. So does one
+kind, and every subject without the labels of the rows it names (`row_labels`), so a hash
+recomputed from those rows can differ from the stored one. So does one
 from a `mirror` row of `audit.list`, whose stored namespace is the mirror's name.
 `loom compliance verify-chain` checks the stored rows.
 
@@ -533,6 +534,12 @@ caller. A `code.repo_group.set` or `code.repo_group.delete` row names only the m
 `code.repo.set_access` row on a trunk names in `applied_to` only the branches it changed
 that `code.repos` lists to the caller and counts the others in `hidden_branches`
 ([branch inheritance](../../architecture/branch-inheritance.md#a-trunks-access-change)).
+A row that names a labelled row, one stored apart because a bot wrote it from a restricted
+read, is listed only to a caller who reads that row, by `audit.list`, `erasure.export`,
+the audit tail of `namespace.snapshot` and the audit chain of `memory.lineage` alike, and
+never with its label
+([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
+A page whose rows the caller is served none of still carries the next page's cursor.
 
 | Field        | Meaning                                                              |
 | ------------ | -------------------------------------------------------------------- |

@@ -372,6 +372,7 @@ def test_a_writer_in_the_ledger_and_the_audit_rows_is_one_writer() -> None:
         "knowledge.upsert",
         "knowledge.bulk_add",
         "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
         "memory.copy_to",
         "memory.cross_promote",
     ],

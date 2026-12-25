@@ -597,7 +597,8 @@ lists the roles as minted in `roles` and the flat roles the checks count in `wie
 that holds `platform_admin` without wielding it is offered no platform page. Its `reads_org`
 says whether the gate admits the token in its own org past its claim and grants
 (`context.reads_past_claims`: an org or platform admin's own reach, or a flat `*` claim in a
-tenant org); the dashboard then opens a link to a namespace its list does not hold.
+tenant org); the dashboard then opens a link to a namespace its list does not hold, and
+reads an admin claim of a token that is not delegated as admin on every namespace.
 `wielded_roles` and `reads_org` describe the identity a call sent with the request's
 `X-Loom-On-Behalf-Of` runs as, so a trusted caller acting for a subject sees its
 `platform_admin` counted as `writer` and no admin's reach. A refusal that turns on the role
@@ -1271,6 +1272,14 @@ gate admits at viewer, and never the org-wide view, whatever its flat roles. A n
 cannot read answers as an empty one. `-`, under which a row of no namespace is filed, is no
 namespace a claim names, so such a token reads no row filed under it.
 
+An audit row that names a row stored in a derived shadow, or one carrying a removal, holds
+that row's label (`row_labels`). `audit.list`, a namespace snapshot's audit tail,
+`erasure.export` and the audit chain of `memory.lineage` list it only to a caller whose
+label scope admits the label, as a read of the row would, and no answer carries the label.
+A label that cannot be read lists the row to nobody, and a scope that cannot be loaded
+fails the call
+([audit rows of labelled rows](labels.md#audit-rows-of-labelled-rows)).
+
 `credentials.list` and `delegation.list` list rows that each name several namespaces, and
 `delegation.revoke` names a consent by its id alone. All three declare
 `skip_namespace_authz=True` and `row_scoped=True`. An org admin here is anyone
@@ -1861,6 +1870,17 @@ trace can be switched off.
 
 ### The review rule
 
+The namespace's `writer_proposals` column defaults to the empty string. Any nonempty
+value requires proposals from writers and agents. This extends review to a signed-in
+person with a writer grant and to an agent using a person's token. Only a direct admin
+call (`reviewers.own_admin_call`) can add or revise a shared fact without review. The
+server checks the caller's role in each destination namespace. Neither the author of
+a row nor a job's recorded actor conveys this permission. A review permit still names
+the exact version and content that the reviewer accepted. A signed-in admin can change
+this setting on their own call, which records `namespace.writer_proposals`. A turn-on
+requires every live server to enforce it. It leaves the separate rule for who can
+review their own work unchanged.
+
 A namespace's `review_policy` (`loom.namespaces.review_policy`: `''` is off, `independent`
 is on, and any other stored value reads as on) refuses new shared memory from a writer
 who is not a person. It is enforced in the admission every memory commit passes
@@ -1899,19 +1919,19 @@ is named in `review_policy.ROUTES` or `review_policy.NO_SHARED_CONTENT`, and
   `review_policy.judging()`: it is judged as the write of the person who will accept
   the plan, whoever submits it. Only a dry run honours the permit, and nothing else
   enters it.
-- **A write that replaces a row.** `memory.move` retires its old key for the row it
-  writes under the new one, so that write runs inside `review_policy.replacing()` and
-  is never stored as a proposal: the check refuses a covered move with 403 and the old
-  key stays served.
+- **Writes that must publish.** A move and an accepted correction run inside
+  `review_policy.require_publication()`. Where the rule would create a proposal,
+  the check refuses the write. A refused move returns 403 and keeps the old key.
+  A correction that could not publish stays open for review.
 - **Fail closed.** The commit function reads the rule before its commit section
   (`server/memory/store/review_gate.py`), with sequential consistency and no cache. A
   read that fails, and a row whose namespace the read did not answer, refuse the write
   with 503 `OVERLOADED`, in a namespace with the rule on or off.
 - **The cost** is one point read of `loom.namespaces` on its key `(org, namespace)` for
-  every namespace-wide write by a writer who is not a person, in every namespace. A
-  person's write sends the statements it sent before. An op refused before its write adds
-  one such read for each call by a writer who is not a person, and `conflicts.bulk_accept`
-  one for each pair that names a shared row.
+  every shared write, including a person's. A single read covers both rules and memory
+  protection. A pass can reuse that read at commit. Operations that check the rules
+  before writing also read them once, or once per pair of shared rows in
+  `conflicts.bulk_accept`.
 - **The restore permit.** `loom instance import` restores rows that were served in the
   instance they came from, and writes them inside `review_policy.restoring()`; nothing
   else enters it.
@@ -3755,7 +3775,7 @@ the part of the org's worker budget that another's draws.
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `source.worker.write`       | `knowledge.source.worker.commit`, `knowledge.source.worker.put`, `knowledge.source.worker.put_batch` and `knowledge.source.worker.put_identities`                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
@@ -3998,6 +4018,13 @@ applies the drafts a person selected. What the apply can reach is fixed:
   caller on the one namespace the call is authorized on, at the writer role both need,
   each with its own guard (the guide's expected revision, the category's `absent`
   precondition). No stored memory or document changes.
+- **No undo of its own.** An applied draft answers the write that takes it back: the
+  guide's `undo`, and for a category `undo_category`, which names
+  `namespace.remove_category` and the digest of the description the draft registered.
+  The apply makes neither write. Each is the caller's own call, under its own role
+  check and guard: the removal is a writer's, removes a category only at the description
+  the caller names and only while no live link points at it, and removes no memory and
+  no link.
 - **No deployment setting.** Extraction instructions, the chunking settings, the
   extractor routes and ontology entries (`namespace.ontology`) keep their own route and
   are answered `not_applicable` without a read.

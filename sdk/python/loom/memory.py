@@ -451,7 +451,9 @@ def _entries_within(
 
 
 # A coalesced entry's refusal by its row's verdict: the status, code and message the
-# same memory.set alone answers.
+# same memory.set alone answers. The row does not say which review rule held its key, so
+# `review_required` carries the writer-proposal text whichever rule held it; a set alone
+# under independent review answers another message with the same status and code.
 _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "pinned": (409, "PINNED_CONFLICT", "the key is pinned"),
     "rejected": (409, "PINNED_CONFLICT", "write conflicts with a pinned memory"),
@@ -466,8 +468,8 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "review_required": (
         409,
         "KEY_HOLDS_FACT",
-        "the key holds an accepted fact and the namespace requires independent review; "
-        "prepare a correction (knowledge.corrections.open) for an admin to accept",
+        "This key already holds a shared fact. Submit a correction with "
+        "knowledge.corrections.open for an admin to review.",
     ),
 }
 # Verdicts of a row that wrote nothing a coalesced set answers from the row: a restatement
@@ -489,11 +491,10 @@ def _answered_alone(row: dict[str, Any]) -> bool:
     )
 
 
-# The line memory.set alone puts first in `advisories` for a write the namespace's review
-# rule stored as a proposal; a coalesced result of such a write carries it too.
+# The batch names the keys held for review but does not say which rule held each one.
 _REVIEW_ADVISORY = (
-    "review_required: This namespace requires independent review: the write is stored as a "
-    "proposal and is served after an admin accepts it."
+    "review_required: Your memory is a proposal. An admin must accept it "
+    "before it appears in team recall."
 )
 
 
@@ -1259,8 +1260,9 @@ class MemoryClient:
         key, or a close write against a pinned row, the `PreconditionFailed`
         (`PINNED_CONFLICT`, 409); a write to a `read_only` key a `LoomError`
         with code `LOCKED` (423); coalesced or not. Where the namespace
-        requires independent review, a service account's set of a new key is
-        stored as a proposal (`status: "proposed"` and a `review_required:`
+        requires proposals from this writer or independent review of a service
+        account's writes, a new shared fact is stored as a proposal
+        (`status: "proposed"` and a `review_required:`
         line in `advisories`), and its set over a key that holds a fact
         raises a `LoomError` with code `KEY_HOLDS_FACT` (409), coalesced or
         not.
@@ -1389,6 +1391,7 @@ class MemoryClient:
         tags: builtins.list[str] | None = None,
         tags_soft: bool = False,
         tag_boost: float | None = None,
+        include_superseded: bool = False,
         timeout_s: float | None = None,
     ) -> MemoryAskOutput:
         """Ask memory a question: retrieval plus a grounded synthesized answer.
@@ -1403,6 +1406,11 @@ class MemoryClient:
         synthesized from to rows carrying any of them — the same predicate
         `search(tags=...)` applies; `tags_soft=True` turns it into a rank
         boost of `tag_boost` instead of a filter.
+
+        `include_superseded=True` also reads the facts a later write replaced, each
+        labelled as superseded: for what was used before, or why it changed. The label
+        names the day and the key that replaced it in a call with no time field. A
+        value its own writer rewrote under the same key is read with `history`.
 
         A time field answers from the version history of this namespace alone.
         `known_as_of` is a record time: the answer is written from what was
@@ -1449,6 +1457,8 @@ class MemoryClient:
                 payload["tags_soft"] = True
             if tag_boost is not None:
                 payload["tag_boost"] = float(tag_boost)
+        if include_superseded:
+            payload["include_superseded"] = True
         result = await self._agent.transport.post("/v1/memory.ask", payload, timeout_s=timeout_s)
         if not at_a_time:
             credit_answer(result)
@@ -2794,10 +2804,10 @@ class MemoryClient:
         request), `pinned`, `memory_protected`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the row that refused the entry for
         `pinned`, `memory_protected` and `rejected`), `checks_required` or
-        `review_required`. Where the namespace requires independent review, a
-        service account's batch also answers `proposed` (the keys stored as a
-        proposal an admin accepts) and `skipped_review_required` (the keys that
-        hold a fact, not written).
+        `review_required`. When independent review or writer proposals
+        require this caller to submit proposals, the batch also answers
+        `proposed` (keys stored for an admin to review) and
+        `skipped_review_required` (keys already holding an accepted fact).
         Each `written` entry carries the `ontology_notes` of its `relations`,
         as `set()` answers them. A note never means the write failed; nothing
         needs retrying.
@@ -3096,6 +3106,7 @@ class MemoryClient:
         include_tags: bool = False,
         include_usage: bool = False,
         include_duplicates: bool = False,
+        include_superseded: bool = False,
         exclude_keys: builtins.list[str] | None = None,
         explain: bool | None = None,
         coverage: Literal["summary", "full"] | None = None,
@@ -3161,6 +3172,11 @@ class MemoryClient:
         `tags_every` or `exclude_tags`: it answered hits carrying any one of
         `tags` and left no tag out.
 
+        `include_superseded=True` also serves the facts a later write replaced, each
+        hit with `status` "superseded". In a call with no time field it also carries
+        `superseded_by` (the key that replaced it) and `superseded_at` (when). A value
+        its own writer rewrote under the same key is read with `history`.
+
         Hits carry `explanation` / `score_components` only under `explain=True`.
 
         Returns a `MemorySearchResult`: the hits plus the response envelope.
@@ -3213,6 +3229,7 @@ class MemoryClient:
             include_tags=include_tags,
             include_usage=include_usage,
             include_duplicates=include_duplicates,
+            include_superseded=include_superseded,
             # Keys the caller already holds leave the pool before the window
             # is cut, so the window is still top_k long.
             exclude_keys=exclude_keys,

@@ -40,8 +40,9 @@ class Loom:
         # How long a claimed turn lasts.
         self.turn_ends_in_s = 600
         self.fails: dict[str, Exception] = {}
-        # Every op that was sent, with its arguments.
+        # Every op that was sent, with its arguments, and each put_batch call's key.
         self.ops: list[tuple[str, dict[str, Any]]] = []
+        self.keys: list[str] = []
         # Set when a put arrives; a put then waits for `release`.
         self.put_arrived = asyncio.Event()
         self.release: asyncio.Event | None = None
@@ -103,6 +104,15 @@ class Loom:
             await self.release.wait()
         return {"status": "stored", "source_uri": "source-doc:source-1:" + arguments["document_id"]}
 
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        self._record("put_batch", arguments)
+        self.keys.append(key)
+        uri = "source-doc:source-1:"
+        stored = [
+            {"status": "stored", "source_uri": uri + e["document_id"]} for e in arguments["entries"]
+        ]
+        return {"results": stored}
+
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._record("commit", arguments)
         answer = {"status": "ok", "next_due_s": 900, "source_id": "source-1", "retired": 0}
@@ -126,6 +136,8 @@ def over_http(
         assert arguments.pop("org") == loom.org
         if op == "claim":
             answer = await loom.claim(arguments["readers"], arguments["profile_digests"])
+        elif op == "put_batch":
+            answer = await loom.put_batch(arguments, key=request.headers["Idempotency-Key"])
         else:
             answer = await getattr(loom, op)(arguments)
         return httpx.Response(200, json=answer)
@@ -143,6 +155,7 @@ class Pages:
     id to text, and refuses a profile without one."""
 
     budgeted = True
+    absence_retires = True
 
     def __init__(self, profile: Profile) -> None:
         documents = profile.config.get("documents")
