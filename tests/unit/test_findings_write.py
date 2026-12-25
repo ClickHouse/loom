@@ -222,6 +222,21 @@ def test_a_revision_naming_another_item_moves_the_link_and_retracts_its_confirma
     assert world.live(owner) == [(*LEAD, ISSUE_3, "inferred", "lead")]
 
 
+@pytest.mark.parametrize(("first", "named"), [(None, ""), ("imported", "imported")])
+def test_a_revision_names_the_class_of_the_record_it_folded(
+    world: World, first: str | None, named: str
+) -> None:
+    """Fails when the fold reads a record written in Loom as copied, so a revision of one
+    fences its `fold`, or reads a copied record as Loom's own. The revision states every
+    field, so it keeps no value of the record it replaces and stores its own class."""
+    write(record(key="k1").model_copy(update={"source_class": first}))
+
+    out = write(record(key="k1", summary="Still the retry loop."))
+
+    assert out.fold and out.source_class == named
+    assert world.head((NS, SCHEMA, "k1")).source_class == "asserted"  # type: ignore[union-attr]
+
+
 def test_a_revision_naming_the_same_item_keeps_its_confirmation(world: World) -> None:
     first = write(record(key="k1"))
     owner = world.owner(first.memory_key)
