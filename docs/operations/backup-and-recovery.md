@@ -2231,14 +2231,14 @@ removed since. The restore ends both before any client reaches it:
    `loom signing-key list` every key with its `retired_at` and `loom bot list` every bot,
    active or disabled, run on the directory with the settings file Lite reads (a
    `LOOM_ENV_FILE` you set in place of `loom.env`) and the `LOOM_SEALING_SECRET` Lite is
-   given, in `loom.env` or its environment. Each first opens the model settings saved in
+   given, in that file or its environment. Each first opens the model settings saved in
    the dashboard, and stops when they do not open. None needs the signing root. The
    `loom` command comes with Lite, and uvx runs it as
    `uvx --python 3.13 --from clickhouse-loom-lite loom`:
 
    ```bash
    export LOOM_STORAGE=chdb LOOM_CHDB_PATH=~/.loom/lite LOOM_ENV_FILE=~/.loom/lite/loom.env
-   export LOOM_SEALING_SECRET="<Lite's LOOM_SEALING_SECRET>"  # only when loom.env sets none
+   read -rs LOOM_SEALING_SECRET && export LOOM_SEALING_SECRET  # Lite's; only when the file sets none
    loom revoke-token --list --json
    loom signing-key list
    loom bot list
@@ -2307,8 +2307,8 @@ removed since. The restore ends both before any client reaches it:
 
    Then, for each key the copy holds whose `retired_at` is later than the backup,
    `default` included, run `loom signing-key retire <kid>`, or every token it signed
-   verifies again. Beside step 2's settings and sealing root it needs the signing root:
-   when the settings set no `LOOM_JWT_SECRET`, pass
+   verifies again. Beside step 2's settings it needs the signing root: when they set no
+   `LOOM_JWT_SECRET`, pass
    `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the
    copy no key to sign with is refused: `loom signing-key rotate` first, and retire once
    the new key signs (after `--activate-in`, five minutes by default). A key rotated in
