@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from server.core.errors import caller_text
-from server.core.listed_names import quoted_name
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
@@ -358,9 +358,7 @@ class SourceBase:
             raise TrackerUnavailable("LOOM_TRACKER_LIVE_SERVE is off")
         await self._look_up()
         if self.cfg is None:
-            raise TrackerUnavailable(
-                f"{self.org}/{self.namespace} is not a configured tracker namespace"
-            )
+            raise self._unconfigured()
         async with self._bind_lock:
             if self._bound:
                 return
@@ -369,9 +367,7 @@ class SourceBase:
             try:
                 cfg = await _the_gate().active_binding(self.cfg)
                 if cfg is None:
-                    raise TrackerUnavailable(
-                        f"{self.org}/{self.namespace} is not a configured tracker namespace"
-                    )
+                    raise self._unconfigured()
             except TrackerUnavailable as e:
                 self._unbindable = e
                 raise
@@ -460,14 +456,19 @@ class SourceBase:
         spellings = registry.spellings(*names) if names else registry.every()
         return spellings, registry.names(spellings)
 
+    def _unconfigured(self) -> TrackerUnavailable:
+        """The refusal for a namespace with no tracker configuration, the scope quoted as
+        a refusal names it (`quoted_scope`)."""
+        return TrackerUnavailable(
+            f"{quoted_scope(self.org, self.namespace)} is not a configured tracker namespace"
+        )
+
     def _cfg(self) -> TrackerNamespace:
         """The namespace's configuration, once it may read at all. An unconfigured
         namespace has no predicate to build — `TrackerUnavailable`, the same answer
         `_admit` gives — and a restricted one without an audience none either."""
         if self.cfg is None:
-            raise TrackerUnavailable(
-                f"{self.org}/{self.namespace} is not a configured tracker namespace"
-            )
+            raise self._unconfigured()
         self._require_audience()
         return self.cfg
 
@@ -584,9 +585,7 @@ class SourceBase:
         with contextlib.suppress(TrackerUnavailable):
             await self._bind()
         if self.cfg is None:
-            raise TrackerUnavailable(
-                f"{self.org}/{self.namespace} is not a configured tracker namespace"
-            )
+            raise self._unconfigured()
         return list(self.cfg.repos)
 
     def _require_restricted(self, what: str) -> None:
