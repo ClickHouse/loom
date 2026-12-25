@@ -207,13 +207,15 @@ async def handle_conflicts_list(
             proposals=proposals,
             backlog=None if backlog is None else ConflictBacklog.model_validate(backlog),
         )
-    rows = await conflicts_repo.list_conflicted(
-        input.org,
-        input.namespace,
-        before_version=input.before_version,
-        limit=input.limit + 1,
-        scope=scope,
-    )
+    # A decision can settle peers on a page the reviewer has yet to read.
+    with sequential_reads() if input.fresh else nullcontext():
+        rows = await conflicts_repo.list_conflicted(
+            input.org,
+            input.namespace,
+            before_version=input.before_version,
+            limit=input.limit + 1,
+            scope=scope,
+        )
     has_next = len(rows) > input.limit
     if has_next:
         rows = rows[: input.limit]

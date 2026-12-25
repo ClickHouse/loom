@@ -43,7 +43,7 @@ class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     # A badge needs the numbers, not the rows. With count_only the answer is `total`,
     # `open_conflicts` and `proposals` and no row (no value column read).
     count_only: bool = False
-    # With count_only, count now instead of reading the minute-long cache; default off.
+    # Read rows with sequential consistency or, with count_only, skip the minute-long cache.
     fresh: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The Memories view marks cards that have a
     # conflict and needs only the keys. With keys_only the answer is `keys`

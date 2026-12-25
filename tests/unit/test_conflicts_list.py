@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import sequential_reads_active
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsListInput, ConflictsListOutput
 from server.memory.app import conflicts_ops
@@ -45,6 +46,27 @@ async def _listed(
     return await conflicts_ops.handle_conflicts_list(
         ConflictsListInput(org="o", namespace="n", limit=limit)
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_fresh_conflict_pages_read_after_a_decision(
+    monkeypatch: pytest.MonkeyPatch, fresh: bool
+) -> None:
+    monkeypatch.setattr(conflicts_ops, "request_scope", lambda: WHOLE_NAMESPACE)
+    reads: list[bool] = []
+
+    async def list_conflicted(*_args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        assert kwargs["before_version"] == 100
+        reads.append(sequential_reads_active())
+        return []
+
+    monkeypatch.setattr(conflicts_repo, "list_conflicted", list_conflicted)
+    await conflicts_ops.handle_conflicts_list(
+        ConflictsListInput(org="o", namespace="n", before_version=100, fresh=fresh)
+    )
+    assert reads == [fresh]
+    assert not sequential_reads_active()
 
 
 @pytest.mark.asyncio

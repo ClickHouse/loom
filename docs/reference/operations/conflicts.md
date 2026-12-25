@@ -89,7 +89,7 @@ List unresolved conflicts: memories flagged as contradicting another, each with 
 | `limit` | `int` | `50` | At most this many rows, 1-500, newest version first. |
 | `before_version` | `int \| None` | `None` | Keyset cursor — pass previous response's earliest version to paginate. |
 | `count_only` | `bool` | `False` | A badge needs the numbers, not the rows. |
-| `fresh` | `bool` | `False` | With count_only, count now instead of reading the minute-long cache; default off. |
+| `fresh` | `bool` | `False` | Read rows with sequential consistency or, with count_only, skip the minute-long cache. |
 | `keys_only` | `bool` | `False` | The Memories view marks cards that have a conflict and needs only the keys. |
 | `fields` | `list[str] \| None` | `None` | The output fields the caller reads (a whitelist resolved against the row model; an unknown name is a 422); unset, every field. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
