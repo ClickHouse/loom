@@ -272,11 +272,14 @@ rows are gone, or its org takes no work) leaves the list two hours after its las
 measurement.
 
 Each entry gives the scope's rows, its share, the term that binds it, its projected p95
-and CPU time per search at its read rate (measured over the last hour from 100 reads, else
-one read a second), its share of the deployment's scan CPU, and the served methods that
-would bring it back under the report share, cheapest first, with the estimate of the
-first. A mirror's method is fixed, so its entry recommends nothing. The list is ranked by
-scan CPU share, then share.
+and CPU time per search at its read rate (measured over the last hour, a scope with fewer
+than 100 reads counted at 100), its share of the deployment's scan CPU, and the served
+methods other than the one serving it that would bring it back under the report share,
+cheapest first, with the estimate of the first. A namespace whose `hnsw` is the class
+default serves the scan, since no graph is built until `hnsw` is set, so its entry can
+recommend `hnsw`. A mirror's method is fixed, so its entry recommends nothing, and the
+`chunks` memory scope has no graph, so its entry never recommends `hnsw`. The list is
+ranked by scan CPU share, then share.
 
 Where to read it:
 

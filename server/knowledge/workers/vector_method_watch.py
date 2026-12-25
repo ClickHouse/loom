@@ -8,7 +8,8 @@ A scope is reported under the address its control sets it by. A mirror's rows go
 the namespace that owns it, with scope `mirror`, its slots kept under the mirror's own
 name; a derived shadow's go under its target, with scope `derived`, slots and all. A code
 store's rows have no control of their own and are left out, as is a scope serving a
-method no share is measured for (`ivf`).
+method no share is measured for (`ivf`). Memory's `chunks` scope has no graph table, so
+no recommendation names `hnsw` for it.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from datetime import datetime
 from typing import Any, Final, NamedTuple
 
 from server.core import leases, naming, org_registry
+from server.core.background import bounded_gather
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient
@@ -48,6 +50,8 @@ LEASE_TTL_S: Final = 600.0
 MAX_PASS_SECONDS: Final = 200
 # The ledger window the rates and the conflict check's p95 are read over.
 WINDOW_S: Final = 3600
+# The orgs' state reads in flight at once.
+_STATE_READS: Final = 8
 
 ScopeKey = tuple[VectorClass, str, str, str]  # (class, org, namespace, scope)
 _CLASS_OF: Final[Mapping[str, VectorClass]] = {c: c for c in VECTOR_CLASSES}
@@ -88,6 +92,7 @@ class Scope(NamedTuple):
     namespace: str  # where its rows live
     scope: str
     rows: int
+    graphed: bool  # a graph table can hold its rows (`store.Sized.graphed`)
     at: Address
 
 
@@ -122,7 +127,7 @@ def _scopes(sizes: Iterable[store.Sized], owners: Mapping[tuple[str, str], str])
             continue
         key = (s.cls, s.org, at.slot_namespace, at.slot_scope)
         if key not in kept or kept[key].rows < s.rows:
-            kept[key] = Scope(s.cls, s.org, s.namespace, s.scope, s.rows, at)
+            kept[key] = Scope(s.cls, s.org, s.namespace, s.scope, s.rows, s.graphed, at)
     return list(kept.values())
 
 
@@ -148,13 +153,14 @@ def _reads(
 async def _values(
     orgs: Collection[str],
 ) -> dict[tuple[str, bool], index_state.SlotValues | None]:
-    """Each org's slot values, of memory's state table (True) and of the chunk one."""
-    out: dict[tuple[str, bool], index_state.SlotValues | None] = {}
-    for org in orgs:
-        for memory in (True, False):
-            spec = MEMORY_INDEX if memory else DOCUMENT_INDEX
-            out[org, memory] = await index_state.slot_values(spec, org)
-    return out
+    """Each org's slot values, of memory's state table (True) and of the chunk one, read
+    `_STATE_READS` at a time."""
+    keys = [(org, memory) for org in orgs for memory in (True, False)]
+    found = await bounded_gather(
+        _STATE_READS,
+        [index_state.slot_values(MEMORY_INDEX if m else DOCUMENT_INDEX, org) for org, m in keys],
+    )
+    return dict(zip(keys, found, strict=True))
 
 
 async def _loaded(org: str, memory: bool, ch: _CHClient | None) -> dict[str, int]:
@@ -284,7 +290,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             kind=at.kind,
             configured=configured,
             serving=serving,
-            served=methods.SERVED[s.cls],
+            served=methods.SERVED[s.cls] if s.graphed else methods.SERVED[s.cls] - {"hnsw"},
             rows=rows,
             graph_built=serving == "hnsw",
             reads=n,

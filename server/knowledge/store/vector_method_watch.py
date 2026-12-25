@@ -104,6 +104,9 @@ class Sized(NamedTuple):
     namespace: str
     scope: str
     rows: int
+    # Whether the table has a graph table (`ClassTables.graph`): memory's `chunks` scope
+    # has none, so no graph can serve it.
+    graphed: bool = True
 
 
 class Graph(NamedTuple):
@@ -128,14 +131,16 @@ async def scope_rows(*, ch: _CHClient | None = None) -> list[Sized]:
     """The physical rows of every scope of every vector base table. A class of several
     tables takes the rows of its largest one: a search's scan reads one table at a time."""
     client = ch or _default_client()
-    largest: dict[tuple[VectorClass, str, str, str], int] = {}
+    largest: dict[tuple[VectorClass, str, str, str], Sized] = {}
     for cls, tables in CLASS_TABLES.items():
         for spec in tables:
             sql = _size_sql(spec.base, _SCOPE_OF.get(spec.base, "''"))
             for r in await client.query_all(sql, settings=_SIZE_SETTINGS):
                 key = (cls, str(r["org"]), str(r["namespace"]), str(r["scope"]))
-                largest[key] = max(largest.get(key, 0), int(r["rows"]))
-    return [Sized(*key, rows) for key, rows in largest.items()]
+                rows = int(r["rows"])
+                if key not in largest or largest[key].rows < rows:
+                    largest[key] = Sized(*key, rows, bool(spec.graph))
+    return list(largest.values())
 
 
 async def graph_rows(

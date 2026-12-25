@@ -181,7 +181,8 @@ class VectorSearchStatusOutput(BaseModel):
     # `below_minimum`.
     binding: Binding | None = None
     # Every method this release serves that would bring the scope back under the report
-    # share, cheapest first; empty when none would, or the scope is clear.
+    # share, cheapest first; empty when none would. A scope whose threshold is clear lists
+    # `codes_first` while its graph is not helping, and nothing otherwise.
     recommended: list[classes.Method] = Field(default_factory=list, max_length=4)
     # The physical rows the serving method scans or its graph holds.
     scope_vectors: int | None = None
@@ -195,7 +196,7 @@ class VectorSearchStatusOutput(BaseModel):
     # The scope's share of the deployment's scan CPU.
     scan_cpu_share: float | None = None
     # `ledger` when the rates come from 100 reads or more in the last hour, `default`
-    # (one read a second) otherwise.
+    # (counted as 100 reads in the hour) otherwise.
     rate_source: RateSource | None = None
     # `method_threshold_passed` and `method_not_helping`, each when it holds.
     flags: list[Flag] = Field(default_factory=list, max_length=2)

@@ -74,16 +74,17 @@ class Levels:
     at: float = field(default_factory=time.monotonic)
 
 
-_levels: list[Levels | None] = [None]
+_levels: Levels | None = None
 
 
 def record_levels(levels: Levels | None) -> None:
     """Keep the levels of this process's last pass; None when its pass stood aside for
     another process's lease, so only the lease holder reports."""
-    _levels[0] = levels
+    global _levels
+    _levels = levels
 
 
 def levels() -> Levels | None:
     """The levels of this process's last pass, while it completed one within `FRESH_S`."""
-    found = _levels[0]
+    found = _levels
     return found if found is not None and time.monotonic() - found.at < FRESH_S else None

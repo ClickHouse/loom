@@ -193,6 +193,31 @@ def test_recommend_lists_served_methods_cheapest_first() -> None:
     assert r.judge(code, T, r.Prev()).recommended == ("codes_first",)
 
 
+def test_recommend_names_a_default_graph_that_was_never_built() -> None:
+    """A documents namespace whose `hnsw` is the class default serves the scan, since no
+    graph is built until `hnsw` is set: past its threshold it is told `hnsw`, not the
+    scan it already serves."""
+    default = facts(
+        cls="documents",
+        scope="",
+        kind="namespace",
+        configured="hnsw",
+        serving="codes_first",
+        rows=2_000_000,
+    )
+    j = r.judge(default, T, r.Prev())
+    assert j.state == "report" and j.recommended == ("hnsw",)
+    # A built graph past its bounds is not told the graph it serves.
+    built = replace(default, serving="hnsw", graph_built=True, parts=2_100)
+    assert r.judge(built, T, r.Prev()).recommended == ()
+
+
+def test_recommend_names_no_graph_for_a_scope_no_graph_table_holds() -> None:
+    chunks = facts(scope="chunks", served=frozenset({"exact", "codes_first"}), rows=984_400)
+    j = r.judge(chunks, T, r.Prev())
+    assert j.state == "report" and j.recommended == ()
+
+
 def test_recommend_gives_a_mirror_none_and_a_shadow_no_graph() -> None:
     mirror = facts(cls="documents", scope="mirror", kind="mirror", rows=2_100_000)
     assert r.judge(mirror, T, r.Prev()).recommended == ()
@@ -229,6 +254,7 @@ def test_scan_cpu_shares_sum_to_at_most_one() -> None:
     assert r.scan_cpu_shares({"a": 0.0}) == {"a": 0.0}
 
 
-def test_the_rate_is_measured_from_100_reads_and_one_a_second_below() -> None:
-    assert r.reads_per_hour(facts(reads=50, rate_source="default"), 3600) == 3600.0
-    assert r.reads_per_hour(facts(reads=7200, rate_source="ledger"), 3600) == 7200.0
+def test_the_rate_counts_at_least_100_reads_so_it_never_falls_as_reads_grow() -> None:
+    rates = [r.reads_per_hour(facts(reads=n), 3600) for n in (0, 99, 100, 150, 7200)]
+    assert rates == [100.0, 100.0, 100.0, 150.0, 7200.0]
+    assert r.reads_per_hour(facts(reads=7200), 7200) == 3600.0

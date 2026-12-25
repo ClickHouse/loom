@@ -211,6 +211,44 @@ def test_a_new_document_namespace_configured_hnsw_is_never_flagged(world: World)
     assert levels.rows["documents", "codes_first"] == 50_000
 
 
+def test_a_documents_namespace_on_the_default_graph_is_told_to_set_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no `method` row a documents namespace is configured `hnsw` by the class
+    default, but no graph is built until `hnsw` is set: past its threshold on the scan it
+    is told `hnsw`, with the graph's estimate."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
+    world.sizes = [store.Sized("documents", "acme", "big", "", 2_000_000)]
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert row.value == "report"
+    assert (row.detail["configured"], row.detail["serving"]) == ("hnsw", "codes_first")
+    assert row.detail["recommended"] == ["hnsw"] and row.detail["cost"]["memory_bytes"] > 0
+
+
+def test_the_memory_chunks_scope_is_never_told_a_graph(world: World) -> None:
+    """No graph table holds memory chunks: past its threshold the scope is told no
+    `hnsw`, even with the namespace's memory method set to it."""
+    world.values[True] = SlotValues({("support", "method"): "hnsw"})
+    world.sizes = [store.Sized("memory", "acme", "support", "chunks", 984_400, graphed=False)]
+    run(world)
+    row = written(world)["support", "threshold/memory/chunks"]
+    assert row.value == "report" and row.detail["serving"] == "codes_first"
+    assert row.detail["recommended"] == [] and row.detail["cost"] is None
+
+
+def test_the_size_read_marks_the_scopes_no_graph_table_holds() -> None:
+    class _Sizes:
+        async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+            for table, scope in (("memory_chunks", "chunks"), ("memory_embeddings", "shared")):
+                if f"FROM loom.{table} " in sql:
+                    return [{"org": "acme", "namespace": "support", "scope": scope, "rows": 7}]
+            return []
+
+    sized = asyncio.run(store.scope_rows(ch=_Sizes()))  # type: ignore[arg-type]
+    assert {(s.scope, s.graphed) for s in sized} == {("chunks", False), ("shared", True)}
+
+
 def test_a_graph_whose_reads_are_mostly_filtered_is_not_helping(world: World) -> None:
     world.values[False] = SlotValues({("big", "method"): "hnsw", ("big", "build"): "ready"})
     world.sizes = [store.Sized("documents", "acme", "big", "", 900_000)]

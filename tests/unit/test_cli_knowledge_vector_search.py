@@ -434,6 +434,17 @@ def test_report_posts_the_op_with_no_namespace_and_prints_three_lines_a_scope(
     assert lines[5] == f"      {cli.no_recommendation('mirror')}"
 
 
+def test_report_text_names_the_cursor_of_the_next_page(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _report_server(monkeypatch, _page(next_cursor="c1"))
+    args = _parse("report", "--org", "acme")
+    assert args.func(args) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "More scopes: rerun with --cursor c1, or --all for every page."
+    )
+
+
 def test_report_every_org_sends_a_null_org(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

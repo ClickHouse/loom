@@ -270,10 +270,12 @@ def _report_rows(rank: int, e: dict[str, Any]) -> list[str]:
     return [head, figures, advice]
 
 
-def _show_report(out: dict[str, Any]) -> None:
+def _show_report(out: dict[str, Any], next_cursor: str | None) -> None:
     lines = _report_state(out)
     for rank, e in enumerate(out.get("entries") or [], start=1):
         lines += _report_rows(rank, e)
+    if next_cursor:
+        lines.append(f"More scopes: rerun with --cursor {next_cursor}, or --all for every page.")
     print("\n".join(lines))
 
 
@@ -326,5 +328,5 @@ def _cmd_report(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(merged if args.all else last, indent=2, sort_keys=True))
     else:
-        _show_report(merged)
+        _show_report(merged, cursor)
     return 0

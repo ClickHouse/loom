@@ -66,10 +66,9 @@ REWRITE_S: Final = 3600.0
 # gone, or its org takes no work): they read as never evaluated.
 EXPIRED_S: Final = 2 * REWRITE_S
 
-# The fewest reads in the window that give a scope a measured rate and a filtered share.
+# The fewest reads in the window that give a scope a measured rate and a filtered share;
+# a scope with fewer is counted at this many, so its rate never falls as its reads grow.
 MIN_READS: Final = 100
-# The rate a scope with fewer reads is projected at: one read a second.
-DEFAULT_READS_PER_HOUR: Final = 3600.0
 # The longest a graph rebuild may take: 22 hours.
 REBUILD_BOUND_S: Final = 79_200.0
 # The methods whose share `method_share` measures; a scope serving another is not judged.
@@ -91,7 +90,8 @@ class ScopeFacts:
     kind: ScopeKind
     configured: Method
     serving: Method
-    # Every method this release serves for the class.
+    # Every method this release serves for the scope: its class's, less `hnsw` where no
+    # graph table holds the scope's rows.
     served: frozenset[Method]
     # Physical rows the serving method scans or its graph holds.
     rows: int
@@ -252,14 +252,16 @@ def _graph_would_open(f: ScopeFacts, t: Thresholds) -> bool:
 
 
 def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: bool) -> list[Method]:
-    """The served methods other than the configured one that would bring the scope back
-    under the report share, cheapest first. A scope past its threshold lists each one
-    whose share at its rows is below the report share, and `hnsw` only where its graph
-    would help and the scope is no shadow; a not-helping scope whose threshold is clear
-    lists `codes_first`. A mirror's method is fixed: it lists none."""
+    """The served methods other than the serving one that would bring the scope back
+    under the report share, cheapest first. A configured `hnsw` that serves the scan
+    stays a candidate: a class default builds no graph until `hnsw` is set. A scope past
+    its threshold lists each one whose share at its rows is below the report share, and
+    `hnsw` only where its graph would help and the scope is no shadow; a not-helping
+    scope whose threshold is clear lists `codes_first`. A mirror's method is fixed: it
+    lists none."""
     if f.kind == "mirror":
         return []
-    candidates = [m for m in _CHEAPEST if m in f.served and m != f.configured]
+    candidates = [m for m in _CHEAPEST if m in f.served and m != f.serving]
     if state == "clear":
         return ["codes_first"] if not_helping and "codes_first" in candidates else []
     out: list[Method] = []
@@ -295,11 +297,8 @@ def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
 
 
 def reads_per_hour(f: ScopeFacts, window_s: float) -> float:
-    """The scope's vector reads an hour: measured over the window from `MIN_READS`
-    reads, else one a second."""
-    if f.rate_source == "ledger":
-        return f.reads * 3600.0 / window_s
-    return DEFAULT_READS_PER_HOUR
+    """The scope's vector reads an hour over the window, counting at least `MIN_READS`."""
+    return max(f.reads, MIN_READS) * 3600.0 / window_s
 
 
 def scan_cpu_shares[K](cost: Mapping[K, float]) -> dict[K, float]:

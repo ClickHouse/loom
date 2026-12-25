@@ -2948,13 +2948,13 @@ Set a namespace's document vector search method.
 | `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
 | `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
 | `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
-| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would, or the scope is clear. |
+| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would. |
 | `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
 | `projected_p95_ms` | `float \| None` | The p95 latency of one search, projected from `share`. |
 | `cpu_ms_per_search` | `float \| None` | The CPU time of one search, projected from `share`. |
 | `filtered_share` | `float \| None` | The share of the scope's vector reads in the last hour that were filtered, key-range or version-resolved; null under 100 reads. |
 | `scan_cpu_share` | `float \| None` | The scope's share of the deployment's scan CPU. |
-| `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (one read a second) otherwise. |
+| `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (counted as 100 reads in the hour) otherwise. |
 | `flags` | `list[Literal['method_threshold_passed', 'method_not_helping']]` | `method_threshold_passed` and `method_not_helping`, each when it holds. |
 | `evaluated_at` | `datetime \| None` | When the watch last evaluated the scope. |
 | `changed` | `bool` | Whether the call wrote a state row; always false on a dry run. |
@@ -3000,13 +3000,13 @@ Read a namespace's document vector search method and the status of its index.
 | `evaluated_method` | `Literal['exact', 'codes_first', 'hnsw', 'ivf'] \| None` | The method the watch judged the scope on: the one its reads used then. |
 | `share` | `float \| None` | The share of the bound `binding` names: 1.0 is at it. |
 | `binding` | `Literal['vector_rows', 'conflict_scan', 'graph_memory', 'graph_parts', 'graph_rebuild', 'filtered_share', 'below_minimum'] \| None` | What `share` is a share of: `vector_rows` (the serving method's row threshold), `conflict_scan` (a memory scope's write-time conflict check p95 bound), `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild… |
-| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would, or the scope is clear. |
+| `recommended` | `list[Literal['exact', 'codes_first', 'hnsw', 'ivf']]` | Every method this release serves that would bring the scope back under the report share, cheapest first; empty when none would. |
 | `scope_vectors` | `int \| None` | The physical rows the serving method scans or its graph holds. |
 | `projected_p95_ms` | `float \| None` | The p95 latency of one search, projected from `share`. |
 | `cpu_ms_per_search` | `float \| None` | The CPU time of one search, projected from `share`. |
 | `filtered_share` | `float \| None` | The share of the scope's vector reads in the last hour that were filtered, key-range or version-resolved; null under 100 reads. |
 | `scan_cpu_share` | `float \| None` | The scope's share of the deployment's scan CPU. |
-| `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (one read a second) otherwise. |
+| `rate_source` | `Literal['ledger', 'default'] \| None` | `ledger` when the rates come from 100 reads or more in the last hour, `default` (counted as 100 reads in the hour) otherwise. |
 | `flags` | `list[Literal['method_threshold_passed', 'method_not_helping']]` | `method_threshold_passed` and `method_not_helping`, each when it holds. |
 | `evaluated_at` | `datetime \| None` | When the watch last evaluated the scope. |
 
