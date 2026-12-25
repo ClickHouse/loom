@@ -118,6 +118,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/domain/index/repos.py::_config_errors_logged": _CODE_KEYED,
     "server/code/store/index/content_store.py::_granted_routes": "per-org: a branch a claim is held on, dropped when the claim is given up",
     "server/code/domain/index/repos.py::_skipped_logged": _CODE_KEYED,
+    "server/code/workers/embed_recovery.py::_full_scan_cut": "code-keyed: at most the two tables the recovery scans",
     "server/code/workers/embed_recovery.py::_key_refused_since": "per-org: an org the provider refused, all dropped when the first one's wait ends",
     "server/code/workers/embed_recovery.py::_unpublished": _OWED,
     "server/code/workers/embed_recovery.py::_watermark": "code-keyed: one watermark per table",

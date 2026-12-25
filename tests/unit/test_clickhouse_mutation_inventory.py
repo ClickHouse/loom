@@ -869,6 +869,12 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         ("server/memory/store/decision_purge.py", "delete_rows"): 1,
         ("server/memory/store/decision_purge.py", "delete_graph"): 1,
         ("server/memory/store/decision_purge.py", "delete_derived"): 1,
+        # The shared chunk store: the freeing's two loops, over the two lexical tables and
+        # over the chunk tables (`store_tables`), and the pin's delete of an earlier try's
+        # rows from the same ones. A chunk table is `code_chunks`, its prefix twin or a clone
+        # the vector mapping names; none carries a projection.
+        ("server/code/app/index/store_sweep.py", "_free_claimed"): 2,
+        ("server/code/store/index/content_store.py", "drop_chunk_rows"): 1,
     }
 )
 
