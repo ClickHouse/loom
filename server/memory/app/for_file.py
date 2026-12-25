@@ -202,9 +202,9 @@ _IN_REPO = (
 
 
 def _naming_file(keys: str, order: str = _ORDER) -> str:
-    """The rows that name the file, of the keys under `keys`, the namespace names alone
-    (`label_scope.key_sql`) with the read's tag terms, ordered and limited by `order`: the
-    statement's tail. `FINAL` reads each selected column of every row in scope before it
+    """The statement's tail for the rows that name the file, of the keys under `keys`, the
+    namespace names alone (`label_scope.key_sql`) with the read's tag terms, ordered and
+    limited by `order`. `FINAL` reads each selected column of every row in scope before it
     filters on `files`, so the keys of the rows that name the file are read first, without
     `FINAL`, from `files`, the sort key and the columns `keys` tests, and the merged read
     takes only those keys. A key is kept when any of its versions names the file, so the
