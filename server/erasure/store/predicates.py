@@ -23,7 +23,7 @@ from server.knowledge.domain.item_links import person_asserter
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
-from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.questions import KEPT_FOR, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
@@ -529,6 +529,19 @@ QUESTION_PEOPLE = (
 )
 # The tasks a user erasure deletes: the reminders and the questions that name the user.
 PERSON_TASKS = f"({REMINDER_ACCOUNTS} OR {QUESTION_PEOPLE})"
+# A question whose answer is kept for the user: its answered version names them in the
+# outcome's `kept_for`, lower-cased as `spellings` are bound, beside their answer. Only
+# that version names them, so the step reads these questions and deletes every version
+# by id (`QUESTION_IDS`): a delete by this predicate would leave the open version, and
+# the question would read as open again.
+QUESTION_KEPT_FOR = (
+    f"(kind = '{QUESTION_KIND}' AND has({{spellings:Array(String)}},"
+    f" lowerUTF8(JSONExtractString(outcome, '{KEPT_FOR}'))))"
+)
+QUESTION_IDS = "task_id IN {question_ids:Array(UUID)}"
+# What a census counts of the tasks in a user scope: those the step deletes by predicate,
+# and the answered versions of the questions it deletes by id.
+PERSON_TASK_ROWS = f"({PERSON_TASKS} OR {QUESTION_KEPT_FOR})"
 # The task events a user erasure deletes: those the user's calls logged (`user_id`), and
 # every event of a question kept for them, each of which carries the question's `readers`.
 TASK_EVENT_PEOPLE = f"({UID} OR hasAny(readers, {{spellings:Array(String)}}))"

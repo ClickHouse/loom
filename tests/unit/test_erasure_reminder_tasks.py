@@ -1,9 +1,9 @@
 """A user erasure of the tasks that name a person: every row version of a reminder whose
 brief names the user under any of their spellings goes, and so does every version of a
-question addressed to them, posted by their token or kept for them, with every event of
-a question kept for them; a reminder or question of others and a task of another kind
-stay, and the step runs under the lease the namespace's task erasure holds. The deletes
-run as real SQL on clickhouse-local."""
+question addressed to them, posted by their token, kept for them or holding an answer kept
+for them, with every event of a question kept for them; a reminder or question of others
+and a task of another kind stay, and the step runs under the lease the namespace's task
+erasure holds. The deletes run as real SQL on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -22,13 +23,15 @@ from server.erasure.store import steps_ledgers as ledger_steps
 from server.erasure.store import steps_pg
 from server.erasure.store.census import _CENSUS
 from server.erasure.store.predicates import (
+    PERSON_TASK_ROWS,
     PERSON_TASKS,
+    QUESTION_IDS,
     REMINDER_ACCOUNTS,
     TASK_EVENT_PEOPLE,
     label_actors,
 )
 from server.observability.budget_notifications import writer_lease_name
-from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.questions import KEPT_FOR, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND, REMINDER_SUBJECT
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
@@ -105,6 +108,7 @@ async def test_a_user_erasure_deletes_reminders_that_name_the_user(
 
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
     monkeypatch.setattr("server.erasure.store.mutations._default_client", lambda: ch)
+    monkeypatch.setattr(ledger_steps, "_default_client", lambda: ch)
     erin = {"spellings": ["erin.jones", "erin@example.com"]}
     assert (await ch.query_one(NAMED, erin))["n"] == 3
 
@@ -159,14 +163,15 @@ async def test_the_step_holds_the_tasks_writer_lease(monkeypatch: pytest.MonkeyP
     delete = AsyncMock(return_value=2)
     monkeypatch.setattr(ledger_steps, "delete_scoped", delete)
     monkeypatch.setattr(ledger_steps, "_delete_many", AsyncMock(return_value=0))
-    ch = object()
+    ch = SimpleNamespace(query_all=AsyncMock(return_value=[]))
 
     assert await ledger_steps.delete_person_tasks_by_user("o", ["b", "a", "b"], ch=ch) == 2
     await ledger_steps.delete_tasks_by_namespace("o", "support", ch=ch)
     user, namespace = leases
     assert user == namespace
     assert user[0] == writer_lease_name("o") and user[1]["wait_s"] == 30
-    # One mutation by predicate, with the spellings sorted so a rerun finds its own.
+    # With no answer kept for the user, one mutation by predicate, with the spellings
+    # sorted so a rerun finds its own.
     delete.assert_awaited_once_with(
         "loom.tasks",
         org="o",
@@ -186,7 +191,7 @@ def test_the_census_counts_what_the_step_deletes() -> None:
     """Fails when the user census of `loom.tasks` and the step read different
     predicates, or the step is not the row's owner in the user scope."""
     (row,) = [s for s in _CENSUS if s.table == "loom.tasks"]
-    assert row.user_pred is PERSON_TASKS
+    assert row.user_pred is PERSON_TASK_ROWS
     assert (row.owner("namespace"), row.owner("user_id")) == (
         "tasks.delete",
         "tasks.person_delete",
@@ -306,9 +311,91 @@ def test_the_postgres_step_matches_a_question_kept_for_the_user() -> None:
         "brief": json.dumps({"v": 1, "addressed_to": ""}),
         "from_subject": "agent-erin",
         "readers": ["erin@example.com", "sub:agent-erin"],
+        "outcome": "{}",
     }
     assert names(kept)
     assert not names({**kept, "readers": ["alice@example.com", "sub:agent-erin"]})
+
+
+def _answered(task_id: str, version: int, *, kept_for: str) -> str:
+    """A question of someone else's, open at version 1 and answered at `version` with an
+    answer kept for `kept_for`, which only the answered version names."""
+    brief = json.dumps({"v": 1, "addressed_to": "human:alice@example.com"})
+    outcome = json.dumps({"choice": "other", "text": "Retry twice.", KEPT_FOR: kept_for})
+    columns = (
+        "org, inbox, namespace, task_id, kind, status, blocked_on, title, brief, from_agent,"
+        " from_subject, outcome, version"
+    )
+    head = f"'o', 'questions-support', 'support', '{task_id}', '{QUESTION_KIND}'"
+    return (
+        f"INSERT INTO loom.tasks ({columns}) SETTINGS optimize_on_insert = 0 VALUES"
+        f" ({head}, 'blocked', 'human', 'Which retry policy?', '{brief}', 'agent-1',"
+        " 'alice@example.com', '{}', 1),"
+        f" ({head}, 'done', '', 'Which retry policy?', '{brief}', 'agent-1',"
+        f" 'alice@example.com', '{outcome}', {version})"
+    )
+
+
+@sql
+async def test_a_user_erasure_deletes_the_questions_holding_an_answer_kept_for_the_user(
+    tmp_path: Path, held: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """Fails when a question whose answer is kept for the user survives because neither
+    its addressee, its poster nor its readers name them, or when the step deletes only the
+    answered version, which would leave the question open again: every version goes by
+    id. A question whose answer is kept for someone else stays, and the census counts no
+    row of the user after the step."""
+    ch = KeptCH(
+        tmp_path,
+        ddl("tasks"),
+        _answered(T1, 2, kept_for="erin@example.com"),
+        _answered(T2, 2, kept_for="bob@example.com"),
+    )
+    census = f"SELECT count() AS n FROM loom.tasks WHERE org = 'o' AND {PERSON_TASK_ROWS}"
+    erin = ["erin@example.com"]
+    params = {"spellings": erin, "label_actors": label_actors(erin)}
+    assert (await ch.query_one(census, params))["n"] == 1
+
+    assert await ledger_steps.delete_person_tasks_by_user("o", erin, ch=ch) == 2
+
+    assert (await ch.query_one(census, params))["n"] == 0
+    rows = await ch.query_all("SELECT toString(task_id) AS id, version FROM loom.tasks")
+    assert sorted((r["id"], r["version"]) for r in rows) == [(T2, 1), (T2, 2)]
+
+
+async def test_the_step_deletes_a_question_holding_an_answer_kept_for_the_user_by_id(
+    monkeypatch: pytest.MonkeyPatch, held: list[tuple[str, dict[str, Any]]]
+) -> None:
+    """Fails when the questions read for their kept answers are not deleted by id, before
+    the mutation by predicate, under the spellings sorted so a rerun finds its own."""
+    delete = AsyncMock(return_value=1)
+    monkeypatch.setattr(ledger_steps, "delete_scoped", delete)
+    ch = SimpleNamespace(query_all=AsyncMock(return_value=[{"id": T2}, {"id": T1}]))
+
+    assert await ledger_steps.delete_person_tasks_by_user("o", ["b", "a"], ch=ch) == 2
+
+    (sql_text,), read = ch.query_all.await_args
+    assert "kept_for" in sql_text and read["params"] == {"org": "o", "spellings": ["a", "b"]}
+    by_id, by_predicate = delete.await_args_list
+    assert by_id.kwargs["scope_where"] == QUESTION_IDS
+    assert by_id.kwargs["params"] == {"question_ids": [T1, T2]}
+    assert by_predicate.kwargs["scope_where"] == PERSON_TASKS
+
+
+def test_the_postgres_step_matches_a_question_holding_an_answer_kept_for_the_user() -> None:
+    """Fails when the Postgres step misses a question whose answer is kept for the user
+    under another case, or matches one kept for someone else."""
+    names = steps_pg.names_the_user(["erin@example.com"])
+    answered = {
+        "kind": QUESTION_KIND,
+        "brief": json.dumps({"v": 1, "addressed_to": "human:alice@example.com"}),
+        "from_subject": "alice@example.com",
+        "readers": [],
+        "outcome": json.dumps({"choice": "other", KEPT_FOR: "Erin@Example.com"}),
+    }
+    assert names(answered)
+    assert not names({**answered, "outcome": json.dumps({KEPT_FOR: "bob@example.com"})})
+    assert not names({**answered, "outcome": "{}"})
 
 
 def _event(seq: int, *, user_id: str, readers: list[str]) -> str:

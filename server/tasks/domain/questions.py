@@ -6,7 +6,8 @@ edited and it is never moved to another inbox (`task.update`, `task.unblock`,
 `task.wont_do`, `task.reopen` and `task.reassign` refuse it), so every row version of a
 question holds the one brief it was posted with: the computed `q_` columns of `loom.tasks`
 read it, and user erasure deletes the task by it, its poster and the people its readers
-name (`server.erasure.store.predicates.QUESTION_PEOPLE`).
+name (`server.erasure.store.predicates.QUESTION_PEOPLE`), and every version of a question
+whose answer is kept for the user (`QUESTION_KEPT_FOR`).
 """
 
 from __future__ import annotations

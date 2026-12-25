@@ -1446,13 +1446,16 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 A question is a task, which a namespace erasure deletes with its inbox. A user erasure's
 step `tasks.person_delete` (`delete_person_tasks_by_user`) deletes the tasks
 `PERSON_TASKS` matches: the reminders that name the user, and the questions addressed to
-one of the user's label spellings (`q_addressed_to`) or posted by one of the user's
-subjects (`from_subject`). A question's events carry no question text, and its outcome
-no answer text and no answerer, so the answerer needs no task predicate. The answer
-lives in the decision it recorded, a row of the namespace with `user_id` `-`: a
-namespace erasure removes it, and the answerer's user erasure does not, so the decision
-keeps the answer's text, its note and `decision_maker` naming the answerer. Erasing it
-by answerer would need a user predicate over decision records that no step has yet.
+one of the user's label spellings (`q_addressed_to`), posted by one of the user's
+subjects (`from_subject`) or kept for them (`readers`). It also reads the questions whose
+answer is kept for the user (`QUESTION_KEPT_FOR`, the outcome's `kept_for`) and deletes
+every version of each by id. A question's events carry no question text. An answer
+recorded as a decision leaves no answer text and no answerer in the outcome, so that
+answerer needs no task predicate. The answer lives in the decision it recorded, a row of
+the namespace with `user_id` `-`: a namespace erasure removes it, and the answerer's user
+erasure does not, so the decision keeps the answer's text, its note and
+`decision_maker` naming the answerer. Erasing it by answerer would need a user predicate
+over decision records that no step has yet.
 
 ## Rolling upgrades
 

@@ -1015,7 +1015,7 @@ module ClickHouse
       CODE = "PUBLICATION_PENDING"
     end
 
-    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`.
+    # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`, empty when none was recorded.
     class QuestionAnswered < Error
       CODE = "QUESTION_ANSWERED"
     end

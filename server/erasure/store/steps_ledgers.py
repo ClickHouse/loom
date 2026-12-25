@@ -47,6 +47,8 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    QUESTION_IDS,
+    QUESTION_KEPT_FOR,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
     RECEIPT_READER_UP_TO,
@@ -1585,23 +1587,36 @@ async def delete_tasks_by_namespace(
 async def delete_person_tasks_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
-    """Every row version of every task that names the user under any of their spellings
-    (`PERSON_TASKS`), in every namespace of the org: a reminder whose brief names them, a
-    question addressed to them, posted by their token or kept for them. One mutation by
-    predicate, under the lease `delete_tasks_by_namespace` holds. The tasks' events hold no
-    brief and no question text; those of a question kept for the user name them in
-    `readers`, and `delete_task_events_by_user` deletes them."""
+    """Every row version of every task that names the user under any of their spellings,
+    in every namespace of the org, under the lease `delete_tasks_by_namespace` holds: a
+    reminder whose brief names them, and a question addressed to them, posted by their
+    token or kept for them (`PERSON_TASKS`), in one mutation by predicate; and a question
+    whose answer is kept for them (`QUESTION_KEPT_FOR`), read first, in sequence, and
+    deleted by id, since only its answered version names them. A question answered after
+    the read fails the census, and the rerun finds it. The tasks' events hold no brief and
+    no question text; those of a question kept for the user name them in `readers`, and
+    `delete_task_events_by_user` deletes them."""
+    # Sorted, as the label scrub's: a rerun's tag then matches its own pending mutation.
+    named = sorted(set(spellings))
+    client = ch or _default_client()
     async with _tasks_writer_lease(org, ch):
-        return await delete_scoped(
+        with sequential_reads():
+            answered = await client.query_all(
+                "SELECT DISTINCT toString(task_id) AS id FROM loom.tasks"
+                f" WHERE org = {{org:String}} AND {QUESTION_KEPT_FOR}",
+                params={"org": org, "spellings": named},
+            )
+        n = 0
+        for ids in chunks(sorted(str(r["id"]) for r in answered)):
+            # The ids are bound: a mutation takes no subquery.
+            n += await delete_scoped(
+                "loom.tasks", org=org, scope_where=QUESTION_IDS, params={"question_ids": ids}, ch=ch
+            )
+        return n + await delete_scoped(
             "loom.tasks",
             org=org,
             scope_where=PERSON_TASKS,
-            # Sorted, as the label scrub's: a rerun's tag then matches its own pending
-            # mutation.
-            params={
-                "spellings": sorted(set(spellings)),
-                "label_actors": label_actors(spellings),
-            },
+            params={"spellings": named, "label_actors": label_actors(spellings)},
             ch=ch,
         )
 

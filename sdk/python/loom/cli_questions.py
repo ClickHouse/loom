@@ -765,9 +765,11 @@ def answer_refused(
     in a `namespace` the caller does not write. Any other refusal is the server's,
     exit 2."""
     if err.code == "QUESTION_ANSWERED":
+        # An answer kept on its question recorded no decision, so it names none.
         key, decided_in = err.detail.get("decision_key"), err.detail.get("decision_namespace")
+        where = f": decision {key} in {decided_in}" if key else ""
         print(
-            _escaped(f"Already answered: decision {key} in {decided_in}. ")
+            _escaped(f"Already answered{where}. ")
             + f"loom questions show {question_id[:8]}{session_tail(repeated)} prints the answer.",
             file=sys.stderr,
         )

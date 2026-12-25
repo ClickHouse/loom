@@ -37,7 +37,9 @@ from server.tasks.store import repo, rows
 from server.tasks.store.rows import LeftOut
 from tests.unit.test_questions_answer import answer
 from tests.unit.test_questions_ask import (  # noqa: F401 — fixtures
+    NS,
     ORG,
+    RUN,
     World,
     _pattern,
     ask,
@@ -241,6 +243,8 @@ async def test_an_answer_kept_for_its_answerer_reads_as_answered_privately(
     assert polled.answer == QuestionAnswer(answered_privately=True)
     assert "Decide without it" in polled.next
     assert common._payload(row).outcome == {"answered_privately": True}  # type: ignore[arg-type]
+    # Its holder alone reads it, whatever a reader's check says of its set: none is run.
+    assert await per_item.admitted_answers(ORG, [row]) == frozenset()
     keys = [*HELD_OUTCOME_KEYS, KEPT_FOR, ANSWER_SET]
     assert common._event_payload(done).patch == {"outcome_keys": keys}  # type: ignore[arg-type]
     lines.held = (PERSON,)
@@ -305,6 +309,39 @@ async def test_an_answer_whose_items_the_question_does_not_carry_leaves_the_ques
     assert outcome["text"] == "Pin the image" and ANSWER_SET not in outcome
     whole = await ask(question_id=asked.question_id)
     assert whole.answer is not None and whole.answer.text == "Pin the image"
+
+
+async def test_a_runs_questions_check_their_answers_sets_in_one_read(
+    world: World,  # noqa: F811
+    lines: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `run.get`'s questions check each answer's item set in a read of its own:
+    the sets of every answer listed are checked together, and each answer reads as that
+    check says."""
+    first, second = await ask(), await ask(idempotency_key="second")
+    for asked, set_id in ((first, 9), (second, 11)):
+        lines.answer = Line(set_id, "")
+        await answer(asked.question_id, "b")
+    checked: list[set[int]] = []
+    refuse = per_item.refused_sets
+
+    async def refused_sets(org: str, found: Any) -> frozenset[int]:
+        found = list(found)
+        checked.append({int(r["item_set_id"]) for r in found})
+        return await refuse(org, found)
+
+    async def for_run(org: str, namespace: str, run_id: str, **_: Any) -> list[Any]:
+        return [t for t in world.fake.tasks.values() if t["kind"] == "question"]
+
+    monkeypatch.setattr(per_item, "refused_sets", refused_sets)
+    monkeypatch.setattr(questions, "store", SimpleNamespace(for_run=for_run))
+    lines.refused = frozenset({11})
+    listed = {q.question_id: q.answer for q in await questions.questions_for_run(ORG, NS, RUN)}
+    assert [sets for sets in checked if sets & {9, 11}] == [{9, 11}]
+    shown = listed[first.question_id]
+    assert shown is not None and shown.label == "Float on latest"
+    assert listed[second.question_id] == QuestionAnswer(answered_privately=True)
 
 
 async def test_an_answer_whose_words_are_blacklisted_is_refused_before_anything_is_stored(

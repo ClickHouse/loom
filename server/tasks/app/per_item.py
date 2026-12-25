@@ -134,26 +134,27 @@ def question_outcome(
         return outcome
     holder = str(outcome.get(KEPT_FOR) or "")
     answer = int(outcome.get(ANSWER_SET) or 0)
-    served = labels.holds_line(holder) if holder else not answer or answer in admitted
+    if holder:
+        served = labels.holds_line(holder)
+    else:
+        served = not answer or answer in admitted
     if not served:
         return dict(PRIVATE_ANSWER)
     return {k: v for k, v in outcome.items() if k != ANSWER_SET} if answer else outcome
 
 
 def answer_set(row: Mapping[str, Any]) -> int:
-    """The item set `row`'s answer names (`ANSWER_SET`): 0 for none, and for a task that is
-    no question."""
+    """The item set `row`'s answer names (`ANSWER_SET`) for a reader's check to decide: 0
+    for none, for an answer kept for an identity (`KEPT_FOR`), which `question_outcome`
+    serves to that identity alone, and for a task that is no question."""
     outcome = row.get("outcome")
     if not is_question(row) or not outcome:
         return 0
     if isinstance(outcome, str):
         if ANSWER_SET not in outcome:
             return 0
-        try:
-            outcome = json.loads(outcome)
-        except ValueError:
-            return 0
-    return int(outcome.get(ANSWER_SET) or 0) if isinstance(outcome, dict) else 0
+        outcome = json.loads(outcome)
+    return 0 if outcome.get(KEPT_FOR) else int(outcome.get(ANSWER_SET) or 0)
 
 
 async def admitted_answers(org: str, rows: Iterable[Mapping[str, Any]]) -> frozenset[int]:

@@ -737,7 +737,8 @@ class NotAQuestionInboxError(LoomServerError):
 
 class QuestionAnsweredError(LoomServerError):
     """409 — the question was already answered, or an earlier decision settled it; the
-    answer is the decision `decision_key` in `decision_namespace`. A second answer is not
+    answer is the decision `decision_key` in `decision_namespace`, empty when none was
+    recorded. An answer kept on its question records none. A second answer is not
     recorded: revise that decision instead."""
 
     code = "QUESTION_ANSWERED"

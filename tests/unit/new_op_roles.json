@@ -84,6 +84,7 @@
   {"op": "person.alias_add", "required_role": "org_admin", "scope": "org", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "new"},
   {"op": "person.alias_confirm", "required_role": "viewer", "scope": "org", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "new"},
   {"op": "person.alias_remove", "required_role": "org_admin", "scope": "org", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "new"},
+  {"op": "question.answer", "required_role": "writer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "search.query", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "roster", "dashboard": "named", "doc_page": null, "kind": "changed"},
   {"op": "tracker.contract", "required_role": "viewer", "scope": "deployment", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": "docs/features/tracker/record-contract.md", "kind": "changed"},
   {"op": "tracker.source.add", "required_role": "writer", "scope": "org", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/tracker/record-contract.md", "kind": "changed"},

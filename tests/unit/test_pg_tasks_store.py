@@ -714,7 +714,7 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     named = [uuid.uuid4() for _ in range(3)]
-    asked = [uuid.uuid4() for _ in range(3)]
+    asked = [uuid.uuid4() for _ in range(4)]
 
     def reminder(task_id: uuid.UUID, brief: str) -> dict[str, Any]:
         return {
@@ -724,12 +724,15 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
             "brief": brief,
         }
 
-    def question(task_id: uuid.UUID, poster: str, brief: Any) -> dict[str, Any]:
+    def question(
+        task_id: uuid.UUID, poster: str, brief: Any, outcome: Any = None
+    ) -> dict[str, Any]:
         return {
             "task_id": task_id,
             "kind": QUESTION_KIND,
             "from_subject": poster,
             "brief": json.dumps(brief),
+            "outcome": json.dumps(outcome or {}),
         }
 
     tasks = sorted(
@@ -743,6 +746,9 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
             question(asked[0], "bob", {"addressed_to": "human:alice"}),
             question(asked[1], "bob", {"addressed_to": "process:alice"}),
             question(asked[2], "Alice", {"addressed_to": "human:carl"}),
+            # Holding an answer kept for her, which only its outcome names.
+            question(asked[3], "bob", {"addressed_to": "human:bob"}, {"kept_for": "alice"}),
+            question(uuid.uuid4(), "bob", {"addressed_to": "human:bob"}, {"kept_for": "carl"}),
             question(uuid.uuid4(), "bob", {"addressed_to": "alice"}),
             question(uuid.uuid4(), "bob", {"addressed_to": "human:bob"}),
             question(uuid.uuid4(), "bob", ["human:alice"]),
@@ -775,7 +781,7 @@ async def test_the_user_erasure_deletes_the_reminders_and_questions_naming_the_u
     monkeypatch.setattr(steps_pg.settings, "pg_erasure_page_rows", 2)
     monkeypatch.setattr(pg, "dedicated", dedicated)
     monkeypatch.setattr(steps_pg, "_mark_step", mark)
-    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice", "a\x00"]) == 6
+    assert await steps_pg.delete_pg_tasks_by_user(ORG, ["alice", "a\x00"]) == 7
     assert sorted(deleted) == sorted(named + asked) and marked == [ORG]
     # One pass over both kinds, each page after the last one's final id.
     ids = [t["task_id"] for t in tasks]

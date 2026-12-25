@@ -1673,16 +1673,16 @@ The decision carries `question_id`, whom the question was for, and how the answe
 `http` otherwise. A `dashboard` or `cli` answer settles later questions; the others do not, unless
 `LOOM_QUESTION_PRECEDENT_FROM_AGENTS` is on.
 
-| Refusal                                                                                                   | Answer                                                                |
-| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| Not a writer of the namespace the body names, such as the inbox's own                                     | 403 `AUTH_INSUFFICIENT`, before the handler runs                      |
-| Not a writer of the inbox's namespace, the body naming another, or not a question                         | 404, as for a missing question                                        |
-| Already answered                                                                                          | 409 `QUESTION_ANSWERED`, with `decision_key` and `decision_namespace` |
-| Dismissed                                                                                                 | 409 `QUESTION_DISMISSED`                                              |
-| Another answer is being recorded                                                                          | 409 `PRECONDITION_FAILED`; retry                                      |
-| `choice` names no option, or `other` without `text`                                                       | 422                                                                   |
-| The answer matches a blacklist pattern                                                                    | 422 `BLACKLISTED`; the question stays open                            |
-| An agent's answer to a decided question, where the [review rule](memory/writing.md#the-review-rule) is on | 409 `KEY_HOLDS_FACT`; the question stays open                         |
+| Refusal                                                                                                   | Answer                                                                                                            |
+| --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Not a writer of the namespace the body names, such as the inbox's own                                     | 403 `AUTH_INSUFFICIENT`, before the handler runs                                                                  |
+| Not a writer of the inbox's namespace, the body naming another, or not a question                         | 404, as for a missing question                                                                                    |
+| Already answered                                                                                          | 409 `QUESTION_ANSWERED`, with `decision_key` and `decision_namespace`, empty when the answer recorded no decision |
+| Dismissed                                                                                                 | 409 `QUESTION_DISMISSED`                                                                                          |
+| Another answer is being recorded                                                                          | 409 `PRECONDITION_FAILED`; retry                                                                                  |
+| `choice` names no option, or `other` without `text`                                                       | 422                                                                                                               |
+| The answer matches a blacklist pattern                                                                    | 422 `BLACKLISTED`; the question stays open                                                                        |
+| An agent's answer to a decided question, where the [review rule](memory/writing.md#the-review-rule) is on | 409 `KEY_HOLDS_FACT`; the question stays open                                                                     |
 
 `text` sent with an option's id is named in `ignored_args` and stored nowhere. Where the namespace's review rule is on,
 an answer from a writer who is not a person, such as an agent's, is stored as a proposed decision, like any
@@ -1847,7 +1847,7 @@ answer `withheld`, `withheld_from_readers` and `applied`.
 - **Erasure.** A kept question goes with its person: a user erasure deletes it and its events, as it does a question
   addressed to them, even when their personal agent asked it. An answer kept on the question goes with the question: a
   user erasure of its asker, addressee or person deletes it. An answer kept in your own scope names you in the
-  outcome's `kept_for`, and your own user erasure does not reach it when you are neither the asker nor the addressee.
+  outcome's `kept_for`, and your own user erasure deletes the question with it.
 - **During an upgrade**, a question or an answer that carries a document is refused 503 `rollout_incomplete` until
   every live process runs this release, and nothing is stored ([rolling upgrades](../architecture/rolling-upgrades.md)).
 

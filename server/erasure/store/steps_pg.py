@@ -151,7 +151,7 @@ from server.memory.domain.pg_followers import (
 )
 from server.settings import settings
 from server.tasks.domain import outbox
-from server.tasks.domain.questions import QUESTION_KIND
+from server.tasks.domain.questions import KEPT_FOR, QUESTION_KIND
 from server.tasks.domain.reminders import REMINDER_KIND
 
 log = logging.getLogger(__name__)
@@ -2936,12 +2936,14 @@ _DELETE_TASKS = (
     "RETURNING status = 'in_progress' AS leased"
 )
 # A user's tasks are the reminders whose brief names one of their accounts and the
-# questions addressed to them in the brief, posted by their token or kept for them. Both
-# kinds are reserved, so the kind alone finds them: read through tasks_reminders_questions,
-# a page at a time, and matched here as `predicates.PERSON_TASKS` matches them. The kinds
-# are written into the statements, so the partial index serves their generic plans.
+# questions addressed to them in the brief, posted by their token, kept for them or holding
+# an answer kept for them. Both kinds are reserved, so the kind alone finds them: read
+# through tasks_reminders_questions, a page at a time, and matched here as
+# `predicates.PERSON_TASK_ROWS` matches them. A Postgres task is one row, so deleting it
+# deletes its answer too. The kinds are written into the statements, so the partial index
+# serves their generic plans.
 _PERSON_TASKS = (
-    "SELECT task_id, kind, brief, from_subject, readers FROM loom.tasks WHERE org = $1 "
+    "SELECT task_id, kind, brief, from_subject, readers, outcome FROM loom.tasks WHERE org = $1 "
     f"AND kind IN ('{REMINDER_KIND}', '{QUESTION_KIND}')"
 )
 # The first page and the next ones are separate statements, as for _TASK_PAGE: an optional
@@ -2962,23 +2964,23 @@ async def _task_pages(conn: Any, first: str, following: str, *keys: Any) -> Asyn
         page = await conn.fetch(following, *keys, limit, page[-1]["task_id"])
 
 
-def _brief_value(brief: str, key: str) -> Any:
+def _json_value(text: str, key: str) -> Any:
     try:
-        return json.loads(brief).get(key)
+        return json.loads(text).get(key)
     except (ValueError, AttributeError):
         return None
 
 
 def names_the_user(spellings: Sequence[str]) -> Callable[[Mapping[str, Any]], bool]:
-    """Whether a reminder or question task (its `kind`, `brief`, `from_subject` and
-    `readers`) names the user under one of their lower-cased `spellings`: a reminder whose
-    brief names one of their accounts, a question addressed to them, posted by their token
-    or kept for them."""
+    """Whether a reminder or question task (its `kind`, `brief`, `from_subject`, `readers`
+    and `outcome`) names the user under one of their lower-cased `spellings`: a reminder
+    whose brief names one of their accounts, a question addressed to them, posted by their
+    token, kept for them or holding an answer kept for them (`KEPT_FOR`)."""
     wanted, actors = frozenset(spellings), frozenset(label_actors(spellings))
 
     def names(row: Mapping[str, Any]) -> bool:
         if row["kind"] == REMINDER_KIND:
-            accounts = _brief_value(row["brief"], "accounts")
+            accounts = _json_value(row["brief"], "accounts")
             return isinstance(accounts, list) and any(
                 a in wanted for a in accounts if isinstance(a, str)
             )
@@ -2986,7 +2988,10 @@ def names_the_user(spellings: Sequence[str]) -> Callable[[Mapping[str, Any]], bo
             return True
         if not wanted.isdisjoint(row.get("readers") or ()):
             return True
-        addressed = _brief_value(row["brief"], "addressed_to")
+        kept_for = _json_value(row["outcome"], KEPT_FOR)
+        if isinstance(kept_for, str) and kept_for.lower() in wanted:
+            return True
+        addressed = _json_value(row["brief"], "addressed_to")
         return isinstance(addressed, str) and addressed in actors
 
     return names
@@ -3038,9 +3043,9 @@ async def delete_pg_tasks_by_namespace(org: str, namespace: str | Sequence[str])
 
 
 async def delete_pg_tasks_by_user(org: str, spellings: Sequence[str]) -> int:
-    """The reminder tasks whose brief names the user under any of their `spellings` and the
-    questions addressed to them or posted by their token, in every namespace of the org,
-    page by page. The tasks' events stay: they hold no brief and no question text."""
+    """The reminder and question tasks that name the user under any of their `spellings`
+    (`names_the_user`), in every namespace of the org, page by page. The tasks' events
+    stay: they hold no brief and no question text."""
     if pg.unstorable(org):
         return 0
     removed = 0

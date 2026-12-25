@@ -1267,9 +1267,8 @@ readers of the namespace that owns the question's inbox.
   `{"answered_privately": true}` (`per_item.question_outcome`, with the sets
   `per_item.admitted_answers` admits), and the poll's answer as `answered_privately` with
   no choice, text, note or time; a reader it serves reads the outcome without
-  `answer_set`. `answer_set` is how a pass that finds rows by their items reaches an
-  answer the row's line does not carry, and the rollback check matches it. An answer that
-  carries no item records its decision as before. `question.answer` takes `dry_run`
+  `answer_set`, and the rollback check matches `answer_set`. An answer that carries no
+  item records its decision as before. `question.answer` takes `dry_run`
   (hidden on MCP), which answers `withheld` and stores nothing; the dashboard's answer
   dialog sends it once when it opens. A task read answers `kept_for_you` on a task whose
   line is kept for the caller, so the Tasks page and `loom questions` say where a kept
@@ -1295,7 +1294,10 @@ readers of the namespace that owns the question's inbox.
   or posted by their token (`predicates.QUESTION_PEOPLE` and its Postgres twin): a
   personal agent's question kept for its person goes with that person. Its events, whose
   `readers` name the person too, go with the user's own events
-  (`predicates.TASK_EVENT_PEOPLE`).
+  (`predicates.TASK_EVENT_PEOPLE`). An answer kept for its answerer names them only in
+  the answered version's `kept_for`: the step reads those questions
+  (`predicates.QUESTION_KEPT_FOR`) and deletes every version by id, so the question does
+  not read as open again, and the census counts the answered versions.
 
 ## One current version per key
 

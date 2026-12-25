@@ -182,6 +182,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "ops.incidents",
             "org.issuers.set",
             "org.sso.set",
+            "question.answer",
             "search.query",
             "tracker.contract",
             "tracker.source.add",

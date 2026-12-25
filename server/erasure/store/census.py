@@ -51,7 +51,7 @@ from server.erasure.store.predicates import (
     NS_EQ,
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
-    PERSON_TASKS,
+    PERSON_TASK_ROWS,
     PROPOSAL_NS_EQ,
     RECEIPT_READER_UP_TO,
     REPORT_PERSON,
@@ -776,9 +776,10 @@ _CENSUS: tuple[Substrate, ...] = (
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace. Its user axis is the
     # reminder task, whose brief names the accounts that should act, and the question,
-    # addressed to a person, posted by their token or kept for them; and the events the
-    # user's calls logged, with every event of a question kept for them.
-    Substrate("loom.tasks", PERSON_TASKS, "tasks.delete", "tasks.person_delete"),
+    # addressed to a person, posted by their token, kept for them or holding an answer
+    # kept for them; and the events the user's calls logged, with every event of a
+    # question kept for them.
+    Substrate("loom.tasks", PERSON_TASK_ROWS, "tasks.delete", "tasks.person_delete"),
     Substrate("loom.task_events", TASK_EVENT_PEOPLE, "tasks.delete", "tasks.delete"),
     Substrate("loom.agent_runs", UID, "agent_runs.delete", "agent_runs.delete"),
     # A run's live state: in the user scope the rows of the user's runs, by user id or by

@@ -6,8 +6,9 @@ No question text goes into a task event's `patch`, `note` or `reason`, and the t
 no answerer: its `outcome` keeps `ANSWER_OUTCOME_KEYS`, and the answer's `done` event and
 `last_actor` name `ANSWER_ACTOR`. The one identity an outcome may name is the one an
 answer is kept for (`KEPT_FOR`), which is its answerer. User erasure reaches a question by
-its brief, poster and readers, never by an event's actor. A served answer reads the
-decision record version the answer wrote (`answer_view`).
+its brief, poster and readers, and by the identity its answer is kept for, never by an
+event's actor. A served answer reads the decision record version the answer wrote
+(`answer_view`).
 
 A question asked after a per-item read is stored with the line of those reads
 (`labels.line_label`, judged for the readers of the inbox's owner namespace): a kept one
@@ -27,7 +28,7 @@ import asyncio
 import json
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from typing import Any, Final, cast
 
@@ -907,7 +908,10 @@ def _next(status: str, question_id: str, inbox: str, answer: QuestionAnswer | No
 
 
 async def answer_view(
-    task: TaskRow, brief: Brief, versions: Mapping[str, DecisionRow] | None = None
+    task: TaskRow,
+    brief: Brief,
+    versions: Mapping[str, DecisionRow] | None = None,
+    admitted: Collection[int] | None = None,
 ) -> QuestionAnswer | None:
     """The answer of a closed question, as served: the choice and the decision's address
     from the task's outcome, the rest from the decision record version the answer wrote
@@ -916,13 +920,14 @@ async def answer_view(
     the label of an `other` answer, the text, the note and the answerer ''. `versions`:
     the versions a caller read already, by record id. An answer that carries items is
     served from the task (`HELD_OUTCOME_KEYS`), and as answered privately alone to a
-    reader it does not serve (`per_item.question_outcome`) and to one the row's line
-    leaves out, which a retry of the ask's key, reading its question by the key alone,
-    may be."""
+    reader it does not serve (`per_item.question_outcome`, with the answer sets
+    `admitted` a caller read already for its rows) and to one the row's line leaves out,
+    which a retry of the ask's key, reading its question by the key alone, may be."""
     if task["status"] != "done":
         return None
     org = str(task["org"])
-    admitted = await per_item.admitted_answers(org, (task,))
+    if admitted is None:
+        admitted = await per_item.admitted_answers(org, (task,))
     outcome = per_item.question_outcome(task, _loads(task.get("outcome"), {}), admitted)
     held = _answer_on_question(outcome)
     if outcome.get("answered_privately") or (held and await per_item.left_out(org, task)):
@@ -1338,7 +1343,7 @@ async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[Question
     """The questions a run asked that the caller is served (`per_item.listed`), newest
     first: those whose inbox belongs to the run's namespace, and those in another
     namespace the caller reads. The answers' decisions are read once per decision
-    namespace, and each namespace is checked once."""
+    namespace, each namespace is checked once, and the answers' item sets once."""
     rows = await per_item.listed(
         org, lambda left: store.for_run(org, run_ns, run_id, limit=RUN_QUESTIONS, left=left)
     )
@@ -1365,6 +1370,7 @@ async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[Question
         *(decision_versions(org, ns, sorted(pairs)) for ns, pairs in refs.items() if ns in readable)
     )
     versions: dict[str, DecisionRow] = {rid: v for part in found for rid, v in part.items()}
+    admitted = await per_item.admitted_answers(org, [r for r, _ in kept])
     now = utc_now()
     out = []
     for r, brief in kept:
@@ -1380,7 +1386,7 @@ async def questions_for_run(org: str, run_ns: str, run_id: str) -> list[Question
                 addressed_to=str(r.get("q_addressed_to") or brief.addressed_to),
                 asked_at=iso_utc_ms(r.get("created_at")),
                 deadline=iso_utc_ms(r.get("deadline")),
-                answer=await answer_view(r, brief, versions),
+                answer=await answer_view(r, brief, versions, admitted),
             )
         )
     return out
