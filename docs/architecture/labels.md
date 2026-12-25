@@ -752,10 +752,11 @@ evidence, so it adds no statement to the cached reads. An entry lapses when:
 The same rule over the primitives before and after a change (`label_scope.with_change`,
 `newly_lapsed`) names the entries the change would lapse. A dry run reads it
 (`namespace_labels.lapse_preview`): `grants.revoke` with `dry_run` for `everyone` or
-`public`, the default label's dry run, and `code.repo.set_access`'s dry run of a change
-that adds or drops `public` in a repository's audience grants, over the repository and
-each branch that takes its readers. A preview reads the summary entries that name
-the namespaces the change reaches, or those of the targets it changes, at most
+`public`, the dry run of a grant to `public`, whose confirm hashes the entries
+(`lapse_entries`), the default label's dry run, and `code.repo.set_access`'s dry run of
+a change that adds or drops `public` in a repository's audience grants, over the
+repository and each branch that takes its readers. A preview reads the summary entries
+that name the namespaces the change reaches, or those of the targets it changes, at most
 `ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
 that meets the bound logs the org and refuses 503 rather than undercount; only an org
 past `label_removals_max`, whose rows with an entry every read already hides, meets it.

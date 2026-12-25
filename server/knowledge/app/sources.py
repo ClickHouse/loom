@@ -1776,10 +1776,8 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
     current operator's (`crawl_sources.require_operator`); a crawl source is never owned.
     A worker source shows none of its private details, and whether the caller owns a
     source worker's registration is `_worker_registration`'s answer."""
-    if domain.is_worker_source(src):
-        return False, False
-    if src.credential_mode == "shared":
-        return False, True
+    if domain.is_worker_source(src) or src.credential_mode == "shared":
+        return False, _details_for_any_reader(src)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import require_operator
 
@@ -1806,6 +1804,12 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
             return True, True
         except Exception:  # noqa: BLE001 — unverifiable personal-source details stay private
             return True, False
+
+
+def _details_for_any_reader(src: KnowledgeSource) -> bool:
+    """Whether every reader of `src`'s namespace is shown its private details, as for a
+    shared source, whose details are the namespace's, and never a worker source."""
+    return src.credential_mode == "shared" and not domain.is_worker_source(src)
 
 
 async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
@@ -2287,6 +2291,30 @@ async def _fill_coverage(
     for src, entry in zip(found, entries, strict=True):
         shown = covered[src.name]
         entry.progress, entry.last_good_pass = shown.progress, shown.last_good_pass
+
+
+async def source_syncs(org: str, namespace: str) -> list[tuple[str, str, KnowledgeSourceSync]]:
+    """Each source of the namespace by name, with its kind and the sync block
+    `knowledge.source.list` shows a reader who owns none of them: a shared source's last
+    pass, an assigned source's turn, and nothing of a source whose state is its owner's or
+    its operator's."""
+    found = await store.list_sources(org, namespace)
+    states = await store.read_states(org, namespace, {s.name: s.source_id for s in found})
+    lists = await exclusion_store.read(org, namespace, [s.name for s in found])
+    now = utc_now()
+    out = []
+    for s in found:
+        state = states.get(s.name)
+        sync = _shown_sync(
+            s,
+            state,
+            _state_detail(state),
+            now,
+            details=_details_for_any_reader(s),
+            excluded=_exclusions(s, lists.get(s.name)),
+        )
+        out.append((s.name, domain.wire_kind(s), sync))
+    return out
 
 
 async def _governance(

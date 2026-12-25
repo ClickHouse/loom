@@ -777,6 +777,13 @@ _BOT_THREADS = (
     "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
     f"keep. {_NO_WORKAROUND}"
 )
+_PUBLIC_GRANT = (
+    "A collection admin who is also an org admin grants a collection to public, as viewer, "
+    "after a dry run, with the SDK CLI: `loom call grants.create org=<org> "
+    "namespace=<collection> subject=public role=viewer dry_run:=true` prints what the grant "
+    "opens and its preview_sha256, then the same call with `preview_sha256=<hash>` in place "
+    f"of `dry_run:=true` grants it. Tell the user which collection to open. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
@@ -897,8 +904,10 @@ _PERSON_FIELD_INSTEAD = {
     ),
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
-# export's `scope_type` is refused only for a person's words and items.
+# export's `scope_type` is refused only for a person's words and items, and a grant's
+# `subject` only for `public`.
 _OP_FIELD_INSTEAD = {
+    ("grants.create", "subject"): _PUBLIC_GRANT,
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "
         "items and exports them on the Erasures tab of Holds and erasures in the dashboard "
