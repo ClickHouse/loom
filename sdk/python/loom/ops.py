@@ -3036,6 +3036,7 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=300,
+        replays=False,
     ),
     "erasure.list": OpSpec(
         "erasure.list",

@@ -63,6 +63,7 @@ class Record:
         self.rows: dict[tuple[str, str], dict[str, str]] = {}
         self.marker_reads = 0
         self.reads = 0  # statements that read record rows
+        self.limits: list[int] = []  # the rows each of them asked for
         # The person row: the identifiers the preview was asked for, hashed.
         self.person: speaker_added.PersonRecord | None = speaker_added.PersonRecord(
             at=SAID,
@@ -85,6 +86,7 @@ class Record:
         """Every namespace's rows of `kind` in (namespace, key) order after `after`."""
         assert (org, preview_id) == (ORG, PREVIEW)
         self.reads += 1
+        self.limits.append(limit)
         rows = sorted(
             (ns, key, value)
             for (k, ns), held in self.rows.items()
@@ -279,7 +281,8 @@ async def test_a_section_pages_through_the_record_in_namespace_and_key_order(
 ) -> None:
     """A page ends at `limit` record rows and names the last one; the next page starts
     after it, crossing into the next namespace. The record is read across its namespaces
-    in one statement a batch, and a namespace it no longer holds serves nothing."""
+    in one statement a batch of the rows the page has room for and one past them, and a
+    namespace it no longer holds serves nothing: its rows take another statement."""
     record.marked = {"sales", "support"}
     for ns, uri in (("legal", "x"), ("sales", "a"), ("sales", "b"), ("support", "c")):
         record.put(speaker_items.PREVIEW_DOC, ns, uri, {"turns": []})
@@ -292,10 +295,10 @@ async def test_a_section_pages_through_the_record_in_namespace_and_key_order(
     assert p.unchecked == ("legal",)
     first, after = await pe.page(p, "items", None, 2)
     assert [r["source_uri"] for r in first] == ["a", "b"] and after == {"ns": "sales", "key": "b"}
-    assert record.reads == 1
+    assert record.limits == [3, 1]
     second, after = await pe.page(p, "items", after, 2)
     assert [r["source_uri"] for r in second] == ["c"] and after is None
-    assert record.reads == 2
+    assert record.limits == [3, 1, 3]
 
 
 async def test_a_derived_row_found_in_two_namespaces_is_served_once(
@@ -680,10 +683,18 @@ async def test_a_page_of_items_ends_at_the_byte_budget_holding_passages_alone(
     # 12 bytes an item: the third crosses 30 and ends the page.
     assert [r["source_uri"] for r in rows] == uris[:3]
     assert after == {"ns": "sales", "key": "doc-02"}
-    assert loads == [pe.LOAD_PAGE]
+    assert loads == [speaker_added.PAGE]
     monkeypatch.setattr(pe.settings, "erasure_export_conversation_max_bytes", 1 << 20)
     rows, after = await pe.page(p, "items", after, 100)
     assert [r["source_uri"] for r in rows] == uris[3:] and after is None
+    # A page with room for two rows reads two record rows and one past them, and loads
+    # the two documents alone.
+    loads.clear()
+    record.limits.clear()
+    rows, after = await pe.page(p, "items", None, 2)
+    assert [r["source_uri"] for r in rows] == uris[:2]
+    assert after == {"ns": "sales", "key": "doc-01"}
+    assert record.limits == [3] and loads == [2]
 
 
 async def test_a_person_export_answers_the_person_sections_and_records_no_identifier(

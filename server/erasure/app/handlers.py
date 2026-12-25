@@ -675,7 +675,7 @@ async def _export_agent_events(
     rows = await erasure_exports.export_agent_events(
         org, scope_type, scope_value, limit=limit + 1, shown=shown, after=after, as_of=as_of
     )
-    return _page(rows, limit, erasure_exports.EVENT_KEY)
+    return _page(rows, limit, erasure_exports.LEDGER_KEY)
 
 
 def _recorded_scope(org: str, scope_type: str, scope_value: str) -> str:
@@ -707,10 +707,12 @@ async def _export_audit_log(
     shown: erasure_exports.Shown,
     after: Sequence[Any] | None = None,
     as_of: datetime | None = None,
+    earlier: Sequence[str] = (),
 ) -> _KeyPage:
     """Audit rows about this subject. A namespace scope filters by tag, each name of a
     list's; user_id scope filters by substring over the JSON `subject` blob (no native
-    user_id column) — coarse but adequate for an export."""
+    user_id column) — coarse but adequate for an export — less the rows naming one of
+    `earlier`, the user ids read before it."""
     if scope_type != "user_id":
         rows = await erasure_exports.export_audit_namespaces(
             org,
@@ -722,9 +724,15 @@ async def _export_audit_log(
         )
     else:
         rows = await erasure_exports.export_audit_by_subject_substring(
-            org, scope_value, limit=limit + 1, shown=shown, after=after, as_of=as_of
+            org,
+            scope_value,
+            limit=limit + 1,
+            shown=shown,
+            after=after,
+            as_of=as_of,
+            earlier=earlier,
         )
-    return _page(rows, limit, erasure_exports.EVENT_KEY)
+    return _page(rows, limit, erasure_exports.AUDIT_KEY)
 
 
 async def _as_the_caller_reads(
@@ -752,10 +760,11 @@ async def _as_the_caller_reads(
 
 
 async def _user_rows(
-    export: _Export, section: str, scope_type: str, scope_value: str, after: Sequence[Any] | None
+    export: _Export, section: str, subject: int, after: Sequence[Any] | None
 ) -> _KeyPage:
-    """One page of a per-user section within one subject."""
+    """One page of a per-user section within the subject at index `subject`."""
     org, limit, shown = export.org, export.limit, export.shown
+    scope_type, scope_value = export.subjects[subject]
     if section == "memory":
         return await _export_memory(
             org,
@@ -780,8 +789,17 @@ async def _user_rows(
         )
         ledger, _ = await _as_the_caller_reads(org, rows, [])
         return ledger, last
+    # A row whose subject names several of a person's user ids (or one id inside
+    # another) is served under the first of them alone.
     rows, last = await _export_audit_log(
-        org, scope_type, scope_value, limit=limit, shown=shown, after=after, as_of=export.as_of
+        org,
+        scope_type,
+        scope_value,
+        limit=limit,
+        shown=shown,
+        after=after,
+        as_of=export.as_of,
+        earlier=[value for _type, value in export.subjects[:subject]],
     )
     _, audited = await _as_the_caller_reads(org, [], rows)
     return audited, last
@@ -792,8 +810,8 @@ _SECTION_KEYS: dict[str, erasure_exports.Key] = {
     "knowledge": erasure_exports.KNOWLEDGE_KEY,
     "conversations": erasure_exports.CONVERSATION_KEY,
     "conversation_threads": erasure_exports.THREAD_KEY,
-    "agent_events": erasure_exports.EVENT_KEY,
-    "audit_log": erasure_exports.EVENT_KEY,
+    "agent_events": erasure_exports.LEDGER_KEY,
+    "audit_log": erasure_exports.AUDIT_KEY,
 }
 
 
@@ -815,10 +833,7 @@ async def _user_page(export: _Export, section: str, after: Mapping[str, Any] | N
         return {"k": last} if export.person is None else {"u": values[i], "k": last}
 
     while i < len(values):
-        scope_type, scope_value = export.subjects[i]
-        rows, last = await _user_rows(
-            export, section, scope_type, scope_value, key.load(raw) if raw else None
-        )
+        rows, last = await _user_rows(export, section, i, key.load(raw) if raw else None)
         if last is not None:
             return rows, position(i, key_json(last))
         i, raw = i + 1, []

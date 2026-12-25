@@ -15857,7 +15857,7 @@ var operationPolicies = map[string]operationPolicy{
 	"entity.decide":                          {idempotent: true, readOnly: false, replays: false},
 	"entity.history":                         {idempotent: true, readOnly: true, replays: true},
 	"entity.suggestions":                     {idempotent: true, readOnly: false, replays: false},
-	"erasure.export":                         {idempotent: true, readOnly: false, replays: true},
+	"erasure.export":                         {idempotent: true, readOnly: false, replays: false},
 	"erasure.list":                           {idempotent: true, readOnly: true, replays: true},
 	"erasure.request":                        {idempotent: true, readOnly: false, replays: true},
 	"erasure.speaker_preview":                {idempotent: true, readOnly: false, replays: false},

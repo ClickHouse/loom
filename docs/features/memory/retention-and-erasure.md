@@ -1467,13 +1467,18 @@ section alone; each row is in one page once. `conversations`, `items`, `derived_
 `decisions` and `added_rows` also end a page once its text passes
 `LOOM_ERASURE_EXPORT_CONVERSATION_MAX_BYTES`, the row that crosses it included. Every
 page answers `as_of`, the first page's read: no row of `conversations`, `agent_events`,
-`audit_log` or `read_receipts` stamped after it is in any page. The other sections read
-the rows held when each page is read, past the last row of the page before, so a row
-written meanwhile past that position is exported. A page of `memory`, `knowledge`,
-`conversations`, `conversation_threads` or `read_receipts` starts where the page before
-ended in its table's sort key. `agent_events` and `audit_log` are read newest first, which
-is not their tables' order, so each of their pages sorts the scope's rows older than its
-position: a walk of a large ledger in small pages reads it many times over.
+`audit_log` or `read_receipts` stamped after it is in any page. Those sections read
+stamped rows that are only ever added, so `as_of` cuts them where the first page stood.
+The other sections (`memory`, `knowledge`, `conversation_threads` and a person's
+sections) export each row as Loom holds it when its page is read, past the last row of
+the page before: a memory's or a thread's head (under the Postgres memory authority the
+head row alone, which keeps no earlier state), a chunk, a document's current text. Read
+as of `as_of`, they would need a state the head no longer holds, and would serve a value
+deleted or erased between pages; read now, such a row is not exported. A write never
+moves a row's key, so each row held for the whole walk is exported once, and a row
+written meanwhile past the position is exported too. Every section reads in its table's
+sort key, and a page starts where the page before ended in it, so a walk reads each row
+of its range about once: a namespace's rows, or for a `user_id` scope the org's.
 
 A client walks the sections one after another, and sends with each continuation, as
 `last_cursor`, the `cursor` of its call before. A continuation is refused 422

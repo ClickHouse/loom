@@ -509,6 +509,10 @@ async def _exports(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_exports.export_knowledge(ORG, "user_id", "u", limit=100, ch=ch)
     await erasure_exports.export_audit_namespaces(ORG, ["n"], limit=100, ch=ch)
     await erasure_exports.export_audit_by_subject_substring(ORG, "alice", limit=100, ch=ch)
+    # A person's later user id, less the rows naming an earlier one.
+    await erasure_exports.export_audit_by_subject_substring(
+        ORG, "alice.r", limit=100, earlier=["alice"], ch=ch
+    )
 
 
 # A sort-key value of each cursor parameter type the refusal capture binds.

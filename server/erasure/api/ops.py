@@ -88,6 +88,10 @@ erasure_export = Operation(
     output_model=ErasureExportOutput,
     handler=handle_erasure_export,
     idempotent=True,
+    # A page holds the subject's rows (a person's passages and identifiers): a replay kept
+    # in loom.idempotency would outlive their erasure. A retry reads the page again from
+    # its cursor.
+    replays=False,
     required_role=Role.ADMIN,
     audit=True,
     # A first page reads each section of its scope in turn, seven or for a person up to

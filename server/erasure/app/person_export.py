@@ -25,8 +25,9 @@ Each section walks the record in (namespace, key) order (`_walk`). A page holds
 `section_limit` served rows, or ends at the row whose text passes the export's byte
 budget (`erasure_export_conversation_max_bytes`); a recorded row that serves nothing (left
 out, unreadable, gone since) takes no place on it, so only a walk's last page is short,
-and it can be empty. Text is loaded `LOAD_PAGE` rows at a time, and of a document only
-the passages are kept. A namespace of the request the record no longer holds is
+and it can be empty. A read of the record takes no more rows than the page has room for,
+their text is loaded `speaker_added.PAGE` rows at a time, and of a document only the
+passages are kept. A namespace of the request the record no longer holds is
 `unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`) and
 carried by its cursors. The person's upstream ids are answered as hashes with their
 steps, never in clear, and the fixed words of the requester's view close the export, the
@@ -73,9 +74,8 @@ from server.memory.domain.lineage import MemoryKey
 from server.operations.base import Role
 from server.settings import settings
 
-LOAD_PAGE: Final = 20  # not a setting: rows whose text one read loads, as the preview does
-# not a setting: recorded rows one read of the record carries, one past them saying more
-# follow
+# not a setting: recorded rows one read of the record carries at most, one past them
+# saying more follow
 _BATCH: Final = speaker_items.WRITE_PAGE - 1
 _GONE: Final = (
     "This preview's record holds none of these namespaces: a preview is kept 90 days. "
@@ -264,14 +264,16 @@ async def _walk(
     """A page of a section: the rows `serve` makes of the recorded rows `read` answers
     past `after`, until the page holds `limit` rows or its text reaches the byte budget
     with the row that crosses it, the position at the recorded row of the last row
-    served."""
+    served. Each read takes at most the rows the page has room for, so a page that
+    needs one more row reads and loads one."""
     budget = settings.erasure_export_conversation_max_bytes
     out: list[dict[str, Any]] = []
     size = 0
     while True:
-        batch = list(await read(after, _BATCH + 1))
-        more = len(batch) > _BATCH
-        del batch[_BATCH:]
+        want = min(_BATCH, limit - len(out))
+        batch = list(await read(after, want + 1))
+        more = len(batch) > want
+        del batch[want:]
         async with aclosing(serve(batch)) as served:
             async for i, row in served:
                 out.append(row)
@@ -315,12 +317,12 @@ def _selected(p: Person, ns: str, uri: str) -> frozenset[str] | None:
 
 async def _items(p: Person, batch: Sequence[Recorded]) -> Served:
     """The batch's documents the request keeps, each with the person's passages in its
-    current text, `LOAD_PAGE` loaded at a time and only their passages kept; a document
-    the store no longer holds is left out."""
+    current text, `speaker_added.PAGE` loaded at a time and only their passages kept; a
+    document the store no longer holds is left out."""
     # person-only: an admin's export of a person serves the person's turns in the text
     kept = [(i, r) for i, r in enumerate(batch) if _selected(p, r[0], r[1]) != frozenset()]
-    for start in range(0, len(kept), LOAD_PAGE):
-        chunk = kept[start : start + LOAD_PAGE]
+    for start in range(0, len(kept), speaker_added.PAGE):
+        chunk = kept[start : start + speaker_added.PAGE]
         loaded = await _loaded(p, [r for _i, r in chunk])
         for i, (ns, uri, v) in chunk:
             if (d := loaded.get((ns, uri))) is not None:
@@ -390,7 +392,7 @@ async def _derived(
 ) -> Served:
     """The derived rows (`derived_rows`) or the quoting decisions (`decisions`) of the
     batch, each under the first exported namespace whose items it was found from, so a
-    row is served once, its text read `LOAD_PAGE` rows at a time."""
+    row is served once, its text read `speaker_added.PAGE` rows at a time."""
     holders = await speaker_items.preview_holders(
         p.org, p.preview_id, speaker_items.PREVIEW_DERIVED, [key for _n, key, _v in batch]
     )
@@ -406,8 +408,8 @@ async def _derived(
             wanted = kind in DERIVED_KINDS and basis in ("quotes", "names")
         if wanted and await may(_target(key, v)):
             reached.append((i, key, v))
-    for start in range(0, len(reached), LOAD_PAGE):
-        chunk = reached[start : start + LOAD_PAGE]
+    for start in range(0, len(reached), speaker_added.PAGE):
+        chunk = reached[start : start + speaker_added.PAGE]
         if section == "decisions":
             rows = await _decision_rows(p, chunk)
         else:
@@ -544,15 +546,15 @@ class _Shadows:
 
 async def _added(p: Person, batch: Sequence[Recorded]) -> Served:
     """The batch's added rows the request keeps, as `speaker_added.exported` reads them
-    `LOAD_PAGE` at a time."""
+    `speaker_added.PAGE` at a time."""
     left = set(p.scope.added_left_out)
     kept = [
         (i, r)
         for i, r in enumerate(batch)
         if f"{r[0]}/{r[1]}" not in left and r[2].get("label") != _COVERED
     ]
-    for start in range(0, len(kept), LOAD_PAGE):
-        chunk = kept[start : start + LOAD_PAGE]
+    for start in range(0, len(kept), speaker_added.PAGE):
+        chunk = kept[start : start + speaker_added.PAGE]
         at = {(ns, key): i for i, (ns, key, _v) in chunk}
         for row in await speaker_added.exported(p.org, [r for _i, r in chunk], p.forms):
             yield at[(row["namespace"], row["key"])], row

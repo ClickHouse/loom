@@ -158,7 +158,7 @@ module ClickHouse
         "entity.decide" => OpSpec.new("entity.decide", "entity", "decide", true, false, "admin", "experimental", %w[audience org namespace decision entity other keep decision_id reason dry_run allow_identifier_mismatch allow_unknown include_per_item].freeze, %w[org namespace decision].freeze, false),
         "entity.history" => OpSpec.new("entity.history", "entity", "history", true, true, "viewer", "experimental", %w[audience reply_chars reply_offset reply_item_offset reply_set org namespace entity prefix decided_by gate_reason exclude_restored exclude_decided include_revoked only limit cursor include_per_item].freeze, %w[org namespace].freeze),
         "entity.suggestions" => OpSpec.new("entity.suggestions", "entity", "suggestions", true, false, "admin", "experimental", %w[audience org namespace kind state limit cursor include_per_item].freeze, %w[org namespace].freeze, false),
-        "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[audience org scope_type scope_value requester include_tombstoned section_limit cursor last_cursor include_per_item].freeze, %w[org scope_type scope_value requester].freeze),
+        "erasure.export" => OpSpec.new("erasure.export", "erasure", "export", true, false, "admin", "stable", %w[audience org scope_type scope_value requester include_tombstoned section_limit cursor last_cursor include_per_item].freeze, %w[org scope_type scope_value requester].freeze, false),
         "erasure.list" => OpSpec.new("erasure.list", "erasure", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org limit status cursor person_email].freeze, %w[org].freeze),
         "erasure.request" => OpSpec.new("erasure.request", "erasure", "request", true, false, "writer", "stable", %w[org scope_type scope_value requester urgency purge external preview_sha256 reference report_id].freeze, %w[org scope_type scope_value requester].freeze),
         "erasure.speaker_preview" => OpSpec.new("erasure.speaker_preview", "erasure", "speaker_preview", true, false, "writer", "experimental", %w[audience reply_chars org namespaces identifiers selection earlier earlier_revisions preview_id added_rows added_cursor from_erasure carried_cursor include_per_item].freeze, %w[org namespaces identifiers].freeze, false),
@@ -2077,7 +2077,7 @@ module ClickHouse
 
       # The `erasure.*` operations.
       class ErasureOps < OpGroup
-        # `erasure.export` (admin, Idempotency-Key).
+        # `erasure.export` (admin, Idempotency-Key, no replay).
         # Required: org, scope_type, scope_value, requester.
         def export(body = nil, request_options: nil, **fields)
           call_op("erasure.export", body, fields, request_options)

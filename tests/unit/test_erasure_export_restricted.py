@@ -36,7 +36,7 @@ def exports(monkeypatch):
         kept = [r for r in rows if _visible(shown, r["namespace"])][:limit]
         return kept, None
 
-    async def _empty(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+    async def _empty(org, scope_type, scope_value, *, limit, shown, after=None, **_k):
         return [], None
 
     monkeypatch.setattr(h, "_export_memory", _mem)
@@ -271,7 +271,7 @@ async def test_an_export_names_a_copys_source_only_to_a_reader_of_it(exports, mo
 
     subject = {"from_namespace": "vault", "to_namespace": STD, "memory_key": "k"}
 
-    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, **_k):
         rows = [{"event_type": "memory.copy_to", "subject": json.dumps(subject)}]
         return rows, None
 
@@ -345,7 +345,7 @@ async def test_an_export_of_dash_reads_its_audit_rows_as_an_org_wide_read_shows_
 
     read: list[Shown] = []
 
-    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, as_of=None):
+    async def _audit(org, scope_type, scope_value, *, limit, shown, after=None, **_k):
         read.append(shown)
         return [], None
 

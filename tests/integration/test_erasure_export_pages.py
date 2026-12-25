@@ -3,8 +3,10 @@
 A user's seven memories, exported two a page, are followed through each section's `next`
 to its last page: every row once, in key order, the same rows one call with a page large
 enough answers, and every continuation answers its one section as of the first page. A
-continuation sent with another principal's token is refused as not issued, and one sent
-by a requester who lost the org admin role is refused before its cursor is read.
+continuation sent with another principal's token is refused as not issued. A namespace
+admin's walk, continued by the same principal once its token no longer names the
+namespace, is refused though the op's role gate still admits it: every page authorizes
+its caller again.
 
 A person speaks in three meetings of one namespace. An org admin previews them by email
 and exports the preview's request one row a page: each meeting is one item, once, holding
@@ -17,13 +19,22 @@ past the receipt retention and one just inside it. A `namespace`, a `namespace_l
 receipt once and the same receipts `audit.reads` answers for that namespace, user or
 person over the export's window (`as_of` less the retention), compared in (ts,
 receipt_id) order: the one inside the window in each, the one past it in none, the other
-namespace's only where the scope reaches it.
+namespace's only where the scope reaches it. Nothing unreadable: a private receipt
+(a marked request's read) is in no org admin's export, and in a platform admin's user
+export as codes and ids, as `audit.reads` shows it to each.
+
+Thirty days of a namespace's receipts, inserted in one statement (one part a month), are
+exported a few granules a page: the walk holds the receipts `audit.reads` answers, and
+its receipt statements read, summed, under twice the receipts plus a granule for each
+part each statement selected (`system.query_log`).
 
 A defect these fail on: a page that repeats or drops a row at its edge, a continuation
 read as of its own time or answering another section, a cursor that reads for another
 caller, a walk that outlives the requester's role, an item served with another speaker's
-words, a person export that pages its record but not its documents, and a receipts
-section that reads another scope, another window or another filter than `audit.reads`.
+words, a person export that pages its record but not its documents, a receipts section
+that reads another scope, another window or another filter than `audit.reads`, a receipt
+served to a requester who may not see it, and a receipts walk that reads the window again
+on every page.
 
 CI runs the file under the ClickHouse memory authority; the Postgres authority's memory
 and thread pages are walked in tests/unit/test_erasure_export_pg_pages.py. Skips without
@@ -39,8 +50,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+import pytest
 from loom.erasure import speaker_request_from_preview
 
+from server.insights.store.receipts import GRANULE_ROWS
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _speakers
@@ -65,6 +78,10 @@ SECTIONS = (*PERSON_SECTIONS, *USER_SECTIONS, "read_receipts")
 EPOCH = "1971-01-01T00:00:00Z"
 RECEIPT_COLUMNS = ["org", "namespace", "kind", "item_key", "ts", "operation", "request_id"]
 RECEIPT_COLUMNS += ["actor", "person", "user_id"]
+# The cost case: 30 days of receipts, and a page of several granules of each month's part,
+# which a read in key order costs its rows and a granule or two in each part.
+DAILY_RECEIPTS = 3_000
+RECEIPTS_PAGE = 30_000
 
 
 def _call(url: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -79,10 +96,20 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]
     return r.json()
 
 
-def _walk(url: str, token: str, org: str, first: dict[str, Any]) -> dict[str, list[Any]]:
+def _export(url: str, token: str, body: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """One `erasure.export` page and the id of its request."""
+    r = _call(url, token, "erasure.export", body)
+    assert r.status_code == 200, f"erasure.export: {r.status_code} {r.text[:500]}"
+    return r.json(), r.headers["X-Request-Id"]
+
+
+def _walk(
+    url: str, token: str, org: str, first: dict[str, Any], sent: list[str] | None = None
+) -> dict[str, list[Any]]:
     """Each section's rows over every page, its `next` followed to the last with the
-    cursor of the call before as `last_cursor`, as a client walks it. Every continuation
-    answers its one section as of the first page."""
+    cursor of the call before as `last_cursor`, as a client walks it, each continuation's
+    request id added to `sent`. Every continuation answers its one section as of the first
+    page."""
     held: dict[str, list[Any]] = {}
     last = ""
     for name in SECTIONS:
@@ -93,9 +120,9 @@ def _walk(url: str, token: str, org: str, first: dict[str, Any]) -> dict[str, li
         while (call := section["next"]) is not None:
             assert call["op"] == "erasure.export"
             body = {"org": org, **call["arguments"]}
-            page = _post(
-                url, token, "erasure.export", {**body, "last_cursor": last} if last else body
-            )
+            page, request_id = _export(url, token, {**body, "last_cursor": last} if last else body)
+            if sent is not None:
+                sent.append(request_id)
             assert page["as_of"] == first["as_of"]
             assert [s for s in SECTIONS if page.get(s) is not None] == [name]
             last = call["arguments"]["cursor"]
@@ -128,13 +155,35 @@ def test_a_user_export_followed_to_its_last_page_holds_each_row_once(
         rows = [json.dumps(r, sort_keys=True) for r in held[name]]
         assert len(rows) == len(set(rows)), name
 
-    # Another principal's continuation reads as not issued; a requester who lost the org
-    # admin role is refused before the cursor is read.
+    # Another principal's continuation reads as not issued.
     cursor = first["memory"]["next"]["arguments"]
     bo = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"], subject="bo")
     foreign = _call(url, bo, "erasure.export", {"org": org, **cursor})
     assert foreign.status_code == 422, foreign.text[:500]
-    demoted = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
+
+
+def test_a_continuation_is_refused_to_a_requester_who_lost_the_namespace(
+    control_plane_url: str, mint_test_token: Callable[..., str]
+) -> None:
+    """The cursor is bound to the principal, which still holds the op's role on another
+    namespace: only the page's own authorization refuses it."""
+    url = control_plane_url
+    org = unique_org("export-demoted")
+    ns, other = f"eng-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
+    writer = mint_test_token(org=org, namespaces=["*"], roles=["writer"])
+    for namespace, key in ((ns, "k0"), (ns, "k1"), (other, "k0")):
+        scope = {"org": org, "namespace": namespace, "agent": "w"}
+        _post(url, writer, "memory.set", {**scope, "memory_key": key, "value": "v"})
+    body = {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": REQUESTER}
+    body["section_limit"] = 1
+    admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"], subject="cy")
+    first = _post(url, admin, "erasure.export", body)
+    assert first["memory"]["next"] is not None
+    cursor = first["memory"]["next"]["arguments"]
+
+    demoted = mint_test_token(org=org, namespaces=[other], roles=["admin"], subject="cy")
+    # The role gate admits it: it exports the namespace it still administers.
+    _post(url, demoted, "erasure.export", {**body, "scope_value": other})
     refused = _call(url, demoted, "erasure.export", {"org": org, **cursor})
     assert refused.status_code == 403, refused.text[:500]
 
@@ -218,6 +267,7 @@ def test_every_scope_exports_the_read_receipts_audit_reads_answers(
     ns, other = f"eng-{uuid.uuid4().hex[:8]}", f"ops-{uuid.uuid4().hex[:8]}"
     user = f"ana-{uuid.uuid4().hex[:6]}"
     admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    platform = mint_test_token(org=org, namespaces=["*"], roles=["platform_admin"], subject="root")
     _meetings(org, ns)  # the preview record the person export reads
     request = {"org": org, "namespaces": [ns], "identifiers": {"emails": [EMAIL]}}
     answer = _post(url, admin, "erasure.speaker_preview", request)
@@ -260,21 +310,29 @@ def test_every_scope_exports_the_read_receipts_audit_reads_answers(
         ],
         column_names=RECEIPT_COLUMNS,
     )
+    # A marked request's read: a platform admin's alone to see.
+    ch_client.insert(
+        "loom.read_receipts_private",
+        [receipt("marked", recent, person=EMAIL, user_id=user)],
+        column_names=RECEIPT_COLUMNS,
+    )
 
-    def exported(scope_type: str, scope_value: str) -> tuple[str, list[dict[str, Any]]]:
+    def exported(
+        scope_type: str, scope_value: str, token: str = admin
+    ) -> tuple[str, list[dict[str, Any]]]:
         """The export's `as_of` and its receipts, followed one page at a time."""
         body = {"org": org, "scope_type": scope_type, "scope_value": scope_value}
         first = _post(
-            url, admin, "erasure.export", {**body, "requester": REQUESTER, "section_limit": 1}
+            url, token, "erasure.export", {**body, "requester": REQUESTER, "section_limit": 1}
         )
-        held = _walk(url, admin, org, first)["read_receipts"]
+        held = _walk(url, token, org, first)["read_receipts"]
         ids = [r["receipt_id"] for r in held]
         assert len(ids) == len(set(ids)), scope_type
         return first["as_of"], held
 
-    def shown(as_of: str, **filters: str) -> list[dict[str, Any]]:
+    def shown(as_of: str, token: str = admin, **filters: str) -> list[dict[str, Any]]:
         """What `audit.reads` answers over the export's window."""
-        return _all_reads(url, admin, {"org": org, "since": EPOCH, "until": as_of, **filters})
+        return _all_reads(url, token, {"org": org, "since": EPOCH, "until": as_of, **filters})
 
     def keys(rows: list[dict[str, Any]]) -> list[str]:
         return sorted(r["item_key"] for r in rows)
@@ -286,7 +344,7 @@ def test_every_scope_exports_the_read_receipts_audit_reads_answers(
     as_of, held = exported("namespace_list", json.dumps([ns, other]))
     both = [*shown(as_of, namespace=ns), *shown(as_of, namespace=other)]
     assert _in_order(held) == _in_order(both)
-    assert "elsewhere" in keys(held) and "past" not in keys(held)
+    assert "elsewhere" in keys(held) and not {"past", "marked"} & set(keys(held))
 
     as_of, held = exported("user_id", user)
     assert _in_order(held) == _in_order(shown(as_of, person=user))
@@ -302,3 +360,61 @@ def test_every_scope_exports_the_read_receipts_audit_reads_answers(
     }
     assert _in_order(held) == _in_order(by_id.values())
     assert keys(held) == ["edge", "person", "person", "unmapped"]
+
+    # A platform admin's user export holds the private receipt too, as codes and ids.
+    as_of, held = exported("user_id", user, token=platform)
+    assert _in_order(held) == _in_order(shown(as_of, token=platform, person=user))
+    [marked] = [r for r in held if r["item_key"] == "marked"]
+    assert marked["namespace"] == "private" and marked["version"] is None
+
+
+@pytest.mark.lite_differs("chDB keeps no query_log")
+def test_a_namespaces_receipts_walk_reads_each_receipt_about_once(
+    control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
+) -> None:
+    """Thirty days of a namespace's receipts in one part a month, exported a page of
+    several granules at a time: the walk holds what `audit.reads` answers, and its receipt
+    statements read under twice the receipts plus a granule per part each selected."""
+    url = control_plane_url
+    org = unique_org("export-receipt-cost")
+    ns = f"eng-{uuid.uuid4().hex[:8]}"
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+    probe = _post(url, admin, "audit.reads", {"org": org, "since": EPOCH, "limit": 1})
+    start = _instant(probe["until"]) - timedelta(days=30)
+    seeded = 30 * DAILY_RECEIPTS
+    # One statement writes one part for each month the 30 days touch.
+    ch_client.command(
+        "INSERT INTO loom.read_receipts (ts, org, namespace, kind, item_key, operation,"
+        " request_id, actor) SELECT toDateTime({start:UInt32} + intDiv(number * 2592000,"
+        " {n:UInt32})), {org:String}, {ns:String}, 'memory', toString(number % 500),"
+        " 'memory.get', toString(number), 'reader' FROM numbers({n:UInt32})",
+        parameters={
+            "start": int(start.replace(tzinfo=UTC).timestamp()),
+            "n": seeded,
+            "org": org,
+            "ns": ns,
+        },
+    )
+
+    body = {"org": org, "scope_type": "namespace", "scope_value": ns, "requester": REQUESTER}
+    first, request_id = _export(url, admin, {**body, "section_limit": RECEIPTS_PAGE})
+    sent = [request_id]
+    receipts = _walk(url, admin, org, first, sent)["read_receipts"]
+    assert len(sent) >= 3 and len(receipts) == seeded
+    assert _in_order(receipts) == _in_order(
+        _all_reads(
+            url, admin, {"org": org, "namespace": ns, "since": EPOCH, "until": first["as_of"]}
+        )
+    )
+
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    [(read, parts, statements)] = ch_client.query(
+        "SELECT sum(read_rows), sum(ProfileEvents['SelectedParts']), count()"
+        " FROM system.query_log"
+        " WHERE type = 'QueryFinish' AND event_date >= yesterday() AND query_kind = 'Select'"
+        " AND hasAny(tables, ['loom.read_receipts', 'loom.read_receipts_private'])"
+        " AND multiSearchAny(log_comment, {sent:Array(String)})",
+        parameters={"sent": sent},
+    ).result_rows
+    assert statements >= len(sent), (statements, sent)
+    assert int(read) < 2 * seeded + int(parts) * GRANULE_ROWS, (read, parts, statements)

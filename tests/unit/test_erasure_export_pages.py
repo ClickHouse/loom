@@ -5,6 +5,7 @@ its one section as of the first page, and the read receipts each scope holds."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -18,7 +19,7 @@ from server.erasure.api.erasure import ErasureExportInput
 from server.erasure.app import handlers as h
 from server.erasure.domain import export_pages as ep
 from server.erasure.store import exports as store_exports
-from server.erasure.store.exports import MEMORY_KEY, Key, page_cut
+from server.erasure.store.exports import AUDIT_KEY, MEMORY_KEY, Key, page_cut
 from server.insights.app import export_receipts
 from server.insights.store.receipts import ReadsScope
 
@@ -114,14 +115,11 @@ def test_a_key_reads_past_a_position_in_its_own_order() -> None:
         " AND (namespace > {a0:String} OR (namespace = {a0:String} AND chunk_idx > {a1:UInt32}))"
     )
     assert params == {"a0": "ns", "a1": 4}
-    newest = Key((("ts", "DateTime64(3)"), ("request_id", "String")), desc=True)
-    assert newest.after((AS_OF, "r1"))[0] == (
-        " AND (ts < {a0:DateTime64(3)} OR (ts = {a0:DateTime64(3)} AND request_id < {a1:String}))"
-    )
     assert key.after(None) == ("", {})
     assert json.loads(json.dumps(key_json(("ns", 4)))) == ["ns", 4]
     assert key.load(key_json(("ns", 4))) == ("ns", 4)
-    assert newest.load(key_json((AS_OF, "r1"))) == (AS_OF, "r1")
+    audited = ("ns", "memory.set", AS_OF, "r1")
+    assert AUDIT_KEY.load(key_json(audited)) == audited
     with pytest.raises(ValueError):
         key.load(["ns"])
 
@@ -294,6 +292,41 @@ async def test_a_per_user_section_walks_each_user_in_turn_by_their_id(
     }
     with pytest.raises(ValidationError):
         await h._user_page(export, "memory", {"u": "u3", "k": []})
+
+
+async def test_a_persons_audit_row_naming_two_of_their_user_ids_is_served_once(
+    held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit section matches each user id as a substring of a row's subject, so a row
+    naming the second id, which holds the first, or naming both, matches both reads: the
+    second read leaves out what names the first."""
+    subjects = ['{"user_id":"ana"}', '{"user_id":"ana.ruiz"}', '{"from":"ana","to":"bo"}']
+    stored = [
+        {"namespace": "ns", "event_type": "memory.set", "ts": AS_OF, "request_id": f"r{i}",
+         "subject": subject} for i, subject in enumerate(subjects)
+    ]  # fmt: skip
+
+    async def _audit(org, needle, *, limit, shown, after, as_of, earlier):
+        return [
+            r
+            for r in stored
+            if needle in r["subject"] and not any(e in r["subject"] for e in earlier)
+        ][: limit + 1]
+
+    async def _as_read(org, events, audited):
+        return events, audited
+
+    monkeypatch.setattr(store_exports, "export_audit_by_subject_substring", _audit)
+    monkeypatch.setattr(h, "_as_the_caller_reads", _as_read)
+    export = _person_export()
+    export = replace(export, subjects=(("user_id", "ana"), ("user_id", "ana.ruiz")))
+    served, after = [], None
+    while True:
+        rows, after = await h._user_page(export, "audit_log", after)
+        served += [r["request_id"] for r in rows]
+        if after is None:
+            break
+    assert sorted(served) == ["r0", "r1", "r2"]
 
 
 async def test_a_scopes_own_section_names_no_user(held: dict[str, Any]) -> None:

@@ -677,7 +677,8 @@ class ErasureExportOutput(AudienceEcho):
     exported_at: datetime
     # The first page's read, the same on every page: no row of `conversations`,
     # `agent_events`, `audit_log` or `read_receipts` stamped after it is in any page. The
-    # other sections read the rows held when each page is read.
+    # other sections read each row as it is held when its page is read: a head keeps no
+    # earlier state, and a row erased between pages is not served.
     as_of: datetime
     org: str
     # Echo of the requested scope kind.
@@ -701,24 +702,30 @@ class ErasureExportOutput(AudienceEcho):
     conversations: ErasureExportSection | None = None
     # Threads in scope with their title, metadata and `sensitivity`.
     conversation_threads: ErasureExportSection | None = None
-    # Per-request ledger rows in scope, newest first.
+    # Per-request ledger rows in scope, by namespace, agent and time.
     agent_events: ErasureExportSection | None = None
-    # Audit rows in scope, newest first; for `user_id`, rows whose subject mentions the user id.
+    # Audit rows in scope, by namespace, event type and time; for `user_id`, rows whose
+    # subject mentions the user id.
     audit_log: ErasureExportSection | None = None
     # The read receipts the requester may see (as `audit.reads` shows them) of the scope's
     # namespaces, or naming the user or the person, kept within the receipt retention
     # before `as_of`; a private receipt only for a platform admin, as codes and ids.
     read_receipts: ErasureExportSection | None = None
     # Each document the preview listed with only the person's passages, read from its
-    # current text.
+    # current text, up to `erasure_export_conversation_max_bytes` of text a page plus the
+    # row that crosses it.
     items: ErasureExportSection | None = None
     # The documents, memories and shadow rows built from the person's items that quote or
-    # name them, which the requester administers, with their current text.
+    # name them, which the requester administers, with their current text, up to
+    # `erasure_export_conversation_max_bytes` a page plus the row that crosses it.
     derived_rows: ErasureExportSection | None = None
-    # The decisions that quote the person, which the requester administers, with their text.
+    # The decisions that quote the person, which the requester administers, with their
+    # text, up to `erasure_export_conversation_max_bytes` of it a page plus the row that
+    # crosses it.
     decisions: ErasureExportSection | None = None
     # The rows the requester added from the identifier search and kept, each marked
-    # `added` with the lines that matched, as the requester reads them now.
+    # `added` with the lines that matched, as the requester reads them now, up to
+    # `erasure_export_conversation_max_bytes` of text a page plus the row that crosses it.
     added_rows: ErasureExportSection | None = None
     # The person's upstream ids the preview matched, as hashes with the step that found each.
     matched_ids: list[ExportMatchedId] | None = None

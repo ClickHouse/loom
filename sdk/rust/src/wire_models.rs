@@ -4439,6 +4439,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "delegation.revoke",
     "entity.decide",
     "entity.suggestions",
+    "erasure.export",
     "erasure.speaker_preview",
     "grants.accept_invite",
     "grants.invite",
