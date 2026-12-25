@@ -1200,7 +1200,9 @@ card of type `registration` per live registration, read in three statements what
 their number (the registrations, then their specs' operations and headers together, kept
 5 s), with the operations each reader's role and subject admit (under an audience that
 narrows the read, only the operations whose `audience` is empty, and none of a `connected`
-or `obo` source, whose legs that audience skips), and an index line of each registration
+or `obo` source, whose legs that audience skips, or in a namespace `LiveReach.admits`
+refuses, such as a bot's working namespace the audience does not read, where the gate
+admits the bot but every leg is `not_found`), and an index line of each registration
 and operation once every replica runs migration 341. Each operation's example call names
 the audience the request named (`reach.sent_argument`), so a call made from the card reads
 for that audience too. An operation's line names it, its title, the first sentence of its

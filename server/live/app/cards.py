@@ -907,10 +907,14 @@ async def _admitted(
     """The operations of `ops`, the registration `row`'s, whose audience admits the caller
     on its namespace, each verdict read once per namespace and audience into `seen`. None
     under an audience that narrows the read for a source that reads a person's account
-    (`connected` or `obo`), whose every call answers `skipped: audience` there
-    (`broker._classify`): the card lists none of them, and so no catalogue hit, which is
-    read from the card, serves one."""
-    if reach.narrowed and row.credential_mode in PERSON_MODES:
+    (`connected` or `obo`), or in a namespace the live reach refuses (`LiveReach.admits`),
+    such as a bot's working namespace in its delegated or strict run, which the gate
+    admits though the audience does not read it: every call of either answers `skipped:
+    audience` or `not_found` there (`broker._classify`). The card lists none of them, and
+    so no catalogue hit, which is read from the card, serves one."""
+    if reach.narrowed and (
+        row.credential_mode in PERSON_MODES or await reach.admits(row.namespace) is not True
+    ):
         return []
     out: list[ActiveOp] = []
     for a in ops:
@@ -946,7 +950,8 @@ class LiveCards:
         and subject admit, and under an audience that narrows the read those the audience
         may call (`_admitted`): one registration read and two spec reads, whatever the
         number of registrations, and one role read per namespace and role an audience
-        names."""
+        names, with a viewer's read per namespace under an audience that narrows the
+        read."""
         from server.knowledge.api.models_catalog import (
             CatalogCard,
             LiveCardView,

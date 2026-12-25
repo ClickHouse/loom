@@ -614,6 +614,39 @@ async def test_a_card_read_for_an_audience_lists_no_operation_of_a_persons_sourc
     assert ("team/src000/recent" in catalog_fetch.render_card(card)) == bool(listed)
 
 
+@pytest.mark.parametrize(
+    ("read_for", "listed"),
+    [(GROUP, []), (ALONE, ["errors_by_service", "event", "recent", "search_events"])],
+)
+async def test_a_card_read_for_an_audience_lists_no_operation_where_the_audience_reads_not(
+    monkeypatch: pytest.MonkeyPatch, read_for: auth_reach.Reach, listed: list[str]
+) -> None:
+    """Fails when a card read for an audience that narrows the read lists an operation in
+    a namespace the audience does not read, which the gate admits all the same, as it
+    admits a bot's working namespace in its delegated or strict run: the live reach
+    refuses that namespace, so every call of the card's operations would answer
+    `not_found`. For the caller alone the card lists them."""
+    # `row_reach` admits every namespace; the audience reads `team` alone.
+    _world(monkeypatch, 1, namespaces=["work"])
+    real_reach(monkeypatch)
+    caller = principal("admin", subject="sa:reader")
+    work = RankedCard(
+        namespace="work",
+        card_type="operation",
+        card_key="src000/recent",
+        name="recent",
+        item_key="recent",
+    )
+    with acting_as(caller), auth_reach.bound(read_for):
+        [card] = await live_cards.LiveCards().cards("acme", ["work"])
+        hit = catalog_section._hit(work, card)
+        calls = await broker.request_reach(caller).admits("work")
+    assert card.live is not None and [o.id for o in card.live.operations] == listed
+    assert (hit is not None) == bool(listed)
+    # The broker's verdict on a call of them, which the card agrees with.
+    assert calls is bool(listed)
+
+
 def _fleet(monkeypatch: pytest.MonkeyPatch, state: bool | None) -> list[int]:
     """The replicas' heartbeats answering `state` for every migration asked (None: they
     cannot be read), and each migration asked."""

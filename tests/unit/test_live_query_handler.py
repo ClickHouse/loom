@@ -169,11 +169,13 @@ def store(monkeypatch: pytest.MonkeyPatch, engine: TableEngine) -> Store:
 @dataclass
 class Catalogue:
     """The ready registrations close matches come from, each with `OP` approved, the
-    namespaces whose registrations were read, and how many more there are past them."""
+    namespaces whose registrations were read, how many more there are past them, and the
+    credential mode of each registration `modes` names, `service` for every other."""
 
     heads: list[tuple[str, str]]
     unsearched: int = 0
     asked: list[list[str]] = field(default_factory=list)
+    modes: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 @pytest.fixture
@@ -186,7 +188,12 @@ def catalogue(monkeypatch: pytest.MonkeyPatch, store: Store) -> Catalogue:
     async def ready_heads(org: str, namespaces: Any, *, limit: int, ch: Any = None) -> Any:
         held.asked.append(list(namespaces))
         rows = [
-            {"namespace": ns, "source_name": name, "active_spec": "spec-1"}
+            {
+                "namespace": ns,
+                "source_name": name,
+                "active_spec": "spec-1",
+                "credential_mode": held.modes.get((ns, name), "service"),
+            }
             for ns, name in held.heads
             if ns in namespaces
         ]
@@ -857,6 +864,29 @@ async def test_under_an_audience_close_matches_list_no_operation_kept_to_a_role(
 
     assert await matches(GROUP) == ["team/events/daily"]
     assert "team/events/daily_admins" in await matches(ALONE)
+
+
+@pytest.mark.parametrize("mode", ["connected", "obo"])
+@pytest.mark.usefixtures("own_reach")
+async def test_under_an_audience_close_matches_list_no_operation_of_a_persons_source(
+    store: Store, catalogue: Catalogue, mode: str
+) -> None:
+    """Fails when the close matches of a call under an audience that narrows the read
+    suggest an operation of a source that reads a person's account, whose every call there
+    answers `skipped: audience`, or when those for the caller alone leave it out."""
+    catalogue.heads.append(("team", "mail"))
+    catalogue.modes[("team", "mail")] = mode
+
+    async def matches(bound: auth_reach.Reach) -> list[str]:
+        with auth_reach.bound(bound):
+            out = await query.handle_live_query(_input(_call("team/mail/dialy")))
+        [call] = out.calls
+        assert call.status == "not_found" and call.rewrite is not None
+        return [m["op"] for m in call.rewrite["operations"]]
+
+    assert "team/mail/daily" not in await matches(GROUP)
+    assert "team/events/daily" in await matches(GROUP)
+    assert (await matches(ALONE))[0] == "team/mail/daily"
 
 
 @pytest.mark.usefixtures("own_reach")

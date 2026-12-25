@@ -160,12 +160,12 @@ async def ready_heads(
     org: str, namespaces: Sequence[str], *, limit: int, ch: _CHClient | None = None
 ) -> tuple[list[dict[str, Any]], int]:
     """The ready registrations with an approved spec in `namespaces`, the first `limit` by
-    namespace and name (`namespace`, `source_name`, `active_spec`), and how many there are
-    in all."""
+    namespace and name (`namespace`, `source_name`, `active_spec`, `credential_mode`), and
+    how many there are in all."""
     if not namespaces:
         return [], 0
     rows = await (ch or _default_client()).query_all(
-        "SELECT namespace, source_name, active_spec, count() OVER () AS total "
+        "SELECT namespace, source_name, active_spec, credential_mode, count() OVER () AS total "
         f"FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND deleted = 0 "
         "AND check_state = 'ready' AND active_spec != '' "
