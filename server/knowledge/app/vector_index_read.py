@@ -42,9 +42,7 @@ The index proposes keys with exact distances, and `loom.chunks` decides what is
 returned: the keyed read applies the leg's own scope, its filters and label predicate
 included, so a wrong or stale index row can cost recall or a fallback and cannot add a
 row. A filter is never put on the graph's own statement, which would turn the index
-off. Any search the index cannot answer in full is answered by the scan
-(`search._scan`, `search._cut_scan`), which ranks a complete copy's rows, and the answer
-says so.
+off.
 
 **The read.** The candidate statement returns the nearest index rows of a group of
 graph namespaces with their exact distances, each flagged when its version is retired.
@@ -559,8 +557,11 @@ async def plan(
             legs[ns] = LegPlan(ns, scan, reason)
         else:
             graph.append(ns)
+    # The state read above: an unreadable one serves no copy, and is not read again.
     copied = (
-        await vector_copy_fill.read_copies(q.org, scans, model=q.embedding_model)
+        await vector_copy_fill.read_copies(
+            q.org, scans, model=q.embedding_model, values=values or {}
+        )
         if copies and scans and not _copy_refused(q)
         else {}
     )

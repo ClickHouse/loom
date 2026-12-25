@@ -2265,7 +2265,7 @@ async def test_a_scan_of_a_complete_copy_scans_a_readable_shadow_beside_it(
     assert "FROM loom.chunks" not in ch.of("ranked")[0]
     _sql, scanned, _ = ch.of("scan")
     assert shadow in scanned.values() and "kb" not in scanned.values()
-    assert report.ranked == {"kb": vi.BRUTE_FORCE}
+    assert report.ranked == {"kb": "exact"}
 
 
 async def test_a_copy_page_left_short_beside_a_readable_shadow_ranks_the_copy_deeper(
@@ -2341,7 +2341,7 @@ async def test_a_past_time_over_a_complete_copy_ranks_the_copy_rows_live_then(
     assert not re.search(r"\bembedding\b(?!_)", keyed_sql) and "q" not in keyed
     assert keyed["keys"] == [("kb", "doc://gone", 0, 1), ("kb", "doc://k", 0, 1)]
     assert [(h.source_uri, h.distance) for h in hits] == [("doc://k", 0.1)]
-    assert report.ranked == {"kb": vi.BRUTE_FORCE}
+    assert report.ranked == {"kb": SCAN}
 
 
 async def test_a_past_time_over_a_complete_copy_ranks_only_the_copy_rows_the_caller_reads(

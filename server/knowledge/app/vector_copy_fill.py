@@ -43,7 +43,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from typing import Any, Final
 
 from server.auth import machines
@@ -132,7 +132,13 @@ async def complete_copies(org: str, namespaces: Collection[str], *, model: str) 
     }
 
 
-async def read_copies(org: str, namespaces: Iterable[str], *, model: str) -> dict[str, int]:
+async def read_copies(
+    org: str,
+    namespaces: Iterable[str],
+    *,
+    model: str,
+    values: Mapping[tuple[str, str], str] | None = None,
+) -> dict[str, int]:
     """Of `namespaces`, those whose coded copy a read takes for `model` in place of the
     chunks' own vectors, each with the `total` its `copy/documents` row records: the
     org's cached state says the copy is `ready` and of `model`, since a copy of another
@@ -140,8 +146,10 @@ async def read_copies(org: str, namespaces: Iterable[str], *, model: str) -> dic
     cannot be read, and none until every live replica runs `COPY_BACKFILL_MIGRATION`: an
     earlier build publishes an embedding rebuild's emptied copies as soon as it clears
     their rows, while a cached state still says they are complete. A derived shadow has
-    no copy (`vector_copy.holds`), so it is never among them."""
-    values = await index_state.slot_values(DOCUMENT_INDEX, org)
+    no copy (`vector_copy.holds`), so it is never among them. `values` is the org's
+    state as the caller read it (`index_state.slot_values`), read here when None."""
+    if values is None:
+        values = await index_state.slot_values(DOCUMENT_INDEX, org)
     if not values:
         return {}
     ready = [

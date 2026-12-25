@@ -184,7 +184,9 @@ def serving(monkeypatch: pytest.MonkeyPatch, org: str) -> dict[str, bool]:
     either take the copy alike: `fill_copy` writes no `copy/documents` row."""
     flag = {"on": False}
 
-    async def read_copies(asked: str, namespaces: Iterable[str], *, model: str) -> dict[str, int]:
+    async def read_copies(
+        asked: str, namespaces: Iterable[str], *, model: str, values: object = None
+    ) -> dict[str, int]:
         return dict.fromkeys(namespaces, 0) if flag["on"] and asked == org else {}
 
     monkeypatch.setattr(vector_copy_fill, "read_copies", read_copies)

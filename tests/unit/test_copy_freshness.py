@@ -623,7 +623,7 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     in the mirrored search, whose namespaces hold no assigned source, in `cut_where`, the
     scope of the read that counts the namespaces an audience cut, which serves no row and
     counts each whatever the state of its copies, and in `_copy_where`, the same scope over
-    the copy rows, which `_scan` leaves the withheld documents out of as it does the
+    the copy rows, which `_scanned` leaves the withheld documents out of as it does the
     chunks' and `_cut_scan` does not: a leg added later cannot read without the check."""
     # A function nested in another is read as part of it.
     functions = {
@@ -643,12 +643,12 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
             for n in ast.walk(node)
         )
     }
-    assert reading == {"_scan", "_cut_scan"}
+    assert reading == {"_scanned", "_cut_scan"}
     assert "cut_where" in _called(functions["_cut_scan"])
     for name in reading - {"_cut_scan"}:
         called = _called(functions[name])
         assert "_where" in called or {"_held_where", "_leaving_out"} <= called, name
-    assert "_copy_where" in _called(functions["_scan"]) & _called(functions["_cut_scan"])
+    assert "_copy_where" in _called(functions["_scanned"]) & _called(functions["_cut_scan"])
 
     unchecked: dict[str, set[str]] = {}
     for path in sorted(APP.parent.parent.rglob("*.py")):

@@ -238,11 +238,13 @@ async def test_no_read_over_a_complete_copy_reads_a_chunks_vector(
         ):
             assert await search._scan(scanned, ch), scanned
         # The rewrite leg's pages through the index, the copy and its clusters, which
-        # measure each hit from the query on its copy row. A page answers None for a
+        # measure each hit from the query on its copy row. A page answers no hits for a
         # failed read.
         ns = (NAMESPACE,)
+        count = vector_index_read._candidates(rewritten)
+        graph = vector_index_read.Plan((vector_index_read.LegPlan(NAMESPACE, "hnsw", count=count),))
         for paged in (
-            await vector_index_read.page(rewritten, ns, ch),
+            (await vector_index_read.page(rewritten, graph, ch)).hits,
             await vector_index_read.copy_page(rewritten, ns, ch, exact=False),
             await vector_index_read.copy_page(rewritten, ns, ch, exact=True),
             (await vector_index_read.ivf_page(rewritten, ns, ch)).hits,
