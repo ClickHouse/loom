@@ -38,7 +38,7 @@ from typing import Any
 import pytest
 
 from server.auth import reach
-from server.core import ch_params, per_item_scope
+from server.core import ch_params, label_scope, per_item_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
@@ -205,6 +205,8 @@ class World:
         self.noted: list[tuple[str, str, int]] = []
         self.starts = [A, B, C]
         self.starts_reads: list[tuple[str, str]] = []
+        # the label scope each starts read was asked under; None for the caller's
+        self.starts_labels: list[LabelScope | None] = []
         # what changes once a label is written, before the label's check reads it
         self.after_label: Callable[[], None] | None = None
 
@@ -226,8 +228,11 @@ class World:
         async def known_numbers(*_: Any) -> dict[str, int]:
             return {}
 
-        async def sample_source_uris(org: str, ns: str, tag: str, n: int) -> list[str]:
+        async def sample_source_uris(
+            org: str, ns: str, tag: str, n: int, *, labels: LabelScope | None = None
+        ) -> list[str]:
             w.starts_reads.append((ns, tag))
+            w.starts_labels.append(labels)
             return list(w.starts)
 
         async def candidates(
@@ -591,6 +596,28 @@ async def test_a_draw_spreads_its_samples_over_the_starts(world: World) -> None:
     assert [s.owner.address for s in second.samples] == [*owners[4:], *owners[:2]]
     # One arm a sample, in one statement a draw.
     assert [len(c["arms"]) for c in world.candidate_calls] == [4, 4]
+
+
+async def test_the_starts_of_a_draw_are_the_same_under_every_label_scope(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draw's starts are its source's, read under the plain filter of the namespace and
+    kept for every caller, so the draws of callers whose label scopes differ walk one ring
+    of starts and spread their samples over it. Fails when the starts read takes the
+    caller's label scope: a caller whose scope leaves out a start's row would draw from
+    another ring."""
+    held = [LabelScope(targets=(NS,))]
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return dataclasses.replace(held[0], targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    tag = "source:tickets"
+    assert await link_audits._draw_starts(SRC, NS, tag) == (A, B, C)
+    held[0] = LabelScope(targets=(NS,), unheld={NS: ("finance#0:default_label",)})
+    assert await link_audits._draw_starts(SRC, NS, tag) == (A, B, C)
+    assert world.starts_reads == [(NS, tag)]
+    assert world.starts_labels == [label_scope.every_row(NS)]
 
 
 async def test_a_draw_reads_on_past_the_links_it_left_out(world: World) -> None:

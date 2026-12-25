@@ -251,6 +251,7 @@ calls it and gives it:
 | The mappings                      | A directory of [read mappings](source-mapping.md), one a JSON file. The worker claims only a source whose `profile_digest` is the digest of one of them.                                   |
 | The allow-list                    | The ids of the connections the host allowed for indexing.                                                                                                                                  |
 | The home namespace                | The one namespace whose sources the worker syncs: the host identity's own for an agent's subject, one shared namespace for a service account that is no agent's.                           |
+| The state                         | A `HostState` the job keeps from one run to the next: each mapping's pace on each connection and the mappings that pace leaves out of the claims, which a run reads and updates.           |
 
 Both functions raise `ReaderError` with one of the reader's
 [failure codes](source-mapping.md#failure-codes) and nothing else. Turning the host's own
@@ -270,10 +271,12 @@ called after it:
 An exception that is not `ReaderError` is read as `upstream_unavailable` as well, whether
 a function raises it when it is called or when its answer is awaited, and the worker
 logs its type name and none of its text. So is a `list_tools` that raises `too_large`,
-`protocol` or `denied`: the engine counts those codes on one document, and a tool
-listing reads none. `HostLimits.request_bytes` is the
-channel's request cap: a `put` whose arguments are longer than the cap less 4,096 bytes
-is counted `too_large` and not sent.
+`protocol`, `denied`, `not_found` or `profile_refused`: the engine counts those codes on
+one document, and a tool listing reads none. The host's channel calls tools only, so the
+worker leaves out a mapping with an HTTP request
+([transports and deadlines](source-mapping.md#transports-and-deadlines)).
+`HostLimits.request_bytes` is the channel's request cap: a `put` whose arguments are
+longer than the cap less 4,096 bytes is counted `too_large` and not sent.
 
 The backend refuses a claimed source before a tool is listed or called, and the refusal
 is the turn's last commit. A claim across the org offers a source only in a namespace the
@@ -338,8 +341,11 @@ read service, because the two hold different things:
 | State                   | None                                                              | None: Loom holds the checkpoint, the status and the turn's lease           |
 | What Loom stores of it  | Opaque worker and connection ids, generations, the profile digest | The worker subject, the reader's name, the profile digest and the item ids |
 
-The sync worker imports none of the read service's modules: no listener, no grant
-verifier and no credential backend client are loaded in its process.
+The sync worker imports none of the read service's modules, its protocol client
+(`mcp_client.py`, `protocol.py`) included, and not the protocol SDK: no listener, no
+grant verifier and no credential backend client are loaded in its process. Its mapped
+readers reach an upstream through `upstream_http.py` and, for a protocol server, the
+minimal session of `upstream_mcp.py`, which import neither.
 
 **The token.** `HttpLoom` reads the service account's token from its file before each
 request and sends it in that request's `Authorization` header to the settings'
@@ -363,20 +369,23 @@ write. The refusals, each the turn's last commit:
   `reader` is not the assignment's.
 - `tool_not_allowed`: a profile whose `reader` the worker has no class for.
 
-A profile's credential leaves through one place, `Upstream.get`: a GET of a path at the
-profile's `origin`, with the credential file read before each request and sent as a
-bearer token. A path that names another host is refused before a request, and a
-redirect is answered to the reader as it came and followed by nobody, so the credential
-reaches no address but the profile's own origin.
+A profile's credential leaves through one place, `Upstream.token`: the credential file,
+read before each request and sent as a bearer token to the profile's `origin` alone, in
+a GET of a path there (`Upstream.get`) or in a mapped reader's request, which goes to
+the one public address the origin's name resolved to (`upstream_http.PinnedOrigin`). A
+path that names another host is refused before a request, and a redirect is answered to
+the reader as it came and followed by nobody, so the credential reaches no address but
+the profile's own origin.
 
 **Pacing.** A turn, here as beside a host, paces its reader's steps, each a page of the
 listing, a fetch, or a removal or move check, to the turn's share of the worker
 connection's upstream budget, which Loom answers with the turn's exchanges
-([remote holders](upstream-budgets.md#remote-holders)). The share counts a step once: a
-step that sends the upstream more than one request, such as a sitemap fetch that reads a
-page's Markdown source and then the page, sends the rest at the reader's own pace. A
-rate limit of the upstream ends the turn, and its last commit carries the upstream's
-answer to Loom as a status and its rate-limit headers alone.
+([remote holders](upstream-budgets.md#remote-holders)). A mapped reader awaits the share
+before each call of a step after its first, a listing level's page or a follow-up, so
+the share counts every call it sends. Any other step counts once: a sitemap fetch that
+reads a page's Markdown source and then the page sends the rest at the reader's own
+pace. A rate limit of the upstream ends the turn, and its last commit carries the
+upstream's answer to Loom as a status and its rate-limit headers alone.
 
 **Qualification.** A profile may hold a `conformance` block: the capability words its
 reader claims, of the thirteen the
@@ -440,12 +449,13 @@ the worker connection's upstream budget, which split across every turn that draw
 them, as several processes under one subject would.
 
 **Stopping.** `SIGTERM` ends every lane: a request to Loom in flight is awaited to its
-answer and no further op is sent, a wait a rate limit asked for ends at once, and a turn
-that is reading its upstream goes on until its next op, within the turn's lease. The
-turn's lease ends by its age and the next claim resumes from the committed checkpoint.
-A settings file with an unknown key, a `loom_origin` that is not an `https` origin, a
-`profiles_dir` that cannot be listed, a file that is no profile, a profile its reader
-does not admit and an unreadable token file stop the process when it starts.
+answer and no further op is sent, a wait a rate limit or a mapped reader's pace asked
+for ends at once, and a turn that is reading its upstream goes on until its next op,
+within the turn's lease. The turn's lease ends by its age and the next claim resumes
+from the committed checkpoint. A settings file with an unknown key, a `loom_origin`
+that is not an `https` origin, a `profiles_dir` that cannot be listed, a file that is
+no profile, a profile its reader does not admit and an unreadable token file stop the
+process when it starts.
 
 ## Live read statuses
 

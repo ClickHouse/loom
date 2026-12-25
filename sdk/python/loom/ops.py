@@ -21114,6 +21114,8 @@ class GrantsCreateInput(TypedDict, total=False):
     granted_by: NotRequired[str]
     replace: NotRequired[bool]
     field_classes: NotRequired[Optional[list[str]]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class GrantsCreateBody(TypedDict, total=False):
@@ -21124,6 +21126,8 @@ class GrantsCreateBody(TypedDict, total=False):
     granted_by: NotRequired[str]
     replace: NotRequired[bool]
     field_classes: NotRequired[Optional[list[str]]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class GrantsCreateOutput(TypedDict, total=False):
@@ -21133,6 +21137,7 @@ class GrantsCreateOutput(TypedDict, total=False):
     role: Required[Literal["viewer", "writer", "admin"]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     field_classes: NotRequired[list[str]]
+    expires_at: NotRequired[Optional[str]]
 
 
 class GrantsInviteInput(TypedDict, total=False):
@@ -21142,6 +21147,8 @@ class GrantsInviteInput(TypedDict, total=False):
     namespace: Required[str]
     to: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class GrantsInviteBody(TypedDict, total=False):
@@ -21151,6 +21158,8 @@ class GrantsInviteBody(TypedDict, total=False):
     namespace: NotRequired[str]
     to: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class GrantsInviteOutput(TypedDict, total=False):
@@ -21203,6 +21212,8 @@ class GrantEntry(TypedDict, total=False):
     pending_since: NotRequired[Optional[str]]
     granted_at: Required[str]  # date-time as ISO-8601 text
     granted_by: Required[str]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
     also: NotRequired[list[str]]
     field_classes: NotRequired[list[str]]
 
@@ -41447,6 +41458,8 @@ class SnapshotGrantRow(TypedDict, total=False):
     role: Required[str]
     granted_by: Required[str]
     field_classes: NotRequired[list[str]]
+    expires_at: NotRequired[Optional[str]]
+    reason: NotRequired[str]
 
 
 class SnapshotAuditRow(TypedDict, total=False):

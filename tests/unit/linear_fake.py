@@ -227,7 +227,23 @@ class FakeTracker:
         if op == "DocumentState":
             node = self.sets["documents"].get(variables["id"])
             return _not_found() if node is None else self._data({"document": node})
+        if op == "DocumentReach":
+            node = self.sets["documents"].get(variables["id"])
+            return _not_found() if node is None else self._data({"document": self._reach(node)})
         return httpx.Response(400)
+
+    def _reach(self, node: dict[str, Any]) -> dict[str, Any]:
+        """A document as its reach read answers it: its project, when it has one, with the
+        teams that reach it (every team when its node names none), each with its
+        visibility as the team now has it."""
+        project = node.get("project")
+        if not isinstance(project, dict):
+            return node
+        reached = node.get("teams")
+        teams = [t for i, t in self.teams.items() if reached is None or i in reached]
+        nodes = [{"id": t["id"], "visibility": t["visibility"]} for t in teams]
+        page = {"nodes": nodes, "pageInfo": {"hasNextPage": False}}
+        return {**node, "project": {**project, "teams": page}}
 
     def _live(self, issue: dict[str, Any]) -> dict[str, Any]:
         """An issue with its team's visibility as the team now has it."""

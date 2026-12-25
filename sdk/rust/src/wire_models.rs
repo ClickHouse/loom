@@ -52633,6 +52633,8 @@ pub struct GrantsCreateOutput {
     pub granted_at: String,
     #[serde(default = "default_grants_create_output_field_classes")]
     pub field_classes: Vec<String>,
+    #[serde(default = "default_grants_create_output_expires_at")]
+    pub expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52681,6 +52683,18 @@ pub struct GrantsCreateInput {
         deserialize_with = "present_nullable"
     )]
     pub field_classes: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expires_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
 }
 impl GrantsCreateInput {
     pub fn new(subject: impl Into<String>, role: GrantsCreateInputRole) -> Self {
@@ -52692,6 +52706,8 @@ impl GrantsCreateInput {
             granted_by: None,
             replace: None,
             field_classes: None,
+            expires_at: None,
+            reason: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -52719,6 +52735,18 @@ impl GrantsCreateInput {
     }
     pub fn field_classes_null(mut self) -> Self {
         self.field_classes = Some(None);
+        self
+    }
+    pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
+        self.expires_at = Some(Some(expires_at.into()));
+        self
+    }
+    pub fn expires_at_null(mut self) -> Self {
+        self.expires_at = Some(None);
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
         self
     }
     pub async fn send(
@@ -52809,6 +52837,18 @@ pub struct GrantsInviteInput {
     pub namespace: Option<String>,
     pub to: String,
     pub role: GrantsInviteInputRole,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expires_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
 }
 impl GrantsInviteInput {
     pub fn new(to: impl Into<String>, role: GrantsInviteInputRole) -> Self {
@@ -52817,6 +52857,8 @@ impl GrantsInviteInput {
             namespace: None,
             to: to.into(),
             role,
+            expires_at: None,
+            reason: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -52825,6 +52867,18 @@ impl GrantsInviteInput {
     }
     pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
         self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
+        self.expires_at = Some(Some(expires_at.into()));
+        self
+    }
+    pub fn expires_at_null(mut self) -> Self {
+        self.expires_at = Some(None);
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
         self
     }
     pub async fn send(
@@ -52912,6 +52966,18 @@ pub struct GrantEntry {
         deserialize_with = "present_value"
     )]
     pub granted_by: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expires_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -124859,6 +124925,18 @@ pub struct SnapshotGrantRow {
         deserialize_with = "present_value"
     )]
     pub field_classes: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub expires_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub reason: Option<String>,
 }
 impl SnapshotGrantRow {
     pub fn new(
@@ -124871,6 +124949,8 @@ impl SnapshotGrantRow {
             role: role.into(),
             granted_by: granted_by.into(),
             field_classes: None,
+            expires_at: None,
+            reason: None,
         }
     }
     pub fn field_classes(
@@ -124878,6 +124958,18 @@ impl SnapshotGrantRow {
         field_classes: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.field_classes = Some(field_classes.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn expires_at(mut self, expires_at: impl Into<String>) -> Self {
+        self.expires_at = Some(Some(expires_at.into()));
+        self
+    }
+    pub fn expires_at_null(mut self) -> Self {
+        self.expires_at = Some(None);
+        self
+    }
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
         self
     }
 }
@@ -125624,6 +125716,10 @@ pub struct NamespaceSnapshotOutputSnapshotGrantRow {
     pub granted_by: String,
     #[serde(default = "default_namespace_snapshot_output_snapshot_grant_row_field_classes")]
     pub field_classes: Vec<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_grant_row_expires_at")]
+    pub expires_at: Option<String>,
+    #[serde(default = "default_namespace_snapshot_output_snapshot_grant_row_reason")]
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -163392,6 +163488,9 @@ fn default_grants_approve_output_role() -> Option<GrantsApproveOutputRole> {
 fn default_grants_create_output_field_classes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_grants_create_output_expires_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_grants_invite_output_subject() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -174319,6 +174418,12 @@ fn default_namespace_snapshot_output_snapshot_type_row_conflict_policy() -> Stri
 }
 fn default_namespace_snapshot_output_snapshot_grant_row_field_classes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_grant_row_expires_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_snapshot_output_snapshot_grant_row_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_namespace_summary_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

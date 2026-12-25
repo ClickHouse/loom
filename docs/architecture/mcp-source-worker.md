@@ -360,14 +360,14 @@ for. Nothing of a refused record leaves.
 
 A profile applies wherever a record leaves the worker:
 
-- A read mapping's `fields` (`readers/mcp_mapped.py`) reads every fetched record. Every
-  path the fetch reads lies inside `keep`, and no redaction lies at, above or inside the
-  id, revision, date or access paths, or the mapping is refused at load. Without a
-  `text_path` the document's text is the record's rendering, one `path: value` line per
-  kept value (`field_profile.render`). The listing gives the document only its id,
-  revision and modified time: a listed title, link, author or creation time did not pass
-  the profile and fills nothing. A refused record counts `profile_refused`, and the turn
-  goes on.
+- A read mapping's `fields` (`readers/mapped.py`, the walk both mapped readers share)
+  reads every fetched record. Every path the fetch reads lies inside `keep`, and no
+  redaction lies at, above or inside the id, revision, date or access paths, or the
+  mapping is refused at load. Without a `text_path` the document's text is the record's
+  rendering, one `path: value` line per kept value (`field_profile.render`). The listing
+  gives the document only its id, revision and modified time: a listed title, link,
+  author or creation time did not pass the profile and fills nothing. A refused record
+  counts `profile_refused`, and the turn goes on.
 - A resource profile's `read.fields` (`mcp_client.py`) reads the document object a live
   read returns, under the same rules. An empty `text_path` reads the object's rendering,
   and a refused object answers `unsupported`. A search row is not read through it, so

@@ -552,6 +552,24 @@ existing indexes need that stage re-derived before missing source becomes readab
 
 ### Symbols and edges
 
+A call edge keeps its line key for adjacency. For ordinary calls the parser records
+one `site_ranges` entry per distinct call expression in that row, including nested
+calls. The same holds for a call the resolver declined. Each entry is a half-open
+pair of byte offsets in the parsed input. Check the indexed revision before
+reading the bytes. A generated input needs its own map to the original source.
+The array is empty for a line without measured ranges, including inferred calls.
+An empty array gives no evidence that a line contains only one call.
+
+The callee site count takes the largest observed multiplicity per target, file and
+line across tiers and callers. A line alone contributes one. The count can miss
+calls on a line shared by several callers. Replacing a row replaces all its ranges
+together. This keeps retries and deletion on the same key as the relationship
+and avoids publishing a second table out of step with the edge.
+
+Path shipments carry the ranges in format 3. Use a producer and receiver with
+matching formats. A writer that only knows the line leaves the array empty.
+Reparse a file to recover its parser ranges.
+
 A symbol id is `treesitter.symbol_id(qualified_name, signature)`: the first 128 bits of
 SHA-256 over the name and a normalized signature (whitespace collapsed, defaults
 stripped, so overloads differ). The fast tier, the SCIP converter and the read path all
