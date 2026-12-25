@@ -237,6 +237,25 @@ def test_evidence_for_leaves_out_a_row_probation_holds_when_asked() -> None:
     assert len(ch.queries) == 2, "one statement per read"
 
 
+@pytest.mark.parametrize("held_first", [True, False])
+def test_a_pair_one_of_whose_rows_is_held_is_absent_whatever_the_other_holds(
+    held_first: bool,
+) -> None:
+    """A window pair names a key, and two identities can hold rows at it: one `external`
+    and unattested, one `asserted`. With `hold_unattested` the pair is absent whichever row
+    the statement returns last, so a stored window that read the held row is never matched
+    by the other's hash. Fails when the pair takes the kept row's hash."""
+    rows = [
+        {"namespace": "ns", "memory_key": "m1", "content_sha256": H1, "held": 1},
+        {"namespace": "ns", "memory_key": "m1", "content_sha256": H2, "held": 0},
+        {"namespace": "ns", "memory_key": "m2", "content_sha256": H2, "held": 0},
+    ]
+    ch = _StubCH(rows=rows if held_first else [rows[1], rows[0], rows[2]])
+    idents = [("ns", "m1"), ("ns", "m2")]
+    held = asyncio.run(repo.evidence_for("o", idents, hold_unattested=True, ch=ch))
+    assert held.hashes == {("ns", "m2"): H2}
+
+
 def test_lookup_store_and_touch_round_trip_through_the_row_shape() -> None:
     ch = _StubCH()
     asyncio.run(
@@ -924,14 +943,16 @@ async def test_a_cited_row_that_changed_or_vanished_is_a_fast_miss(fast_env) -> 
 
 @pytest.mark.asyncio
 async def test_a_window_row_probation_holds_is_a_fast_miss(fast_env, settings_override) -> None:
-    """A precedent whose window holds a row probation now holds (written by a build or a
-    run that held out fewer rows) is not served before retrieval while probation is on;
-    a run with probation off, whose precedents are keyed apart, serves its own. Fails when
-    the fast path serves an answer written from a row the pool would hold out."""
+    """A precedent whose window holds a key one of whose rows probation now holds (written
+    by a build or a run that held out fewer rows) is served neither before retrieval nor
+    by the retrieving check while probation is on, so the ask answers afresh; a run with
+    probation off, whose precedents are keyed apart, serves its own. Fails when either
+    path serves an answer written from a row the pool would hold out."""
     await _ask()
     fast_env.held.add("m2")
-    await _ask()
+    second = await _ask()
     assert fast_env.searches == 2, "the fast path retrieved"
+    assert second.source == "synthesized", "the retrieving check misses too"
     settings_override(memory_ask_exclude_unverified_external=False)
     await _ask()
     out = await _ask()

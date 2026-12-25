@@ -172,6 +172,7 @@ async def _reuse_precedent(
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_max_age_hours),
             retrieved_at=run.retrieved_at,
+            held_out=bool(_settings.memory_ask_exclude_unverified_external),
         )
         if prior is not None:
             _shown_keys = _keys_of(run.memories)

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
@@ -454,11 +455,13 @@ def _identity_kwargs(search_input: Any) -> dict[str, Any]:
 
 
 async def _bridge_complete_memories(
-    search_input: Any, prefixes: list[str], ranked: list[Any], *, limit: int
+    search_input: Any, prefixes: list[str], ranked: list[Any], *, limit: int, held_out: bool
 ) -> list[Any]:
     """New hits for every in-scope memory whose key starts with one of
     `prefixes` + "_" (the entity\'s other attributes) and is not already in
-    `ranked`. Fail-open to []."""
+    `ranked`. When `held_out` (memory.ask's probation is on), a row probation holds
+    satisfies no prefix, so the text fallback still looks for that entity. Fail-open
+    to []."""
     import server.memory.store as memory_repo
     from server.settings import settings as _bs
 
@@ -480,8 +483,17 @@ async def _bridge_complete_memories(
         len(rows),
         len(ranked),
     )
-    rows += await _bridge_content_fallback(search_input, prefixes, rows, ident)
+    kept = [r for r in rows if not (held_out and _probationary_row(r))]
+    rows += await _bridge_content_fallback(search_input, prefixes, kept, ident)
     return _completion_hits(rows, ranked, "bridge completion")
+
+
+def _probationary_row(row: Mapping[str, Any]) -> bool:
+    """`probation.is_probationary` for a fact row a completion read returns, read from the
+    class and attestation (`verified`) its hit names (`_completion_hits`)."""
+    return fenced_class(str(row.get("source_class") or "")) == "external" and not bool(
+        int(row.get("verified") or 0)
+    )
 
 
 async def _bridge_content_fallback(

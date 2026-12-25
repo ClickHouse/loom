@@ -19986,8 +19986,10 @@ in ClickHouse as before.
      leg. A hit that is an `external` row nobody attested, or that repeats one as rule
      823 has it, is so never in synthesis, the answer's `results` or its receipt; no later
      leg reads it for the bridge entities, chase identifiers or row-hop prefixes it
-     fetches next; and neither `identifier_chase_added`, `facet_memories_added` nor the
-     window a completion widens counts it. N-1's `memory.ask` holds the hits of the
+     fetches next; and neither `identifier_chase_added`, `facet_memories_added`, the
+     request ledger's injected-row counts nor the window a completion widens counts it.
+     The bridge follow by meaning runs when the follow by key read only rows probation
+     holds, and bridge completion's text fallback runs for a prefix only such rows match. N-1's `memory.ask` holds the hits of the
      question's own search alone, and at another time holds none. N's `memory.ask` at
      another time holds out of synthesis a hit whose version is `external` and covered by
      no attestation of that version, and keeps it in `results`; a shared copy there names
@@ -20014,9 +20016,12 @@ in ClickHouse as before.
      `memory.search` does, where N-1 reads `loom.memory_embeddings`: a long `memory.set`
      value's chunks reach ClickHouse at its commit, before its row is published there.
      So between such a write's commit and its publication N names its chunks by the
-     class its head stores, where N-1 finds no row and names them Loom's own. N holds an
-     injected chunk whose parent read failed; a read that finds no live row of the parent
-     key names no class and holds nothing, on both authorities.
+     class its head stores and holds them when that head is an unattested `external` row,
+     where N-1 finds no row of a first write and names its chunks `imported`, and after a
+     revision names them by the version before; neither holds them. N holds an injected
+     chunk whose parent read failed; a read that finds no live row of the parent key names
+     the chunk `imported` (`provenance.chunk_class`) and holds nothing, on both
+     authorities.
      N's `memory.search` at another time names `verified` from the attestation columns of
      the version it serves (`trust.attests`); N-1 names it false.
      N reads the `""` of a chunk, session digest, entity summary, observation or governed
@@ -20029,11 +20034,13 @@ in ClickHouse as before.
      class as stored.
      N's fast precedent path reads, in the statement that rereads a stored window's
      memory rows (`ask_precedents.evidence_for`), whether each is a row probation holds,
-     and while probation is on it serves no precedent whose window holds one: N-1 may have
-     written that answer from a later leg's unattested `external` row, and N's retrieving
-     check then writes a new one. A chunk, digest or record hit of a window is hashed
-     from the excerpt it showed and not reread, so N's fast path can still serve an
-     answer N-1 wrote from a later leg's chunk that repeats an unattested `external` row,
+     and while probation is on it serves no precedent whose window holds a key one of
+     whose live rows is such a row, whatever another identity's row at that key holds: N-1
+     may have written that answer from a later leg's unattested `external` row. N's
+     retrieving check reads the keys of its fresh window the same way, so it misses too,
+     and N answers afresh. A chunk, digest or record hit of a window is hashed from the
+     excerpt it showed and not reread, so N's fast path can still serve an answer N-1
+     wrote from a later leg's chunk that repeats an unattested `external` row,
      until `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` pass after that answer's
      retrieval or a write mark of its namespaces moves. A run with probation off writes
      its precedents under another key, the setting being part of the request's shape, and

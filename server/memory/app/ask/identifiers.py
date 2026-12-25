@@ -358,6 +358,7 @@ async def _chase_identifiers(
             degradations.partial("memory.ask", "identifier_chase_cut", e)
             logger.debug("identifier chase stopped: %s", e)
             break
+        note_injected_rows(rows)
         walked += 1
         if not rows:
             break
@@ -696,14 +697,16 @@ async def _inject_identifier_memories(
         logger.debug("identifier injection failed: %s", e)
         return []
 
-    out = _injected_hits(rows, ranked)
+    return _injected_hits(rows, ranked)
+
+
+def note_injected_rows(hits: list[Any]) -> None:
+    """Count `hits`, the rows an exact read put in memory.ask's pool once probation held
+    out what it holds, as injected facts and verbatim chunks (`request_work.note_injected`)."""
     try:
         from server.core import request_work as _rw
 
-        _n_chunk_rows = sum(
-            1 for h in out if str(getattr(h, "memory_key", "")).startswith("chunk:")
-        )
-        _rw.note_injected(facts=len(out) - _n_chunk_rows, chunks=_n_chunk_rows)
+        chunks = sum(1 for h in hits if _is_chunk_hit(h))
+        _rw.note_injected(facts=len(hits) - chunks, chunks=chunks)
     except Exception:  # noqa: BLE001 — a counter never fails an answer
         pass
-    return out

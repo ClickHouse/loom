@@ -795,9 +795,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                            |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; only a direct `memory.search` still lists such a hit. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                     |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, and the chunks, session digests, observations and shared-scope lifted facts that repeat one, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists it; an answer as of a past time keeps it in `results`. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a
@@ -806,14 +806,16 @@ names outright and each hop of their chase, the chunks of the sessions its dates
 the rows that state each option of a multiple-choice question, and bridge and facet
 completion. No later leg reads a held row for what to fetch next, and the answer's
 `identifier_chase_added` and `facet_memories_added` count only the rows that stay.
-`memory.ask` drops a held row from both the answer's `results` and its receipt; only a
-direct `memory.search` lists such a hit. An injected chunk whose parent rows could not be
-read is held. An answer as of a past time holds out of synthesis an `external` hit whose
-version no attestation of that version covers, and keeps it in `results`; a shared copy at
-another time names `imported`, so it is never held there. The rows the legs inject by
-identifier, complete by facet or key prefix and follow by key name the class their row
-stores and whether an attestation binds their text, as a search's fact hits do. A stored
-answer whose window holds a row probation holds is not served again without retrieving.
+`memory.ask` drops a held row from both the answer's `results` and its receipt; a read
+outside `memory.ask` still lists it, and an answer as of a past time keeps it in
+`results`. An injected chunk whose parent rows could not be read is held. An answer as of
+a past time holds out of synthesis an `external` hit whose version no attestation of that
+version covers; a shared copy at another time names `imported`, so it is never held
+there. The rows the legs inject by identifier, complete by facet or key prefix and follow
+by key name the class their row stores and whether an attestation binds their text, as a
+search's fact hits do. A held row still takes one of the slots its leg's read is limited
+to. A stored answer whose window holds a key one of whose rows probation holds is not
+served again.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).

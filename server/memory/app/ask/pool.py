@@ -32,6 +32,7 @@ from server.memory.app.ask.identifiers import (
     _inject_identifier_memories,
     _injectable_identifiers,
     _mention_window_chunks,
+    note_injected_rows,
 )
 from server.memory.app.ask.question_shapes import (
     _HOW_MANY_Q_RE,
@@ -261,7 +262,8 @@ def _hold_out_unattested(run: _AskRun, hits: Iterable[Any]) -> list[Any]:
     it before the row joins the pool, so a held row is never in the synthesis window, the
     answer's `results` or its receipt, and no later leg reads it for what to fetch next or
     counts it; `pipeline._fill_pool` passes the whole pool once more after the last leg.
-    Only a direct `memory.search` still lists such a hit."""
+    A read outside `memory.ask` still lists such a hit; an answer as of a past time keeps
+    it in `results`."""
     hits = list(hits)
     if not run.settings.memory_ask_exclude_unverified_external:
         return hits
@@ -391,8 +393,10 @@ async def _widen_by_question(
             _ftop = int(_settings.memory_ask_entity_follow_top_k or 6)
             # Revision: the bridge's own rows by key first (its attributes are
             # what the second hop needs); the semantic follow only when the
-            # store keys the entity some other way.
-            _sub_hits: list[Any] = await bridge_rows_by_key(search_input, _bridge, top_k=_ftop)
+            # store keys the entity some other way, or keys it only in rows probation holds.
+            _sub_hits = _hold_out_unattested(
+                run, await bridge_rows_by_key(search_input, _bridge, top_k=_ftop)
+            )
             _path = "key"
             if not _sub_hits:
                 _path = "semantic"
@@ -405,14 +409,14 @@ async def _widen_by_question(
                             _query_class=query_class,
                         )
                     )
-                    _sub_hits = list(_sub.results or [])
+                    _sub_hits = _hold_out_unattested(run, _sub.results or [])
                 except VectorInputTooLargeError:
                     raise
                 except Exception as exc:  # noqa: BLE001 — additive
                     degradations.partial("memory.ask", "entity_follow_dropped", exc)
                     continue
             added = 0
-            for h in _hold_out_unattested(run, _sub_hits):
+            for h in _sub_hits:
                 if pooled.add(h):
                     run.ranked.append(h)
                     added += 1
@@ -479,6 +483,7 @@ async def _inject_named_evidence(run: _AskRun) -> None:
         injected = _hold_out_unattested(
             run, await _inject_identifier_memories(search_input, inject_idents, run.ranked)
         )
+        note_injected_rows(injected)
         if injected:
             run.ranked = injected + run.ranked
             run.results = run.ranked[: run.target_k]
@@ -565,6 +570,7 @@ async def _complete_options(run: _AskRun) -> None:
                     search_input, _opt_texts, run.ranked, case_insensitive=True
                 ),
             )
+            note_injected_rows(_opt_hits)
             if _opt_hits:
                 # Prepend, as identifier injection does: appended rows sit past
                 # the synthesis window whenever recall returned more than
@@ -612,11 +618,12 @@ async def _complete_bridges(run: _AskRun) -> None:
                 _prefixes.append(_kp)
         if _prefixes:
             _bridge_max = int(_settings.memory_ask_bridge_completion_max or 24)
+            held_out = bool(_settings.memory_ask_exclude_unverified_external)
             # Probation before a row widens the window or names the row hops' prefixes.
             _bridge_extra = _hold_out_unattested(
                 run,
                 await _bridge_complete_memories(
-                    search_input, _prefixes, run.ranked, limit=_bridge_max
+                    search_input, _prefixes, run.ranked, limit=_bridge_max, held_out=held_out
                 ),
             )
             if _bridge_extra:
@@ -650,7 +657,11 @@ async def _complete_bridges(run: _AskRun) -> None:
                 _hop_extra = _hold_out_unattested(
                     run,
                     await _bridge_complete_memories(
-                        search_input, _hop_prefixes, run.ranked, limit=_bridge_max
+                        search_input,
+                        _hop_prefixes,
+                        run.ranked,
+                        limit=_bridge_max,
+                        held_out=held_out,
                     ),
                 )
                 if not _hop_extra:

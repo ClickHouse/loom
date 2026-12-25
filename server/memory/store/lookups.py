@@ -192,8 +192,9 @@ async def with_parent_classes(
 
     Under the Postgres authority the read is of the heads (`pg_memory.parent_heads`), as
     the chunk leg's is: a long `memory.set` value's chunks reach ClickHouse once the write
-    commits, before its row is published to `loom.memory_embeddings`, where a read would
-    find no row of the parent and name the chunk Loom's own."""
+    commits, before its row is published to `loom.memory_embeddings`, where a read finds no
+    row of a first write, so its chunks name `imported` (`chunk_class`), and after a
+    revision the classes of the version before; neither holds them."""
     keys = sorted({str(r.get("parent_memory_key") or "") for r in rows} - {""})
     parents: dict[str, tuple[list[str], bool]] = {}
     if keys and pg.enabled():

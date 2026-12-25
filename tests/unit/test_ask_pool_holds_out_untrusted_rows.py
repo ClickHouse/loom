@@ -418,15 +418,82 @@ async def test_a_held_row_names_no_bridge_entity_and_no_row_hop(
     assert "ceo_web" not in seen_by_hops[0]
 
 
+async def test_a_bridge_keyed_only_in_held_rows_is_followed_by_meaning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The bridge follow by key passes its rows through probation before it decides
+    whether the key read found the entity: when every row it read is held, the semantic
+    follow runs, and its hits pass probation too. Fails when held rows by key suppress
+    the follow by meaning."""
+    held, kept = _leg_hits("follow")
+    searched: list[Any] = []
+
+    async def _by_key(*_: Any, **__: Any) -> list[Any]:
+        return list(held)
+
+    async def _search(inp: Any) -> NS:
+        searched.append(inp)
+        return NS(results=[*held, *kept])
+
+    monkeypatch.setattr(pool, "bridge_rows_by_key", _by_key)
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    run = _leg_run(_CHAIN_Q, [_FIRST_HOP])
+    await pool._widen_by_question(run, llm=None, llm_cheap=None, decompose=None)
+    assert len(searched) == 1, "the semantic follow ran"
+    assert _keys(run.ranked) == ["acme_ceo", *_keys(kept)]
+
+
+async def test_a_prefix_satisfied_only_by_held_rows_takes_the_text_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While probation is on, a bridge prefix whose only row is held satisfies nothing, so
+    the text fallback still looks for the entity; with probation off that row satisfies
+    it. Fails when a held row suppresses the fallback."""
+    import server.memory.store as memory_repo
+    from server.memory.app.ask import completion
+
+    capital = {
+        "memory_key": "soviet_union_capital",
+        "content_excerpt": "The capital of the Soviet Union is Moscow",
+        "source_class": "external",
+        "verified": 0,
+    }
+    searched_terms: list[list[str]] = []
+
+    async def _by_prefix(**_: Any) -> list[dict[str, Any]]:
+        return [dict(capital)]
+
+    async def _by_terms(*, terms: list[str], **_: Any) -> list[dict[str, Any]]:
+        searched_terms.append(list(terms))
+        return []
+
+    monkeypatch.setattr(memory_repo, "find_by_key_prefix", _by_prefix)
+    monkeypatch.setattr(memory_repo, "find_by_content_terms", _by_terms)
+    inp = NS(query="What is the capital of the Soviet Union?", org="o", namespace="n")
+    for held_out in (True, False):
+        hits = await completion._bridge_complete_memories(
+            inp, ["soviet_union"], [], limit=24, held_out=held_out
+        )
+        assert _keys(hits) == ["soviet_union_capital"]
+    assert searched_terms == [["soviet_union"]], "only the held reading took the fallback"
+
+
 async def test_the_counts_and_the_window_take_only_the_rows_that_stay(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`identifier_chase_added` and `facet_memories_added` count, and bridge completion
-    widens the window by, only the rows that pass probation. Fails when a held row is
-    counted."""
+    """`identifier_chase_added`, `facet_memories_added` and the injected-row counters count,
+    and bridge completion widens the window by, only the rows that pass probation: the
+    injected row and the chase's kept row here, never a held one. Fails when a held row
+    is counted."""
+    from server.core import request_work as rw
+
     held, kept = _leg_hits("count")
+    bag = rw.begin()
     run = await _named_evidence("chase")(monkeypatch, [*held, *kept])
     assert _keys(run.chase_added) == _keys(kept)
+    assert (bag.injected_facts, bag.injected_chunks) == (1 + len(kept), 0)
+    await _named_evidence("identifier")(monkeypatch, [*held, *kept])
+    assert (bag.injected_facts, bag.injected_chunks) == (1 + 2 * len(kept), 0)
 
     async def _bridged(*_: Any, **__: Any) -> list[Any]:
         return [*held, *kept]
