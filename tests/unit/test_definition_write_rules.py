@@ -37,8 +37,9 @@ def test_only_the_namespace_wide_row_is_the_namespace_definition() -> None:
 @alone
 def test_two_rows_judged_alone_in_one_batch_supersede_neither(judged: str) -> None:
     values = ["ARR stands for annual recurring revenue", "ARR stands for annual run rate"]
-    assert intra_batch_supersessions(values, ["semantic", "semantic"]) == [(0, 1)]
-    assert intra_batch_supersessions(values, [judged, judged]) == []
+    keys = ["arr", "arr_long"]
+    assert intra_batch_supersessions(values, keys, ["semantic", "semantic"]) == [(0, 1)]
+    assert intra_batch_supersessions(values, keys, [judged, judged]) == []
 
 
 async def test_a_postgres_same_key_read_keeps_the_type(monkeypatch: pytest.MonkeyPatch) -> None:

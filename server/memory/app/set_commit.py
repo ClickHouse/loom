@@ -10,7 +10,7 @@ import functools
 import json
 import logging
 import math
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
@@ -22,14 +22,14 @@ from server.core.datetimes import to_naive_utc
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.hashing import served_content_sha256
-from server.core.naming import named
+from server.core.naming import SENTINEL, is_shadow, named
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import (
     WHOLE_NAMESPACE,
     row_in_read_scope,
 )
-from server.memory.api.models_bulk import _BulkSetEntry
+from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetEntry
 from server.memory.api.models_common import (
     SET_PEERS_MAX,
     UNLINKED_APART,
@@ -52,7 +52,12 @@ from server.memory.app.set_entities import declared_entities
 from server.memory.app.triple_projections import project_stated_relations
 from server.memory.app.write_fence import lift_after_insert, lift_before_insert
 from server.memory.domain import fact_scope, memory_stage, protection
-from server.memory.domain.conflicts import ConflictResult, conflict_date, pinned_peer_text
+from server.memory.domain.conflicts import (
+    ConflictPeer,
+    ConflictResult,
+    conflict_date,
+    pinned_peer_text,
+)
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.labels import LabelSet, Pair
 from server.memory.domain.memory_types import judged_alone
@@ -230,6 +235,37 @@ def set_peers(conflict_result: Any) -> list[Any]:
     return out
 
 
+def restore_call(
+    input: MemorySetInput | MemoryBulkSetInput,
+    memory_key: str,
+    holder: ConflictPeer | MemoryBulkSetInput,
+) -> str:
+    """The memory.restore call for the row of `memory_key` the write of `input` replaced,
+    stored under the agent, user and session of `holder`. A restore reads one exact
+    identity, so the call is complete as written: it names the namespace and the agent,
+    since a private save is stored under others than its caller sent
+    (`private_notes.as_note`), and the user and session unless both rows hold the default,
+    which is what a restore reads for one left out."""
+    held = {f: getattr(holder, f) for f in ("user_id", "session_id")}
+    other = "".join(f", {f}={v!r}" for f, v in held.items() if {v, getattr(input, f)} != {SENTINEL})
+    return (
+        f"memory.restore(namespace={input.namespace!r}, memory_key={memory_key!r}, "
+        f"agent={holder.agent!r}{other})"
+    )
+
+
+def restore_calls(
+    replaced: Iterable[ConflictPeer], input: MemorySetInput | MemoryBulkSetInput
+) -> list[str]:
+    """The `restore_call` of each peer the write of `input` `replaced`. A peer outside the
+    read scope, or in a label's shadow, which no call reaches, has none."""
+    return [
+        restore_call(input, p.memory_key, p)
+        for p in replaced
+        if not is_shadow(p.namespace) and _peer_in_read_scope(p)
+    ]
+
+
 def pinned_blocker(conflict_result: Any) -> tuple[str, str]:
     """The id and the key of the pinned memory that rejected a write, which need not be its
     closest peer: no id for one outside the read scope, no key for one that is no peer."""
@@ -358,6 +394,8 @@ class _SetWrite:
     retired_embedding: list[float] = field(default_factory=list)
     # The (loser, winner) pairs this write retired, followed once its relations are in.
     follows: list[Follow] = field(default_factory=list)
+    # The peers of other keys its `refines` verdict retired: the ones its answer names.
+    replaced: list[ConflictPeer] = field(default_factory=list)
     # The ids its follow-ups flagged `conflicted`: its own when a conflict mark, a refused
     # substitution or a refused same-key retirement landed on it.
     flagged: set[str] = field(default_factory=set)
@@ -1289,6 +1327,8 @@ def _set_dry_run_answer(
     from server.observability import degradations as _degradations
 
     input, retyped_from, memory_id, new_sha = w.input, w.retyped_from, w.memory_id, w.new_sha
+    # A proposal replaces nothing (`apply_refines`).
+    replaced = [] if input.proposed else conflict_result.refined_peers
 
     return MemorySetOutput(
         retyped_from=retyped_from,
@@ -1302,7 +1342,11 @@ def _set_dry_run_answer(
         degraded=_degradations.current(),
         conflict_verdict=conflict_result.verdict,
         peers=peers_out,
-        next=set_next_hint(conflict_result.verdict, peers_out),
+        next=set_next_hint(
+            conflict_result.verdict,
+            peers_out,
+            restore=restore_calls(replaced, input),
+        ),
         noop=True,
         dry_run=True,
     )
@@ -1454,6 +1498,7 @@ async def _set_dual_write(w: _SetWrite, ch: Any, _cfg: Any, conflict_result: Any
                 ch=ch,
                 follows=w.follows,
                 refused=refused,
+                replaced=w.replaced,
                 flagged=w.flagged,
             )
         conflict_result = refused_refines(conflict_result, refused)
@@ -1529,7 +1574,11 @@ async def _set_after_write(
         degraded=_degradations.current(),
         conflict_verdict=conflict_result.verdict,
         peers=peers_out,
-        next=set_next_hint(conflict_result.verdict, peers_out),
+        next=set_next_hint(
+            conflict_result.verdict,
+            peers_out,
+            restore=restore_calls(w.replaced, input),
+        ),
         chunks_written=chunks_written,
         status=_stored_status(w),
     )
