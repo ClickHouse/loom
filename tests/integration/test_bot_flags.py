@@ -163,7 +163,11 @@ def _post(
 
 
 def _mcp(base: str, token: str, op: str, arguments: dict[str, Any]) -> httpx.Response:
+    """A call of `op` through the MCP tool that serves it: `loom_search` for a memory
+    search, which `loom_op` does not route, and `loom_op` for any other op."""
     call = {"name": "loom_op", "arguments": {"op": op, "arguments": arguments}}
+    if op == "memory.search":
+        call = {"name": "loom_search", "arguments": arguments}
     with httpx.Client(base_url=base, timeout=30.0) as c:
         return c.post(
             "/mcp",
