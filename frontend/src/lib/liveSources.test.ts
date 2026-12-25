@@ -476,6 +476,14 @@ describe("a mapped source's form", () => {
     });
   });
 
+  // Fails when a mapped source's tier, which the server holds it by as any source's, is
+  // left out of its first add or of an Edit that changed it.
+  it("sends the tier like any source's", () => {
+    const form = { ...emptyForm("mapped"), name: "status", workerId: WORKER, profileDigest: DIGEST };
+    expect(addBody({ ...form, tier: "staging" })).toMatchObject({ tier: "staging" });
+    expect(changedFields(mapped, { ...formOf(mapped), tier: "production" })).toEqual({ tier: "production" });
+  });
+
   it("checks the worker id and each digest as the server does", () => {
     expect(mappedProblems({ ...emptyForm("mapped"), workerId: WORKER, profileDigest: DIGEST })).toEqual({
       workerId: null,
