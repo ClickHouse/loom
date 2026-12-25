@@ -707,8 +707,11 @@ def test_the_fleet_reports_bot_flags_enforced(
     assert r.json()["bot_flags"] == "enforced"
 
 
-def test_public_is_no_grant_subject(control_plane_url: str, mint_test_token: Mint) -> None:
-    """Fails when a grant is written under the reserved subject `public`."""
+def test_public_holds_no_grant_on_a_plain_namespace(
+    control_plane_url: str, mint_test_token: Mint
+) -> None:
+    """Fails when a grant is written under `public` on a namespace that is not a shared
+    collection, the one place a public grant is held."""
     base, org, ns = control_plane_url, unique_org("bot-public"), f"team-{_hex()}"
     _stores(base, lambda ch: register_rows(ch, [_namespace(org, ns)]))
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"])
@@ -720,7 +723,7 @@ def test_public_is_no_grant_subject(control_plane_url: str, mint_test_token: Min
             {"org": org, "namespace": ns, "subject": subject, "role": "viewer"},
         )
         assert r.status_code == 422, r.text[:300]
-        assert r.json()["detail"]["reason"] == "public_reserved"
+        assert "shared collections only" in r.json()["detail"]["message"], r.text[:300]
     grants = _stores(base, lambda ch: stored_grants(ch, org))
     assert "public" not in {str(g["subject"]).lower() for g in grants}
 
