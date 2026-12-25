@@ -46,6 +46,7 @@ import {
   ACCEPT_ABSENT_LABEL,
   BLOCKED_ACTION,
   BLOCKED_LINE,
+  EDIT_RECORDING_LABEL,
   absentHeldLine,
   absentHeldSourcesWords,
   accessCountsLine,
@@ -83,7 +84,9 @@ import {
   syncBadge,
   TIP_LINE_STATUSES,
   waitingNote,
+  recordingWindowLines,
   syncCounts,
+  transcriptionCodeLines,
   syncRequestWords,
   STORE_WORDS,
   startedStoreCheck,
@@ -178,8 +181,14 @@ const SourcePrivacyDialog = lazy(() =>
 const WorkerAccountsDialog = lazy(() =>
   import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
 );
+const WorkerProfilesDialog = lazy(() =>
+  import("../flows/WorkerProfilesDialog").then((m) => ({ default: m.WorkerProfilesDialog })),
+);
 const WorkerCapabilitiesDialog = lazy(() =>
   import("../flows/WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
+);
+const WorkerSourceLinkDialog = lazy(() =>
+  import("../flows/WorkerSourceLinkDialog").then((m) => ({ default: m.WorkerSourceLinkDialog })),
 );
 const WorkerSourceEditDialog = lazy(() =>
   import("../flows/WorkerSourceEdit").then((m) => ({ default: m.WorkerSourceEditDialog })),
@@ -205,6 +214,9 @@ function Said({ text }: { text: string }) {
 }
 
 const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning", danger: "danger", muted: "neutral" };
+
+/** The kinds whose items, or a recording source's settings, the row menu edits. */
+const EDITED_KINDS = ["gdrive", "notion", "linear", "slack", "recording"];
 
 /** The Library's Sources toggle, by its `data-focus-key`: its press keeps the focus on it. */
 export const SOURCES_TOGGLE_FOCUS = "sources-toggle";
@@ -239,6 +251,7 @@ type State =
 // `edit` edits a native source's items; `edit-selection` a registered worker source's
 // selection; `edit-assignment` an assigned source's documents and document limit;
 // `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps;
+// `link`, `unlink` and `unlink-reader` open a team source's dialogs for a member's account;
 // `stop-deletion` stops a pending change and `privacy` opens Privacy and retention…, which
 // also saves retention settings or exclusion rules Loom couldn't read again; `rate` sets a
 // source's declared upstream rate.
@@ -253,6 +266,9 @@ type Verb =
   | "edit"
   | "edit-selection"
   | "edit-assignment"
+  | "link"
+  | "unlink"
+  | "unlink-reader"
   | "pause"
   | "resume"
   | "hold"
@@ -329,6 +345,11 @@ function SourceRow({
   const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
+  // A recording source read by scope: where its listing stands, in days and users.
+  const windowLines = s.kind === "recording" ? recordingWindowLines(s.sync, s.config) : [];
+  // A source whose copies live in a mirror: whether media waits for the transcriber and
+  // why some went untranscribed, without the mirror's figures.
+  const transcriptionLines = transcriptionCodeLines(s.kind, s.sync.transcription_codes);
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
@@ -491,6 +512,11 @@ function SourceRow({
             )}
           </div>
         )}
+        {[...windowLines, ...transcriptionLines].map((line) => (
+          <div key={line} className="text-xs text-text-muted tabular-nums break-words">
+            {line}
+          </div>
+        ))}
         {access && (
           <div className="text-xs text-text-muted tabular-nums break-words" data-testid="access-counts">
             {access}
@@ -746,6 +772,10 @@ function ScopedSourcesList({
   // a server without the op and a failed read all hide it without a message.
   const [accountsEntry, setAccountsEntry] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
+  // The collection's approvals of worker profiles, for its administrator: offered beside
+  // the accounts entry, whose answer says the deployment has a source worker, and read
+  // only once it is pressed.
+  const [profilesOpen, setProfilesOpen] = useState(false);
   // The account of a registered worker source whose server's capabilities are open.
   const [supports, setSupports] = useState<WorkerAccountIds | null>(null);
   const id = { org, namespace };
@@ -872,7 +902,7 @@ function ScopedSourcesList({
     // selection is edited by its owner and an assigned one's assignment by the subject that
     // assigned it, and the loss of the copies an assigned one's held retirement keeps is
     // accepted; nothing else of it is changed here. `sourceActions` says which of them
-    // this caller is offered.
+    // this caller is offered, with a team source's link to a member's account and its unlinks.
     if (isWorkerSource(s)) {
       const item: Record<SourceAction["action"], RowMenuItem> = {
         "edit-assignment": { label: "Edit assignment", icon: "pencil", onSelect: act("edit-assignment") },
@@ -881,6 +911,14 @@ function ScopedSourcesList({
         resume: { label: "Resume", icon: "play", onSelect: act("resume") },
         sync,
         "accept-absent": { label: ACCEPT_ABSENT_LABEL, icon: "warning", danger: true, onSelect: act("accept-absent") },
+        link: { label: "Read with my account…", icon: "connect", onSelect: act("link") },
+        unlink: { label: "Stop reading with my account…", icon: "cross", danger: true, onSelect: act("unlink") },
+        "unlink-reader": {
+          label: "End a reader's link…",
+          icon: "cross",
+          danger: true,
+          onSelect: act("unlink-reader"),
+        },
         retire,
       };
       const offered = sourceActions(s, caller);
@@ -920,9 +958,31 @@ function ScopedSourcesList({
           navigate("admin:legal_holds", holdLink({ hold_id: id, namespace })),
         )
       : [];
+    // Editing items, or a recording source's settings, needs the source's details, which
+    // the server may withhold from an owner whose account standing it cannot confirm;
+    // check, sync, retire and the connection stay.
+    const edited = s.kind === "recording" ? "settings" : "items";
+    const edit: RowMenuItem | null =
+      !closed && !detailsHidden(s) && EDITED_KINDS.includes(s.kind)
+        ? {
+            label: s.kind === "recording" ? EDIT_RECORDING_LABEL : "Edit items",
+            icon: "pencil",
+            onSelect: act("edit"),
+            reason: expired
+              ? `Sign in again to edit ${edited}.`
+              : itemsStale && reading
+                ? `Loading the current ${edited}.`
+                : itemsStale
+                  ? `Refresh sources to load the current ${edited}.`
+                  : null,
+          }
+        : null;
     if (!connected) {
       if (!manageable) return [];
-      if (!served) return disable(withPrivacy([...opensHold, retire]));
+      // A recording source kept for each meeting's attendees is edited like one every
+      // reader of the namespace reads.
+      const attendees = edit && s.kind === "recording" && s.credential_mode === "shared" ? [edit] : [];
+      if (!served) return disable(withPrivacy([...opensHold, ...attendees, retire]));
     }
     // With self-service off the deployment refuses a rotation too; a sync still runs.
     const rotates = state.kind === "ready" && state.selfService && served;
@@ -931,21 +991,7 @@ function ScopedSourcesList({
     const items = closed
       ? [check, ...hold, retire]
       : [check, sync, ...(rotates ? [rotate] : []), ...(manageable ? [rate] : []), ...hold, retire];
-    // Editing items needs the source's details, which the server may withhold from an owner
-    // whose account standing it cannot confirm; check, sync, retire and the connection stay.
-    if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear", "slack"].includes(s.kind))
-      items.splice(1, 0, {
-        label: "Edit items",
-        icon: "pencil",
-        onSelect: act("edit"),
-        reason: expired
-          ? "Sign in again to edit items."
-          : itemsStale && reading
-            ? "Loading the current items."
-            : itemsStale
-              ? "Refresh sources to load the current items."
-              : null,
-      });
+    if (edit) items.splice(1, 0, edit);
     if (!closed && owned)
       items.splice(items.indexOf(sync), 0, {
         label: "Manage connection",
@@ -1171,6 +1217,11 @@ function ScopedSourcesList({
               Worker accounts
             </Button>
           )}
+          {accountsEntry && manageable && (
+            <Button type="empty" htmlType="button" disabled={expired} onClick={() => setProfilesOpen(true)}>
+              Worker profiles
+            </Button>
+          )}
         </div>
       )}
       {accountsOpen && (
@@ -1183,6 +1234,11 @@ function ScopedSourcesList({
             onAdded={reload}
             onClose={() => setAccountsOpen(false)}
           />
+        </Suspense>
+      )}
+      {profilesOpen && (
+        <Suspense fallback={null}>
+          <WorkerProfilesDialog org={org} namespace={namespace} onClose={() => setProfilesOpen(false)} />
         </Suspense>
       )}
       {supports && (
@@ -1404,6 +1460,15 @@ function ScopedSourcesList({
               source={acting.source}
               onOpenChange={close}
               onRequested={reload}
+            />
+          )}
+          {(acting.verb === "link" || acting.verb === "unlink" || acting.verb === "unlink-reader") && (
+            <WorkerSourceLinkDialog
+              org={org}
+              namespace={namespace}
+              source={acting.source}
+              verb={acting.verb}
+              onClose={() => setActing(null)}
             />
           )}
           {acting.verb === "edit-selection" && (

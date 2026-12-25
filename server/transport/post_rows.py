@@ -18,7 +18,7 @@ import logging
 from collections.abc import Awaitable
 from typing import TYPE_CHECKING, Any
 
-from server.core import request_work, write_deadline
+from server.core import request_tail, request_work, write_deadline
 from server.core.naming import SENTINEL, present
 from server.observability import audit
 
@@ -198,11 +198,13 @@ async def post_handler_rows(
     # The gate gave no scope to a call with no key, a read-only op or one that keeps no
     # replay of the call. An answer rebuilt from what an earlier send committed is not
     # stored: each resend rebuilds it, and so is answered and counted as a committed
-    # replay.
+    # replay. A call that kept a publication proof stores none: its answer is checked
+    # against the caller's access before each send, so its resend runs the handler.
     if (
         idem_scope is not None
         and idem_body_hash is not None
         and not request_work.replayed()
+        and not request_tail.retains_publication()
         and recorded is not None
         and checks is not None
     ):

@@ -1400,6 +1400,42 @@ def test_pg_written_after_counts_a_user_s_run_reads_by_every_spelling(
     assert args == ("o", ["ana", "ana@example.com"], after)
 
 
+def test_pg_written_after_counts_a_users_label_sets_under_every_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user's label sets count by a person entry naming the user under any spelling, as
+    the step deletes them, so one written since under the user's address counts; a spelling
+    Postgres cannot store is left out. The rerun's check reads the spellings for the step."""
+    from server.core import pg
+    from server.erasure.store import steps_pg
+
+    asked: list[tuple[str, tuple[Any, ...]]] = []
+
+    class _Conn:
+        async def fetchval(self, sql: str, *args: Any) -> int:
+            asked.append((sql, args))
+            return 1
+
+    @contextlib.asynccontextmanager
+    async def dedicated(**k: Any) -> Any:
+        yield _Conn()
+
+    monkeypatch.setattr(pg, "dedicated", dedicated)
+    after = _now()
+    step = {"pg_label_state.delete"}
+    assert step <= steps_pg.SPELLING_STEPS
+    spellings = ["u1@example.com", "u\x00"]
+    count = steps_pg.pg_written_after("o", "user_id", "U1", after, step, spellings=spellings)
+    assert asyncio.run(count) == 1
+    assert asked == [
+        (
+            "SELECT count(*) FROM loom.label_sets WHERE org = $1 AND "
+            f"{steps_pg._LABEL_SET_OF_SPELLINGS} AND first_at > $3",
+            ("o", ["u1", "u1@example.com"], after),
+        )
+    ]
+
+
 def test_allow_live_is_refused_on_a_cell(monkeypatch: pytest.MonkeyPatch) -> None:
     """The org stop wait covers the processes that check the registry per item, not a
     reconcile's publishes run beside live workers."""

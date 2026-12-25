@@ -672,6 +672,20 @@ def test_dry_run_writes_nothing_and_previews_the_destination(
     assert out.value_preview == json.dumps(_OLD_VALUE)[:200]
 
 
+@pytest.mark.parametrize(
+    ("stored", "named"), [("imported", "imported"), ("asserted", ""), ("", "imported")]
+)
+def test_a_dry_run_names_the_class_of_the_source_it_previews(
+    monkeypatch: pytest.MonkeyPatch, stored: str, named: str
+) -> None:
+    """A dry run names the source row's copied class, so the fence reaches a copied
+    source's preview, `""` for Loom's own text, and `imported` for a row that names none,
+    so a row written before rows stored a class is fenced too. Fails when the preview
+    names no class."""
+    _Harness(monkeypatch, source=_source(source_class=stored))
+    assert _move(_inp(dry_run=True)).source_class == named
+
+
 def test_a_dry_run_never_previews_a_high_value(monkeypatch: pytest.MonkeyPatch) -> None:
     # A high value is readable by key only, through an audited read.
     _Harness(monkeypatch, source=_source(sensitivity="high"))

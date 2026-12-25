@@ -182,7 +182,9 @@ def test_a_pinned_token_reaches_only_ops_that_honour_its_scope(op: Any) -> None:
         "erasure.request",
         "erasure.status",
         "erasure.list",
-        "erasure.speaker_preview",  # a speaker's words in every user's meetings and chats
+        # A speaker's words in every user's meetings and chats, and the rows its requester
+        # adds by id, read over every user and session.
+        "erasure.speaker_preview",
         "erasure.suppressions_list",  # an entry keeps a person out of every user's writes
         "erasure.suppressions_remove",
         "audit.list",
@@ -781,21 +783,21 @@ async def test_the_literal_completion_reads_only_the_scopes_turns() -> None:
 
 
 async def test_deep_evidence_opens_only_the_scopes_links_turns_and_sessions() -> None:
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import deep_evidence
 
     _bind(PINNED, U1)
     ch = _CH([{"memory_key": "k", "evidence_id": "00000000-0000-0000-0000-000000000001"}])
     await deep_evidence.fetch_raw_evidence(
-        org="o",
-        namespace="n",
-        memory_keys=["k"],
+        search_input=MemorySearchInput(org="o", namespace="n", query="q"),
+        hits=[SimpleNamespace(memory_key="k", _row_identity=("a", "u1", "-"))],
         max_chars_per_memory=99,
         max_chars_total=99,
         ch=ch,
     )
     assert len(ch.calls) == 2
     # The links come only from the memory rows the scope reaches.
-    assert "memory_id IN (" in ch.calls[0][0]
+    assert "(memory_key, memory_id) IN (" in ch.calls[0][0]
     _bound_to_u1(ch)
 
 
@@ -1117,3 +1119,23 @@ def test_policy_check_is_refused_to_a_narrowed_token() -> None:
 def test_a_narrowed_token_cannot_set_a_namespace_wide_rule(name: str) -> None:
     with pytest.raises(AuthInsufficientError):
         gates.read_scope(OPERATIONS_BY_NAME[name], PINNED, SimpleNamespace(user_id="u1"))
+
+
+@pytest.mark.parametrize(
+    "name",
+    sorted(
+        op.name
+        for op in ALL_OPERATIONS
+        if op.name.startswith(("knowledge.source.worker.", "knowledge.source.worker_"))
+    ),
+)
+@pytest.mark.parametrize(
+    "token", [PINNED, _auth(read_scope="own_user")], ids=["pinned", "own_user_ceiling"]
+)
+def test_a_narrowed_token_works_no_turn_of_a_source(name: str, token: AuthInfo) -> None:
+    """A worker turn and its setup read and write the whole namespace's copies, users and
+    group members, which no token bounded to one user may do: neither a token pinned to
+    a reader nor a service account's token whose read scope is narrowed with no pin."""
+    assert not honours_read_scope(name)
+    with pytest.raises(AuthInsufficientError):
+        gates.read_scope(OPERATIONS_BY_NAME[name], token, SimpleNamespace(user_id="u1"))

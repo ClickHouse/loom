@@ -93,6 +93,9 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 - [Write links from a source's metadata](source-profiles.md). Turn metadata fields and
   the URLs in the text into links, say which origins are trusted, and preview each change
   on the source's items before you apply it.
+- [Find a person's words outside the sources a preview reads](identifier-search.md).
+  Search every namespace for the forms that name the person and add what the search
+  finds to their erasure.
 - [Upload a meeting transcript](transcript-uploads.md). Convert a speech-to-text
   service's output to a `.transcript.json` or `.vtt` file, so cited passages name who
   spoke and the words heard with low confidence.

@@ -904,3 +904,61 @@ def test_a_checkout_fetch_after_small_and_large_mirror_fetches_transfers_nothing
     assert git(checkout, "rev-list", "--objects", "--quiet", target) == ""
     assert (checkout / "one.py").read_text() == "print('one.py')\n"
     assert (checkout / "f149.py").read_text() == "print(149)\n"
+
+
+def _with_submodules(tmp_path: Path) -> Path:
+    """A standalone checkout whose submodule `lib/a` has a submodule `b` of its own, as
+    `git submodule update --init --recursive` leaves it, each store holding loose objects
+    of a later fetch."""
+    file_ok = ("-c", "protocol.file.allow=always")
+    for name in ("leaf", "mid", "top"):
+        (tmp_path / name).mkdir()
+        git(tmp_path / name, "init", "-q")
+        _commit(tmp_path / name, f"{name}.py")
+    git(tmp_path / "mid", *file_ok, "submodule", "add", "-q", str(tmp_path / "leaf"), "b")
+    git(tmp_path / "mid", "commit", "-qm", "b")
+    git(tmp_path / "top", *file_ok, "submodule", "add", "-q", str(tmp_path / "mid"), "lib/a")
+    git(tmp_path / "top", "commit", "-qm", "lib/a")
+    git(tmp_path, "clone", "-q", "top", "checkout")
+    checkout = tmp_path / "checkout"
+    git(checkout, *file_ok, "submodule", "update", "--init", "--recursive", "-q")
+    for name, work in (("mid", checkout / "lib/a"), ("leaf", checkout / "lib/a/b")):
+        _commit(tmp_path / name, "later.py")
+        git(work, *file_ok, "fetch", "-q")
+    return checkout
+
+
+def test_the_checkout_gc_repacks_each_submodule_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every fetch of a new pin adds to a submodule's store, which the checkout's own gc
+    never reaches: each store, a nested one too, gets its own."""
+    from server.code.app.index import compiler_tier, mirrors
+
+    _gc_when_due(monkeypatch)
+    checkout = _with_submodules(tmp_path)
+    git_dir = checkout / ".git"
+    stores = [git_dir / "modules/lib/a", git_dir / "modules/lib/a/modules/b"]
+    assert compiler_tier.submodule_stores(git_dir) == stores
+    assert all(_loose_objects(store) for store in stores)
+    cfg = repo_config(
+        git_dir=str(tmp_path / "top"), scip_checkout_dir=str(checkout), scip_producer="python"
+    )
+
+    asyncio.run(compiler_tier.gc_tier_checkout(cfg, "python"))
+
+    assert [_loose_objects(store) for store in stores] == [0, 0]
+    assert all((store / mirrors._GC_MARK).exists() for store in stores)
+
+
+def test_the_checkout_gc_needs_no_room_for_its_submodule_stores(tmp_path: Path) -> None:
+    """Each submodule store has a gc and a room check of its own."""
+    from server.code.app.index import mirrors
+
+    git_dir = _with_submodules(tmp_path) / ".git"
+    before = mirrors._tree_bytes(str(git_dir))
+
+    (git_dir / "modules/lib/a/objects/pack/pack-big.pack").write_bytes(b"\0" * 1_000_000)
+
+    assert mirrors._tree_bytes(str(git_dir)) == before
+    assert mirrors._tree_bytes(str(git_dir / "modules/lib/a")) > 1_000_000

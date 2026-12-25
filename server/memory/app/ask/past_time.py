@@ -28,6 +28,7 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
     strong model writes from those hits alone. A capped budget or a failed model
     answers `retrieval_only` with the hits; no hit answers `abstained`."""
     from server.memory.app.ask.handler import _ask_clients, _ask_search_input
+    from server.memory.app.ask.result import answer_class
     from server.memory.app.ask.synthesis import _synthesize
     from server.memory.domain.query_scaffold import split_answer_scaffold
     from server.settings import settings
@@ -81,5 +82,9 @@ async def ask_at(input: MemoryAskInput, instants: Instants) -> MemoryAskOutput:
         degradations.partial("llm", "retrieval_only", e)
         return MemoryAskOutput(source="retrieval_only", **served)
     return MemoryAskOutput(
-        answer=answer, source="synthesized", synth_model=str(llm.model or ""), **served
+        answer=answer,
+        source_class=answer_class(memories),
+        source="synthesized",
+        synth_model=str(llm.model or ""),
+        **served,
     )

@@ -468,6 +468,7 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
                 "agent": "a",
                 "user_id": "u",
                 "session_id": "s",
+                "source_class": "external",
             }
         ]
     )
@@ -480,8 +481,10 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
     # What the Postgres authority's check reads (`trace._served`).
     assert (h.version, h.content_sha256, h.identity) == (7, "c" * 64, ("a", "u", "s"))
     sql = " ".join(ch.query_all_calls[0][0].split())
-    for column in ("version", "content_sha256", "agent", "user_id", "session_id"):
+    for column in ("version", "content_sha256", "agent", "user_id", "session_id", "source_class"):
         assert f"e.{column} AS {column}" in sql
+    # the class that fences a copied hit's excerpt on memory.search_trace
+    assert h.source_class == "external"
 
 
 @pytest.mark.asyncio
@@ -1166,7 +1169,7 @@ async def test_in_a_large_namespace_bm25_hybrid_asks_its_neighbour_test_of_the_n
         "SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, "
         "e.memory_key AS memory_key, "
         "cosineDistance(e.embedding, query_vector) AS value_distance "
-        "FROM loom.memory_embeddings AS e FINAL "
+        "FROM loom.memory_embeddings AS e "
         "PREWHERE e.org = {org:String} AND e.namespace IN {lk_n:Array(String)} AND e.scope = {scope:String} "
         f"WHERE {scope} "
         "ORDER BY value_distance ASC LIMIT {internal_limit:UInt32} ) "
@@ -1458,18 +1461,24 @@ async def test_a_record_gives_way_to_a_stronger_fact_of_its_key_whoever_wrote_it
 
 def test_a_record_hit_names_no_memory_row() -> None:
     from server.memory.app.retrieval.side_legs import _record_hits
+    from server.memory.domain.search_types import RecordParent
 
     (hit,) = _record_hits(
         [
             {
                 "record_id": "r1",
                 "parent_memory_key": "k",
+                "cited_memory_id": "",
+                "identity_agent": "a",
+                "user_id": "u1",
                 "session_id": "s1",
             }
         ]
     )
     # read and keyed like any hit that names no row; its session stays as provenance
     assert (hit.identity, hit.session_id) == (None, "s1")
+    # its writer's own row of the key is what it stands for
+    assert hit.record_parent == RecordParent("", "a", "u1", "s1")
 
 
 @pytest.mark.asyncio

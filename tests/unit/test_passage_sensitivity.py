@@ -573,8 +573,8 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
     async def no_links(*_: Any, **__: Any) -> dict[tuple[str, int], list[str]]:
         return {}
 
-    async def no_high_keys(*_: Any, **__: Any) -> set[str]:
-        return set()
+    async def no_marks(*_: Any, **__: Any) -> memory_repo.EvidenceMarks:
+        return memory_repo.EvidenceMarks(set(), set())
 
     audited: list[dict[str, Any]] = []
 
@@ -583,7 +583,7 @@ async def test_a_key_split_across_two_chunks_is_exported_as_held_and_imported_wi
 
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _Export())
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", no_links)
-    monkeypatch.setattr(memory_repo, "high_keys", no_high_keys)
+    monkeypatch.setattr(memory_repo, "evidence_marks", no_marks)
     monkeypatch.setattr(audit, "emit_many", emit_many)
 
     def export(include_high: bool) -> Any:
@@ -789,6 +789,7 @@ class _LinkedTurnsCH:
             return [
                 {
                     "memory_key": "m1",
+                    "own_key": 1,
                     "support_type": "extracted_from",
                     "char_start": 0,
                     "char_end": 10,
@@ -807,9 +808,8 @@ async def test_the_deep_evidence_pass_opens_no_turn_that_reads_as_a_credential()
     from server.memory.app.deep_evidence import fetch_raw_evidence
 
     turns = await fetch_raw_evidence(
-        org="o",
-        namespace="n",
-        memory_keys=["m1"],
+        search_input=SimpleNamespace(org="o", namespace="n"),
+        hits=[SimpleNamespace(memory_key="m1", _row_identity=("a", "u", "-"))],
         max_chars_per_memory=1000,
         max_chars_total=5000,
         ch=_LinkedTurnsCH([f"deploy key {OPENAI_KEY}", _PLAIN]),

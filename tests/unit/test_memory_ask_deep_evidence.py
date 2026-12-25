@@ -13,8 +13,14 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
+from server.core.label_scope import LabelScope
 from server.memory.api.models_ask import MemoryAskInput
-from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    _MemorySearchHit,
+)
 from server.memory.app import deep_evidence as deep
 from server.memory.app.deep_evidence import (
     EvidenceTurn,
@@ -24,6 +30,7 @@ from server.memory.app.deep_evidence import (
     parse_picks,
     render_raw_evidence,
 )
+from server.memory.domain.search_types import RecordParent
 
 
 class _ScriptedLLM:
@@ -59,6 +66,17 @@ def _hit(key: str, excerpt: str, sim: float = 0.8) -> _MemorySearchHit:
     )
 
 
+def _search(**asked: Any) -> MemorySearchInput:
+    return MemorySearchInput(org="o", namespace="ns", query="q", **asked)
+
+
+def _row_hit(key: str, user: str, excerpt: str = "x", sim: float = 0.8) -> _MemorySearchHit:
+    """A hit whose leg read the row's identity, as every leg over memories does."""
+    hit = _hit(key, excerpt, sim)
+    hit._row_identity = ("a", user, "-")
+    return hit
+
+
 def _output(hits: list[_MemorySearchHit]) -> MemorySearchOutput:
     return MemorySearchOutput(results=hits, embedding_model="fake-embed")
 
@@ -80,7 +98,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     e.turns = [
         EvidenceTurn(
-            "m1",
+            ("m1",),
             "user",
             "2026-01-02 10:00:00",
             "my favourite colour is cobalt blue, not navy",
@@ -164,7 +182,7 @@ async def test_depth_raw_forces_the_pass(env) -> None:
     assert "[m1] (user) my favourite colour is cobalt blue" in user
     assert "PREFER THE TURN'S EXACT WORDING" in system
     # The evidence read was scoped to the picked key with the configured caps.
-    assert env.fetch_calls[0]["memory_keys"] == ["m1"]
+    assert [h.memory_key for h in env.fetch_calls[0]["hits"]] == ["m1"]
     assert env.fetch_calls[0]["max_chars_total"] == env.settings.memory_ask_deep_evidence_max_chars
 
 
@@ -214,7 +232,7 @@ async def test_selector_garbage_falls_back_to_top_ranked(env) -> None:
     env.set_llm(_ScriptedLLM(["Blue [m1].", "Blue [m1]."], picks="not json at all"))
     out = await _run(depth="raw")
     # Top ranked = m1 first; the fallback still opens something.
-    assert env.fetch_calls[0]["memory_keys"][0] == "m1"
+    assert env.fetch_calls[0]["hits"][0].memory_key == "m1"
     assert out.deep_fired is True
 
 
@@ -238,11 +256,14 @@ def test_candidate_lines_are_numbered_and_compact() -> None:
 def test_render_raw_evidence_labels_each_turn() -> None:
     block = render_raw_evidence(
         [
-            EvidenceTurn("m1", "user", "2026-01-02 10:00:00", "hello", "extracted_from"),
-            EvidenceTurn("m1", "", "", "again", "window"),
+            EvidenceTurn(("m1",), "user", "2026-01-02 10:00:00", "hello", "extracted_from"),
+            EvidenceTurn(("m1", "m2"), "", "", "again", "window"),
         ]
     )
-    assert block.split("\n\n") == ["[2026-01-02] [m1] (user) hello", "[undated] [m1] (turn) again"]
+    assert block.split("\n\n") == [
+        "[2026-01-02] [m1] (user) hello",
+        "[undated] [m1] [m2] (turn) again",
+    ]
 
 
 class _FakeCH:
@@ -264,6 +285,8 @@ class _FakeCH:
             return [
                 {
                     "memory_key": r["memory_key"],
+                    "memory_id": r["memory_id"],
+                    "own_key": r["own_key"],
                     "support_type": r["support_type"],
                     "char_start": 0,
                     "char_end": 10 if r["scoped_span"] else 0,
@@ -282,9 +305,19 @@ class _FakeCH:
         ]
 
 
-def _row(key: str, support: str, scoped: bool, content: str, ts: str = "2026-01-01 00:00:00"):
+def _row(
+    key: str,
+    support: str,
+    scoped: bool,
+    content: str,
+    ts: str = "2026-01-01 00:00:00",
+    memory_id: str = "",
+    own_key: bool = True,
+):
     return {
         "memory_key": key,
+        "memory_id": memory_id or f"id-{key}",
+        "own_key": own_key,
         "support_type": support,
         "scoped_span": scoped,
         "role": "user",
@@ -302,15 +335,20 @@ async def test_fetch_prefers_scoped_rows_and_skips_the_window_when_scoped_exist(
         ]
     )
     turns = await fetch_raw_evidence(
-        org="o",
-        namespace="ns",
-        memory_keys=["m1"],
+        search_input=_search(),
+        hits=[_row_hit("m1", "alice")],
         max_chars_per_memory=1000,
         max_chars_total=5000,
         ch=ch,
     )
     assert [t.content for t in turns] == ["the scoped turn"]
-    assert ch.params == {"org": "o", "ns": "ns", "keys": ["m1"]}
+    assert ch.params == {
+        "org": "o",
+        "ns": "ns",
+        "rows": [("a", "alice", "-", "m1")],
+        "lk_n": ["ns"],
+        "ls_t0": "ns",
+    }
     # Two keyed reads, neither FINAL: links by key, then evidence by id.
     assert len(ch.calls) == 2
     assert "FINAL" not in ch.calls[0][0] and "FINAL" not in ch.calls[1][0]
@@ -328,9 +366,8 @@ async def test_fetch_skips_the_evidence_read_when_no_link_is_live() -> None:
     ch = _NoLinks([])
     assert (
         await fetch_raw_evidence(
-            org="o",
-            namespace="ns",
-            memory_keys=["m1"],
+            search_input=_search(),
+            hits=[_row_hit("m1", "alice")],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=ch,
@@ -422,20 +459,168 @@ async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() 
         ]
     )
     turns = await fetch_raw_evidence(
-        org="o",
-        namespace="ns",
-        memory_keys=["m1", "m2"],
+        search_input=_search(),
+        hits=[_row_hit("m1", "alice"), _row_hit("m2", "alice")],
         max_chars_per_memory=500,
         max_chars_total=560,
         ch=ch,
     )
     per_key = {}
     for t in turns:
-        per_key[t.memory_key] = per_key.get(t.memory_key, 0) + len(t.content)
-    assert per_key["m1"] <= 500
+        per_key[t.memory_keys] = per_key.get(t.memory_keys, 0) + len(t.content)
+    assert per_key[("m1",)] <= 500
     assert sum(per_key.values()) <= 560
     # Chronological across memories.
     assert [t.observed_at for t in turns] == sorted(t.observed_at for t in turns)
+
+
+async def _fetch(ch: _FakeCH, search: MemorySearchInput, *hits: _MemorySearchHit) -> list[str]:
+    turns = await fetch_raw_evidence(
+        search_input=search, hits=hits, max_chars_per_memory=60, max_chars_total=5000, ch=ch
+    )
+    return [t.content for t in turns]
+
+
+async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_key() -> None:
+    """The token reads the whole namespace, so only the rows the search served keep
+    another user's row of the same key out."""
+    ch = _FakeCH([])
+    await _fetch(ch, _search(user_id="alice"), _row_hit("home", "alice"))
+    sql, params = ch.calls[0]
+    named, links = sql.split(" AS own_key\n")
+    assert "(memory_key, memory_id) IN (" in named
+    assert "(agent, user_id, session_id, memory_key) IN {rows:" in named
+    assert "AND (own_key OR false)" in links
+    assert params["rows"] == [("a", "alice", "-", "home")]
+    assert "cited" not in params and "agentless" not in params
+    # Of a row deleted and written again under a new id, the newest id alone.
+    assert "SELECT memory_key, argMax(memory_id, version) AS mid\n" in sql
+    assert "GROUP BY namespace, agent, user_id, session_id, memory_key\n" in sql
+    # A reader with nothing to leave out reads no label column.
+    assert "reach_removed" not in sql
+
+
+def _record_hit(key: str, *parent: str) -> _MemorySearchHit:
+    hit = _hit(key, "x").model_copy(update={"source": "record"})
+    hit._record_parent = RecordParent(*parent)
+    return hit
+
+
+async def test_a_typed_record_opens_its_writers_row_of_its_key() -> None:
+    """The request names nobody: the record alone says whose row it stands for."""
+    ch = _FakeCH([])
+    record = _record_hit("record-key", "", "a", "bob", "s1")
+    await _fetch(ch, _search(), record, _row_hit("home", "alice"))
+    sql, params = ch.calls[0]
+    assert params["rows"] == [("a", "alice", "-", "home"), ("a", "bob", "s1", "record-key")]
+    assert "memory_id IN" not in sql and "{agentless:" not in sql
+
+
+async def test_a_record_that_cites_a_memory_or_names_no_agent_keeps_the_requests_filters() -> None:
+    ch = _FakeCH([])
+    cited = "00000000-0000-0000-0000-00000000000c"
+    hits = _record_hit("cites", cited, "a", "alice", "s1"), _record_hit("k", "", "", "alice", "s1")
+    await _fetch(ch, _search(user_id="alice", session_id="s1", agent="a"), *hits)
+    sql, params = ch.calls[0]
+    asked = (
+        " AND user_id = {rs_user_id:String} AND session_id = {rs_session_id:String}"
+        " AND agent = {agent:String}"
+    )
+    # A record that cites none names its row by its own key; a citation names no key.
+    named, links = sql.split(" AS own_key\n")
+    assert "memory_id IN {cited:Array(UUID)}" + asked in links
+    agentless = "(user_id, session_id, memory_key) IN {agentless:"
+    assert agentless + "Array(Tuple(String, String, String))}" + asked in named
+    assert (params["cited"], params["agentless"]) == ([cited], [("alice", "s1", "k")])
+    assert (params["rs_user_id"], params["rs_session_id"], params["agent"]) == ("alice", "s1", "a")
+    assert "rows" not in params
+    # A cited memory is its own id, also where another memory was written over it.
+    assert sql.count("GROUP BY namespace, memory_id, memory_key\n") == 1
+
+
+async def test_the_links_of_each_memory_are_read_under_the_label_condition(monkeypatch) -> None:
+    """A record can cite a memory whose removal lapsed for the reader, which no search serves."""
+    entry = "finance#0:default_label"
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": (entry,)})
+
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    ch = _FakeCH([])
+    cited = "00000000-0000-0000-0000-00000000000c"
+    hits = _record_hit("lease", cited, "a", "bob", "-"), _record_hit("k", "", "", "bob", "-")
+    await _fetch(ch, _search(), _row_hit("home", "alice"), *hits)
+    sql, params = ch.calls[0]
+    assert sql.count("argMax(reach_removed, version) AS reach_removed") == 3
+    assert sql.count("NOT hasAny(reach_removed, {ls_u0:Array(String)})") == 3
+    assert params["ls_u0"] == [entry]
+
+
+async def test_a_turn_carries_each_key_the_prompt_shows_its_memory_under() -> None:
+    """The model is shown the records that cite the flat and not the flat, whose own key would
+    name nothing, and is shown home beside the record that cites it."""
+    ch = _FakeCH(
+        [
+            _row("flat", "window", False, "the flat's turn", own_key=False),
+            _row("home", "window", False, "home's own turn"),
+        ]
+    )
+    turns = await fetch_raw_evidence(
+        search_input=_search(),
+        hits=[
+            _record_hit("lease", "id-flat", "a", "bob", "-"),
+            _record_hit("rent", "id-flat", "a", "bob", "-"),
+            _record_hit("city", "id-home", "a", "alice", "-"),
+            _row_hit("home", "alice"),
+        ],
+        max_chars_per_memory=60,
+        max_chars_total=5000,
+        ch=ch,
+    )
+    assert {t.memory_keys: t.content for t in turns} == {
+        ("lease", "rent"): "the flat's turn",
+        ("home", "city"): "home's own turn",
+    }
+
+
+async def test_a_hit_that_is_no_memory_row_adds_nothing_to_the_read() -> None:
+    computed = _hit("temporal_diff", "x").model_copy(update={"source": "computed"})
+    ch = _FakeCH([_row("temporal_diff", "window", False, "a turn")])
+    assert await _fetch(ch, _search(), computed) == [] and ch.calls == []
+    ch = _FakeCH([])
+    await _fetch(ch, _search(), computed, _row_hit("home", "alice"))
+    assert ch.params is not None
+    assert ch.params["rows"] == [("a", "alice", "-", "home")]
+
+
+async def test_a_hit_of_another_namespace_opens_no_row_of_this_one() -> None:
+    ch = _FakeCH([_row("home", "window", False, "a turn")])
+    elsewhere = _row_hit("home", "alice").model_copy(update={"namespace": "other"})
+    assert await _fetch(ch, _search(), elsewhere) == [] and ch.calls == []
+
+
+async def test_two_rows_of_one_key_keep_their_turns_and_their_caps_apart() -> None:
+    ch = _FakeCH(
+        [
+            _row("home", "extracted_from", True, "b" * 60, memory_id="id-bob"),
+            _row("home", "window", False, "a" * 60, memory_id="id-alice"),
+        ]
+    )
+    hits = _row_hit("home", "alice"), _row_hit("home", "bob")
+    assert sorted(await _fetch(ch, _search(), *hits)) == ["a" * 60, "b" * 60]
+
+
+async def test_an_opened_row_is_shown_beside_another_row_of_its_key(env, monkeypatch) -> None:
+    """The window holds one user's row and the pass opens the other's, ranked past it."""
+    monkeypatch.setattr(env.settings, "memory_ask_context_memories", 1)
+    env.search_output = _output(
+        [_row_hit("m1", "alice", "Blue is on the wall.", 0.9), _row_hit("m1", "bob", "Teal it is.")]
+    )
+    env.set_llm(_ScriptedLLM(["Blue [m1]."], picks='{"picks": [1]}'))
+    out = await _run(depth="raw", top_k=1)
+    assert out.deep_keys == ["m1"]
+    first, deep_call = (user for _system, user in env.llm.synth_calls)
+    assert "Teal it is." not in first and "Teal it is." in deep_call
 
 
 async def test_fetch_is_fail_open() -> None:
@@ -445,9 +630,8 @@ async def test_fetch_is_fail_open() -> None:
 
     assert (
         await fetch_raw_evidence(
-            org="o",
-            namespace="ns",
-            memory_keys=["m1"],
+            search_input=_search(),
+            hits=[_row_hit("m1", "alice")],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=_Boom(),
@@ -456,13 +640,12 @@ async def test_fetch_is_fail_open() -> None:
     )
 
 
-async def test_fetch_with_no_keys_does_not_query() -> None:
+async def test_fetch_with_no_hits_does_not_query() -> None:
     ch = _FakeCH([_row("m1", "extracted_from", True, "x")])
     assert (
         await fetch_raw_evidence(
-            org="o",
-            namespace="ns",
-            memory_keys=[],
+            search_input=_search(),
+            hits=[],
             max_chars_per_memory=10,
             max_chars_total=10,
             ch=ch,
@@ -477,7 +660,7 @@ async def test_a_summary_hit_does_not_open_unproven_session_text(env) -> None:
     env.set_llm(_ScriptedLLM(["A fact [summary:s9]."], picks='{"picks": [0]}'))
     env.turns = []
     await _run(query="what happened", depth="raw")
-    assert env.fetch_calls[0]["memory_keys"] == []
+    assert env.fetch_calls[0]["hits"] == []
     assert len(env.llm.synth_calls) == 1
 
 

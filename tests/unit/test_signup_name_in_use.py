@@ -43,7 +43,7 @@ class _CH:
             return {"in_use": 1} if p.get("ns") in self.used else None
         if "count()" in sql:
             return {"n": 0}
-        if "FROM loom.namespaces FINAL" in sql and p.get("ns") in self.registered:
+        if "AS present FROM loom.namespaces" in sql and p.get("ns") in self.registered:
             return {"owner": "someone", "x": 1}
         return None
 

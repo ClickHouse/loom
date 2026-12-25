@@ -36,6 +36,7 @@ _NONE = "none"  # it sends nothing that draws
 _SCOPED: dict[str, tuple[str, str]] = {
     "server.clients.connected_oauth": (_NONE, "constants and a scope parser; token endpoints"),
     "server.clients.linear_feed": (_NONE, "the operator's feed: linear.graphql_undrawn"),
+    "server.insights.app.compliance_sections": (_NONE, "each client's ORIGIN, a host a pack names"),
     "server.knowledge.app.archive_leg": (_NONE, "the turn's error classes; its judge's turn"),
     "server.knowledge.app.catalog_stats": (_NONE, "a notice's digest: namespace title, controls"),
     "server.knowledge.app.connected_accounts": (_NONE, "account sign-in: connected_oauth"),
@@ -46,9 +47,14 @@ _SCOPED: dict[str, tuple[str, str]] = {
     "server.knowledge.app.crawl_expansion": (_UNDER, "crawl_sources' and the turn's scope"),
     "server.knowledge.app.crawl_sources": (_OPENS, "add; check, rotate, update: sources' scope"),
     "server.knowledge.app.dependency_checks": (_UNDER, "the upstream probe: the sync turn's"),
-    "server.knowledge.app.ingest_run": (_NONE, "dependency_checks.down with no source to probe"),
+    "server.knowledge.app.ingest_run": (
+        _NONE,
+        "dependency_checks.down with no source to probe; _vendor's errors",
+    ),
     "server.knowledge.app.live_provider_search": (_UNDER, "the live broker's budget_scope"),
     "server.knowledge.app.live_search": (_OPENS, "_renew: budget_scope; legs: the broker's"),
+    "server.knowledge.app.media_projection": (_UNDER, "sources' add and check op scopes"),
+    "server.knowledge.app.media_sources": (_OPENS, "a source media job's: sync_scope per request"),
     "server.knowledge.app.person_directory": (
         _OPENS,
         "member_names: live_scope on the workspace's drawer",

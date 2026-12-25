@@ -36,6 +36,7 @@ import type {
   UpstreamDisabled,
   WouldDelete,
 } from "../lib/knowledgeSources";
+import type { ImportArchiveBody, ImportArchiveResult } from "../lib/archiveImport";
 import type { RuleInput } from "../lib/sourceRules";
 import type { RungView, SourceCardSummary } from "./catalog";
 import { sourceAddBody } from "../lib/knowledgeSources";
@@ -78,6 +79,11 @@ export interface KnowledgeSourceUpdateChanges {
   /** With `confirm_channels`: the SHA-256 of the notice the person posted; a notice that
    *  changed since is refused `notice_changed`, with the new one. */
   expected_notice_sha256?: string;
+  /** A recording source: its whole config, which replaces the stored one. A change that
+   *  reads more people or days, or shows them to more readers, than the source's notice
+   *  said needs `participants_notified: true` in it; without it the server answers
+   *  BAD_CONFIG `notice_required` with the notice in `detail.notice`, writing nothing. */
+  config?: Record<string, unknown>;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
@@ -244,7 +250,7 @@ export async function setSourceDerivation(
 }
 
 /** Pause or resume a worker source: `paused` is the one change the request names, since
- *  the server refuses it beside any other. */
+ *  the server refuses it beside any other change but an assigned source's `rate_budget`. */
 export function pauseSource(id: Ns, name: string, paused: boolean): Promise<KnowledgeSourcePauseResult> {
   return post("/v1/knowledge.source.update", { org: id.org, namespace: id.namespace, name, paused });
 }
@@ -486,6 +492,14 @@ export interface SetRetentionResult {
  *  failed confirm may have opened its pending change. */
 export function setSourceRetention(id: Ns, name: string, body: SetRetentionBody): Promise<SetRetentionResult> {
   return post("/v1/knowledge.source.set_retention", { ...body, org: id.org, namespace: id.namespace, name });
+}
+
+/** Stops a chat source's archive import job, or counts what an undo of an ended one
+ *  removes and then starts that undo (namespace admins). Not idempotent: a failed undo
+ *  confirm may have queued the undo. The import's own preview and confirm are the command
+ *  line's, which uploaded the export. */
+export function importArchive(id: Ns, name: string, body: ImportArchiveBody): Promise<ImportArchiveResult> {
+  return post("/v1/knowledge.source.import_archive", { ...body, org: id.org, namespace: id.namespace, name });
 }
 
 /** A change of a source's exclusion rules. A rule that deletes stored items, and any
@@ -746,6 +760,8 @@ export interface WorkerAccountChoice {
   approved_team_access: boolean;
   /** Who creates an account on the profile; a server that does not say reads as `operator`. */
   authorization?: "person" | "operator";
+  /** Whether the profile's worker enrolls accounts; absent from a server that does not say. */
+  enrollment_configured?: boolean;
   account_linked: boolean;
   connection_id?: string | null;
   /** Exact decimal text; "0" when the caller has no account. */
@@ -787,6 +803,133 @@ export function disconnectWorkerAccount(
     { org, namespace, worker_id: workerId, profile_digest: profileDigest },
     opts.signal,
   );
+}
+
+export interface WorkerEnrollResult {
+  status: "ok" | "denied" | "overloaded" | "timeout" | "unavailable";
+}
+
+/** Enroll the connection an operator provisions for the caller on one approved profile.
+ *  The generation is the typed decimal text: a number would round one above 2^53. Like
+ *  the link and the unlink below, the call takes no abort signal, since the server may
+ *  have applied a write whose answer the caller stopped waiting for, and no idempotency
+ *  key. */
+export function enrollWorkerAccount(
+  org: string,
+  namespace: string,
+  account: { workerId: string; profileDigest: string; connectionId: string; connectionGeneration: string },
+): Promise<WorkerEnrollResult> {
+  return post("/v1/knowledge.source.worker_enroll", {
+    org,
+    namespace,
+    worker_id: account.workerId,
+    profile_digest: account.profileDigest,
+    connection_id: account.connectionId,
+    connection_generation: account.connectionGeneration,
+  });
+}
+
+export interface WorkerLinkResult {
+  status: "ok" | "denied" | "overloaded" | "unavailable";
+}
+
+/** Read the team source `name` through the caller's own account `connectionId`. */
+export function linkWorkerSource(
+  org: string,
+  namespace: string,
+  name: string,
+  connectionId: string,
+): Promise<WorkerLinkResult> {
+  return post("/v1/knowledge.source.worker_link", { org, namespace, name, connection_id: connectionId });
+}
+
+/** End the caller's own link to the worker source `name`, or, with `reader`, the links of
+ *  that reader, which the server takes from a collection administrator. `ok` says none of
+ *  them is active, whether or not this call ended one. A reader that is given is sent as
+ *  it is, an empty one included, which the server refuses: only a call that passes no
+ *  reader is the caller's own unlink. */
+export function unlinkWorkerSource(
+  org: string,
+  namespace: string,
+  name: string,
+  reader?: string,
+): Promise<WorkerLinkResult> {
+  return post("/v1/knowledge.source.worker_unlink", {
+    org,
+    namespace,
+    name,
+    ...(reader === undefined ? {} : { reader }),
+  });
+}
+
+/** One worker profile the operator provisions for the organization, or a stored approval
+ *  of one the operator removed, with what the collection approves on it: ids only. */
+export interface WorkerProfileChoice {
+  worker_id: string;
+  profile_digest: string;
+  /** The modes the operator allows; none for an approval of a removed profile. */
+  provisioned_modes: string[];
+  approved_modes: string[];
+  provisioned_team_access: boolean;
+  approved_team_access: boolean;
+  enrollment_configured: boolean;
+  /** A stored approval is active, even where the operator allows none of its modes now. */
+  approval_active: boolean;
+  /** Exact decimal text, sent back as it was read; "0" when the collection has none. */
+  approval_generation: string;
+  /** What the operator states the profile lets leave the worker: null when it states
+   *  nothing, absent from a server that sends no statement. */
+  fields?: { keep: string[]; redact: string[] } | null;
+}
+
+export interface WorkerProfilesPage {
+  status: "ok" | "denied" | "unavailable";
+  profiles?: WorkerProfileChoice[];
+  next_page?: WorkerProfileCursor | null;
+}
+
+export interface WorkerApprovalResult {
+  status: "ok" | "denied" | "stale" | "unavailable";
+  /** The approval's generation after the change, when `status` is `ok`. */
+  approval_generation?: string | null;
+}
+
+/** The worker profiles the operator provisions for the organization, with what the
+ *  collection approves on each; the server answers a collection administrator. */
+export function listWorkerProfiles(
+  org: string,
+  namespace: string,
+  page: { limit: number; after?: WorkerProfileCursor | null },
+  opts: RequestOpts = {},
+): Promise<WorkerProfilesPage> {
+  const body = { org, namespace, limit: page.limit, ...(page.after ? { after: page.after } : {}) };
+  return post("/v1/knowledge.source.worker_profiles", body, opts.signal);
+}
+
+/** Set what a collection approves on one profile; no mode revokes the approval. The call
+ *  takes no abort signal, since the server may have applied a change whose answer the
+ *  caller stopped waiting for, and no idempotency key: it applies only to
+ *  `expectedGeneration`, the text the list answered, so a repeat answers `stale`. */
+export function approveWorkerProfile(
+  org: string,
+  namespace: string,
+  approval: {
+    workerId: string;
+    profileDigest: string;
+    modes: string[];
+    teamAccess: boolean;
+    expectedGeneration: string;
+  },
+): Promise<WorkerApprovalResult> {
+  return post("/v1/knowledge.source.worker_approve", {
+    org,
+    namespace,
+    worker_id: approval.workerId,
+    profile_digest: approval.profileDigest,
+    modes: approval.modes,
+    team_access: approval.teamAccess,
+    expected_generation: approval.expectedGeneration,
+  });
 }
 
 /** What the server behind a worker account supports. With `ok`, a word for each key:

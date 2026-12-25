@@ -58,6 +58,7 @@ from server.memory.app.ask.supersession import (
     superseded_rows_for_pool,
 )
 from server.memory.app.ask.synthesis import _publish_window_keys
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
 
@@ -138,6 +139,8 @@ class _AskRun:
     decomposed: list[str] = dc_field(default_factory=list)
     decomp_stats: dict[str, int] = dc_field(default_factory=lambda: {"failed": 0})
     entity_followed: list[str] = dc_field(default_factory=list)
+    # The pool the bridge entities were read from: the answer takes its class too.
+    followed_from: list[Any] = dc_field(default_factory=list)
     pending_evidence_n: int = 0
     model: str = ""  # the retrieval's embedding model
     query_text: str = ""  # the retrieval text (the stem under a scaffold)
@@ -354,6 +357,8 @@ async def _widen_by_question(
     if is_chain_question(question):
         chain_question = True
         pooled = PooledRows(run.ranked, str(search_input.namespace))
+        run.followed_from = list(run.ranked)
+        pooled_classes = [str(getattr(h, "source_class", "") or "") for h in run.followed_from]
         for _bridge in bridge_entities(
             run.ranked,
             question,
@@ -373,6 +378,9 @@ async def _widen_by_question(
                             search_input,
                             query=f"{_bridge}: {question}",
                             top_k=_ftop,
+                            # The name is drawn from the pool's hits: its trace row
+                            # stores their class, copied when any of them is.
+                            _query_class=copied_of(*pooled_classes) or "derived",
                         )
                     )
                     _sub_hits = list(_sub.results or [])

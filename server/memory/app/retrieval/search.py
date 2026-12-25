@@ -246,10 +246,10 @@ async def _gather_legs(
         else None
     )
     lexical_task = (
-        # Admit lexical hits the vector leg missed, dropping those semantically far
-        # (0.9 distance = 0.1 similarity floor) as false friends. The rrf route
-        # skips it: its fact leg already fuses a lexical rank, and the pool is
-        # a second FINAL scan of the namespace's vectors.
+        # Admit lexical hits the vector leg missed, dropping those semantically far (0.9
+        # distance = 0.1 similarity floor) as false friends. The rrf route skips it: its
+        # fact leg already fuses a lexical rank, and the pool is a second scan of the
+        # namespace's vectors, under FINAL.
         _spanned(
             "ch.query.memory_embeddings.lexical",
             leg_work.in_leg(
@@ -497,10 +497,10 @@ async def vector_search_trace(
     *,
     ch: _CHClient | None = None,
 ) -> list[SearchTraceHit]:
-    """Like `vector_search`, but surfaces entity_boost + rank_score as
-    separate columns so the dashboard can show each factor's contribution. Shares the
-    SQL shape with `vector_search` — keep both in lockstep when ranking changes.
-    """
+    """Like `vector_search`, but surfaces entity_boost + rank_score as separate columns so
+    the dashboard can show each factor's contribution. Ranks with the same distance and
+    filters as `vector_search`, over a `FINAL` read; keep both in lockstep when ranking
+    changes."""
     ch = ch or _default_client()
 
     where, params = _build_where(await labelled(q))
@@ -525,6 +525,7 @@ async def vector_search_trace(
             e.agent            AS agent,
             e.user_id          AS user_id,
             e.session_id       AS session_id,
+            e.source_class     AS source_class,
             cosineDistance(e.embedding, {{q:Array(Float32)}}) AS distance,
             {entity_boost_select},
             (1.0 - distance) + entity_boost AS rank_score
@@ -546,6 +547,7 @@ async def vector_search_trace(
             rank_score=float(r["rank_score"]),
             version=int(r["version"]),
             content_sha256=hash_text(r.get("content_sha256")),
+            source_class=str(r.get("source_class") or ""),
             identity=row_identity(r),
         )
         for r in rows

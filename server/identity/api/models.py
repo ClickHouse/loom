@@ -99,6 +99,20 @@ FacetPersonGroupingField = Annotated[
     ),
 ]
 
+# Whether people's writes here are labelled from their runs' reads, set by
+# namespace.register and collection.settings_set: a person's decision, refused on MCP
+# (`person_fields`).
+LabelPersonWritesField = Annotated[
+    bool | None,
+    Field(
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Label people's writes in this namespace or collection from their runs' reads "
+            "too. Default unchanged (off)."
+        ),
+    ),
+]
+
 
 class NamespaceTypeConfig(BaseModel):
     """Per-(org, namespace, memory_type) configuration.
@@ -401,6 +415,7 @@ class NamespaceRegisterInput(BaseModel):
     facet_person_grouping: FacetPersonGroupingField = None
     dry_run: DryRunField = False
     preview_sha256: PreviewShaField = None
+    label_person_writes: LabelPersonWritesField = None
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -427,6 +442,9 @@ class NamespaceRegisterOutput(BaseModel):
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
     attribution_preview: AttributionPreviewField = None
+    # Whether people's writes here are labelled from their runs' reads, as this call stores
+    # it (a dry run: would store it); None when the call did not name `label_person_writes`.
+    label_person_writes: bool | None = None
 
 
 class NamespaceListInput(PerItemInput, AudienceInput):
@@ -652,6 +670,10 @@ class NamespaceGetOutput(AudienceEcho):
     # here (a stored value this build does not know reads as deny), else `allow`; None
     # when not found.
     facet_person_grouping: GroupingPolicy | None = None
+    # Whether people's writes here are labelled from their runs' reads
+    # (`label_person_writes`); None when not found, or when the label settings could not
+    # be read.
+    label_person_writes: bool | None = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

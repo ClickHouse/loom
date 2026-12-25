@@ -215,12 +215,6 @@ class SourceBase:
         """Whether the binding reads Loom's own store."""
         return self.cfg is not None and self.cfg.store == "loom"
 
-    async def admit(self) -> None:
-        """Admission alone, for a caller that answers from no read: the kill switch, the
-        configuration, and a restricted namespace's classification and audience, as every
-        read passes them first."""
-        await self._admit()
-
     async def reads_loom(self) -> bool:
         """`on_loom` as the binding's reads see it: a namespace this process's snapshot
         lacks is looked up after the refresh admission makes, so a caller that decides by
@@ -245,13 +239,15 @@ class SourceBase:
         """What this request's caller reads of the binding, read once per instance (a
         request) after admission: over Loom's store the namespaces it may read and their
         label condition; over an external source the namespace's scope digest. A grant,
-        classification or label state that cannot be read makes the read unavailable.
+        classification, label or relation registry state that cannot be read makes the read
+        unavailable.
 
-        Every read over Loom's store passes here, and each marks what its unit builds
-        unkeepable (`degradations.unkeepable`): its rows follow this caller's reach and
-        the documents an erasure removes, so no stored brief, memo or answer cache keeps
-        them, only the rows cache under the scope's digest, for at most
-        `tracker_loom_store_cache_ttl_s`."""
+        Every read of a tracker namespace over Loom's store passes here; a binding's health
+        builds its own scope over all its namespaces, behind the same kill switch
+        (`loom_reads.health`). Each marks what its unit builds unkeepable
+        (`degradations.unkeepable`): its rows follow this caller's reach and the documents
+        an erasure removes, so no stored brief, memo or answer cache keeps them, only the
+        rows cache under the scope's digest, for at most `tracker_loom_store_cache_ttl_s`."""
         async with self._scope_lock:
             if self._read_scope is None:
                 await self._admit()

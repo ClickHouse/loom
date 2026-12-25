@@ -759,16 +759,42 @@ run used with `run.complete(memories_used=[...])`.
 ### Reads that label writes
 
 Loom records which namespaces each run of a bot that can write reads, before the read's
-reply leaves ([run reads](../features/runs.md#run-reads-and-parent-runs)), so the bot's
-writes can be labelled with what it read. Three things follow for a bot:
+reply leaves ([run reads](../features/runs.md#run-reads-and-parent-runs)), and labels the
+bot's writes from them. For a bot:
 
+- Every credential that is not a person's follows the bot rules: a registered bot's own
+  token and the delegation tokens it holds for people, an agent's token from agent
+  sign-up, a service account's token, a token `loom mint-token` mints without
+  `--user-token`, a workload's token, and a trusted caller acting for a person. A person's
+  sign-in, a personal agent token and a public client follow the person rules
+  ([writer rules](../architecture/labels.md#writer-rules)).
 - A read-only bot records nothing. A read-only bot whose reads another bot writes up is
   registered with `loom bot create --read-only --companion-writer <writer>`: its reads are
   then recorded, and the writer may continue its runs (`run.begin` with `parent_run`) or
   cite them with `derived_from_run`
   ([the migration guide's labels step](migrate-agent-framework.md#12-write-under-labels)).
 - `--declares-derivation` registers a bot that declares what each of its writes derives
-  from.
+  from: its writes may send `derived_from_complete: true` with `derived_from` or `labels`,
+  and are then labelled from those alone. Any other writer that sends it is refused 422
+  `declares_derivation_required`.
+- A write labels from the run the request names (`X-Loom-Run-Id`, or the MCP session's
+  run) and the runs it continues. When those recorded no read, or the write names no run,
+  it labels from what the bot's token read for the same person and audience; when they
+  recorded reads, what only the token read is left out and named in the audit row
+  (`token_run_excluded`).
+- A read for one person (`audience: "user:<person>"`) makes what the bot writes from it
+  that person's: the row is stored with the person as its `user_id` and served to the
+  person, and to the bot reading for that person alone. A companion writer that cites
+  such a run in `derived_from_run` carries the person's plain entry, `user:<person>`: its
+  row is served to the person alone. A working-memory write names the person's login
+  handle, spelled as the directory stores it, as its `user_id` itself, since a block is
+  read by its exact identity; any other `user_id`, the handle in another case included, is
+  refused 422 `person_entry_user`, whose message names the handle. Do not mix two
+  people's reads in one run: such a write is refused 422 `label_too_wide` with
+  `cause: persons`.
+- A namespace whose `working_for` names the bot and that has a default label is read as the
+  namespaces its default label names, so a bot's scratch namespace adds nothing of its own
+  to a label.
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
   with reason `run_label_unavailable` on each read, and nothing the read found. Retry after
   `Retry-After`; `loom doctor` names the cause. A call that writes is refused only before
@@ -780,8 +806,9 @@ A bot's write carries what its run read. When the run read nothing, or the conte
 from elsewhere, the write says so:
 
 - `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
-  `memory.pin` or `knowledge.upsert` that declares nothing after reading nothing is
-  refused 422 `derivation_required`; a `memory.set` is stored with `label_checked: false`.
+  `memory.pin`, `knowledge.upsert`, `working_memory.append` or `working_memory.replace`
+  that declares nothing after reading nothing is refused 422 `derivation_required`; a
+  `memory.set` or `working_memory.set` is stored with `label_checked: false`.
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
   read-only companion bot's.
@@ -801,15 +828,21 @@ the previous release does during an upgrade, stores the write unlabelled in the 
 names the label fields in `ignored_args`. A bot whose derived writes must never be stored
 unlabelled builds its client with `require_write_labels` (`requireWriteLabels` in
 TypeScript, `RequireWriteLabels` in Go): until `ops.capabilities` reads `write_labels:
-enforced`, which it does once every live replica runs migration 394 and so stores labelled
-writes, the client refuses `memory.set`, `memory.pin` and `knowledge.upsert` with its
-not-applied error, naming `write_labels` with nothing stored, and sends nothing. It keeps
-`enforced` for its life and reads `pending` again after 30 s. The option guards only those
-three ops, the writes that compute a label: every other write of content, such as
-`knowledge.add`, `memory.bulk_set`, `memory.update` and `memory.update_by_id`, is stored
-unlabelled whatever the option, so a bot writes derived content through the three.
-[Run reads](../features/runs.md#labelling-a-write-from-its-run) has the full rules, and
-[labels](../architecture/labels.md#storing-a-labelled-write) how the row is stored.
+enforced`, which it does once every live replica runs migration 408 and so labels each of
+these writes, the client refuses `memory.set`, `memory.pin`, `knowledge.upsert` and the
+working-memory writes with its not-applied error, naming `write_labels` with nothing
+stored, and sends nothing. The client keeps `enforced` for its life and reads `pending`
+again after 30 s. During an upgrade from a release at migrations 394 to 405, a replica of
+that release answers `enforced` but stores a working-memory block unlabelled: finish the
+upgrade before relying on the option for working-memory writes, or send a label field
+(`labels: []` for content from outside Loom), which such a replica names in
+`ignored_args`, so the client raises its not-applied error with the block stored. The
+option guards only those ops, the writes that compute a label: every other write of
+content, such as `knowledge.add`, `memory.bulk_set`, `memory.update` and
+`memory.update_by_id`, is stored unlabelled whatever the option, so a bot writes derived
+content through them. [Run reads](../features/runs.md#labelling-a-write-from-its-run) has
+the full rules, and [labels](../architecture/labels.md#storing-a-labelled-write) how the
+row is stored.
 
 ## 5. Read mirrored documents
 

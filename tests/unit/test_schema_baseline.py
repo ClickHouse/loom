@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 
 from server.core.ifc import HOLD_COLUMNS_MIGRATION, PROVENANCE_MIGRATION
-from server.core.label_scope import WRITE_LABELS_MIGRATION
+from server.core.label_scope import LABELLED_BLOCKS_MIGRATION, WRITE_LABELS_MIGRATION
 from server.core.schema.partition_layout import TENANT_PARTITIONED
 from server.identity.domain.ontology_layers import ONTOLOGY_LAYER_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
@@ -19,7 +19,9 @@ from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
 from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
 from server.knowledge.domain.recording_scope import (
+    RECORDING_AUDIENCE_MIGRATION,
     RECORDING_CONTENT_MIGRATION,
     RECORDING_SCOPE_MIGRATION,
 )
@@ -495,6 +497,14 @@ def test_the_journal_files() -> None:
         "398_ontology_layer_gate.sql",
         "399_person_erasure_derived_gate.sql",
         "400_tracker_loom_store.sql",
+        "401_org_identity.sql",
+        "402_recording_audience_gate.sql",
+        "403_speaker_outside_rows.sql",
+        "404_source_media_gate.sql",
+        "405_suggestion_source_class.sql",
+        "406_person_added_rows_gate.sql",
+        "407_search_trace_query_class.sql",
+        "408_working_memory_labels_gate.sql",
     ]
 
 
@@ -521,6 +531,9 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{PERSON_IDENTITY_MIGRATION}_person_identities.sql").is_file()
     assert (MIGRATIONS / f"{RECORDING_CONTENT_MIGRATION}_recording_content_gate.sql").is_file()
     assert (MIGRATIONS / f"{ONTOLOGY_LAYER_MIGRATION}_ontology_layer_gate.sql").is_file()
+    assert (MIGRATIONS / f"{RECORDING_AUDIENCE_MIGRATION}_recording_audience_gate.sql").is_file()
+    assert (MIGRATIONS / f"{SOURCE_MEDIA_MIGRATION}_source_media_gate.sql").is_file()
+    assert (MIGRATIONS / f"{LABELLED_BLOCKS_MIGRATION}_working_memory_labels_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

@@ -15,8 +15,9 @@ none of them, so accepting a type draft stores no memory text in `loom.namespace
 A verb draft names a relation as the namespace's triples already store it.
 
 A draft is applied with `namespace.register_ontology` (status `accepted`) and declined
-with the same op (status `tombstoned`), both an admin's write. Nothing is stored until a
-person does one or the other.
+with the same op (status `tombstoned`), both an admin's write. Both are refused once the
+namespace stores an entry of the drafted kind and name. Nothing is stored until a person
+does one or the other.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from server.identity.app.namespace_tune import (
     memories_phrase,
     proposal_id,
 )
+from server.identity.domain import ontology_hash
 from server.identity.domain.vocabulary import DESCRIPTION_CHARS
 from server.identity.domain.vocabulary_fold import key_text
 from server.identity.store import namespace_tune as store
@@ -71,6 +73,11 @@ _TYPE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The exact names each kind's text says in words.
 _VERB_REFS = ["namespace.list_ontology", "memory.set_from_messages"]
 _TYPE_REFS = ["draft_entity_types", "memory.set_from_messages"]
+# What both writes of a draft say of their `if_match_sha256`, in words.
+_GUARD = (
+    "The name must still be unregistered: an entry of this kind and name that the namespace "
+    "stored since the drafts were read, at any status, refuses the write."
+)
 # The budget shape of a call that waited for the model.
 MODEL_SHAPE = "model"
 
@@ -112,6 +119,8 @@ def _register(
         "name": name,
         "description": description,
         "status": status,
+        # A drafted name is one the namespace stores no entry of: the write names that state.
+        "if_match_sha256": ontology_hash.ABSENT,
     }
     if code_refs is not None:
         args["code_refs"] = code_refs
@@ -119,10 +128,7 @@ def _register(
         op="namespace.register_ontology",
         args=args,
         required_role="admin",
-        guard=(
-            "None: registering a name again replaces its entry, including a decision made "
-            "since the drafts were read."
-        ),
+        guard=_GUARD,
     )
 
 
@@ -155,7 +161,7 @@ def ontology_draft(
         ),
         apply=_register(run, kind, name, description, "accepted", code_refs),
         reject=_register(run, kind, name, description, "tombstoned", code_refs),
-        refs=refs,
+        refs=["if_match_sha256", *refs],
         title=title,
         rationale=rationale,
         evidence=evidence,

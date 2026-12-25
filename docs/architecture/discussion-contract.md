@@ -395,7 +395,22 @@ read as a meeting that has none. A read without it is served without `discussion
 failed marks read is served without marks, and `degraded` names `discussion_unread`.
 
 Participant emails go to the namespace's admins only (`authz.row_reach` with the admin
-role); anyone else reads `null`. The Python SDK's `knowledge.get(include_turns=True)`,
+role); anyone else reads `null`. Each participant that holds person keys carries `person`,
+the person address its reader gets for it: the oldest person record that reader can read
+among those holding the participant's keys, or one key those records hold, `null` when
+there is none or more than 64 of them, a shared identity
+([one person address per reader](entity-identity.md#one-person-address-per-reader)).
+Only keyed participants are looked up, at most 500 a call, so a map written before
+identities were stamped makes no lookup, and neither does a read whose `fields` leave the
+discussion out. A read that makes one is priced as the `persons` shape, with or without
+turns, since the lookup's statements outweigh the map read; one with `fresh` stays priced
+as `fresh`, and one with `links` is priced as the larger of `persons` and its links shape.
+A call of several documents looks up each item's participants in that item's read, since
+each answer is fitted to the reply budget with them, reads each person key's holders once
+for the whole call, and is priced as `items_persons` when any item looked some up. A failed
+lookup serves every `person` as `null` and `degraded` names `person_unread`, as a failed
+drafts read names `drafts_unread`: the discussion, its turns and the other participant
+fields are served either way. The Python SDK's `knowledge.get(include_turns=True)`,
 `loom docs cat --turns` and the Documents page's turn list read the same op.
 
 ## Hits

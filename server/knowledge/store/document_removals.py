@@ -642,8 +642,9 @@ async def purged_at(
     purged at): the zero UUID for a record of a row with none, and when the newest
     record of the document entered the state, by which every version the address held
     below the purge's floor was gone. What a reconcile after a restore reads for a page
-    of Postgres heads. A decision statement, as a record it misses leaves the head of a
-    purged document in place. One statement for each list of addresses a parameter
+    of Postgres heads, and a publication for a page of claimed deliveries. A decision
+    statement, as a record it misses leaves the head of a purged document in place, or
+    sends a delivery of one. One statement for each list of addresses a parameter
     carries; a list that answers more than `PURGED_MAX` documents raises."""
     with own_write_reads(), decision_reads():
         rows = await query_all_sliced(

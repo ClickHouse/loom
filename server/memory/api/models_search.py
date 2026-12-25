@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from server.core.content_tag import CONTENT
+from server.core.ifc import UNKNOWN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage, CoverageView
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_docset import EXCLUDE_WIRE_MAX
@@ -40,7 +41,7 @@ from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
 from server.memory.domain.rerank_names import RerankName
-from server.memory.domain.search_types import ChunkRef, Looked, PageFilters
+from server.memory.domain.search_types import ChunkRef, Looked, PageFilters, RecordParent
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
@@ -526,6 +527,10 @@ class MemorySearchFields(BaseModel):
     # `unit` or `source` body, since the parent reads every row it serves. The decisions
     # pass pins `bodies` to none or full, so that skip is for the retry.
     _merged_into_parent: bool = False
+    # Internal: the class of a query Loom composed from records (`memory.ask`'s entity
+    # follow, a mined decision's restatement check), which the search's trace row stores;
+    # '' for the query the caller sent, stored as `asserted`.
+    _query_class: str = ""
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.
     _scope_settled: bool = False
@@ -764,6 +769,9 @@ class _MemorySearchHit(
     _scope_tags: tuple[str, ...] | None = None
     # Private, what `pg_validation` checks. The set chunk whose passage the hit shows.
     _row_chunk: ChunkRef | None = None
+    # A record hit's memory as the record names it, private: the deep pass of memory.ask
+    # opens that memory's turns. None on every other plane.
+    _record_parent: RecordParent | None = None
     # Private: the version of the stored row the hit's text came from, where that is not
     # the row `version` names: a tier row (whose wire version is 0), a governed
     # definition's shared copy, a whole body read after the search. A read receipt records
@@ -783,6 +791,9 @@ class _MemorySearchHit(
     # keeps from its answering model, as it holds such a row out of its pool
     # (`probation.row_is_probationary`). The hit's `use_guidance` serves them whole.
     _ask_withheld_claims: frozenset[str] = frozenset()
+    # Set on a figure computed for memory.ask's pool, which counts no external memory
+    # nobody attested (`probation.held_out`): the pool's probation keeps it.
+    _probation_read: bool = False
     # The hit's code links in repositories the caller may read, as the search's code
     # annotation read them; None = not read (memory.ask reads them itself then).
     _code_links: list[dict[str, Any]] | None = None
@@ -912,8 +923,10 @@ class _MemorySearchHit(
     superseded_at: str | None = None
     # The fields below ride only on a hit of a search at another time, where
     # `version`, `status` and `source_class` describe the version served.
-    # How the version was found: by its stored `vector` (text unchanged since) or by
-    # the `words` of its text.
+    # How the hit's similarity was measured: `vector`, by the stored vector of its text
+    # (unchanged since), whichever leg returned it; `words`, not at all (the text has no
+    # stored vector, a shared copy has none at its version, or the search ranked no
+    # vector), the hit found by its words.
     matched_on: Literal["vector", "words"] | None = None
     # When the version served was committed.
     recorded_at: datetime | None = None
@@ -971,6 +984,12 @@ class _MemorySearchHit(
     # Provenance class: asserted | extracted | observed |
     # derived | imported | external; '' when unrecorded.
     source_class: str = ""
+    # Who may read the row: its namespace's audience label (`public`, `internal`,
+    # `members`, `restricted:<namespace>`, `item_access`, `labelled`), `personal` for a row
+    # kept for one user, and under a named audience the audience the row was served for
+    # (`group:<id>` or `user:<person>` as sent); `unknown` when the namespace's settings
+    # could not be read.
+    audience_label: str = UNKNOWN
 
     # Provenance: how the content entered memory and whether
     # an attestation is live — so a caller can filter on trust post-hoc.
@@ -1019,8 +1038,8 @@ class _MemorySearchHit(
     # Where the row applies (`fact_scope`): `session`, `branch` or `person` for a row kept
     # for one session, branch or person, else `everywhere`. Only on a scoped hit.
     fact_scope: FactScope = "everywhere"
-    # The branch a branch row is kept for, as on memory.get; only on a branch hit whose
-    # tag is a branch name in a line's form.
+    # The branch a branch row is kept for, as on memory.get; only on a branch hit with a
+    # `branch:` tag that is a branch name in a line's form.
     fact_branch: str = ""
     # The scope label a printed line carries, such as `(this session only)`; only on a
     # scoped hit.
@@ -1286,7 +1305,9 @@ class MemorySearchOutput(AudienceEcho, HoldsPrivateNotes):
     # When populated it's ALSO mirrored as a synthetic first row in `results`
     # (source="derived", memory_key="derived_aggregate", rank_score above the pool
     # max), so results-only readers see the exact answer — the list may then hold
-    # top_k + 1 entries.
+    # top_k + 1 entries. Its `source_class` is `imported` or `external` when a memory
+    # whose facts it counts was copied from outside Loom (one that names no class counts
+    # as copied), so a reader treats the items' objects and units as data; '' otherwise.
     derived_aggregate: Annotated[dict[str, Any] | None, CONTENT] = None
 
 
@@ -1328,6 +1349,10 @@ class _AggregateRow(BaseModel):
     # group_by field values; empty dict when group_by was [].
     group: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
     metric: float  # float for sum/avg/min/max; int for count
+    # `imported` or `external` when a row of the group was copied from outside Loom (a
+    # row that names no class counts as copied), so a reader treats `group`'s values as
+    # data; '' when every row was written in Loom.
+    source_class: str = ""
 
 
 class MemoryAggregateOutput(AudienceEcho):
@@ -1366,6 +1391,9 @@ class _SearchTraceHit(BaseModel):
     source: str = "fact"
     # The chunk's parent fact key (see _MemorySearchHit.parent_memory_key).
     parent_memory_key: str = ""
+    # The row's class when it was copied from outside Loom (`imported` or `external`), so
+    # over MCP its excerpt and type are fenced as data; '' otherwise.
+    source_class: str = ""
 
 
 class MemorySearchTraceOutput(AudienceEcho):
@@ -1413,6 +1441,10 @@ class _SearchTraceLogRow(BaseModel):
     ts: datetime
     agent: str
     query: Annotated[str, CONTENT]
+    # `imported` or `external` when the query holds text of records copied from outside
+    # Loom (a query Loom composed from them), or was logged before searches stored a
+    # class: over MCP it is then fenced as data; '' for a query its caller sent.
+    source_class: str = ""
     returned_keys: list[str]
     returned_scores: list[float]
     top_k: int

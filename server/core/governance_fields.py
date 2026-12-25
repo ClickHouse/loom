@@ -344,6 +344,32 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         items="json_pairs",
         json_path=("options_json", "reads_as"),
     ),
+    # On, the source's identity turns write the org's people, directory aliases and
+    # flattened memberships, which every source declaring `group_evidence: org` reads.
+    ("loom.knowledge_sources", "org_identity"): FieldRule(
+        "flag_off_restrictive",
+        "org",
+        "org.set_identity_source",
+        json_path=("options_json", "org_identity"),
+        default=False,
+    ),
+    # Where the source's group entries find their members: its own evidence, or the org
+    # identity source's; and whether a group entry may match the directory's addresses.
+    ("loom.knowledge_sources", "group_evidence"): FieldRule(
+        "per_value",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "group_evidence", "mode"),
+        values={"source": "restrictive", "org": "widening"},
+        default="source",
+    ),
+    ("loom.knowledge_sources", "group_evidence_authoritative"): FieldRule(
+        "flag_off_restrictive",
+        "namespace",
+        "knowledge.source.update",
+        json_path=("options_json", "group_evidence", "authoritative_directory"),
+        default=False,
+    ),
     # -- directory groups and source groups
     ("loom.principal_groups", "members"): FieldRule("set_diff", "org", "/scim/v2/Groups"),
     ("loom.principal_groups", "deleted"): FieldRule(
@@ -791,8 +817,9 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.knowledge_sources", _SECRET, "credential_enc", "secret_enc", "approval_enc"),
     **_ordinary(
         "loom.knowledge_sources",
-        "source options; the discovery switch, the reads_as mapping and a native source's "
-        "pause inside it are governed on their own",
+        "source options; the discovery switch, the reads_as mapping, a native source's "
+        "pause, the org identity designation and the group evidence inside it are governed "
+        "on their own",
         "options_json",
     ),
     **_ordinary(
@@ -1145,11 +1172,12 @@ REDO: Final[Mapping[str, Redo]] = {
         "a namespace admin removes the rule again (`knowledge.source.set_rules`)",
     ),
     "knowledge_sources": Redo(
-        "source opened, resumed or kept",
+        "source opened, resumed, kept or designated the org's identity source",
         "Document sources",
         "a namespace admin sets the source's access again, or resumes it "
         "(`knowledge.source.update`); a source whose removal the restore made again is added "
-        "again (`knowledge.source.add`)",
+        "again (`knowledge.source.add`); an org admin designates the org's identity source "
+        "again (`org.set_identity_source`)",
     ),
     "knowledge_group_members": Redo(
         "source group member added",

@@ -86,6 +86,11 @@ class DiscussionParticipant(BaseModel):
         description="The participant's email; served to namespace admins only, null for anyone "
         "else and when the store gives none.",
     )
+    person: str | None = Field(
+        default=None,
+        description="This participant's person address for you (entity:<kind>/<key>); null when "
+        "no record you can read holds its identifiers, too many do, or the lookup failed.",
+    )
 
 
 class TranscribedByOut(BaseModel):
@@ -194,6 +199,9 @@ class DiscussionDocument(_DiscussionFields):
     # (`TurnMap.author_of`), sits in the document's text. Not served: the answer's
     # `machine_authored` reads them.
     _machine_spans: tuple[tuple[int, int], ...] = PrivateAttr(default=())
+    # Whether the read looked up its participants' person addresses, which prices it as its
+    # own budget shape; never served.
+    _persons_read: bool = PrivateAttr(default=False)
 
 
 __all__ = [

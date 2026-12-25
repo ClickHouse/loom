@@ -48,7 +48,8 @@ bumps the org's `generation`, which other caches of the org's people key on.
 the directory itself, `alias_holders` reads the persons a list of addresses, and the
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
 them, and `verified_ties` reads the spellings of a whole list of subjects, an alias's
-person's included, in at most three statements.
+person's included, in at most three statements. `account_handle` reads an active account by
+its handle alone, as stored, whatever its email.
 """
 
 from __future__ import annotations
@@ -442,6 +443,32 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
     return min(owners, key=lambda o: ("@" in o, o), default=None)
 
 
+async def account_handle(org: str, name: str) -> str | None:
+    """The login handle (`owner_email`), as stored, of the active account whose handle is
+    `name` in any case, verified or not, with or without a contact email: the user id an
+    erasure under that handle matches exactly. None when no account's handle is `name`.
+    Read past another replica's write; raises when the directory cannot be read."""
+    from server.core import pg
+    from server.core.ch import get_client, own_write_reads
+    from server.core.pg_registry import folded_or_wide, select
+
+    low = name.lower()
+    if pg.enabled():
+        where = f"org = $1 AND active AND {folded_or_wide('owner_email', '$2')}"
+        rows = await select(("owner_email",), where, org, low)
+    else:
+        with own_write_reads():
+            rows = await get_client().query_all(
+                "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
+                " WHERE org = {org:String} AND ifNull(active, true) = true"
+                f" AND lowerUTF8(owner_email) = {{low:String}} LIMIT {TIE_ROWS}",
+                params={"org": org, "low": low},
+            )
+    # `folded_or_wide` reads back a handle wider than its folding, for this fold to judge.
+    handles = (str(r["owner_email"]) for r in rows)
+    return min((h for h in handles if h.lower() == low), default=None)
+
+
 async def verified_tie(
     org: str,
     subject: str,
@@ -806,6 +833,7 @@ async def _account_held(org: str, lowered: str) -> bool:
 
 
 __all__ = [
+    "account_handle",
     "alias_holder",
     "aliases_of",
     "canonical_subject",

@@ -1706,26 +1706,47 @@ async def reopen_sealed_snapshots() -> None:
     from server.code.app.index import repo_registry
     from server.tracker.app import registry_sources
 
-    if keyring.loaded():  # a process that verifies tokens
+    if keyring.loaded():  # a process that holds the keyring
         await keyring.refresh()
     await registry_sources.refresh_db_sources(force=True)
     await repo_registry.read_registry(whole=True)
 
 
-async def start_token_state() -> list[asyncio.Task[None]]:
-    """Every process that verifies tokens loads the revocation snapshot, the
-    signing keyring and the grant watermark at boot and re-reads them on their cadence,
-    and installs the loader of its reads' label scope. An issuer's keys are fetched at
-    their first use (`server.auth.issuer_keys`)."""
-    from server.auth import keyring, namespace_labels, revocation
-    from server.core import grant_cache, pg, pg_listen
+async def start_token_snapshots() -> list[asyncio.Task[None]]:
+    """The two snapshots a token or a stored authority is judged against, the revocation
+    list and the signing keyring: each read once now, then on its cadence by the loop
+    returned. A read that fails leaves its snapshot unread, its loop reads again, and
+    what is judged against it refuses meanwhile. The serving process starts here
+    (`start_token_state`), so does the workers child (`worker_main._start_services`),
+    whose passes judge a stored registration and sign for themselves, and so does
+    `loom knowledge sync` (`server.cli.knowledge`), whose pass judges a stored
+    registration too."""
+    from server.auth import keyring, revocation
     from server.core.ch import query_tag
 
-    namespace_labels.install()
     with query_tag("revocation.refresh"):
         await revocation.load_at_boot()
     with query_tag("auth.keyring_refresh"):
         await keyring.refresh()
+    return [
+        revocation.start_refresh_loop(settings.jwt_revocation_cache_ttl_seconds),
+        keyring.start_refresh_loop(),
+    ]
+
+
+async def start_token_state() -> list[asyncio.Task[None]]:
+    """Every process that verifies tokens holds the two token snapshots
+    (`start_token_snapshots`) and adds what a request needs: the loader of its reads'
+    label scope, installed first, and the grant watermark, read at boot and followed on
+    its cadence. An issuer's keys are fetched at their first use
+    (`server.auth.issuer_keys`)."""
+    from server.auth import namespace_labels
+    from server.core import grant_cache, pg, pg_listen
+    from server.core.ch import query_tag
+    from server.memory.app import run_reads
+
+    namespace_labels.install(bot_of=run_reads.bot_family)
+    snapshots = await start_token_snapshots()
     # Under Postgres the grant watermark is the cache generations' listener.
     if pg.enabled():
         await pg_listen.poll()
@@ -1734,11 +1755,7 @@ async def start_token_state() -> list[asyncio.Task[None]]:
         with query_tag("grant_cache.poll"):
             await grant_cache.poll()
         watermark = grant_cache.start_poll_loop(settings.acl_watermark_poll_seconds)
-    return [
-        revocation.start_refresh_loop(settings.jwt_revocation_cache_ttl_seconds),
-        keyring.start_refresh_loop(),
-        watermark,
-    ]
+    return [*snapshots, watermark]
 
 
 # Set once the runtime overrides were adopted in this process (readiness).
@@ -2021,6 +2038,31 @@ def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
     return check
 
 
+# The key the `keeper` readiness check reads. No lease takes this name: a point read of a
+# key that does not exist still asks the Keeper.
+KEEPER_PROBE_KEY = "readiness_probe"
+
+
+def _keeper_check(ch: Any) -> Callable[[], Awaitable[Any]]:
+    """The `keeper` readiness check: whether ClickHouse reaches its Keeper, by one
+    KeeperMap point read. `SELECT 1` needs no Keeper, while every KeeperMap table does
+    and, on replicated tables, so does every read sent with sequential consistency, the
+    reads that admit a token among them. Any failure of the read fails the check, so it
+    fails while ClickHouse itself does not answer too. The read's statement deadline is
+    a readiness check's bound. The check is reported, so a probe takes its last answer
+    while a read replaces it, and waits for the read only as the first probe of a process
+    or of one probed less often than `readiness.REPORTED_LAG_S` (`readiness._reported`)."""
+    from server.core import leases, readiness
+    from server.core.ch import statement_timeout
+
+    async def check() -> readiness.CheckResult:
+        with statement_timeout(settings.readiness_check_timeout_s):
+            await ch.query_one(leases.LOCK_HOLDER, {"name": KEEPER_PROBE_KEY})
+        return readiness.CheckResult(True)
+
+    return check
+
+
 def register_readiness_checks(ch: Any) -> None:
     """The checks `/v1/health/ready` runs (server/core/readiness.py). Each
     module that keeps a piece of warm-up state owns its check; ClickHouse and
@@ -2035,6 +2077,7 @@ def register_readiness_checks(ch: Any) -> None:
         model_work_gate,
         pg_profile,
         readiness,
+        restore_state,
     )
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
@@ -2100,9 +2143,10 @@ def register_readiness_checks(ch: Any) -> None:
     )
     # Reported, not required: a restore that missed its recovery target leaves the
     # operator a checklist, and every replica serves meanwhile.
-    from server.core import restore_state
-
     readiness.register(restore_state.CHECK, restore_state.check, required=False, ttl_s=60.0)
+    # Reported, not required: every replica shares the Keeper, so a required check would
+    # take them all out of rotation at once, where each request can answer its own 503.
+    readiness.register("keeper", _keeper_check(ch), required=False, ttl_s=5.0)
     # Only where an assistant is configured: a missing check means none is.
     if settings.assistant_enabled:
         readiness.register("assistant", assistant_service.readiness_check, required=False)

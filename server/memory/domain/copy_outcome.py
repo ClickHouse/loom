@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
+from server.core import label_scope
 from server.memory.domain.copy_rules import UNCOPIED_TYPES
 from server.memory.domain.definition_check import liveness_lapse
 from server.memory.domain.proposal_review import pending_review
@@ -20,7 +21,13 @@ from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.trust import hash_is_set
 
 Exclusion = Literal[
-    "pending_review", "not_served", "sensitive", "redacted", "type_not_copied", "is_a_copy"
+    "labelled",
+    "pending_review",
+    "not_served",
+    "sensitive",
+    "redacted",
+    "type_not_copied",
+    "is_a_copy",
 ]
 # `applied` and `failed` are a real run's: the proposal it wrote, and a write that
 # failed and the next run tries again.
@@ -40,9 +47,13 @@ class Outcome(NamedTuple):
     target_memory_id: str
 
 
-def source_exclusion(row: Any, *, now: datetime) -> Exclusion | None:
-    """Why a rule never copies `row`, the first reason that applies, or None. `now` is
-    naive UTC."""
+def source_exclusion(row: Any, *, now: datetime, into: str) -> Exclusion | None:
+    """Why a rule never copies `row` into `into`, the first reason that applies, or None.
+    `now` is naive UTC."""
+    # The copy would be served to readers the row is not: its label set and removals are
+    # checked only where it is stored (`label_scope.copy_widens`).
+    if label_scope.copy_widens(row, into):
+        return "labelled"
     if pending_review(row):
         return "pending_review"
     lapse = liveness_lapse(

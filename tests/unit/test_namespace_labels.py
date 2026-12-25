@@ -138,6 +138,18 @@ async def test_the_gate_reads_no_incarnation(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.label_state
+async def test_whether_a_target_labels_peoples_writes_reads_no_incarnation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Every person's write asks it: the strict fake fails an incarnations read.
+    ch = _reads(RecordingCH(), [{"namespace": HIDDEN, "label_person_writes": 1}])
+    ch.install(monkeypatch)
+    assert await namespace_labels.label_person_writes(ORG, HIDDEN)
+    assert not await namespace_labels.label_person_writes(ORG, OPEN)
+    assert len(ch.statements(kind="query_all")) == 1
+
+
+@pytest.mark.label_state
 @pytest.mark.parametrize("failing", ["settings", "incarnations"])
 async def test_a_failed_read_refuses_and_the_next_request_reads_again(
     failing: str, monkeypatch: pytest.MonkeyPatch
@@ -265,6 +277,22 @@ async def test_a_settings_write_moves_the_watermark_and_the_next_read_sees_it(
     assert await namespace_labels.hidden_names(ORG) == [HIDDEN]
 
 
+@pytest.mark.label_state
+async def test_a_settings_write_that_changes_nothing_writes_no_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a value already stored writes a row and moves the watermark, which drops
+    every replica's cached settings, or when the answer does not say whether one changed."""
+    stored = [{"namespace": OPEN, "default_label": [], "label_person_writes": 1}]
+    ch = _reads(RecordingCH(), lambda sql, params: list(stored)).install(monkeypatch)
+    _quorum_inserts(ch, monkeypatch)
+    assert await namespace_labels.put_settings(ORG, OPEN, label_person_writes=True) is False
+    assert ch.inserted("namespace_label_settings") == [] and ch.inserted("acl_versions") == []
+    assert await namespace_labels.put_settings(ORG, OPEN, label_person_writes=False) is True
+    [row] = ch.inserted("namespace_label_settings")
+    assert row["label_person_writes"] == 0
+
+
 @pytest.mark.parametrize("field", ["incarnation", "colour"])
 async def test_put_settings_takes_only_the_settings(field: str) -> None:
     with pytest.raises(ValueError, match=field):
@@ -290,16 +318,23 @@ async def test_an_incarnation_is_its_rows_version(monkeypatch: pytest.MonkeyPatc
     [
         (label_scope.LABEL_MIGRATION - 1, False, "pending"),
         (label_scope.LABEL_MIGRATION, True, "pending"),
-        (label_scope.WRITE_LABELS_MIGRATION, True, "enforced"),
+        (label_scope.WRITE_LABELS_MIGRATION, True, "pending"),
+        (label_scope.LABELLED_BLOCKS_MIGRATION, True, "enforced"),
     ],
-    ids=["before the run reads", "beside the build before", "every build stores labels"],
+    ids=[
+        "before the run reads",
+        "beside a build that stores no labelled write",
+        "beside a build that stores no labelled block",
+        "every build stores labels",
+    ],
 )
 async def test_writes_are_labelled_once_every_build_stores_labels(
     monkeypatch: pytest.MonkeyPatch, fleet: int, stores: bool, said: str
 ) -> None:
     """This build stores a labelled write once every live build runs the run-reads
-    migration. The build before this one runs it too, yet stores such a write unlabelled,
-    so the capability reads `enforced` only once every live build runs this one's."""
+    migration. The builds before the write-labels gate run it too, yet store such a write
+    unlabelled, and those before the working-memory gate a working-memory write, so the
+    capability reads `enforced` only once every live build runs the working-memory gate."""
     from server.auth import machines
 
     async def fleet_at(migration: int) -> bool:

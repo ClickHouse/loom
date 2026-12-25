@@ -68,13 +68,14 @@ detail, an `isError` tool result); the decisions in between are made here, once:
 - `idempotency_check`: the stored answer of a key, read once the call is admitted, on
   every op but a read-only one or one declared `replays=False`, and on every call but a
   dry run of an op declared `dry_run_replays=False`; a store that cannot answer refuses
-  the call (503 BACKEND_UNAVAILABLE). It is
-  served to a caller who holds each role the answer records its handler was admitted at
-  on a namespace. The answer of a call addressed by a row's id is served to a caller who
-  also holds the op's role on the namespace it records, and leaves that namespace's
-  restricted-access audit row. Any other caller's call runs as one sent with no key. A
-  content answer replayed is recorded as the resend's run's reads first, as `handled`
-  records one.
+  the call (503 BACKEND_UNAVAILABLE). A call that kept a publication proof stores no
+  answer (`post_rows.post_handler_rows`), so its repeat finds none and runs. A stored
+  answer is served to a caller who holds each role the answer records its handler was
+  admitted at on a namespace. The answer of a call addressed by a row's id is served to
+  a caller who also holds the op's role on the namespace it records, and leaves that
+  namespace's restricted-access audit row. Any other caller's call runs as one sent with
+  no key. A content answer replayed is recorded as the resend's run's reads first, as
+  `handled` records one.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError): the namespace the role gate checked, and none for an op that
   skips that check, with the agent, user and session the call's ledger row is filed
@@ -880,10 +881,19 @@ async def _replay_recorded(
 
 def _with_per_item_entry(result: Any) -> Any:
     """`result` with the per-item scope's `applied` entry after its own, in a copy; as it
-    is when no read of the request counted or the answer has no `applied`."""
+    is when no read of the request counted or the answer has no `applied`. A dict is the
+    JSON-mode dump of an answer that has `applied`, which an MCP reply measured as sent
+    leaves out when it is empty (`mcp_outcome.reply_adds`)."""
     entry = per_item_scope.applied_entry()
+    if entry is None:
+        return result
+    if isinstance(result, dict):
+        held = result.get("applied", [])
+        if not isinstance(held, list):
+            return result
+        return {**result, "applied": [*held, entry.model_dump(mode="json")]}
     held = getattr(result, "applied", None)
-    if entry is None or not isinstance(result, BaseModel) or not isinstance(held, list):
+    if not isinstance(result, BaseModel) or not isinstance(held, list):
         return result
     return result.model_copy(update={"applied": [*held, entry]})
 

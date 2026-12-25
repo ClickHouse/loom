@@ -98,9 +98,10 @@ class SearchHit:
     # `knowledge.get` of the whole passage; None when the server sent none.
     next: dict[str, Any] | None = None
     # Who the namespace that stores the chunk declares may read it: `public`, `internal`,
-    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`;
-    # `unknown` when the server could not read it or does not label hits. Check it before
-    # repeating the hit to other people.
+    # `members`, `personal`, `restricted:<namespace>`, `item_access` or `labelled`, and
+    # under an audience the audience it was served for; `unknown` when the server could
+    # not read it or does not label hits. `loom.audience.within` says whether an audience
+    # may see the hit.
     audience_label: str = "unknown"
     # True when a program wrote a passage the hit cites; False when none did, or none is
     # known.
@@ -1065,10 +1066,12 @@ class KnowledgeClient:
                 return status
             left = deadline - time.monotonic()
             if left <= 0:
+                # Only a job no run has taken yet reports no stage.
+                stage = f" ({status['stage']})" if status.get("stage") else ""
                 raise TimeoutError(
-                    f"ingestion {ingestion_id} is still {status.get('state')} "
-                    f"({status.get('stage') or 'no stage'}) after {timeout_s:g}s; it goes on on "
-                    "the server, and knowledge.ingest_status follows it"
+                    f"ingestion {ingestion_id} is still {status.get('state')}{stage} after "
+                    f"{timeout_s:g}s; it continues on the server, and knowledge.ingest_status "
+                    "follows it"
                 )
             transcribing = status.get("stage") == "transcribe"
             if not transcribing:
@@ -1161,6 +1164,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         namespaces: list[str] | None = None,
         uri_prefix: list[str] | None = None,
+        uri_contains: str = "",
         fields: list[str] | None = None,
         since: datetime | str | None = None,
         until: datetime | str | None = None,
@@ -1190,7 +1194,9 @@ class KnowledgeClient:
         `ignored_args` and lists by write time. `namespaces`
         lists those too (each must be readable). `tags` matches any one of them,
         in any case; `tags_every=True` needs every one. `uri_prefix` keeps the
-        documents whose `source_uri` starts with one of them (up to 8), and
+        documents whose `source_uri` starts with one of them (up to 8).
+        `uri_contains` matches part of the address in any case, except on a
+        folder or deleted list. Empty matches every address.
         `fields` names the row fields to return. `since` and `until` keep the
         documents dated inside them, both inclusive (a datetime with a zone, or ISO
         8601 text with an offset): a document's date is its `source_modified_at`,
@@ -1263,6 +1269,8 @@ class KnowledgeClient:
             payload["namespaces"] = namespaces
         if uri_prefix:
             payload["uri_prefix"] = list(uri_prefix)
+        if uri_contains:
+            payload["uri_contains"] = uri_contains
         if fields:
             payload["fields"] = list(fields)
         if order != "ingested":

@@ -16,6 +16,9 @@ from server.memory.api.models_temporal import (
 )
 from server.memory.app import curation as cur
 from server.operations.registry import ALL_OPERATIONS
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
 class _RoutedCH:
@@ -37,10 +40,11 @@ class _RoutedCH:
 
 @pytest.fixture
 def qualified_outline_sources(monkeypatch):
-    """Outline formatting receives qualified rows; source proof has separate cases."""
+    """Outline formatting receives qualified rows, each with the class the source check
+    names (`""` unless the row names one); source proof has separate cases."""
 
     async def qualified(ch, rows, **kwargs):
-        return rows
+        return [{"source_class": "", **r} for r in rows]
 
     monkeypatch.setattr("server.memory.store.summary_sources.current_summary_sources", qualified)
 
@@ -72,6 +76,7 @@ async def test_outline_composes_counts_sessions_hubs_communities_and_profile(
                     "kf": 3,
                     "df": 7,
                     "d": datetime(2025, 9, 3),
+                    "source_class": "external",
                 },
                 {
                     "session_id": "ns:s2",
@@ -113,6 +118,8 @@ async def test_outline_composes_counts_sessions_hubs_communities_and_profile(
     assert [h.entity for h in out.hubs] == ["parish", "ottawa"]
     assert out.communities[0].label == "parish" and out.communities[0].size == 9
     assert out.profile_chars == 512
+    # the session names the class the source check gave its digest
+    assert s0.source_class == "external"
     # the digest page asked for one more row than the limit, to know it was cut
     digest_call = next(p for sql, p in ch.calls if "summary_text" in sql)
     assert digest_call["lim"] == 2
@@ -148,6 +155,11 @@ def test_headline_takes_the_first_sentence_or_clips() -> None:
 async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = _RoutedCH(
         {
+            # first: the classes read reads the version history too
+            "memory_key IN {keys:Array(String)}": [
+                {"memory_key": "user_parish_role", "classes": ["asserted", "external"]},
+                {"memory_key": "user_retreat", "classes": ["asserted", "derived"]},
+            ],
             "loom.memory_versions": [
                 {"version": 3, "status": "active", "created_at": "2026-09-13 08:00:00"},
                 {"version": 2, "status": "superseded", "created_at": "2026-09-12 08:00:00"},
@@ -169,7 +181,9 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
             ],
             "loom.memory_belief_sources": [{"c": 4}],
             "loom.entity_edge_memories": [
-                {"memory_key": "user_parish_role", "shared": ["parish", "ottawa"]}
+                {"memory_key": "user_parish_role", "shared": ["parish", "ottawa"]},
+                {"memory_key": "user_retreat", "shared": ["parish"]},
+                {"memory_key": "user_gone", "shared": ["ottawa"]},
             ],
         }
     )
@@ -185,13 +199,141 @@ async def test_backlinks_reads_the_six_inverse_sources(monkeypatch: pytest.Monke
     assert out.links_out[0].relation == "derived_from"
     assert out.evidence_count == 4
     assert out.related[0].shared_entities == ["parish", "ottawa"]
-    assert all(p.get("k") == "user_pref" for _, p in ch.calls)
+    # each related key names the strictest class of its rows, one with no row reads as copied
+    assert [r.source_class for r in out.related] == ["external", "", "imported"]
+    [(keys_sql, keys_params)] = [(sql, p) for sql, p in ch.calls if "{keys:" in sql]
+    assert keys_params["keys"] == ["user_gone", "user_parish_role", "user_retreat"]
+    # the caller's org and namespace bind the read, as every other read of the answer
+    assert (keys_params["org"], keys_params["ns"]) == ("o", "n")
+    assert "org = {org:String} AND namespace = {ns:String}" in keys_sql
+    # every version of the key, a replaced one too: the history, with no `FINAL`
+    assert "FROM loom.memory_versions" in keys_sql and "FINAL" not in keys_sql
+    assert all(p.get("k") == "user_pref" for sql, p in ch.calls if sql != keys_sql)
     # The link tables are ReplacingMergeTree(created_at): a tombstoned link is a
     # newer version of the same key, so the reads take the latest version only.
     edge_sql = [sql for sql, _ in ch.calls if "loom.operator_edges" in sql]
     assert len(edge_sql) == 2 and all("loom.operator_edges FINAL" in sql for sql in edge_sql)
     [ev_sql] = [sql for sql, _ in ch.calls if "loom.memory_belief_sources" in sql]
     assert "argMax(tombstoned_at, created_at)" in ev_sql and "HAVING tomb_latest IS NULL" in ev_sql
+
+
+@needs_clickhouse
+@pytest.mark.asyncio
+async def test_a_key_names_the_class_of_a_version_a_revision_in_loom_replaced() -> None:
+    """An imported version that a write in Loom replaced at the same identity lent the
+    graph its names, which the graph keeps once `loom.memory` merges the identity into its
+    newest version: the classes come from the version history, which keeps every version,
+    so the key still names `imported`. Another identity's copied version counts too, and
+    another namespace's does not."""
+
+    def version(key: str, v: int, cls: str, agent: str = "a", ns: str = "n") -> str:
+        return f"('o', '{ns}', '{agent}', 'u', '-', '{key}', {v}, '{cls}', '2026-01-05')"
+
+    cols = "org, namespace, agent, user_id, session_id, memory_key, version, source_class"
+    rows = ", ".join(
+        [
+            version("k1", 1, "imported"),
+            version("k1", 2, "asserted"),
+            version("k2", 1, "asserted"),
+            version("k2", 1, "imported", ns="other"),
+            version("k3", 1, "external", agent="b"),
+            version("k3", 1, "asserted"),
+        ]
+    )
+    ch = LocalCH(
+        "USE loom",
+        ddl("memory"),
+        ddl("memory_versions"),
+        f"INSERT INTO loom.memory ({cols}, created_at) VALUES {rows}",
+        f"INSERT INTO loom.memory_versions ({cols}, created_at) VALUES {rows}",
+        "OPTIMIZE TABLE loom.memory FINAL",
+    )
+    got = await cur._key_classes(ch, "o", "n", ["k1", "k2", "k3", "gone"])
+    assert got == {"k1": "imported", "k2": "", "k3": "external"}
+
+
+@pytest.mark.asyncio
+async def test_the_classes_of_many_long_keys_are_read_a_form_field_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The keys a backlink lists can pass one form field's bytes (`ch_params.FIELD_BYTES`)
+    together: the classes are read a field's worth at a time and merged."""
+    from server.core import ch_params
+
+    keys = [f"k{i:03}-" + "x" * 1000 for i in range(200)]
+    ch = _RoutedCH(
+        {
+            "loom.entity_edge_memories": [{"memory_key": k, "shared": ["parish"]} for k in keys],
+        }
+    )
+    read: list[list[str]] = []
+
+    async def query_all(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        if "{keys:" not in sql:
+            return await _RoutedCH.query_all(ch, sql, params)
+        part = list((params or {})["keys"])
+        read.append(part)
+        return [{"memory_key": k, "classes": ["external"]} for k in part]
+
+    monkeypatch.setattr(ch, "query_all", query_all)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    out = await cur.handle_memory_backlinks(
+        MemoryBacklinksInput(org="o", namespace="n", agent="a", memory_key="k", limit=200)
+    )
+    assert len(read) > 1 and [k for part in read for k in part] == sorted(keys)
+    assert all(ch_params.rendered_width(part) <= ch_params.FIELD_BYTES for part in read)
+    assert {r.source_class for r in out.related} == {"external"} and len(out.related) == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_an_outline_session_names_the_class_of_the_memories_its_digest_repeats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The outline reads its sessions through the digest source check, which names the
+    class of the memories each digest repeats: copied when one is, or names none."""
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_verify import _row
+
+    classes = {"s0": "external", "s1": "asserted", "s2": ""}
+    rows = [
+        {
+            "session_id": session,
+            "agent": "a",
+            "user_id": "-",
+            "summary_text": f"digest {session}",
+            "key_facts": [f"digest {session}"],
+            "derived_from": ["k1"],
+            "created_at": datetime(2026, 9, 12),
+            "d": datetime(2026, 9, 12),
+        }
+        for session in classes
+    ]
+    heads = [
+        _row(
+            namespace="n",
+            agent="a",
+            session_id=session,
+            memory_key="k1",
+            value=f"digest {session}",
+            source_class=cls,
+        )
+        for session, cls in classes.items()
+    ]
+
+    async def read(keys, **kwargs):
+        return {identity_key(r): r for r in heads if identity_key(r) in keys}
+
+    monkeypatch.setattr("server.memory.store.summary_sources.memory_rows_by_identity_keys", read)
+    monkeypatch.setattr(
+        "server.core.ch.get_client", lambda: _RoutedCH({"coalesce(valid_at, created_at)": rows})
+    )
+    out = await cur.handle_memory_outline(MemoryOutlineInput(org="o", namespace="n", agent="a"))
+    assert [(s.session_id, s.source_class) for s in out.sessions] == [
+        ("s0", "external"),
+        ("s1", ""),
+        ("s2", "imported"),
+    ]
 
 
 @pytest.mark.asyncio

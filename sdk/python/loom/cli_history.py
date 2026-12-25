@@ -84,13 +84,13 @@ have a record time only. A definition whose text was deleted since is listed by 
 with no term.
 
 `loom history search` searches what the namespace held then, with `memory.search`: one
-line a hit (the key, when its version was recorded, `vector` or `words` for what matched
-it, what happened to the key since, the start of its text) and the coverage sentence
-last. Only this namespace is searched, and the ranking and the vectors are today's. The
-default searches every agent's, every user's and every session's keys, and the copies
-the namespace shared then, each marked `(shared)` after its key; `--shared` searches
-those copies alone. `--answer` asks `memory.ask` instead and prints the answer, or that
-it abstained, above the hits.
+line a hit (the key, when its version was recorded, `vector` or `words` for how its
+similarity was measured, what happened to the key since, the start of its text) and the
+coverage sentence last. Only this namespace is searched, and the ranking and the vectors
+are today's. The default searches every agent's, every user's and every session's keys,
+and the copies the namespace shared then, each marked `(shared)` after its key;
+`--shared` searches those copies alone. `--answer` asks `memory.ask` instead and prints
+the answer, or that it abstained, above the hits.
 
 `loom history search --documents` searches the passages the namespace's documents
 held at `--known-as-of`, with `knowledge.search`: one line a hit (the document, when
@@ -110,9 +110,11 @@ revision, when it was recorded, when it was retired, its passages).
 window first, then one line a change (the kind, the key, when it took effect and,
 after `written by`, the writer its newest version stores) and the coverage sentence
 last. A `deleted` line names the writer of the version that was removed: the audit log
-(`loom call audit.list`) names who removed it. No line carries a text. `--kind` keeps
-the lines to that kind and may be repeated; the counts are not narrowed. The default
-lists every agent's, user's and session's keys the token may read; `--agent`,
+(`loom call audit.list`) names who removed it. A `revised` line ends with
+`text unchanged` when the two versions hold the same text: the row was stored again
+with the text it had, or its state alone changed. No line carries a text. `--kind`
+keeps the lines to that kind and may be repeated; the counts are not narrowed. The
+default lists every agent's, user's and session's keys the token may read; `--agent`,
 `--user-id` and `--session-id` keep it to one. `--all` follows the cursor to the end.
 
 `loom history versions` lists the revisions of one key, newest first, with
@@ -732,8 +734,9 @@ def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
 
 
 def render_hit(hit: Mapping[str, Any]) -> str:
-    """One hit on one line: the key, when its version was recorded, what matched it,
-    what happened to the key since, and the start of its text or why it has none."""
+    """One hit on one line: the key, when its version was recorded, how its similarity
+    was measured, what happened to the key since, and the start of its text or why it has
+    none."""
     if hit.get("withheld"):
         text = f"(text withheld: {_line(hit['withheld'])})"
     else:
@@ -1165,9 +1168,15 @@ def _written_by(row: Mapping[str, Any]) -> str:
 
 def render_change(change: Mapping[str, Any]) -> str:
     """One change on one line: the kind, the key, when it took effect and the writer its
-    newest version stores, which for a delete is the writer of the removed version."""
+    newest version stores, which for a delete is the writer of the removed version. A
+    `revised` change whose two versions hold the same text ends with `text unchanged`:
+    the row was stored again with the text it had, or its state alone changed. Every
+    other kind says what happened to the key."""
     parts = (change.get("kind"), change.get("memory_key"), change.get("changed_at"))
-    return "  ".join((*(_line(part or "") for part in parts), _written_by(change)))
+    line = [*(_line(part or "") for part in parts), _written_by(change)]
+    if change.get("kind") == "revised" and change.get("text_changed") is False:
+        line.append("text unchanged")
+    return "  ".join(line)
 
 
 async def _changes(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str]]:

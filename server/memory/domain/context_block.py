@@ -340,8 +340,8 @@ def session_of_hit(hit: Any) -> str:
 
 def hit_date_key(hit: Any) -> str:
     """A sortable date for one hit: `valid_at`, else the event anchor, else
-    `created_at`, normalised to `YYYY-MM-DD HH:MM:SS`; '' when undated (the
-    epoch sentinel a leg emits for an undated row counts as undated)."""
+    `created_at`, normalised to `YYYY-MM-DD HH:MM:SS`; '' when undated (an
+    epoch date counts as undated)."""
     for attr in ("valid_at", "temporal_anchor", "created_at"):
         raw = str(getattr(hit, attr, "") or "").strip().replace("T", " ")
         if raw and not raw.startswith("1970-01-01"):

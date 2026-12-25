@@ -79,12 +79,14 @@ def world(monkeypatch):
             consumer,
             jti,
             reads_as_creator=False,
+            live_accounts=False,
             reads_as_bot=False,
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,
         ):
             w.delegated["minted"] = (subject, consumer)
+            w.delegated["live_accounts"] = live_accounts
             w.delegated["answer_mirrors"] = answer_mirrors
             w.delegated["traffic_class"] = traffic_class
             return "answer-token"
@@ -181,10 +183,41 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "ttl_seconds": settings.assistant_answer_ttl_s,
         "is_service_account": False,
         "ends_with_session": True,
+        # The answer's writes follow its asker's label rules.
+        "credential_kind": "person",
         "minted": ("alice", "loom-assistant"),
+        "live_accounts": False,
         "answer_mirrors": False,
         "traffic_class": None,
     }
+
+
+@pytest.mark.parametrize(
+    ("reads_as_creator", "live_accounts", "impersonated_by", "inherited"),
+    [
+        (True, True, "", True),
+        (True, False, "", False),
+        (False, False, "", False),
+        (True, True, "trusted-ui", False),
+    ],
+)
+def test_the_answer_inherits_the_callers_live_account_access(
+    world: _World,
+    reads_as_creator: bool,
+    live_accounts: bool,
+    impersonated_by: str,
+    inherited: bool,
+) -> None:
+    caller = _caller(
+        subject="sa:personal" if reads_as_creator else "sa:ci",
+        creator="alice",
+        is_service_account=True,
+        reads_as_creator=reads_as_creator,
+        live_accounts=live_accounts,
+        impersonated_by=impersonated_by,
+    )
+    asyncio.run(runtime.open_answer(caller, ORG, NS))
+    assert world.delegated["live_accounts"] is inherited
 
 
 def test_the_answer_token_carries_the_answers_request_class(world: _World) -> None:

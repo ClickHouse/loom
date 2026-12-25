@@ -156,6 +156,7 @@ server/knowledge/app/anchor_pass.py::follow_all.one::timeout::1                 
 server/knowledge/app/anchor_reconcile.py::_wave::gather::1                             logged_only_nonanswer  # the reconcile pass: a document whose plan failed is recorded and left for the next cycle
 server/knowledge/app/archive_leg.py::_ask_turn::1                                      logged_only_nonanswer  # the sync worker's archive import leg: a refused request for the next turn is logged, and the sync pass takes the job up
 server/knowledge/app/archive_leg.py::_run_job::1                                       logged_only_nonanswer  # the sync worker's archive import leg: a failed turn is logged and counted on the job's checkpoint, and the job ends failed after LEG_FAILURES_MAX in a row
+server/knowledge/app/archive_leg.py::_run_undo::1                                      logged_only_nonanswer  # the sync worker's archive import leg: a failed undo turn is logged and counted on the job's checkpoint, and LEG_FAILURES_MAX in a row give the job back the state the undo started from
 server/knowledge/app/archive_leg.py::run_leg::1                                        logged_only_nonanswer  # the sync worker's archive import leg: a job table that cannot be read or written is logged, and the next turn runs the leg again
 server/knowledge/app/attribution_optout.py::_rewrite_now::1                            logged_only_nonanswer  # the rewrite a confirmed opt-out or a meeting moved in starts after its answer; the source governance worker's opt-out leg finishes it
 server/knowledge/app/attribution_optout.py::optout_leg::1                              logged_only_nonanswer  # one listed namespace's backstop rewrite; noted on the pass, its state left unwritten so the next pass runs it again
@@ -220,13 +221,14 @@ server/knowledge/app/hold_release.py::_finish_scrubs::1                         
 server/knowledge/app/hold_release.py::_finish_scrubs::2                                logged_only_nonanswer  # one namespace's delete of a scrubbed hold's older versions; the next pass tries again
 server/knowledge/app/hold_release.py::_judge::1                                        logged_only_nonanswer  # one cause's evaluator failing keeps its records deferred; the release leg goes on
 server/knowledge/app/hold_release.py::_guarded::1                                      logged_only_nonanswer  # one namespace's release failing keeps its records deferred; the next round walks it again
-server/knowledge/app/identity_stream.py::write_cap::1                                  fail_closed  # an over-cap count that cannot be read stores '*', which caps every reader of the source until a later turn counts it
+server/knowledge/app/identity_stream.py::write_cap_keyed::1                            fail_closed  # an over-cap count that cannot be read stores '*', which caps every reader under the key until a later turn counts it
 server/knowledge/app/ingest.py::_media_format::timeout::1                              answer  # a transcriber not read in time is listed with available null, the value knowledge.formats answers for a service it could not read
 server/knowledge/app/ingest.py::_queue_media::timeout::1                               answer  # a transcriber not read in time queues the job pending, as one that cannot be read: the transcribe stage reads its route again
 server/knowledge/app/ingest_run.py::_map_published::1                                  logged_only_nonanswer  # the ingest worker's turn-map step for a published transcript: the job ends ready and its document reads its 5-minute sections
 server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
 server/knowledge/app/ingest_run.py::_transcribe_once::1                                logged_only_nonanswer  # the transcribe worker's job run; the job ends in a state (_after_failure)
-server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
+server/knowledge/app/ingest_run.py::_write_source::1                                   logged_only_nonanswer  # the ingest worker's source write stage; the job ends in a state (_after_failure)
+server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends in a state (_after_failure)
 server/knowledge/app/item_derive.py::_Page._rewrite::1                                 logged_only_nonanswer  # the derive worker's rewrite of one stored item: a failure of the store raises; any other counts against the item's revision alone (a program's own error on an unmirrored source is also logged), and the page goes on
 server/knowledge/app/item_derive.py::_Page.unstamped::1                                logged_only_nonanswer  # the derive worker's check for items a build derived from the stored text: a failed check waits its hour as one that ended, from where it was (logged for an unmirrored source), and the repair still runs
 server/knowledge/app/item_derive.py::_alias_round::1                                   logged_only_nonanswer  # the derive worker's alias catch-up: one org's failure is noted on the pass and logged, and a later pass takes the org up again
@@ -253,10 +255,12 @@ server/knowledge/app/mcp_worker_authorize.py::finish::1                         
 server/knowledge/app/mcp_worker_authorize.py::start::1                                 fail_closed  # a store that cannot be read starts no authorization: `unavailable`, as a refused caller answers
 server/knowledge/app/mcp_worker_credentials.py::revoke_at_worker::timeout::1           answer  # a worker that has not confirmed in time is `pending`, the word the disconnect answers
 server/knowledge/app/mcp_worker_enrollment_flow.py::_spend::1                          write  # spending a failed enrollment's challenge; the enrollment's own error is raised either way
+server/knowledge/app/media_projection.py::project::timeout::1                          deadline  # cut at what the probe's bound left, or at a rate limit; the projection answers cut, its hours a floor
 server/knowledge/app/mode_advice.py::clear::1                                          write  # clearing the moves a committed mode change applied or dismissed from the source's advice: the change stands, and the daily run recomputes the advice
 server/knowledge/app/mode_advice.py::run_pass::1                                       logged_only_nonanswer  # the daily mode advice pass: one namespace's failure is noted on the pass, and its advice waits for a later pass
 server/knowledge/app/move.py::_forget_tables::1                                        write  # the moved document's tables left behind; a later delete of the source settles them
 server/knowledge/app/move.py::handle_knowledge_move.one::1                             write  # knowledge.move raises the first failure once every source has answered
+server/knowledge/app/org_identity.py::retire_orphaned::1                               logged_only_nonanswer  # the source-retirement worker's retirement of a removed org identity source's evidence; one org's failure is logged and counted, and the other orgs go on
 server/knowledge/app/person_directory.py::member_names::1                              noted_by_caller  # an unanswered users.info: the person preview sets no_display_name on none of the member ids the pass left unnamed, and answers the workspace's chat sources as directory_unreadable
 server/knowledge/app/pg_delivery.py::_focus_anchors::1                                 write  # the anchor focus after a delivery; the reconcile's own paging reaches the documents later
 server/knowledge/app/pg_delivery.py::publish_due::1                                    logged_only_nonanswer  # the delivery worker's and restore CLI's pass; the delivery is retried
@@ -330,8 +334,10 @@ server/knowledge/app/source_push.py::_stop_channels::1                          
 server/knowledge/app/source_retirements.py::_expire_unverified::1                      logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed read is counted and expires nothing
 server/knowledge/app/source_retirements.py::_in_request::1                             write  # knowledge.source.remove's own retirement or removal for good of a source's copies; the removal is committed and documents_pending counts what is live
 server/knowledge/app/source_retirements.py::_judge::1                                  logged_only_nonanswer  # the source-retirement worker's copy age scan; one source's failure is counted
+server/knowledge/app/source_retirements.py::_retire_orphaned::1                        logged_only_nonanswer  # the source-retirement worker's pass; a failed retirement of removed org identity sources is counted, and the scan and the queue run
+server/knowledge/app/source_retirements.py::_retire_orphaned::2                        logged_only_nonanswer  # the source-retirement worker's pass; a failed count of stale org identity sources is counted as a failure, the pass reports no stale source, and the retirement's outcome stands
 server/knowledge/app/source_retirements.py::_run_once::1                               logged_only_nonanswer  # the source-retirement worker's pass; one source's failure is counted
-server/knowledge/app/source_retirements.py::_stale_lists::1                            logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed count is counted and finds no stale source
+server/knowledge/app/source_retirements.py::_stale_lists::1                            logged_only_nonanswer  # the source-retirement worker's copy age scan; a failed count is counted as a failure and finds no stale source
 server/knowledge/app/source_revocation.py::_receipt::1                                 write  # the sync turn's purge receipt; an unwritten one is written by the next turn
 server/knowledge/app/source_search.py::count_left_out::1                               fail_closed  # a left-out source's count read: its failure invalidates the plan, which serves no copy, and the answer's include_per_item entry names no count
 server/knowledge/app/source_search.py::hydrate::1                                      fail_closed  # an admitted document's re-read: unmarked like a candidate read, so degraded says nothing of what matched (document-sources.md)
@@ -371,7 +377,6 @@ server/knowledge/app/source_sync_notion.py::_turn::timeout::1                   
 server/knowledge/app/source_sync_recording.py::_write_summary::1                       logged_only_nonanswer  # the sync worker's summary read or write; the transcript is kept and the summary is read again on a later turn
 server/knowledge/app/source_sync_recording.py::fetch_and_write::1                      logged_only_nonanswer  # the sync worker's transcript fetch; it waits for a later pass
 server/knowledge/app/source_sync_recording.py::fetch_and_write::2                      logged_only_nonanswer  # the sync worker's transcript write; it waits for a later pass
-server/knowledge/app/source_sync_slack.py::_ArchiveSide._render_refused::1             answer  # a detector failure refuses nothing: a write's screen holds such a text, so the preview keeps the item planned
 server/knowledge/app/source_sync_slack.py::_claimed_by_older::1                        logged_only_nonanswer  # the sync worker's Slack turn; an unread source list resolves no follow item, so no channel is followed on a guess
 server/knowledge/app/source_sync_slack.py::_legs::1                                    logged_only_nonanswer  # the sync worker's Slack turn; recorded as the turn's failure, and its state is written
 server/knowledge/app/source_sync_slack.py::_legs::2                                    logged_only_nonanswer  # the sync worker's Slack turn; the next walk finds the removals again, and the turn's state is written
@@ -381,6 +386,7 @@ server/knowledge/app/source_sync_slack.py::_purge_below::1                      
 server/knowledge/app/source_sync_slack.py::_purge_whole::1                             logged_only_nonanswer  # the sync worker's purge of moved days; the queue stays for a later turn
 server/knowledge/app/source_sync_slack.py::_queue_purge::1                             logged_only_nonanswer  # the sync worker's Slack rewrite: the write stands, its older versions are not queued for purge
 server/knowledge/app/source_sync_slack.py::_retention_returns::1                       logged_only_nonanswer  # the sync worker's Slack turn; an unread record list decides nothing, the round goes on next turn
+server/knowledge/app/source_sync_slack.py::_screen_refuses::1                          answer  # a detector failure refuses nothing: a write's screen holds such a text, so the preview keeps the item planned
 server/knowledge/app/source_sync_slack.py::_stored_ts::1                               logged_only_nonanswer  # the sync worker's Slack turn; an unread turn map decides nothing, the day is asked again at its next listing
 server/knowledge/app/source_sync_slack.py::_write::1                                   logged_only_nonanswer  # the sync worker's thread or channel-day write; it waits for a later pass
 server/knowledge/app/source_titles.py::collect::1                                      fail_closed  # a candidate read: its failure drops mirrored results unmarked, so degraded says nothing of what matched (document-sources.md)
@@ -425,6 +431,8 @@ server/knowledge/app/vector_reuse.py::_lookup::1                                
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
+server/knowledge/app/writes.py::_remove_hidden::1                                      write  # a hidden document's removal; the delete answers as without it
+server/knowledge/app/writes.py::_supersede_other_name::1                               write  # the published revision stands; reads resolve the two names by the served document
 server/llm/anthropic.py::_refusal::1                                                   noted_by_caller  # None sends the 400 on: AnthropicLLMClient._read raises it in _raise_for_status
 server/llm/bedrock.py::_record::1                                                      telemetry  # cost and content capture of the call
 server/llm/billing.py::Billed.add::1                                                   telemetry  # the ledger entry of one request of the call
@@ -464,6 +472,7 @@ server/memory/app/auto_resolution.py::refuse_outranked::1                       
 server/memory/app/auto_resolution.py::unrecorded::1                                    write
 server/memory/app/blacklist.py::add::1                                                 write
 server/memory/app/blacklist_guard.py::_write_hits::1                                   write
+server/memory/app/blacklist_sweep.py::_Tombstoner.tombstone::1                         write  # unread matches stay for the next sweep; an error would say they exist
 server/memory/app/blacklist_sweep.py::sweep_pattern::2                                 write
 server/memory/app/bulk_rows.py::_bulk_contextualize::1                                 write
 server/memory/app/bulk_rows.py::_with_attribute_tags::1                                write
@@ -610,8 +619,8 @@ server/memory/app/entity_suggest_pass.py::_attempted::1                         
 server/memory/app/event_coverage_gaps.py::refresh::1                                   logged_only_nonanswer  # the registry refresh timer's coverage-gap snapshot keeps its last reading
 server/memory/app/evidence_turns.py::_reach::1                                         noted_by_caller  # returns the error: evidence_rows notes memory.evidence: turn_links_unread through _unlinked if a row names a thread
 server/memory/app/expiry.py::_after_expiry::1                                          write
-server/memory/app/expiry.py::_record_mirror_failures::1                                write
 server/memory/app/expiry.py::emit_sweep_event::1                                       telemetry
+server/memory/app/expiry.py::record_mirror_failures::1                                 write
 server/memory/app/extract/client.py::extractor_llm_cache_on::1                         settings
 server/memory/app/extract/handler.py::_account_build::1                                telemetry
 server/memory/app/extract/handler.py::_account_build::2                                telemetry
@@ -629,13 +638,15 @@ server/memory/app/graph_write_marks.py::_end::1                                 
 server/memory/app/graph_write_marks.py::_record_write::1                               write
 server/memory/app/graph_write_marks.py::flush_now::1                                   write
 server/memory/app/graph_write_marks.py::track._begin::1                                write
+server/memory/app/handlers.py::_delete_unserved::1                                     write  # a hidden version's removal; the delete answers as for a missing key
 server/memory/app/handlers.py::_restore_newer_chunks::1                                write
 server/memory/app/handlers.py::_restore_newer_chunks::2                                write
 server/memory/app/handlers.py::_restore_newer_chunks::3                                write
-server/memory/app/handlers.py::_retire_derived::1                                      write
-server/memory/app/handlers.py::_retire_derived::2                                      write
-server/memory/app/handlers.py::_retire_derived::3                                      write
-server/memory/app/handlers.py::_retire_derived::4                                      write
+server/memory/app/handlers.py::_retire_followers::1                                    write
+server/memory/app/handlers.py::_retire_followers::2                                    write
+server/memory/app/handlers.py::_retire_other_names::1                                  write  # the summaries are judged; only a served version's failure raises
+server/memory/app/handlers.py::_retire_searched::1                                     write
+server/memory/app/handlers.py::_retire_summaries::1                                    write
 server/memory/app/handlers.py::_touch::1                                               write
 server/memory/app/handlers.py::finish_delete_check::1                                  write
 server/memory/app/high_fence.py::_settled_fence::1                                     write
@@ -650,6 +661,7 @@ server/memory/app/key_supersession.py::supersede_same_key_rows::1               
 server/memory/app/kind_edges.py::link_structural::1                                    noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/kind_records.py::record_kind::1                                      write  # the closing tombstone of the kind's record; the row and record are written
 server/memory/app/kind_status.py::after_erased_user::1                                 write
+server/memory/app/labels.py::set_stored::1                                             write  # announces a label set its Postgres commit stored with the row: the answer is whole, and the sets' TTL bounds what other processes keep
 server/memory/app/loom_search/fanout.py::_knowledge_section.eager::1                   noted_by_caller  # a first ranking never served; cached raises it for the one served
 server/memory/app/loom_search/parked.py::park_live::1                                  noted_by_caller  # reply_budget._fitted names live_handle_unstored in the reply's degraded when no handle is returned
 server/memory/app/loom_search/plan.py::_prepare_knowledge::1                           noted_by_caller  # the knowledge section raises it, and note_dropped() notes the leg
@@ -807,6 +819,7 @@ server/memory/app/value_updates.py::link_value_updates._one::1                  
 server/memory/app/value_updates.py::link_value_updates::1                              write
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
+server/memory/app/write.py::_supersede_other_name::1                                   write  # the stored row stands; reads resolve the two names by the served version
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error
 server/tracker/app/contract.py::warm_at_boot::1                                        logged_only_nonanswer  # the boot warm-up; a failed source is checked lazily on its first read
 server/tracker/app/dupcheck_candidates.py::_LegRetry.run::timeout::1                   noted_by_caller  # dupcheck_legs.leg_report notes each leg the cut retry leaves unavailable

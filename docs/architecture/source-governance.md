@@ -153,6 +153,22 @@ next full listing retires its copy. Each re-derivation counts in
 charged to the org like any sync write. With `kind_options.rolling_rederive: false`
 (strict mode) nothing is derived again.
 
+**Machine transcripts.** The copy of an audio or video file is a transcriber's: a due
+one is not fetched by the turn but handed to transcription again as a new
+[source media job](document-sources.md#source-media-jobs) at the file's same revision,
+counted in `sync.rederive_queued` and never in `sync.rederived_total`. The job writes
+the new version when it runs, stamped and embedded as any rolling write. It writes
+outside a turn, so no turn purges below it: the version below is purged by this pass's
+rolling leg at its expire age, below. A job that the namespace's daily audio quota
+(`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) or its cost share holds past the copy's expire
+age leaves the copy to be removed with cause `rolling_expired`, as any copy not derived
+again; the job writes it again when it runs. While that job is open, the sweep of a turn
+that lists only changed files does not look the file up (`media_sources.job_open`), so held
+transcripts do not spend the lookups the due documents need. A strict source's transcript
+is handed to no job: it goes at its expire age, as any strict copy. A dry run of the add,
+and a check, project whether the quota transcribes every file within its copy's expire
+age ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
+
 **Removal at the window's end.** The governance pass's rolling leg
 (`server/knowledge/app/rolling_sweep.py`) removes what was not derived again in time: in
 strict mode, or because a fetch failed, was held or the turns fell behind. It runs after
@@ -214,7 +230,10 @@ rolling source is never mined: `mine_decisions: true` is refused for one (reason
 refuses a copy of one before any model call. Nothing else is kept apart from a copy:
 a `memory.ask` whose knowledge passages may be a rolling copy (any Drive copy, stamped
 or not, or one whose row was not read) skips the LLM response cache and stores no
-precedent, and the curator drafts no answer from such a copy (`rolling_source`).
+precedent, and the curator drafts no answer from such a copy (`rolling_source`). The
+search trace log, off by default (`search_trace_log_enabled`), keeps a query Loom composed
+from records, such as an entity `memory.ask` follows, which a rolling copy's words can
+reach, to its 180-day TTL.
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
 copy removed at the end of its window.
 
@@ -998,7 +1017,7 @@ source that follows the store (`follow_store` on its controls row) asks Zoom abo
 stored transcript and removes those Zoom answers it deleted. Other kinds follow their
 store always: a document deleted in Drive, Notion, Linear, Slack or GitHub is removed by
 the sync, and `follow_store` on them answers `BAD_CONFIG` (`follow_store_fixed`). A
-recording source that reads people's meetings (`config.scope: "users"`) follows the store
+recording source that reads people's meetings (`config.scope: "users"` or `"account"`) follows the store
 as one of meeting ids does: the check judges its transcripts by the person each was listed
 for ([evidence](#evidence-of-deletion)), and its sync records the meetings it finds
 deleted ([from the sync](#evidence-from-the-sync)). An update moves a source between the
@@ -1041,9 +1060,18 @@ can give is present. Every other answer is unknown: a 404 or `NO_TRANSCRIPT_DATA
 Zoom does not know the meeting, and one it is still making or answers `UNSUPPORTED` for
 is no deletion. Errors are judged as for a cloud transcript.
 
+A transcriber's copy of a meeting with no transcript (revision `stt:<start>`) was read
+from the recording's audio or video, which has no transcript file by definition, so the
+check asks "get meeting recordings" whether that media is still there
+(`recording.recording_state` with `media`): a completed audio (`M4A`), video (`MP4`) or
+transcript file is present, the last because the store's transcript replaces the copy at
+a later listing. Recordings with none of them, and a 404, are judged as the table judges a
+cloud transcript's absence, by the series.
+
 A source that reads people's meetings configures no meeting id. Its transcripts name the
 person they were listed for (`metadata.source_host_key`, the key the walk gives each
-person), and a person stands for the series: the series is visible while Zoom's user
+person; a transcriber's copy takes it from its job, which the listing that queued it
+named), and a person stands for the series: the series is visible while Zoom's user
 lookup (`GET /users/{user}`, `recording.get_user`) answers for that person, asked once a
 slice and only when one of their transcripts is answered 404 or no transcript. A 404 or a
 403 on the lookup is not visible; a 429, a 401 and a server error end the slice as they do
@@ -1052,6 +1080,24 @@ at most 20 (`OPEN_HOSTS`), until Zoom knows one; when it knows none, the check f
 above. A transcript that names no person (written while the source listed meeting ids) is
 judged by its meeting id, as a source of meeting ids judges a meeting it no longer
 configures; with none, its verdict is unknown.
+
+A source that reads the whole account (`config.scope: "account"`) stands each person for
+the series the same way, but reads them from one listing of the account's active users
+(`GET /users`, `recording.list_users`) when a slice opens, with the excluded people left
+out as the walk leaves them: a listed person is visible with no lookup. Each page of the
+listing waits its turn on the credential's pace as any other request does. The listing
+reads up to one person past `knowledge_recording_account_max_users`, as the turn's does,
+so an account within the bound is read whole, and no more pages than half of the slice's
+time left reads (`LISTING_SHARE`), so a slice keeps as long again to ask about its
+transcripts and never spends its time on a listing it cannot finish. An account with more
+people than either is read from its first page alone. A listing read whole serves the
+lane's later slices in that pass, which share the credential and so the account. A
+transcript of a person the listing does not name (one who left the account, an excluded
+one, or one past the bound or past what the slice could list) is judged by its meeting
+id, as above. A listing read whole that names no one fails the check as above; with one
+read in part, every transcript is then judged by its meeting id. A 429 or a server error
+on it ends the slice as for an instance listing, and a 401 or a 403 (a credential without
+the users scope) fails the check as a refused credential does.
 
 #### A recording in Zoom's trash
 
@@ -1096,19 +1142,21 @@ deletions itself, on Zoom's word alone:
   `DELETED_OR_TRASHED` (`recording.meeting_transcript`), on either config.
 - On a full listing of a source that reads people's meetings, each person's trash for the
   same window (`GET /users/{user}/recordings` with `trash=true` and
-  `trash_type=meeting_recordings`): a meeting there with a transcript file that none of
-  the turn's live listings names. A meeting in both listings moved between the two
-  requests, so it is kept, and the next full listing settles it. A trashed recording with
-  no transcript file is no evidence: it says nothing of the meeting transcript a copy may
-  have been read from, which the store check, or the turn when it reads that meeting
-  transcript, asks about. A trashed meeting whose summary Zoom still lists is recorded and
-  never written from its meeting transcript first. A person's trash is recorded once
-  their window is written: a window the turn does not finish records none of it, and the
-  next turn lists it again. A meeting two of the source's people list (one person named
-  by id and by email) is recorded once a turn. A trash listing Zoom refuses records
-  nothing; a rate limit ends the turn as on any listing, before the person's window is
-  written. An incremental listing reads no trash, and a source that does not follow the
-  store sends no trash request.
+  `trash_type=meeting_recordings`): a meeting there that none of the turn's live listings
+  names, with a transcript file, or with the audio or video file a stored transcriber's
+  copy (`stt:` revision, from the copies the full listing read at its start) was read
+  from. A meeting in both listings moved between the two requests, so it is kept, and the
+  next full listing settles it. Any other trashed recording with no transcript file is no
+  evidence: it says nothing of the meeting transcript a copy may have been read from,
+  which the store check, or the turn when it reads that meeting transcript, asks about. A
+  trashed meeting whose summary Zoom still lists is recorded and never written from its
+  meeting transcript first. A person's trash is recorded once their window is written: a
+  window the turn does not finish records none of it, and the next turn lists it again. A
+  meeting two of the source's people list (one person named by id and by email) is
+  recorded once a turn. A trash listing Zoom refuses records nothing; a rate limit ends
+  the turn as on any listing, before the person's window is written. An incremental
+  listing reads no trash, and a source that does not follow the store sends no trash
+  request.
 
 When the turn found any, after each person's window and at the turn's end, it reads the
 controls again, and while the source still follows the store it records a
@@ -1123,13 +1171,14 @@ them with the follow sweeps' candidates, unless [the share guard](#the-share-gua
 them.
 
 A full listing that reads the trash also cancels, at the turn's end, the open follow
-candidates of each meeting it listed live with a transcript file, the transcript's and the
-summary's (`document_removals.cancel_candidates_at`, which pages the follow id's open
-candidates, usually none, rather than reading every address listed): Zoom shows the
-meeting, as after its owner restores it from the trash, so a candidate a trash listing or
-a follow sweep recorded is stale, however long the share guard held it. A meeting listed
-with no transcript file keeps its candidates: the listing says nothing of the meeting
-transcript its copy may have been read from.
+candidates of each meeting it listed live with a transcript file, or with the audio or
+video of a transcriber's copy, the transcript's and the summary's
+(`document_removals.cancel_candidates_at`, which pages the follow id's open candidates,
+usually none, rather than reading every address listed): Zoom shows the meeting, as after
+its owner restores it from the trash, so a candidate a trash listing or a follow sweep
+recorded is stale, however long the share guard held it. Any other meeting listed with no
+transcript file keeps its candidates: the listing says nothing of the meeting transcript
+its copy may have been read from.
 
 #### The share guard
 
@@ -1514,8 +1563,9 @@ as `sync.revocation`: its state, times and, once done, counts. It is shown to wh
 of the sync block is (an assigned source's to every reader of the namespace, any other's to
 a caller shown the source's details) and to a namespace admin, whose audit log holds the
 receipt. The counts and the deferring holds go to the admin, and the counts to anyone else
-only for a source whose copies are not in a mirror. A source the list no longer shows, such
-as a connected source whose account was disconnected, has its pending entry in the list's
+only for a source whose copies are not in a mirror; a read narrowed to an audience names no
+hold. A source the list no longer shows, such as a connected source whose account was
+disconnected, has its pending entry in the list's
 `revoked_sources` (its name and `revocation`, the first 100 by name): an assigned source's
 to every reader of the namespace, any other's to a namespace admin alone, as a stopped
 source's details are shown to no one. Once that purge is done it leaves the list, and its

@@ -183,9 +183,9 @@ _SKIP_HANDLERS = {
     "handle_memory_record_write",
     "handle_blacklist_sweep",
     "handle_memory_stack",
-    "handle_working_memory_set",
-    "handle_working_memory_append",
-    "handle_working_memory_replace",
+    "handle_working_memory_set_op",
+    "handle_working_memory_append_op",
+    "handle_working_memory_replace_op",
     "handle_context_offload",
     "handle_run_begin",
     "handle_memory_resolve_orphan_duplicates",
@@ -810,6 +810,7 @@ async def _save_logged_turn(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import chunks as K
+    from server.knowledge.store import document_marks
     from server.knowledge.store import documents as D
     from server.knowledge.store import mirrors as M
 
@@ -864,6 +865,11 @@ async def _knowledge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await D.list_with_chunk_counts(ORG, [NS, "n2"], exclude=_WITHHELD.sql, ch=ch)
     # A repository's list of attached documents: the documents made from its files left out.
     await D.list_with_chunk_counts(ORG, [NS], tags_none=["source-kind:repo_file"], ch=ch)
+    # A partial filename filters both document rows and the list ordered by oldest mark.
+    await D.list_with_chunk_counts(ORG, [NS], uri_contains="doc", ch=ch)
+    await document_marks.stale_page(
+        ORG, [NS], repo_id="", after=document_marks.STALE_START, limit=10, uri_contains="doc", ch=ch
+    )
     # A folder of the documents (`knowledge.list` with `delimiter`): the top, and a later
     # page of a folder under the filters a list takes.
     await D.directory_entries(
@@ -2646,7 +2652,9 @@ async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The readers of the graph beside the `facts` operations in a namespace the relink
     pass has gone past: the expansion hop of a search now and at the query's date, its
     triple match, the entities a summary and an outline verify, the pairs of the
-    communities pass, the export and the memories a backlink lists."""
+    communities pass, the export, the memories a backlink lists and the classes of their
+    keys."""
+    from server.memory.app.curation import _key_classes
     from server.memory.store import graph_reads
 
     params = {"org": ORG, "ns": NS}
@@ -2679,6 +2687,7 @@ async def _graph_readers_support(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     sharing = graph_reads.sharing_memories_sql(supported=True)
     await ch.query_all(sharing, params={**params, "k": "k1", "lim": 20})
+    await _key_classes(ch, ORG, NS, ["k1", "k2"])
 
 
 async def _live_triple_holders(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3539,6 +3548,24 @@ async def _memory_evidence_turns(ch: RecordingCH, c: dict[str, Any]) -> None:
     await evidence_turns.evidence_rows(ch, inp, [_UUID], scope)
 
 
+async def _memory_evidence_memories(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The memory rows `memory.evidence` reads with their class: the key's head under a
+    `*` user or session, and the source memories a derived row's links cite."""
+    from server.memory.api.models_lifecycle import MemoryEvidenceInput
+    from server.memory.app import evidence_reads
+
+    scope = (
+        WHOLE_NAMESPACE
+        if c["scope"] == "namespace"
+        else ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+    )
+    inp = MemoryEvidenceInput(
+        org=ORG, namespace=NS, agent=AGENT, user_id="*", session_id="*", memory_key="k1"
+    )
+    await evidence_reads._key_head(ch, inp, scope)
+    await evidence_reads._source_memories(ch, inp, [_UUID], scope)
+
+
 _EVIDENCE_TURN_ROWS = rows_by_substring(
     {
         "FROM loom.memory_evidence": [
@@ -4030,6 +4057,14 @@ def cases() -> list[Case]:
             _memory_evidence_turns,
             {"scope": ("namespace", "own_session")},
             rows=_EVIDENCE_TURN_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "memory_evidence_memories",
+            "server.memory.app.evidence_reads",
+            _memory_evidence_memories,
+            {"scope": ("namespace", "own_session")},
         )
     )
     out.append(

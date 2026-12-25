@@ -4,15 +4,20 @@ with rows, and the operator tool reads the same target statement."""
 
 from __future__ import annotations
 
+import datetime
+import uuid
 from pathlib import Path
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
+from server.core.ch_params import FIELD_BYTES
 from server.core.schema import migrate as _migrate
 from server.core.schema import table_rebuild as tr
 from server.core.schema import vector_codec_ddl
 from server.core.schema.journal import split_statements
+from tests.unit.clickhouse_local import CLICKHOUSE, run
 
 TARGET = """CREATE TABLE loom.t
 (
@@ -256,13 +261,21 @@ def test_a_write_that_races_the_exchange_is_moved_over() -> None:
 
 def test_a_table_with_rows_fails_before_any_change_and_names_the_tool() -> None:
     ch = _CH({"t": ("path, k", "", 7)})
-    with pytest.raises(
-        tr.RebuildBlocked,
-        match=r"loom.t \(7 rows\).*scripts/ops/table_rebuild.py.*--dry-run`, then .*`--yes`",
-    ):
+    # Both name the module run, which works in the image, where the file has no execute bit.
+    with pytest.raises(tr.RebuildBlocked) as refused:
         tr.preflight(ch, FILE)
-    with pytest.raises(tr.RebuildBlocked, match=r"--dry-run, then --yes"):
+    assert str(refused.value) == (
+        "these tables hold rows in the old layout: loom.t (7 rows). For each, run "
+        "scripts/ops/table_rebuild.py with `python -P -m scripts.ops.table_rebuild --table "
+        "<t> --dry-run`, then again with `--yes` in place of `--dry-run`; then boot again"
+    )
+    with pytest.raises(tr.RebuildBlocked) as refused:
         tr.apply(ch, "t", TARGET)
+    assert str(refused.value) == (
+        "loom.t holds rows: first, run scripts/ops/table_rebuild.py with `python -P -m "
+        "scripts.ops.table_rebuild --table t --dry-run`, then again with `--yes` in place "
+        "of `--dry-run`"
+    )
     assert ch.commands == []
 
 
@@ -417,3 +430,58 @@ def test_the_swap_flushes_the_async_queue_only_where_one_runs(
     tr.swap_in(ch, "t")
     assert ("SYSTEM FLUSH ASYNC INSERT QUEUE loom.t" in ch.commands) is flushed
     assert "EXCHANGE TABLES loom.t AND loom.t_rebuild" in ch.commands
+
+
+@pytest.mark.parametrize("char", ["x", "語"])
+def test_a_key_list_is_bound_in_parts_one_form_field_carries(char: str) -> None:
+    """Each condition binds as many keys as one form field carries, counted in bytes of
+    their rendering (a CJK character takes three), so no part passes ClickHouse's
+    `http_max_field_value_size`; a key longer than that goes alone."""
+    ((cond, params),) = tr.keys_in(["o", "id"], ["String", "UUID"], [("o", uuid.UUID(int=1))])
+    assert cond == "tuple(o, id) IN {keys:Array(Tuple(String, UUID))}"
+    assert params == {"keys": [("o", uuid.UUID(int=1))]}
+    width = len(char.encode())
+    long = char * (FIELD_BYTES // 2 // width - 10)
+    parts = tr.keys_in(["k"], ["String"], [(long,)] * 3)
+    assert [len(p["keys"]) for _, p in parts] == [2, 1]
+    assert all(len(format_bind_value(p["keys"]).encode()) <= FIELD_BYTES for _, p in parts)
+    huge = char * (FIELD_BYTES // width + 1)
+    assert len(tr.keys_in(["k"], ["String"], [(huge,), ("a",)])) == 2
+
+
+def test_a_key_binds_its_columns_types_and_refuses_an_expression() -> None:
+    cols = {"o": ("LowCardinality(String)", "", "", ""), "id": ("UUID", "", "", "")}
+    assert tr.column_types(cols, ["o", "`id`"]) == ["LowCardinality(String)", "UUID"]
+    with pytest.raises(RuntimeError, match="name no column"):
+        tr.column_types(cols, ["o", "cityHash64(id)"])
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_bound_keys_match_their_rows() -> None:
+    """Keys bound by their columns' types match the rows they name in ClickHouse, given as
+    the driver returns them: a Date, a DateTime64(3) with its milliseconds, a Bool, a
+    UUID, a string with a quote and a FixedString as bytes padded with NULs
+    (`memory_chunks` sorts by one)."""
+    key = ["d", "ts", "b", "id", "s", "h"]
+    row = (
+        datetime.date(2026, 1, 2),
+        datetime.datetime(2026, 1, 2, 3, 4, 5, 123000),
+        True,
+        uuid.UUID(int=1),
+        "it's",
+        b"it's" + bytes(60),
+    )
+    setup = [
+        "CREATE TABLE loom.t (d Date, ts DateTime64(3), b Bool, id UUID, s String, "
+        "h FixedString(64)) ENGINE = MergeTree ORDER BY tuple()",
+        "INSERT INTO loom.t VALUES ('2026-01-02', '2026-01-02 03:04:05.123', true, "
+        "'00000000-0000-0000-0000-000000000001', 'it\\'s', 'it\\'s'), "
+        "('2026-01-02', '2026-01-02 03:04:05.124', true, "
+        "'00000000-0000-0000-0000-000000000001', 'it\\'s', 'it\\'s'), "
+        "('2026-01-02', '2026-01-02 03:04:05.123', true, "
+        "'00000000-0000-0000-0000-000000000001', 'it\\'s', 'its')",
+    ]
+    found = run(setup, "SELECT name, type FROM system.columns WHERE table = 't'")
+    types = tr.column_types({r["name"]: (r["type"],) for r in found}, key)
+    ((where, params),) = tr.keys_in(key, types, [row])
+    assert run(setup, f"SELECT count() AS n FROM loom.t WHERE {where}", params) == [{"n": 1}]

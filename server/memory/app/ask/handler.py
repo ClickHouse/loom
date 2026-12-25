@@ -23,9 +23,11 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import after_write
 from server.memory.app.read_receipts import cited_versions
 from server.memory.app.search import past_time as past_time_search
+from server.memory.app.search.hit_labels import label_memory_hits
 from server.observability import degradations
 
 if TYPE_CHECKING:
+    from server.llm.client import LLMClient
     from server.memory.app.ask.result import MemoryAskResult
     from server.memory.app.ask.source_context import PreparedKnowledge
 
@@ -118,6 +120,16 @@ def _ask_search_input(
     return search_input
 
 
+def _optional_tier(model: str) -> LLMClient | None:
+    """The client of the cheap or mid tier, or None, as with the tier off, when the model's
+    provider has no key: the strong tier answers then."""
+    from server.llm.client import get_llm_client_for_model
+    from server.llm.fake import KeylessLLMClient
+
+    client = get_llm_client_for_model(model)
+    return None if isinstance(client, KeylessLLMClient) else client
+
+
 async def _ask_clients(
     input: MemoryAskInput, settings: Any
 ) -> tuple[Any, Any, Any, Any, bool, float]:
@@ -164,16 +176,12 @@ async def _ask_clients(
 
                 llm = get_llm_client()
             if cheap_model and cheap_model != synth_model:
-                from server.llm.client import get_llm_client_for_model
-
-                llm_cheap = get_llm_client_for_model(cheap_model)
+                llm_cheap = _optional_tier(cheap_model)
             # The mid tier — the request's pin over the setting; "off" is the control arm of an
             # A/B on a server that has one.
             mid_model = str(input.mid_model or "").strip() or _s.memory_ask_mid_model.strip()
             if mid_model and mid_model.lower() != "off" and mid_model != synth_model:
-                from server.llm.client import get_llm_client_for_model
-
-                llm_mid = get_llm_client_for_model(mid_model)
+                llm_mid = _optional_tier(mid_model)
 
     # The traffic class's tier policy. A class the map marks `strong: false` answers on the
     # cheap tier alone (no escalation); the default map leaves every tier eligible for every
@@ -223,6 +231,15 @@ def _ask_precedent(input: MemoryAskInput, llm: Any, settings: Any) -> tuple[str,
         precedent_shape = ask_shape_sha256(input, settings)
         precedent_key = _pkey(input.query, precedent_shape)
     return precedent_key, precedent_shape
+
+
+async def handle_memory_ask_op(input: MemoryAskInput) -> MemoryAskOutput:
+    """The memory.ask op: the answer, with the audience label of each memory it lists in
+    `results` (`hit_labels`). A caller inside another read (a brief) calls
+    `handle_memory_ask`, which labels none."""
+    out = await handle_memory_ask(input)
+    await label_memory_hits(input.org, input.namespace, out.results)
+    return out
 
 
 async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
@@ -367,6 +384,7 @@ async def _handle_prepared_ask(
     _grounding = _grounding_for(res, retrieval_query, input)
     out = MemoryAskOutput(
         answer=res.answer,
+        source_class=_served_class(res),
         source=res.source,  # type: ignore[arg-type]
         abstain=res.abstain,
         abstain_reason=res.abstain_reason,
@@ -427,6 +445,13 @@ async def _handle_prepared_ask(
     )
     out._knowledge_passages = list(res.knowledge_passages)
     return out
+
+
+def _served_class(res: MemoryAskResult) -> str:
+    """The class of the text the answer serves built from records (its answer, notes and
+    followed entities: `MemoryAskOutput.source_class`); '' when it serves none."""
+    built = res.answer or res.consistency_note or res.premise_note or res.entity_followed
+    return res.source_class if built else ""
 
 
 def _upstream_changed_keys(res: MemoryAskResult) -> list[str]:
@@ -491,6 +516,7 @@ async def _route_to_synthesize(
         from server.knowledge.app.synthesize import handle_knowledge_synthesize
         from server.memory.api.models_ask import MemoryAskOutput
         from server.memory.app.agent_rules import request_rule_agent, served_hits
+        from server.memory.app.ask.result import answer_class
 
         async def search(top_k: int) -> list[Any]:
             if prepared.request is None:
@@ -539,8 +565,11 @@ async def _route_to_synthesize(
         )
         if synth.abstain or not synth.answer:
             return None
+        read = set(docs)
         return MemoryAskOutput(
             answer=synth.answer,
+            # the documents read whole, by the class their hits name
+            source_class=answer_class(h for h in hits if ask_routing.document_of(h) in read),
             source="synthesized",
             abstain=False,
             memory_keys=[],

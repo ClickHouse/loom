@@ -112,9 +112,7 @@ def test_affect_question_does_not_abstain_on_similarity_when_results_exist(monke
     """obs-Emotion-126: zero extracted facts, dated chunks present; the MC
     query abstained below the similarity gate while the bare question answered
     Fear (gold). Time proximity is the relevance signal for affect questions."""
-    from dataclasses import dataclass
-    from typing import Any
-
+    from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import ask as ma
 
     class _Hit:
@@ -134,19 +132,6 @@ def test_affect_question_does_not_abstain_on_similarity_when_results_exist(monke
         abstain_code = "below_threshold"
         embedding_model = "fake"
 
-    @dataclass
-    class _SI:
-        org: str = "o"
-        namespace: str = "n"
-        agent: str = "*"
-        user_id: Any = None
-        scope: str = "private"
-        top_k: int = 3
-        query: str = "What is the most likely user sentiment around '2024-10-02 07:40' Wednesday"
-        observation_date: Any = None
-        as_of: Any = None
-        run_id: Any = None
-
     async def _search(_inp):
         return _Retrieval()
 
@@ -155,7 +140,14 @@ def test_affect_question_does_not_abstain_on_similarity_when_results_exist(monke
 
     monkeypatch.setattr(settings, "memory_ask_recency_weight", 0.0)
     monkeypatch.setattr(settings, "memory_ask_identifier_injection", False)
-    res = asyncio.run(ma.ask(_SI(), llm=None, allow_synthesis=False))
+    # The type the handler passes (`_ask_search_input`), which holds every field the ask reads.
+    asked = MemorySearchInput(
+        org="o",
+        namespace="n",
+        query="What is the most likely user sentiment around '2024-10-02 07:40' Wednesday",
+        top_k=3,
+    )
+    res = asyncio.run(ma.ask(asked, llm=None, allow_synthesis=False))
     assert res.source == "retrieval_only" and res.abstain is False
     assert res.memory_keys == ["chunk:s0:1"]
 

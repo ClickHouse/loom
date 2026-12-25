@@ -125,6 +125,10 @@ class RestingDocumentOut(BaseModel):
     source_uri: str
     # Its title, else its source_uri.
     title: str
+    # The document's class when it was copied from outside Loom (`imported` or
+    # `external`): a synced or mirrored document's title is then fenced as data over MCP;
+    # '' otherwise, and for one named by its source_uri.
+    source_class: str = ""
 
 
 class DecisionRecordOutput(AudienceEcho):

@@ -24,6 +24,11 @@ _LABEL_FIELDS: dict[str, str] = {
     "labels": "label_checked",
 }
 
+# The same, for a write that cites no item (`derived_from`).
+_RUN_LABEL_FIELDS: dict[str, str] = {
+    name: proof for name, proof in _LABEL_FIELDS.items() if name != "derived_from"
+}
+
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document or the term, and with `mirror_purges` the namespace's
@@ -58,17 +63,19 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
-    # A server a release behind names the attribution opt-out lists, `dry_run` and
-    # `facet_person_grouping` in `ignored_args` and writes the call's other settings.
-    # `ignored_args` alone tells: a current server answers no `attribution_preview` for
-    # empty lists, which change nothing. A call that sends `facet_person_grouping` alone
-    # sends no setting that server knows, so it refuses it with a 422 (`supply at least
-    # one collection setting`) and stores nothing.
+    # A server a release behind names the attribution opt-out lists, `dry_run`,
+    # `facet_person_grouping` and `label_person_writes` in `ignored_args` and writes the
+    # call's other settings. `ignored_args` alone tells for the lists: a current server
+    # answers no `attribution_preview` for empty lists, which change nothing; a current
+    # server echoes `label_person_writes`. A call that sends `facet_person_grouping` or
+    # `label_person_writes` alone sends no setting that server knows, so it refuses it
+    # with a 422 (`supply at least one collection setting`) and stores nothing.
     "collection.settings_set": {
         "attribution_opt_out_add": "",
         "attribution_opt_out_remove": "",
         "dry_run": "",
         "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
     },
     # A server a release behind runs a fresh search for a `page` and names it in
     # `ignored_args`: the answer is the first page again.
@@ -108,7 +115,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # the rest of the call; a current one answers no `attribution_preview` for empty lists.
     # A server that does not restrict names `classification` and stores nothing of it, and
     # one that does not keep the memory protection, the automatic clean-up or the person
-    # grouping names it.
+    # grouping names it. A server that stores `label_person_writes` echoes it.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
@@ -121,6 +128,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "document_review": "document_rules",
         "dry_run": "",
         "facet_person_grouping": "",
+        "label_person_writes": "label_person_writes",
         "link_suggestions": "",
         "memory_protection": "memory_protection",
         "preferred_namespaces": "",
@@ -412,6 +420,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # names the label fields in `ignored_args` and stores the write unlabelled. memory.pin
     # takes memory.set's fields.
     "memory.pin": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
+    # A server a release behind writes the record unconditionally, whatever the key's
+    # active record is; `ignored_args` alone tells.
+    "memory.record.write": {"if_record_version": ""},
     "memory.set": {**_LABEL_FIELDS, "only_for": "", "private": "", "stage": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
@@ -495,4 +506,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # names it in `ignored_args`.
     "task.history": {"since_seq": ""},
     "task.list": {"for_me": ""},
+    # A server that labels working-memory blocks answers `label_checked`; one a release
+    # behind names these fields in `ignored_args` and stores the block unlabelled.
+    "working_memory.append": _RUN_LABEL_FIELDS,
+    "working_memory.replace": _RUN_LABEL_FIELDS,
+    "working_memory.set": _RUN_LABEL_FIELDS,
 }

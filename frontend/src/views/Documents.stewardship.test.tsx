@@ -83,7 +83,7 @@ describe("a document's row menu", () => {
   it("opens the stewardship of that document", async () => {
     const calls = stubNetwork();
     const box = await dialog();
-    expect(box).toHaveTextContent("Who answers for this document, and how often it is reviewed.");
+    expect(box).toHaveTextContent("Choose who checks this document for accuracy and how often.");
     await waitFor(() => expect(box).toHaveTextContent("No review owner is assigned."));
     const read = calls.filter(([op]) => op === "stewardship.get").map(([, body]) => body);
     expect(read).toHaveLength(1);

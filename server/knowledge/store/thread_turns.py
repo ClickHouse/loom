@@ -18,10 +18,9 @@ from server.core.ch import sequential_reads
 from server.core.ch_writes import committed_insert_settings
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client
+from server.core.schema import table_rebuild
 from server.knowledge.domain import turn_liveness, turn_saves
 
-# The rebuild's twin, named as server/core/schema/table_rebuild.py names its twins.
-TWIN_SUFFIX = "_rebuild"
 # The columns a copied row carries, in the head's order.
 _COPY_COLUMNS = (
     "org, namespace, thread_id, agent, title, metadata, run_id, user_id, created_at, updated_at"
@@ -140,7 +139,7 @@ async def replace_table(
     """Fill a twin of `table` with the rows of `pages`, exchange it in and drop the old
     table: the rows written. A failed fill drops its twin."""
     ch = ch or _default_client()
-    twin = table + TWIN_SUFFIX
+    twin = table + table_rebuild.TWIN_SUFFIX
     # A twin a run cut short left is read by nothing.
     await ch.execute(f"DROP TABLE IF EXISTS {twin} SYNC")
     rows = 0

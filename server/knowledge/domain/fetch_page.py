@@ -20,10 +20,15 @@ from typing import Final
 
 from server.core import escaped_text
 
-# not a setting: room for what the sent reply adds to the answer a page is measured in
-# (the lean MCP rendering of the continuation, the coverage sentence, `ignored_args`)
+# not a setting: room for what the sent reply adds to the answer a page is measured in and
+# the measure leaves out: the mentor's hint, a note or `include_per_item` count taken after
+# the page is planned and, for a page measured as dumped (HTTP, an item of a read of
+# several), `ignored_args`, the audience echoed, the `include_per_item` entry and the
+# request's notes, which a page measured as sent counts (`ReplyBudget.as_sent`)
 PAGE_MARGIN_CHARS: Final = 512
-# not a setting: the least text a page that a refusal's budget serves holds
+# not a setting: the floor of a page's room for its text, as the reply escapes it: below it
+# a page that does not end the span is refused (`document_reads._planned`), naming the
+# budget that leaves this much
 PAGE_MIN_CHARS: Final = 256
 # The digest characters a continuation names the text it read by.
 DIGEST_CHARS: Final = 32

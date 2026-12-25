@@ -54,6 +54,7 @@ class Memo:
     values: list[Any]
     redacted: set[int] = field(default_factory=set)
     tombs: set[int] = field(default_factory=set)
+    label_set_id: int = 0  # a shadow row's label set
 
     @property
     def tombstoned(self) -> bool:
@@ -94,8 +95,10 @@ class DerivedWorld:
         self.pages[(ns, uri)] = p
         return p
 
-    def memo(self, key: str, *values: Any, ns: str = WIKI, agent: str = "bot") -> Memo:
-        m = Memo((ns, agent, "-", "-", key), list(values))
+    def memo(
+        self, key: str, *values: Any, ns: str = WIKI, agent: str = "bot", label_set_id: int = 0
+    ) -> Memo:
+        m = Memo((ns, agent, "-", "-", key), list(values), label_set_id=label_set_id)
         self.memos[m.key] = m
         return m
 
@@ -251,7 +254,7 @@ class DerivedWorld:
                     memory_id=f"id-{k[4]}",
                     version=m.version(top),
                     value=json.dumps(m.values[top]),
-                    label_set_id=0,
+                    label_set_id=m.label_set_id,
                     gone=m.tombstoned or top in m.redacted,
                     tombstoned=m.tombstoned,
                 )

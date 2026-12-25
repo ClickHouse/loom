@@ -268,8 +268,10 @@ def test_a_binding_on_loom_s_store_is_checked_from_its_spec(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """No client and no credential: the report follows from the stored spec, and a spec
-    that does not parse fails the exit code."""
-    from server.tracker.app import contract
+    that does not parse fails the exit code. The text form names the call that reads the
+    binding's health in the binding's org, and counts nothing: the counts read under a
+    caller's reach."""
+    from server.tracker.app import contract, loom_gate
     from server.tracker.domain import sources, store_loom
     from server.tracker.store.source import qa_intel
 
@@ -279,11 +281,17 @@ def test_a_binding_on_loom_s_store_is_checked_from_its_spec(
     async def _check(name: str, database: str) -> None:
         raise AssertionError("a binding on Loom's store reads no external database")
 
+    async def _read(*args: Any, **kw: Any) -> None:
+        raise AssertionError("the CLI has no caller to count the health under")
+
     good = store_loom.spec_json(store_loom.default_spec(["team"]))
-    eps = {"bound": SimpleNamespace(database="", store="loom", store_spec_json=good)}
+    bound = SimpleNamespace(database="", org="acme", store="loom", store_spec_json=good)
+    eps = {"bound": bound}
     monkeypatch.setattr(sources, "endpoints", lambda: eps)
     monkeypatch.setattr(qa_intel, "close", _close)
     monkeypatch.setattr(contract, "check", _check)
+    monkeypatch.setattr(loom_gate, "read_scope", _read)
+    monkeypatch.setattr(loom_gate, "query_rows", _read)
 
     args = argparse.Namespace(source="", namespace="", json=True)
     assert tracker._cmd_tracker_contract_check(args) == 0
@@ -297,3 +305,12 @@ def test_a_binding_on_loom_s_store_is_checked_from_its_spec(
     out, err = capsys.readouterr()
     assert "bound (Loom's store): OK" in out
     assert "broken (Loom's store): FAIL — store_spec does not parse" in err
+    assert out.rstrip().endswith(
+        "  health: counted under the caller's reach; read it with"
+        " loom call tracker.source.check name=bound --org acme"
+    )
+    # a self-service binding is named by its name, not its registry key
+    eps.pop("broken")
+    eps[sources.registry_key("acme", "code")] = eps.pop("bound")
+    assert tracker._cmd_tracker_contract_check(args) == 0
+    assert capsys.readouterr().out.rstrip().endswith("tracker.source.check name=code --org acme")

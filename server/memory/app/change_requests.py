@@ -39,6 +39,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_value
+from server.core.ifc import copied_class
 from server.core.logging_config import request_id_var
 from server.core.naming import SENTINEL, named
 from server.core.read_envelope import NextCall
@@ -81,6 +82,7 @@ from server.memory.domain.change_requests import (
 from server.memory.domain.conflicts import refused_advice
 from server.memory.domain.proposal_review import row_field
 from server.memory.domain.protection import MemoryProtectedError, RefusedChange
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, value_reads_high
 from server.memory.domain.trust import row_content_sha256
 from server.memory.domain.worklist import CHANGE_REQUEST, Caller, Entry
@@ -504,6 +506,7 @@ def _current(head: MemoryRow) -> CurrentMemory:
         version_text=str(int(head.version)),
         changed_by=str(head.actor or ""),
         changed_at=head.updated_at,
+        source_class=copied_class(fenced_class(str(head.source_class or ""))),
     )
 
 

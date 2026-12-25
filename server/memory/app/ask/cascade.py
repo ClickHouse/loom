@@ -26,6 +26,7 @@ from server.memory.app.ask.state import (
 from server.memory.app.ask.synthesis import _not_recorded_second, _synthesize
 from server.memory.domain.ask_definitions import evidence_rows, holds_definitions_of_one_name
 from server.memory.domain.query_planner import technical_identifiers
+from server.memory.domain.search_types import hit_row_key
 from server.observability import degradations
 
 
@@ -278,20 +279,7 @@ async def _first_answer(run: _AskRun, reader: _AskReader, ans: _AskAnswer, *, ll
                 question,
                 run.memories,
                 reader.answer_chars,
-                hedge_ident=reader.hedge_ident,
-                stage="ask_synthesize_strong",
-                recent_block=reader.recent_block,
-                presupposition=reader.presupposition,
-                record_note=reader.record_note,
-                inference_note=reader.inference_note,
-                temporal_derive=reader.temporal_derive,
-                chain_note=reader.chain_note,
-                knowledge_block=reader.knowledge_block,
-                intent=run.intent,
-                omitted=reader.omitted,
-                timeline=reader.timeline,
-                premise_system=reader.premise_system,
-                world_knowledge=reader.world_knowledge,
+                **reader.later_kwargs(stage="ask_synthesize_strong"),
             )
             ans.serve(strong, _keys_cited(strong, run.memories))
             ans.tier, ans.reason, ans.escalated, ans.client = (
@@ -375,14 +363,12 @@ async def _deep_answer(
         ans.deep_chars = int(deep.chars)
         if deep.block:
             # Make sure every opened memory is also in the excerpt list so its
-            # [memory_key] marker is citable even when it ranked past the window.
-            shown_keys = {getattr(m, "memory_key", "") for m in run.memories}
-            extra = [
-                m
-                for m in run.ranked[:pool_n]
-                if getattr(m, "memory_key", "") in deep.selected_keys
-                and getattr(m, "memory_key", "") not in shown_keys
-            ]
+            # [memory_key] marker is citable even when it ranked past the window. By row:
+            # the window can hold another user's row of the same key.
+            namespace = search_input.namespace
+            shown = {hit_row_key(m, namespace) for m in run.memories}
+            added = set(deep.selected_rows) - shown
+            extra = [m for m in run.ranked[:pool_n] if hit_row_key(m, namespace) in added]
             # The reader answers the caller's QUESTION — the scaffolded text
             # with its option block — never the retrieval stem: with the stem,
             # the deep pass answers without the options, no option program can
@@ -394,20 +380,7 @@ async def _deep_answer(
                 question,
                 run.memories + extra,
                 reader.answer_chars,
-                hedge_ident=reader.hedge_ident,
-                stage="ask_synthesize_deep",
-                recent_block=reader.recent_block,
-                presupposition=reader.presupposition,
-                record_note=reader.record_note,
-                inference_note=reader.inference_note,
-                temporal_derive=reader.temporal_derive,
-                chain_note=reader.chain_note,
-                knowledge_block=reader.knowledge_block,
-                intent=run.intent,
-                omitted=reader.omitted,
-                timeline=reader.timeline,
-                raw_evidence=deep.block,
-                world_knowledge=reader.world_knowledge,
+                **reader.later_kwargs(stage="ask_synthesize_deep", raw_evidence=deep.block),
             )
             # Read before the excerpt call below writes its own.
             deep_verdict = _premise_verdict_of_last_call()
@@ -718,8 +691,7 @@ async def _run_deep_pass(
         llm=client if selector == "llm" else None,
         question=search_input.query,
         candidates=ranked[:pool_n] or memories,
-        org=str(getattr(search_input, "org", "") or ""),
-        namespace=str(getattr(search_input, "namespace", "") or ""),
+        search_input=search_input,
         reason=trigger,
         max_memories=int(settings.memory_ask_deep_evidence_max_memories),
         max_chars_per_memory=int(settings.memory_ask_deep_evidence_max_chars_per_memory),

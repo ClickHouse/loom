@@ -25,7 +25,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import document_removals, source_sync
 from server.knowledge.app import sources as source_ops
-from server.knowledge.domain import recording_scope
+from server.knowledge.domain import media, recording_scope
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain.legal_holds import HeldSet
 from server.knowledge.domain.recording_copies import summary_address
@@ -104,7 +104,7 @@ def follow(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Follow:  # noqa: 
 
     async def cancel_candidates_at(org: str, ns: str, uris: Any, **kw: Any) -> int:
         assert kw["cause"] == "store_deleted"
-        f.cancelled_at.append((kw["change_id"], list(uris)))
+        f.cancelled_at.append((kw["change_id"], sorted(uris)))  # a set: in no order
         return 0
 
     monkeypatch.setattr(store_controls, "read_controls", read_controls)
@@ -353,6 +353,32 @@ def test_a_meeting_listed_with_no_transcript_file_keeps_its_follow_candidates(
     store.meeting_transcripts["m-1"] = store.ready("m-1", _ago(29))
     asyncio.run(source_sync.run_sync(full=True))
     assert M1 in world.docs and follow.cancelled_at == []
+
+
+# Fails when a transcriber's copy is judged by a transcript file its meeting never had: a
+# full listing that shows the meeting live with the video the copy was read from keeps
+# the follow candidates a sweep recorded, and one that finds that video in the trash
+# records nothing, so the copy outlives the store's deletion.
+def test_a_machine_copy_follows_the_media_it_was_read_from(
+    world: _World,  # noqa: F811
+    store: RecordingStore,  # noqa: F811
+    follow: _Follow,
+) -> None:
+    world.sources = [_scoped()]
+    started = _ago(30)
+    store.add_meeting(ADA, store.meeting("m-1", started, transcript=False))
+    store.meeting_transcripts["m-1"] = store.ready("m-1", _ago(29))
+    asyncio.run(source_sync.run_sync(full=True))
+    # The copy a transcription job wrote, which no store transcript has replaced.
+    world.docs[M1]["metadata"]["source_revision"] = media.machine_revision(started)
+    store.meeting_transcripts["m-1"] = {"can_download": False}
+    asyncio.run(source_sync.run_sync(full=True))
+    assert follow.cancelled_at == [(FOLLOW, sorted([M1, summary_address(M1)]))]
+    assert follow.recorded == []
+    store.trash_meeting(ADA, "m-1")
+    asyncio.run(source_sync.run_sync(full=True))
+    assert [(c, u) for c, u, _ in follow.recorded] == [(FOLLOW, [M1])]
+    assert _detail(world, "team-calls")["store_deleted"] == 1
 
 
 def test_a_source_that_does_not_follow_lists_no_trash(

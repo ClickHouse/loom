@@ -177,7 +177,8 @@ An entry's `git_remote` is a path on the server, a `file:///<path>` URL or a rem
 `code.repo.add` takes: an `https://` or `ssh://` URL or `login@host:path`, with no
 query, no fragment and no character that does not print (a tab among them;
 percent-encoded where a URL's path holds one), with a port, where one is written, from
-1 to 65535, and for `login@host:path` with a login that does not start with `-` and a
+1 to 65535, for an `ssh://` URL with no `:` in its user info, and for
+`login@host:path` with a login that does not start with `-` and a
 path that does not start with `//`. A token goes in `github_token` or
 `LOOM_CODE_GITHUB_TOKEN`, never in the URL: git receives it as a header, under the user
 name `x-access-token` for `github.com`, `x-token-auth` for `bitbucket.org` and `oauth2`
@@ -1133,7 +1134,9 @@ memory the workers process has. The full index of such a tree takes about an hou
 - **Checkout housekeeping.** The full C/C++ pass (under the entry lock) and the
   Python, TypeScript and Go passes repack their entry's checkout with
   `git gc --no-prune` every `LOOM_CODE_MIRROR_GC_INTERVAL_H`, under the same rules as
-  the mirrors (below). Every git command a tier runs in a checkout has auto-gc and
+  the mirrors (below), then each submodule store under the checkout's `.git/modules`
+  the same way, each with its own interval and room check: every fetch of a new pin
+  adds to its store. Every git command a tier runs in a checkout has auto-gc and
   background maintenance off, so no fetch starts a repack.
 - **C/C++ entry locks.** The `code_scip_full` and `code_scip_delta` workers never work
   on the same entry at once: each takes the entry's lock file in `LOOM_CODE_SCIP_LOCK_DIR`

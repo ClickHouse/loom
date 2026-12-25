@@ -71,7 +71,7 @@ def _filter(**kw: Any) -> session_lexical.TurnFilter:
 
 
 _SIZED = {"namespace": "ns", "thread_id": "t", "ts": AT, "msg_id": "m", "row_bytes": 2}
-_SIZED["bytes_before"] = 0
+_SIZED["rows_read"] = 1
 _RANKED = {"namespace": "ns", "session_id": "t", "agent": "a", "msg_id": "m", "h": 1}
 _THREAD = [{"thread_id": "t", "msg_count": 2, "first_seen": AT, "last_seen": AT}]
 _COUNTED = [{"thread_id": "t", "n": 2, "last_turn": ("a", "user", "hi")}]
@@ -215,7 +215,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             as_of=AT,
             ch=ch,
         ),
-        {"bytes_before_previous": [_SIZED]},
+        {"rows_read": [_SIZED]},
     ),
     "export_conversations.user": (
         lambda ch: exports.export_conversations(
@@ -228,7 +228,7 @@ CALLS: dict[str, tuple[Call, dict[str, list[dict[str, Any]]]]] = {
             as_of=AT,
             ch=ch,
         ),
-        {"bytes_before_previous": [_SIZED]},
+        {"rows_read": [_SIZED]},
     ),
     "list_saved_messages": (
         lambda ch: repo.list_saved_messages(
@@ -269,9 +269,9 @@ DIGESTS = {
     "conversation_window": "0a138769e5d9e0f5",
     "count_thread_msgs": "3070c2c43af3aeaa",
     "embedding_state": "a29fd399524e7e52",
-    "export_conversations": "2db7f2654d8930ec",
-    "export_conversations.user": "111dcb0a0209e3fd",
-    "instance_export._left_behind": "89c5eccf57ad9b50",
+    "export_conversations": "1f1c94baecd46c6d",
+    "export_conversations.user": "416f2c089f786ace",
+    "instance_export._left_behind": "738819986e962efc",
     "list_saved_messages": "c0c0fa7a3ae9613c",
     "list_thread.agent": "6d872a9b559f80c8",
     "list_thread.any_agent": "4a5b492303be5c3f",

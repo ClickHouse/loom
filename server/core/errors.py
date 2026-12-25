@@ -353,10 +353,16 @@ class ValidationError(LoomServerError):
     be computed or stored, with `namespaces` naming what the writer read or declared:
     `derivation_required`, `derivation_unknown`, `derived_from_mirror` and
     `label_too_wide` (`DerivationRequiredError` and the classes after it); `label_shadow`
-    for `labels` or `derived_from` naming a derived shadow, `label_person` for one naming
-    a person's label entry (`user:`), `label_alias` for `@me` from a writer with no
-    personal collection, and `declares_derivation_required` for `derived_from_complete`.
-    Nothing was written."""
+    for `labels` or `derived_from` naming a derived shadow, `label_person` for an item of
+    `derived_from` whose namespace is a person's label entry (`user:`), or for such an
+    entry in the `labels` of a writer under the person rules, `label_alias` for
+    `@me` from a writer with no personal collection, `declares_derivation_required` for
+    `derived_from_complete` from a writer not registered with `--declares-derivation`, and
+    `person_entry_user` for a write whose label holds a person's entry while the request
+    names another `user_id`. Nothing was written. `memory.promote` answers it with
+    `reason` `labelled_row` for a row that carries a label or a removal: the shared layer
+    carries neither, so the copy would reach readers the label leaves out; nothing was
+    written."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -366,13 +372,23 @@ class DerivationRequiredError(ValidationError):
     """422 VALIDATION_FAILED, reason `derivation_required`: a bot's write that declares no
     derivation while its run recorded no read, or that declares content from outside Loom
     (`labels: []`) after its run read; `namespaces` names what its run read, empty when it
-    read nothing. Over MCP the message is `mcp_message`, which names only the fields MCP
-    lists."""
+    read nothing. A personal agent's write that sends no run and declares nothing, into a
+    namespace that labels people's writes, names that setting in `setting`
+    (`label_person_writes`). Over MCP the message is `mcp_message`, which names only the
+    fields MCP lists."""
 
     def __init__(
-        self, message: str, *, namespaces: Sequence[str] = (), mcp_message: str = ""
+        self,
+        message: str,
+        *,
+        namespaces: Sequence[str] = (),
+        mcp_message: str = "",
+        setting: str = "",
     ) -> None:
-        super().__init__(message, reason="derivation_required", namespaces=list(namespaces))
+        extra: dict[str, Any] = {"setting": setting} if setting else {}
+        super().__init__(
+            message, reason="derivation_required", namespaces=list(namespaces), **extra
+        )
         self.mcp_message = mcp_message
 
 
@@ -397,7 +413,8 @@ class LabelTooWideError(ValidationError):
     """422 VALIDATION_FAILED, reason `label_too_wide`: the write's label cannot be stored.
     `cause` says why: `width`, more namespaces after the removals than `limit`
     (`write_label_max_namespaces`); `reads`, a run's record holds more namespaces than a
-    label is computed from. Not retryable."""
+    label is computed from; `persons`, the label names more than one person, from the
+    reads, the declared labels or the cited items (`limit` 1). Not retryable."""
 
     def __init__(self, message: str, *, namespaces: Sequence[str], limit: int, cause: str) -> None:
         super().__init__(
@@ -1169,7 +1186,10 @@ class PreconditionFailedError(LoomServerError):
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
     `curator.status` reports it closed. `code.repo_group.set` answers it with
     `current_version` when `if_version` is stale, 0 where no live group has the name: list
-    the group again and send that version, or 0 to create it. `org.sso.set`, `org.sso.get`
+    the group again and send that version, or 0 to create it. `memory.record.write`
+    answers it with `current_version` when `if_record_version` is not the version of the
+    key's active record the caller is served, '' where it is served none: query the
+    record again and send that version, or `absent`. `org.sso.set`, `org.sso.get`
     and `org.sso.delete` answer it on a ClickHouse-only deployment, and `org.sso.set` where
     an org's connection would not serve (no org hosts, or a cell that requires SCIM), for
     an issuer that is the deployment's own or not a public https host, and for a second
@@ -1198,8 +1218,8 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it from a
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
-    `namespace.snapshot` answers it for a namespace holding a memory with a label or a
-    removal, which a snapshot from this release does not carry (`reason:
+    `namespace.snapshot` answers it for a namespace holding a memory with a label, a
+    removal or a cited run, which a snapshot from this release does not carry (`reason:
     "labels_not_in_release"`): take the snapshot on a later release.
     `knowledge.legal_hold.update` and `release` answer it with `confirm` and a
     `preview_sha256` that no longer matches what the change lets run (`reason:
@@ -1278,6 +1298,13 @@ class PreconditionFailedError(LoomServerError):
     `knowledge.links.confirm` answers it with `reason: "finding_changed"` and
     `current_address` when the finding's record names another item than the
     `from_address` sent: nothing was confirmed; read the links again.
+    `knowledge.source.import_archive` answers an undo with `job_id` and `reason:
+    "not_imported"` for a job that ended before it imported anything, `reason:
+    "job_stalled"` for one that stopped without progress (undo it once the source's next
+    sync turn ends it), and `reason: "nothing_to_undo"` once every document the job wrote
+    was rewritten or removed; and a `cancel_job` of an undo with `reason:
+    "undo_not_cancellable"`: wait for it to end, then import the archive again to bring
+    its documents back. Nothing was written.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -1498,6 +1525,20 @@ class DefinitionPromotionRefusedError(LoomServerError):
     a `definition/` key."""
 
     code = "DEFINITION_PROMOTION_REFUSED"
+    status_code = 422
+
+
+class LabelledCopyRefusedError(LoomServerError):
+    """422 — no row that carries a label is copied out of its namespace (`memory.copy_to`,
+    `memory.cross_promote`, a copy rule's run, `memory.move_to_team`, `knowledge.move`):
+    one written from reads of other namespaces, served only to a reader of all of them, or
+    one that carries a removal. The copy would be stored in the destination itself, where
+    no read checks a label, and be served to every reader there; a removal of the
+    destination itself would stop the destination's snapshot and export. A copy into the
+    row's own namespace keeps its removals. `knowledge.move`'s refusal names every such
+    document of the call (`labelled`, `labelled_count`)."""
+
+    code = "LABELLED_COPY_REFUSED"
     status_code = 422
 
 
@@ -2072,7 +2113,10 @@ class OverloadedError(LoomServerError):
     live source's add, rotate or remove while another change of the namespace's live
     sources holds their claim (`retry_after_s` 1; nothing was written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
-    `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
+    `retry_after_s` 60; nothing was written); an archive import's undo while a document
+    under the job's addresses still waits on its publication to ClickHouse (`reason:
+    "publication_pending"`, `retry_after_s` 30; nothing was counted or written); a
+    `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
     `retry_after_s` 1); a document write whose text the secret screen's detector failed on
@@ -2289,6 +2333,10 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
+    a grant that decides whether the caller may read or erase a row added from the
+    identifier search that the erasure changes could not be read: nothing was stored;
+    resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's
@@ -2462,10 +2510,17 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
     or the label state of a namespace the write read, could not be read, so the write's
-    label is unknown and nothing was stored. Retryable after `retry_after_s`."""
+    label is unknown and nothing was stored. Retryable after `retry_after_s`, but for a
+    person's write from a run that lost reads, into a namespace that labels people's
+    writes (`run_incomplete`): that one passes only from a new run (the message says so),
+    so it carries no retry hint and is classed `configuration`, which no SDK resends."""
 
-    def __init__(self, message: str) -> None:
-        super().__init__(message, retry_after_s=5, reason="derivation_pending")
+    def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
+        if not run_incomplete:
+            super().__init__(message, retry_after_s=5, reason="derivation_pending")
+            return
+        super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
+        self.extra["category"] = "configuration"
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):
@@ -2547,8 +2602,9 @@ class ProviderRefusedError(LoomServerError):
     """503 — a model or embedding provider refused the call as configured: 401 or 403 for
     the deployment's credentials, 404 for a model it does not serve. Also the answer when
     the served embedder's provider needs a key the server does not have
-    (`EmbedderKeyMissing`), or the `local` embedder lacks its `fastembed` package
-    (`EmbedderExtraMissing`), and nothing was sent. Every later call fails the same way
+    (`EmbedderKeyMissing`), the `local` embedder lacks its `fastembed` package
+    (`EmbedderExtraMissing`), or a job's own model is of a provider without its key
+    (`LLMKeyMissing`), and nothing was sent. Every later call fails the same way
     until an operator fixes the key, the package or the model name, so a resend changes
     nothing. `provider` and `model` name the call, `provider_status` is what the provider
     answered and `provider_code` the error code its body gave, each left out when there is
