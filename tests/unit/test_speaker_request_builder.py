@@ -66,6 +66,16 @@ def test_the_fixture_answer_hashes_its_own_selection_and_turns(fixture: dict[str
     assert fixture["saved"]["answer"]["preview_sha256"] == sm.preview_sha256(parts)
 
 
+def test_the_fixture_lists_every_kind_both_builders_read(fixture: dict[str, Any]) -> None:
+    """Fails when the shared fixture loses a kind of item the person's words are in (a
+    meeting, a chat thread, an email thread, an issue comment) or a row listed for review
+    only (a code-plane row, a mirror line), so that neither builder is run on it."""
+    blocks = fixture["saved"]["answer"]["namespaces"]
+    kinds = {d["item_type"] for b in blocks for d in b["documents"]}
+    assert kinds == {"meeting_transcript", "slack_thread", "email_thread", "issue_thread"}
+    assert any(b["code_rows"] for b in blocks) and any(b["mirrors"] for b in blocks)
+
+
 def test_the_builder_writes_the_fixture_request(fixture: dict[str, Any]) -> None:
     built = speaker_request_from_preview(fixture["saved"], **fixture["choices"])
     assert built == fixture["request"]

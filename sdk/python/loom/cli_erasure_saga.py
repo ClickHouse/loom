@@ -423,6 +423,9 @@ def status_lines(s: Mapping[str, Any]) -> list[str]:
     if copies:
         lines.append("Stores reached:")
         lines += _reach_lines(copies)
+    # A person receipt ends with what a user erasure erases, which this erasure did not.
+    if s.get("scope_type") == "speaker" and s.get("user_erasure_sentence"):
+        lines.append(str(s["user_erasure_sentence"]))
     return lines
 
 
