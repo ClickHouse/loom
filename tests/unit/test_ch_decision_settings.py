@@ -593,6 +593,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     ),
     # A draw of a decision sample is refused while the namespace's task is open.
     "decision sample open task": lambda c: decision_strata_store.latest_task("acme", "policies"),
+    # A labeller acts only on a set they hold a claim on, and a claim seats a labeller by
+    # the claims read after its own.
+    "decision label sets": lambda c: decision_strata_store.set_rows(
+        "acme", "policies", "t1", ["s1"]
+    ),
+    "decision label item": lambda c: decision_strata_store.item_set_rows(
+        "acme", "policies", "t1", "i1"
+    ),
+    "decision label held": lambda c: decision_strata_store.held_by(
+        "acme", "policies", "t1", "ana@example.com", "labelling"
+    ),
+    "decision label scan": lambda c: decision_strata_store.claim_scan(
+        "acme", "policies", "t1", kind="labelling", labeller="ana@example.com", seed=7
+    ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.
     "public grant dry run": lambda c: public_previews.recorded(

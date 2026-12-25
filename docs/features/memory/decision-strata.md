@@ -56,9 +56,9 @@ address; each sampled document's set adds up to 3 documents linked to it.
 
 ## Who acts
 
-Every action takes the admin role on the namespace, as the other suite operations that
-read a suite back do, and writes an audit row naming the action, the task and its state,
-never an item.
+Every `decision_sample` action takes the admin role on the namespace, as the other suite
+operations that read a suite back do, and writes an audit row naming the action, the task
+and its state, never an item.
 
 - `draw` draws a new task by the rule. It is refused with 409 `task_open`, naming the
   open task, until that task is closed. A window that is empty or wider than 366 days is
@@ -81,17 +81,75 @@ copy) is listed only when the caller's own read would list it, by the same check
 knowledge read runs. It reads as the namespace with `access: per_item`, never as the
 mirror. The page's items the caller's read does not admit are counted in `hidden_items`.
 
+## Labelling
+
+Writers of the namespace label the sample with `knowledge.suites.decision_label`. A
+labeller never needs the task id: `task_id` defaults to the namespace's open task, and
+every answer names the task and its state (`open`, `closed`, or `none` when no task is
+open). `list` with no open task answers `none`; every other action then answers 409
+`task_closed`, as it does for a named task that is closed.
+
+- `claim` takes up to `count` (1 to 10, default 5) sets of `item_kind`: documents to label
+  (`labelling`, the default) or mined decisions to review (`precision`). A claim takes a
+  whole set, every item of it, and only a set whose every item the caller's own read
+  admits: an item of the namespace by the writer role, a per-item item when the
+  caller's own list read finds it. No call reads another person's access. A labelling
+  set seats two labellers, and a third only while one of its items has two labels that
+  disagree, to adjudicate it; a precision item seats one reviewer, and none once a
+  person's review of its decision stands. Each labeller meets the sets in their own
+  order, and a claim reads the set's claims again after writing its own, so two
+  labellers racing for the last seat are never both seated. `none_left` says nothing
+  more can be taken now.
+- `list` reads the caller's claimed items of `item_kind`.
+- `get` reads one claimed item by reference: its address, revision, set, the turns of
+  its pinned revision, and the caller's label with its `label_version`. It never shows
+  a mined decision. To the adjudicator it shows the item's adjudication, and while the
+  item needs adjudication both labels, in `other_labels`.
+- `label` stores the caller's gold decisions for one item: spans of its turns (or of its
+  whole text when it has no turn map), the decision maker and owner as spans (a whole
+  turn means its speaker), a due date, and pointers to where another item of the set
+  states the same decision. The spans are checked against the pinned revision and each
+  pointer against the set (422 `invalid_labels`, one line per problem in `lines`); a
+  pointer may name an item not labelled yet. A label replaces the caller's earlier one
+  only when `if_version` names its version (409 `stale`). A precision item is reviewed
+  with `decision.review` instead (422 `review_in_queue`).
+- `adjudicate` stores the item's final gold decisions, by the adjudicator of a set whose
+  two labels of the item disagree (409 `not_disputed` when they agree), checked as a
+  label is.
+- `release` gives back the set holding the item, every item of it.
+
+Two labels of an item agree when their decisions pair one to one by overlapping support,
+and each pair names the same decision maker and owner, the same due date, and points to
+the same other items. An item's settled gold is its adjudication, else the first of two
+labels that agree. Each item reads `claimed`, `labelled` (the caller's label is in),
+`agreed`, `needs_adjudication`, `adjudicated`, `reviewed` (a decision a person's review
+stands on) or `drifted`.
+
+Every action reads the caller's sets again. A set with an item the caller's read no
+longer admits is released whole, which voids the caller's labels in it, and the item
+then answers 403 `not_assigned`, as any item the caller holds no claim on does, so the
+refusal says nothing of its access list. An item whose document moved past its pinned
+revision is pinned again while no one labelled it, and reads `drifted` once someone did:
+it is out of every figure, and a label of it answers 409 `item_changed`. A label holds
+spans, pointers and dates, never an item's words. The labeller is the person the
+credential stands for; a credential with no person behind it is refused with 403
+`person_required`. Every other suite operation that reads a suite back keeps the admin
+role. Each origin's progress also counts the items a labeller holds, those both
+labellers labelled, and those adjudicated.
+
 ## Expiry, erasure and privacy removal
 
 A task's rows expire 180 days after its draw. An erasure of a user removes the tasks they
-drew. An erasure of the namespace removes its tasks, and one of a mirror it reads through
-removes the items drawn from the mirror. A privacy removal of a document deletes the rows
-pinned to its address, and a partial removal deletes the rows pinned to a removed
-revision only. The erasure census counts the rows before and after.
+drew, and their claims, labels and adjudications: the sets they held return to the pool.
+An erasure of the namespace removes its tasks, and one of a mirror it reads through
+removes the items drawn from the mirror, with their labels. A privacy removal of a
+document deletes the rows pinned to its address, its claims and labels among them, and a
+partial removal deletes the rows pinned to a removed revision only. The erasure census
+counts the rows before and after.
 
-`draw` and `close` answer 503 `rollout_incomplete` until every live server runs the
-migration that adds the table: an older server's erasure and privacy removal would miss
-it. `get` answers throughout.
+`draw`, `close` and every labelling action answer 503 `rollout_incomplete` until every
+live server runs the migration that adds the table: an older server's erasure and
+privacy removal would miss it. `get` answers throughout.
 
 ## Where to use it
 
@@ -99,3 +157,7 @@ it. `get` answers throughout.
   ([reference](../../reference/operations/knowledge.md#knowledgesuitesdecision_sample)):
   over HTTP, an SDK, or `loom call knowledge.suites.decision_sample` with the namespace
   and the action; it is not offered over MCP.
+- `knowledge.suites.decision_label`
+  ([reference](../../reference/operations/knowledge.md#knowledgesuitesdecision_label)):
+  over HTTP, an SDK, or `loom call knowledge.suites.decision_label` with the namespace
+  and the action, under the labeller's own credential; it is not offered over MCP.

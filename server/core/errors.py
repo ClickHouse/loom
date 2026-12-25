@@ -128,6 +128,10 @@ class ValidationError(LoomServerError):
     `knowledge.suites.decision_sample` answers it for a `draw` with `reason` `window` for an
     item-time window that is empty or wider than 366 days, and `unknown_source` with
     `source` for a source name the namespace does not hold; nothing was written.
+    `knowledge.suites.decision_label` answers it with `reason` `invalid_labels` and the
+    problems in `lines` for decisions whose spans or pointers do not fit the item's set,
+    and `review_in_queue` for a label of a sampled decision, which `decision.review`
+    reviews.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run.
@@ -567,6 +571,10 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     answer to an audience, and a route outside the op endpoint called with an
     audience-bound token, answer `reason: audience_unsupported`: send it without an
     audience, or read through an op that takes one.
+    `knowledge.suites.decision_label` answers it with `reason: person_required` to a
+    credential with no person behind it, and with `reason: not_assigned` for an item the
+    caller holds no claim on, no longer reads, or holds to do something else with (a
+    label of a set held to adjudicate, or the reverse).
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -887,6 +895,11 @@ class PreconditionFailedError(LoomServerError):
     the bot for a new link.
     `knowledge.suites.decision_sample` answers a `draw` with `reason: "task_open"` and the
     open task's `task_id` while the namespace has an open task: close it first.
+    `knowledge.suites.decision_label` answers it with `reason: "task_closed"` for an
+    action other than `list` while the namespace has no open task, or naming a closed
+    one; `"item_changed"` for a label of an item whose document changed after it was
+    labelled; `"stale"`, with the current `label_version`, for an `if_version` of another
+    version; and `"not_disputed"` for an adjudication of an item whose labels agree.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 

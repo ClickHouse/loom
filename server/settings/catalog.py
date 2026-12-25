@@ -8951,6 +8951,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one aggregate over its items with a head read per item namespace, and a page of
     # items with a checked list read per eight per-item addresses. Not measured.
     "knowledge.suites.decision_sample": 5000,
+    # A labelling action reads the task, the caller's sets (one statement), their items'
+    # heads per item namespace, a checked list read per eight per-item addresses and the
+    # sets' turn maps, and reads a document's text only where two labels mark a person at
+    # different spans or a label's spans need an item with no turn map; a claim first
+    # scans the task's items and claims of the kind and writes its claims in one insert,
+    # then reads them again. Not measured.
+    "knowledge.suites.decision_label": 5000,
     # The row read, with the document's open marks and parse record read beside it; a
     # document with an open code mark then reads its repositories' code reads and check
     # states, never its tracking sections. A meeting or chat document's read is the

@@ -2583,6 +2583,31 @@ File a draft case for the regression suite that covers a memory key.
 | --- | --- | --- |
 | `case_id` | `str` | The id the server issued for the draft: `draft-` and 12 hex characters. |
 
+## `knowledge.suites.decision_label`
+
+Claim, read, label, adjudicate or give back the sampled items of a namespace's decision sample, as a labeller.
+
+`POST /v1/knowledge.suites.decision_label` · not served over MCP · role `writer` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `task_id` | `str` | `''` | The task; '' (the default) names the namespace's open task. |
+| `action` | `Literal['list', 'claim', 'get', 'label', 'adjudicate', 'release']` | required | `list` your claimed items, `claim` new ones, `get` one, `label` it, `adjudicate` two labels of it that disagree, or `release` its set. |
+| `item_kind` | `Literal['labelling', 'precision']` | `'labelling'` | With `list` and `claim`: documents to label, or mined decisions to review. |
+| `count` | `int` | `5` | With `claim`: how many sets (documents) or items (decisions) to take (1-10). |
+| `item_id` | `str` | `''` | With `get`, `label`, `adjudicate` and `release`: the item. |
+| `decisions` | `list[GoldDecisionIn]` | *(computed)* | With `label` and `adjudicate`: the item's gold decisions (at most 50); a refusal names the first decision that does not validate. |
+| `if_version` | `int` | `0` | With `label` and `adjudicate`: the version of the label or adjudication it replaces; 0 for the first. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `task_id` | `str` | The task acted on; '' with `task_state` `none`. |
+| `task_state` | `Literal['open', 'closed', 'none']` | `none`: the namespace has no open task and none was named. |
+| `items` | `list[LabelItemOut]` | The items the action read or claimed, by reference. |
+| `none_left` | `bool` | With `claim`: nothing was left that you may take now. |
+
 ## `knowledge.suites.decision_sample`
 
 Draw, read or close a namespace's measurement task of mined decisions.

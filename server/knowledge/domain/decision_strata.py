@@ -29,9 +29,10 @@ from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from itertools import combinations
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, cast
 
 from server.core.decision_origins import STRATUM_ORIGINS
+from server.knowledge.domain.discussion import Turn
 from server.tracker.domain.test_signal import wilson_interval
 
 Origin = Literal["meeting", "chat", "email", "issue", "document"]  # == STRATUM_ORIGINS
@@ -713,3 +714,245 @@ def sampled_id(task_id: str, kind: str, namespace: str, key: str) -> str:
     two items of a task share one."""
     digest = hashlib.sha256("\0".join((task_id, kind, namespace, key)).encode()).hexdigest()
     return digest[:32]
+
+
+# --- a deployment stratum's labels ----------------------------------------------------------
+
+# not a setting: the labellers a set seats, by its kind. A labelling set seats a third, who
+# adjudicates, while one of its items has two labels that disagree.
+SEATS: Final[Mapping[str, int]] = {"labelling": 2, "precision": 1}
+LabelState = Literal["claimed", "labelled", "agreed", "needs_adjudication", "adjudicated"]
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimRow:
+    """A labeller's newest claim row on one item of a set."""
+
+    labeller: str
+    held: bool
+    ts: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Label:
+    """A labeller's gold decisions for one item, or the item's adjudication, at its version
+    (1 for the first, one more for each replacement)."""
+
+    version: int
+    decisions: tuple[GoldDecision, ...]
+
+
+def label_to_json(label: Label) -> str:
+    """A label row's body: its version and its gold decisions, references only."""
+    return json.dumps(
+        {"version": label.version, "decisions": [gold_to_json(g) for g in label.decisions]},
+        separators=(",", ":"),
+    )
+
+
+def label_from_json(body: str) -> Label:
+    """A label row's body as `label_to_json` wrote it."""
+    raw = json.loads(body)
+    return Label(int(raw["version"]), tuple(gold_from_json(g) for g in raw["decisions"]))
+
+
+def holders(claims: Iterable[ClaimRow]) -> tuple[str, ...]:
+    """The labellers whose newest claim row in the set is held, in the order they claimed
+    it: by their earliest row, then by labeller. A release written in the same instant as a
+    hold wins."""
+    first: dict[str, datetime] = {}
+    newest: dict[str, tuple[datetime, bool]] = {}
+    for c in claims:
+        first[c.labeller] = min(c.ts, first.get(c.labeller, c.ts))
+        mark = (c.ts, not c.held)
+        if c.labeller not in newest or mark > (newest[c.labeller][0], not newest[c.labeller][1]):
+            newest[c.labeller] = (c.ts, c.held)
+    return tuple(who for _, who in sorted((first[w], w) for w, (_, held) in newest.items() if held))
+
+
+def claimants(claims: Iterable[ClaimRow], *, kind: str, disputed: bool = False) -> tuple[str, ...]:
+    """The set's seated labellers: the first `SEATS[kind]` holders, and a third of a
+    labelling set while one of its items is `disputed`. A holder past them has no
+    effective claim, and their labels count for nothing."""
+    seats = SEATS[kind] + int(disputed and kind == "labelling")
+    return holders(claims)[:seats]
+
+
+def effective_labels(seated: Sequence[str], labels: Mapping[str, Label]) -> list[tuple[str, Label]]:
+    """The labels of an item by the set's two labellers, in their seat order: a third seat
+    adjudicates and labels nothing."""
+    return [(who, labels[who]) for who in seated[: SEATS["labelling"]] if who in labels]
+
+
+def _same_named(
+    x: GoldDecision,
+    a: Span | None,
+    y: GoldDecision,
+    b: Span | None,
+    person: Callable[[str, Span], str],
+) -> bool:
+    """Both name no one, or the same span, or spans naming the same person."""
+    if a is None or b is None:
+        return a is b
+    return a == b or same_person(person(x.item, a), person(y.item, b))
+
+
+def _same_decision(x: GoldDecision, y: GoldDecision, person: Callable[[str, Span], str]) -> bool:
+    """`x` and `y` may pair: their support overlaps, and they state the same due date,
+    point to the same other items and name the same decision maker and owner. The people
+    are compared last, so `person` is asked only for a pair that agrees on the rest."""
+    return (
+        any(s.overlaps(t) for s in x.support for t in y.support)
+        and x.due == y.due
+        and {p.item for p in x.same_as} == {p.item for p in y.same_as}
+        and _same_named(x, x.maker, y, y.maker, person)
+        and _same_named(x, x.owner, y, y.owner, person)
+    )
+
+
+def _pairable(
+    a: Sequence[GoldDecision], b: Sequence[GoldDecision], person: Callable[[str, Span], str]
+) -> list[list[int]]:
+    """For each decision of `a`, the decisions of `b` it may pair with, every pair checked."""
+    return [[j for j, y in enumerate(b) if _same_decision(x, y, person)] for x in a]
+
+
+def _pairs_all(edges: Sequence[Sequence[int]], n: int) -> bool:
+    """A one-to-one pairing takes every decision of `a` to one of the `n` of `b` (augmenting
+    paths; both lists hold at most 50 decisions)."""
+    paired: list[int] = [-1] * n  # b's decision -> a's decision paired with it
+
+    def augment(i: int, seen: set[int]) -> bool:
+        for j in edges[i]:
+            if j not in seen:
+                seen.add(j)
+                if paired[j] < 0 or augment(paired[j], seen):
+                    paired[j] = i
+                    return True
+        return False
+
+    return all(augment(i, set()) for i in range(len(edges)))
+
+
+def agree(
+    a: Sequence[GoldDecision], b: Sequence[GoldDecision], *, person: Callable[[str, Span], str]
+) -> bool:
+    """Two labels of one item state the same decisions: a one-to-one pairing by support
+    overlap covers every decision of both, and each pair names the same decision maker
+    and owner (`same_person` over `person(item, span)`, or neither), the same due date and
+    same-decision pointers to the same items. Two labels of no decision agree."""
+    return len(a) == len(b) and _pairs_all(_pairable(a, b, person), len(b))
+
+
+def compared_people(a: Sequence[GoldDecision], b: Sequence[GoldDecision]) -> set[tuple[str, Span]]:
+    """Every `(item, span)` that `agree(a, b, ...)` may ask `person` to name, so a caller
+    reads the names of those alone; none when the labels mark the same people's spans."""
+    asked: set[tuple[str, Span]] = set()
+
+    def anyone(item: str, span: Span) -> str:
+        asked.add((item, span))
+        return "?"  # one name for everyone: every check after a person's is reached
+
+    if len(a) == len(b):
+        _pairable(a, b, anyone)
+    return asked
+
+
+def disputed(effective: Sequence[tuple[str, Label]], *, person: Callable[[str, Span], str]) -> bool:
+    """The item's two labels disagree, so the set seats a third to adjudicate it."""
+    return len(effective) == 2 and not agree(
+        effective[0][1].decisions, effective[1][1].decisions, person=person
+    )
+
+
+def settled_gold(
+    effective: Sequence[tuple[str, Label]],
+    adjudication: Label | None,
+    *,
+    person: Callable[[str, Span], str],
+) -> tuple[GoldDecision, ...] | None:
+    """An item's gold: its adjudication by the seated third when there is one; else the
+    first of two labels that agree; else none."""
+    if adjudication is not None:
+        return adjudication.decisions
+    if len(effective) == 2 and not disputed(effective, person=person):
+        return effective[0][1].decisions
+    return None
+
+
+def label_state(
+    caller: str,
+    effective: Sequence[tuple[str, Label]],
+    *,
+    agreed: bool,
+    adjudicated: bool,
+) -> LabelState:
+    """Where an item of a labelling set stands for `caller`: with two labels, `agreed`, or
+    `adjudicated`, or else `needs_adjudication`; with fewer, `labelled` once the caller's
+    own label is in, else `claimed`."""
+    if len(effective) == 2:
+        if agreed:
+            return "agreed"
+        return "adjudicated" if adjudicated else "needs_adjudication"
+    return "labelled" if any(who == caller for who, _ in effective) else "claimed"
+
+
+def progress_counts(marks: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, int, int]]:
+    """Per origin, from a task's claim, label and adjudication rows (`row_kind`, `item_id`,
+    `set_id`, `origin`, `item_kind`, `labeller`, `state`, `ts`): the items a seated
+    labeller holds, the items both labellers labelled, and the items the third holder of
+    their set adjudicated."""
+    claims: dict[str, list[ClaimRow]] = defaultdict(list)
+    kind: dict[str, str] = {}
+    items: dict[str, dict[str, str]] = defaultdict(dict)  # set -> item -> origin
+    marked: dict[tuple[str, str], set[str]] = defaultdict(set)  # (row kind, item) -> labellers
+    for r in marks:
+        set_id, item_id = str(r["set_id"]), str(r["item_id"])
+        kind[set_id] = str(r["item_kind"])
+        items[set_id][item_id] = str(r["origin"])
+        if r["row_kind"] == "claim":
+            claims[set_id].append(ClaimRow(str(r["labeller"]), r["state"] == "held", r["ts"]))
+        else:
+            marked[(str(r["row_kind"]), item_id)].add(str(r["labeller"]))
+    counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    for set_id, held in ((s, holders(c)) for s, c in claims.items()):
+        if not held:
+            continue
+        seated = held[: SEATS.get(kind[set_id], 1)]
+        third = held[2] if kind[set_id] == "labelling" and len(held) > 2 else None
+        for item_id, origin in items[set_id].items():
+            c = counts[origin]
+            c[0] += 1
+            c[1] += len(seated) == 2 and set(seated) <= marked[("label", item_id)]
+            c[2] += third is not None and third in marked[("adjudication", item_id)]
+    return {origin: (c[0], c[1], c[2]) for origin, c in counts.items()}
+
+
+def person_named(span: Span, text: str, turns: Sequence[Turn] | None) -> str:
+    """Who a gold span names in its item: a whole turn's speaker, else the span's text,
+    counted in its turn's own text (in the item's whole text at turn 0). '' for a span
+    the item does not hold."""
+    if span.turn == 0:
+        return text[span.start : span.end]
+    if not turns or span.turn > len(turns):
+        return ""
+    turn = turns[span.turn - 1]
+    if span.whole_turn:
+        return turn.speaker
+    start = turn.char_start + span.start
+    return text[start : min(turn.char_start + span.end, turn.char_end)]
+
+
+def label_item(
+    item_id: str,
+    *,
+    origin: str,
+    set_id: str,
+    scope: str,
+    turns: Sequence[Turn] | None,
+    text_chars: int,
+) -> Item:
+    """A sampled item as `check_gold` reads it: its turns' lengths from its turn map, or
+    its whole text's length when it has none."""
+    chars = tuple(t.char_end - t.char_start for t in turns) if turns else (text_chars,)
+    return Item(item_id, cast(Origin, origin), set_id, scope, chars, bool(turns))

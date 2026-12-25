@@ -22,6 +22,7 @@ process's erasure and privacy purge have no step for the table.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from collections import defaultdict
@@ -62,6 +63,7 @@ from server.knowledge.domain.decision_strata import (
     WINDOW_DAYS_DEFAULT,
     WINDOW_DAYS_MAX,
     SampleRule,
+    progress_counts,
     rule_from_json,
     rule_text,
     rule_to_json,
@@ -203,23 +205,31 @@ def resolve_rule(asked: SampleRuleIn, names: Sequence[str]) -> SampleRule:
     )
 
 
+def written_by() -> dict[str, Any]:
+    """Who writes a row, from the request alone: its actor, its source class, and the user
+    the token reads as."""
+    auth = current_auth()
+    return {
+        "actor": writer_actor(),
+        "source_class": source_class_for(default="observed"),
+        "agent": "-",
+        "user_id": (auth.read_user_id if auth is not None else "") or "-",
+        "session_id": "-",
+    }
+
+
 class _Draw:
     """The rows of one draw: its task row first, then one row per item."""
 
     def __init__(self, org: str, namespace: str, rule: SampleRule) -> None:
         self.org, self.namespace, self.rule = org, namespace, rule
         self.task_id = secrets.token_hex(16)
-        auth = current_auth()
         self.common = {
             "org": org,
             "namespace": namespace,
             "task_id": self.task_id,
             "labeller": "",
-            "actor": writer_actor(),
-            "source_class": source_class_for(default="observed"),
-            "agent": "-",
-            "user_id": (auth.read_user_id if auth is not None else "") or "-",
-            "session_id": "-",
+            **written_by(),
             "expires_at": naive_utc_now_seconds() + timedelta(days=TASK_DAYS),
         }
         self.rows: list[dict[str, Any]] = [
@@ -338,7 +348,7 @@ async def _labelling(
         if origin in rule.origins and len(taken[origin]) < rule.documents_per_origin:
             taken[origin].append(r)
     kept = _in_hash_order(r for rows in taken.values() for r in rows)
-    heads = await _heads(out.org, kept)
+    heads = await live_heads(out.org, kept)
     sampled: list[tuple[str, str]] = []
     for r in kept:
         head = heads.get((r["namespace"], r["source_uri"]))
@@ -361,7 +371,7 @@ async def _labelling(
     return sampled
 
 
-async def _heads(
+async def live_heads(
     org: str, rows: Iterable[Mapping[str, Any]]
 ) -> dict[tuple[str, str], documents.RevisionHead]:
     """The live head of each row's address, one read per namespace under either authority."""
@@ -397,7 +407,7 @@ async def _linked(out: _Draw, sampled: list[tuple[str, str]], mining: Sequence[s
     found = await store.document_candidates(
         out.org, [out.namespace], mining, seed=out.rule.seed, per=len(wanted) or 1, uris=wanted
     )
-    heads = await _heads(out.org, found)
+    heads = await live_heads(out.org, found)
     candidates = {
         r["source_uri"]: (r, head)
         for r in found
@@ -470,7 +480,7 @@ async def get(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSample
     more = len(page) > input.limit
     page = page[: input.limit]
     shown = await admitted(input.org, input.namespace, page)
-    out.items = [_item_out(input.namespace, r) for r in page if r["item_id"] in shown]
+    out.items = [item_out(input.namespace, r) for r in page if r["item_id"] in shown]
     out.hidden_items = len(page) - len(out.items)
     out.next_cursor = page[-1]["item_id"] if more else ""
     return out
@@ -479,9 +489,12 @@ async def get(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSample
 async def _progress(
     org: str, namespace: str, task_id: str, rule: SampleRule
 ) -> dict[str, OriginProgress]:
-    """Per origin of the rule: what was drawn, what the draw found short of the rule, and
-    the items whose address holds no live document now, by one head read per namespace."""
-    rows = await store.progress(org, namespace, task_id)
+    """Per origin of the rule: what was drawn, what the draw found short of the rule, how
+    far labelling got, and the items whose address holds no live document now, by one head
+    read per namespace."""
+    rows, marks = await asyncio.gather(
+        store.progress(org, namespace, task_id), store.marks(org, namespace, task_id)
+    )
     by_namespace: dict[str, set[str]] = defaultdict(set)
     for r in rows:
         by_namespace[r["item_namespace"]].update(r["uris"])
@@ -497,6 +510,9 @@ async def _progress(
         p.documents_drawn += int(r["documents_drawn"])
         p.linked_drawn += int(r["linked_drawn"])
         p.left += sum((r["item_namespace"], uri) not in live for uri in r["uris"])
+    for origin, (claimed, twice, adjudicated) in progress_counts(marks).items():
+        p = out.setdefault(origin, OriginProgress())
+        p.claimed, p.labelled_twice, p.adjudicated = claimed, twice, adjudicated
     for origin, p in out.items():
         if origin in rule.origins:
             p.short = max(0, rule.precision_per_origin - p.precision_drawn) + max(
@@ -512,7 +528,7 @@ def _listed_uri(row: Mapping[str, Any]) -> str:
     return uri.rsplit("#", 1)[0] if row["per_item"] else uri
 
 
-def _item_out(namespace: str, row: Mapping[str, Any]) -> SampledItemOut:
+def item_out(namespace: str, row: Mapping[str, Any]) -> SampledItemOut:
     return SampledItemOut(
         item_id=row["item_id"],
         item_kind=row["item_kind"],
