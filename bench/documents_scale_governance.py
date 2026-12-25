@@ -3012,8 +3012,9 @@ SEED_IN_FLIGHT: Final = 32
 SEED_RATE_WRITES: Final = 20.0  # seeded writes a second through the server
 DECISIONS_STALL_S: Final = 1_800.0
 # The decisions recorded outside the view get their edges from the cascade's backfill
-# alone, which reaches a namespace holding no edge at its next discovery read, at most
-# DISCOVERY_EVERY after the last one, and in the pass that follows it.
+# alone, which reaches a namespace holding no edge at its next discovery read and writes
+# them in that same pass: the first pass at or after DISCOVERY_EVERY since the last read,
+# so up to one pass interval (ROTATE_EVERY_S) late.
 EDGES_DUE_S: Final = DISCOVERY_EVERY.total_seconds() + ROTATE_EVERY_S
 # Stored bytes of a seeded row, compressed, for the history's disk check: generous, so the
 # check refuses before a seed fills the disk rather than after.
@@ -3500,8 +3501,8 @@ def seed_person(g: Gov) -> dict[str, Any]:
     if held < len(files):
         raise Halt(f"person: {held:,} of {len(files):,} items stored ({refused} refused)")
     flat = [(ns, uri, int(uri.rsplit("-", 1)[1])) for ns, uris in g.items.items() for uri in uris]
-    # Recorded first, so the seeding below and the extractor's wait run while the
-    # cascade's backfill comes round to their edges.
+    # Recorded first, so the seeding below runs while the cascade's backfill comes round
+    # to their edges.
     outside_decisions = seed_outside_decisions(g, flat)
     edges_due = time.monotonic() + EDGES_DUE_S
     removed_items = [f for f in flat if f"{f[0]}/{f[1]}" in g.shared][:REMOVED_MESSAGES]
@@ -3606,15 +3607,16 @@ def seed_person(g: Gov) -> dict[str, Any]:
     for answer in asyncio.run(write_all(run, token_of(run.admin), added, "added")):
         if answer and answer.get("memory_id"):
             g.added.append(f"{ADDED_NS}/{answer['memory_id']}")
-    decisions = wait_rising(
-        lambda: decision_rows(g, [u for _ns, u, _i in flat]), PERSON_DERIVED_ROWS, DECISIONS_STALL_S
-    )
     g.removed = [(ns, uri, person_turn(idx, g.canary, "b")) for ns, uri, idx in removed_items]
     edged = wait_rising(
         lambda: outside_edges(g), outside_decisions, DECISIONS_STALL_S, stall_from=edges_due
     )
-    outside = close_outside(g, outside_rows, outside_decisions, edged)
-    return {
+    # Counted after the edges' wait, the longer one, so an extractor that catches up
+    # inside it is not judged on an older count.
+    decisions = wait_rising(
+        lambda: decision_rows(g, [u for _ns, u, _i in flat]), PERSON_DERIVED_ROWS, DECISIONS_STALL_S
+    )
+    seeded: dict[str, Any] = {
         "items": len(flat),
         "namespaces": len(names),
         "shared_share": round(len(g.shared) / max(1, len(flat)), 3),
@@ -3623,8 +3625,11 @@ def seed_person(g: Gov) -> dict[str, Any]:
         "decisions": decisions,
         "added": len(g.added),
         "refused_ingests": refused,
-        "outside": outside,
     }
+    # A short count withholds the leg (`governance_steps`), which then restricts nothing.
+    if decisions >= PERSON_DERIVED_ROWS:
+        seeded["outside"] = close_outside(g, outside_rows, outside_decisions, edged)
+    return seeded
 
 
 def seed_outside(g: Gov, flat: Sequence[tuple[str, str, int]]) -> int:
@@ -3740,8 +3745,9 @@ def close_outside(g: Gov, derived: int, decisions: int, edged: int) -> dict[str,
 def restrict(g: Gov) -> str:
     """The seeded namespaces of `g.restricted` made restricted by a person granted admin
     in them, as only a person may restrict one: the requester, the bench's admin token,
-    names none of them and holds no grant there, so its org-wide view leaves them out, as
-    an org admin's does. '' once done, else why not."""
+    names none of them, which a restricted namespace requires whatever grant the caller
+    holds (registering them made it their admin), so its org-wide view leaves them out,
+    as an org admin's does. '' once done, else why not."""
     for ns in g.restricted:
         body = {"org": ds.ORG, "namespace": ns, "subject": RESTRICTOR, "role": "admin"}
         r = g.api.post("grants.create", body)

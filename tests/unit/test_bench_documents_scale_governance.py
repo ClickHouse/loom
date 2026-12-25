@@ -13,6 +13,7 @@ import itertools
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -1389,19 +1390,17 @@ def test_the_decision_counts_split_on_the_decisions_own_namespace() -> None:
 def test_the_edge_wait_outlasts_a_discovery_interval_of_the_cascade(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    due_s = decision_cascade.DISCOVERY_EVERY.total_seconds() + decision_cascade.ROTATE_EVERY_S
-    assert gov.EDGES_DUE_S == due_s
     clock = ManualClock(t=1_000.0)
     monkeypatch.setattr(gov.time, "monotonic", clock.monotonic)
     monkeypatch.setattr(gov.time, "sleep", clock.sleep)
-    # The backfill writes the edges in the pass after its next discovery read, far past
-    # a stall counted from the first read.
+    # The backfill's next discovery read comes in the first pass at or after a discovery
+    # interval, which writes the edges too: far past a stall counted from the first read.
     landed = 1_000.0 + decision_cascade.DISCOVERY_EVERY.total_seconds() + 60.0
 
     def edges() -> int:
         return 100 if clock.t >= landed else 0
 
-    stall_from = 1_000.0 + due_s
+    stall_from = 1_000.0 + gov.EDGES_DUE_S
     assert gov.wait_rising(edges, 100, gov.DECISIONS_STALL_S, stall_from=stall_from) == 100
     assert landed <= clock.t < landed + 60.0
     # None comes: the stall is counted from the bound, so it ends past both.
@@ -1410,9 +1409,14 @@ def test_the_edge_wait_outlasts_a_discovery_interval_of_the_cascade(
     assert clock.t > stall_from + gov.DECISIONS_STALL_S
 
 
-def test_seed_person_closes_the_namespaces_with_the_edges_read_after_their_wait(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _seed_person(
+    monkeypatch: pytest.MonkeyPatch, mined: Callable[[float], int]
+) -> tuple[dict[str, Any], list[str], list[tuple[float, int, int, int]]]:
+    """`gov.seed_person` at a small scale on a manual clock, the extractor's count being
+    `mined(s)` `s` seconds after the decisions outside the view are recorded, and their
+    edges written in the pass that makes the backfill's next discovery read. Its answer,
+    the steps in order, and each close as (seconds since the recording, derived,
+    decisions, edged)."""
     small = {
         "PERSON_ITEMS_ONE_NS": 4,
         "PERSON_NAMESPACES": 1,
@@ -1445,7 +1449,6 @@ def test_seed_person_closes_the_namespaces_with_the_edges_read_after_their_wait(
         return 100
 
     def edges(_g: Any) -> int:
-        # Written in the pass after the backfill's next discovery read.
         discovered = recorded[0] + decision_cascade.DISCOVERY_EVERY.total_seconds()
         return 100 if clock.t >= discovered + 60.0 else 0
 
@@ -1461,18 +1464,38 @@ def test_seed_person_closes_the_namespaces_with_the_edges_read_after_their_wait(
     monkeypatch.setattr(gov, "seed_shadow_rows", lambda *_a: 0)
     monkeypatch.setattr(gov, "seed_outside", lambda *_a: 200)
     monkeypatch.setattr(gov, "seed_outside_decisions", record)
-    monkeypatch.setattr(gov, "decision_rows", lambda *_a: gov.PERSON_DERIVED_ROWS)
+    monkeypatch.setattr(gov, "decision_rows", lambda *_a: mined(clock.t - recorded[0]))
     monkeypatch.setattr(gov, "outside_edges", edges)
     monkeypatch.setattr(gov, "close_outside", close)
     attrs = {"base_url": "https://loom.example.com", "admin": {}, "ch": _Ch([(10**6,)])}
     run = type("Run", (), {**attrs, "env": {}, "result": {}, "out": ""})()
     g = gov.Gov(gov.Leg("governance", run), None, {}, Path("."), "clickhouse")  # type: ignore[arg-type]
-    gov.seed_person(g)
+    return gov.seed_person(g), steps, closed
+
+
+def test_seed_person_closes_the_namespaces_with_the_counts_read_after_the_edges_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Short for two hours, longer than a stall, then caught up inside the edges' wait.
+    seeded, steps, closed = _seed_person(
+        monkeypatch, lambda s: gov.PERSON_DERIVED_ROWS - (1 if s < 7_200.0 else 0)
+    )
     # Recorded once the meetings are stored, before the rest of the seeding.
     assert steps[:3] == ["person-items", "outside-decisions", "derived-memories"]
+    assert seeded["decisions"] == gov.PERSON_DERIVED_ROWS
     [(waited, derived, decisions, edged)] = closed
     assert (derived, decisions, edged) == (200, 100, 100)
     assert waited >= decision_cascade.DISCOVERY_EVERY.total_seconds()
+
+
+def test_a_short_extractor_count_leaves_the_namespaces_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seeded, _steps, closed = _seed_person(monkeypatch, lambda _s: gov.PERSON_DERIVED_ROWS - 1)
+    # The leg is withheld on this count, so nothing is restricted.
+    assert seeded["decisions"] == gov.PERSON_DERIVED_ROWS - 1
+    assert closed == []
+    assert "outside" not in seeded
 
 
 def test_the_restricted_namespaces_are_closed_by_a_person_granted_admin(

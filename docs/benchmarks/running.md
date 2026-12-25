@@ -1698,10 +1698,13 @@ the meeting its citation names, and reaches a new namespace only at its next dis
 read, every six hours. The leg records the decisions as soon as the meetings are stored
 and waits for their edges until six hours and five minutes from then, and after that
 until 30 minutes pass with no new one; it stops sooner once every decision has its edge.
-A person granted admin there then restricts the namespaces: the requester, the bench's
-admin token, names none of them and holds no grant there, so its org-wide view leaves
-them out, and the receipts must count the derived rows in `derived_outside_scope` and
-the decisions with an edge in `decisions_outside_scope`. It spends on top of the load mix's
+Only then does it count the extractor's own decisions over the meetings, and fewer than
+it needs withhold the leg before anything is restricted. A person granted admin there
+then restricts the namespaces: the requester, the bench's admin token, names none of
+them, which a restricted namespace requires whatever grant the caller holds (registering
+them made it their admin), so its org-wide view leaves them out, and the receipts must
+count the derived rows in `derived_outside_scope` and the decisions with an edge in
+`decisions_outside_scope`. It spends on top of the load mix's
 `assistant.ask` answers: seeding the person uploads 13,020 meetings and makes about
 40,000 embedded derived-row writes (the extractor's decisions among them) and 20,000
 links, about 8 million embedding tokens at about 200 tokens a row, besides the
