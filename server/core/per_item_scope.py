@@ -41,8 +41,8 @@ resources and prompts, a worker), `current()` serves neither and counts nothing.
 profile the primer inlines binds a scope of its own (`primer_scope`): a recall read the
 server makes on its own, under the field the connection names on its URL
 (`?include_per_item=`, read by `connection_value` and bound for each message by
-`bind_connection`). On the assistant's connection every call reads that value in place of
-its own field.
+`bind_connection`). On the assistant's connection every call of an op that takes the field
+reads that value in place of its own.
 
 No I/O.
 """

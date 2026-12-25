@@ -25,7 +25,7 @@ from server.assistant.domain import corpus_context
 from server.core import per_item_scope
 from server.core.per_item_scope import CensusClass, Items, RequestFacts, Rows, resolve
 from server.knowledge.api.models_catalog import CatalogCard, CatalogItem, KnowledgeCatalogOutput
-from server.operations.base import Role
+from server.operations.base import Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp, mcp_call
@@ -86,7 +86,8 @@ async def test_an_answer_asks_what_its_request_was_resolved_from(
 @pytest.fixture
 def served(monkeypatch: pytest.MonkeyPatch) -> list[per_item_scope.PerItemScope]:
     """The server's own MCP endpoint, as the answer's calls reach it: `memory.get`, a read,
-    keeping the per-item scope each call ran under."""
+    and `help.search`, an op with no census class that takes no `include_per_item`, each
+    keeping the per-item scope its call ran under."""
     probe = serve_probe(monkeypatch)
     answer_token = replace(
         probe["tokens"]["alice"], consumer="loom-assistant", token_id="assistant-answer-scope"
@@ -97,13 +98,14 @@ def served(monkeypatch: pytest.MonkeyPatch) -> list[per_item_scope.PerItemScope]
         seen.append(per_item_scope.current())
         return _Out()
 
-    op = replace(
-        mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
-        name="memory.get",
-        handler=handler,
-        idempotent=True,
-        required_role=Role.VIEWER,
-    )
+    def op(name: str) -> Operation:
+        return replace(
+            mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
+            name=name,
+            handler=handler,
+            idempotent=True,
+            required_role=Role.VIEWER,
+        )
 
     async def readable(*_a: Any) -> tuple[bool, bool]:
         return True, False
@@ -111,7 +113,8 @@ def served(monkeypatch: pytest.MonkeyPatch) -> list[per_item_scope.PerItemScope]
     async def unscreened(*_a: Any, **_k: Any) -> None:
         return None
 
-    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_memory_get", op)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_memory_get", op("memory.get"))
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_help_search", op("help.search"))
     monkeypatch.setattr(settings, "mcp_auth_mode", "required")
     monkeypatch.setattr("server.auth.jwt.authenticate_token", AsyncMock(return_value=answer_token))
     monkeypatch.setattr("server.transport.mcp_auth._may_read", readable)
@@ -140,6 +143,27 @@ def test_each_call_of_an_answer_reads_as_the_answer_asked(
         (Items.NONE, Rows.OWN, "own"),
         (Items.ADMITTED, Rows.ADMITTED, True),
     ]
+
+
+def test_a_call_of_an_op_that_takes_no_field_reads_as_one_that_asked_nothing(
+    served: list[per_item_scope.PerItemScope],
+) -> None:
+    """`help.search` takes no `include_per_item`, so the answer's value does not reach it:
+    on every URL it reads as an unclassified op that was sent none."""
+    assert OPERATIONS_BY_NAME["help.search"].census_class is None
+
+    async def calls() -> None:
+        for asked in ASKED:
+            native = tools.Tools("acme", "n", "alice", "answer-scope", include_per_item=asked)
+            record = await tool_call(
+                native, "loom_help_search", {"query": "retention"}, origin="model_tool"
+            )
+            assert record.outcome == "ok", record
+
+    asyncio.run(calls())
+    assert [(s.items, s.rows, s.counts, s.requested) for s in served] == [
+        (Items.ADMITTED, Rows.ADMITTED, False, None)
+    ] * len(ASKED)
 
 
 def test_a_call_on_another_connection_keeps_its_own_field(
