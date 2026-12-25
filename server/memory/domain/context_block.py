@@ -291,7 +291,8 @@ def cap_chunk_share(
     pool holds outside the block. On single-hop conversation-QA windows (k=10), chunks
     outnumbered facts, and about a third of the misses with the gold in a
     stored fact row would have shown it in a facts-first top ten. Tier-0 rows and
-    period digests are never displaced or admitted here. Returns
+    period digests are never displaced or admitted here, nor is a replaced row the block
+    left to the row that holds its text (`_without_held_values`). Returns
     (block, rows_replaced); the block keeps its rank order."""
     k = max(1, int(top_k))
     allowed = int(k * max(0.0, min(1.0, float(max_share))))
@@ -300,7 +301,9 @@ def cap_chunk_share(
         return final, 0
     in_block = {id(h) for h in final}
     candidates = [
-        h for h in pool if id(h) not in in_block and not is_chunk_hit(h) and not is_period_hit(h)
+        h
+        for h in _without_held_values(pool)
+        if id(h) not in in_block and not is_chunk_hit(h) and not is_period_hit(h)
     ]
     if not candidates:
         return final, 0

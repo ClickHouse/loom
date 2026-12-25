@@ -24,6 +24,7 @@ from server.memory.app.search.scoring import one_per_key
 from server.memory.app.search_pages import split_tail
 from server.memory.domain.context_block import (
     assemble_context_block,
+    cap_chunk_share,
     cap_rows_per_key,
     next_rows,
 )
@@ -236,6 +237,16 @@ def test_a_value_its_key_still_holds_is_served_from_the_row_that_holds_it() -> N
     assert old in assemble_context_block([old, chunk], top_k=5)
     elsewhere = _row("chDB", 0.8, namespace=TEAM)
     assert assemble_context_block([old, elsewhere], top_k=5) == [old, elsewhere]
+
+
+def test_a_chunks_place_goes_to_the_row_that_holds_not_to_the_one_it_replaced() -> None:
+    """Fails when the refill of the places surplus chunks give up reads the replaced row the
+    page left out, which ranks above the row that holds its text."""
+    said = [_hit(f"chunk:s:{n}", f"said {n}", 0.9 - n / 100, source="chunk") for n in (1, 2)]
+    chunks = [SimpleNamespace(**c) for c in said]
+    old, new = _row("chDB", 0.6, "superseded"), _row("chDB", 0.5)
+    pool = [*chunks, old, new]
+    assert cap_chunk_share(chunks, pool, top_k=2, max_share=0.5) == ([chunks[0], new], 1)
 
 
 @pytest.mark.parametrize("source", ["fact", "anchor"])
