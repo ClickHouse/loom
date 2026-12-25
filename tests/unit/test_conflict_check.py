@@ -430,6 +430,8 @@ def test_every_form_of_stop_or_quit_is_the_same_negation(old: str, new: str) -> 
 _SAME_NEGATION = [
     ("The importer does not skip failed uploads", "The importer never skips failed uploads"),
     ("The importer doesn't skip failed uploads", "The importer does not skip failed uploads"),
+    ("The user has no pets", "The user doesn't have pets"),
+    ("The API has no rate limit", "The API does not have a rate limit"),
 ]
 
 
@@ -505,8 +507,11 @@ _CHANGED_VALUES = [
     ("Dark mode (enabled)", "Dark mode (disabled)"),
     ("The API gateway (Kong) terminates TLS", "The API gateway (Envoy) terminates TLS"),
     ("The flag (see the team wiki) is on", "The flag is off"),
-    # a possessive is no contraction of a longer name
+    # a possessive is no contraction of a longer name, nor "she's" one of another verb
     ("The dog is Al's", "The dog is Alice's"),
+    ("She's a nurse", "She needs a nurse"),
+    # the same short words in another order
+    ("The user flies from NY to LA", "The user flies from LA to NY"),
     # scripts written without spaces between words
     ("用户住在柏林", "用户住在慕尼黑"),
     ("ユーザーは東京に住んでいます", "ユーザーは大阪に住んでいます"),
@@ -555,6 +560,8 @@ async def _check_in_bulk(value: str) -> Any:
         # one side only adds words
         ("The user lives in Berlin", "The user lives in Berlin, Germany"),
         ("The user has a dog", "The user has a big dog"),
+        ("The user lives in NY", "The user lives in downtown NY since May"),
+        ("Auto-merge is on", "Auto-merge is now on for the loom repo"),
         ("The importer relied on the manifest", "The importer relies upon the manifest"),
         ("用户住在柏林", "用户住在柏林市中心"),
         # another spacing or spelling of the same characters
@@ -577,14 +584,13 @@ def test_a_replaced_span_that_says_the_same_is_no_changed_value(old: str, new: s
     assert same_content_words(old, new) and same_content_words(new, old)
 
 
-def test_the_calibration_paraphrases_keep_their_reading() -> None:
+def test_one_calibration_paraphrase_differs_by_a_replaced_span() -> None:
     from server.memory.app.embedder_calibration import PARAPHRASE_PAIRS
-    from server.memory.domain.conflicts import same_content_words
 
-    same = [p for p in PARAPHRASE_PAIRS if same_content_words(*p)]
-    assert len(same) == 16
-    # the one pair that differs by a replaced span
-    assert ("User's car is a Tesla Model 3.", "The user drives a Tesla Model 3.") not in same
+    # its words alone already keep it apart
+    assert [p for p in PARAPHRASE_PAIRS if conflict_rules._value_replaced(*p)] == [
+        ("User's car is a Tesla Model 3.", "The user drives a Tesla Model 3.")
+    ]
 
 
 def test_later_valid_peers_needs_both_dates() -> None:

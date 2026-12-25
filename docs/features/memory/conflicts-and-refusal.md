@@ -52,11 +52,20 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
   `skill:repo-sync`. The rest is at least two words and half of the shorter text, rounded
   down, or one word when that text has two and the other at most three. A synonym in that
   span ("likes tea" / "enjoys tea") reads as a new value too. A text that only adds words, a
-  contraction ("she's" / "she is") and a swap of function words alone ("a bug" / "the bug")
-  stay a duplicate. The test reads words, not meaning, so these can still be a duplicate:
-  the same words in another order ("tea over coffee" / "coffee over tea"), short texts that
-  differ in more than one place, and two texts of one word each that share few letters
-  ("dark" / "light") or where one only adds letters ("active" / "inactive").
+  contraction of "be" or "have" ("she's" / "she is") and a swap of function words alone
+  ("a bug" / "the bug") stay a duplicate. The test reads words, not meaning, so a changed
+  value can still be a duplicate in:
+    - the same words in another order ("tea over coffee" / "coffee over tea");
+    - a swap of function words that changes the meaning ("flies to Berlin" / "flies from
+      Berlin", "is on call" / "was on call");
+    - texts that differ in more than one place, when they are short or the changed value has
+      one or two letters ("Priority P1 applies to the login bug" / "Priority P2 applied to
+      the login bug");
+    - texts in a script written without spaces, when one has a space or a mark the other
+      lacks ("用户住在柏林" / "用户住在慕尼黑，德国");
+    - values told apart by a mark alone ("C++" / "C#");
+    - two texts of one word each that share few letters ("dark" / "light") or where one only
+      adds letters ("active" / "inactive").
 - Cosine at or above the conflict threshold with a different value is a **conflict**:
   the new row and each peer get `status='conflicted'` and are cross-linked through
   `conflict_with`.

@@ -248,9 +248,7 @@ def object_substitution(old: str, new: str) -> tuple[str, str] | None:
     a, b = _tokens(old), _tokens(new)
     if len(a) < 4 or len(b) < 4 or a == b:
         return None
-    i = 0
-    while i < min(len(a), len(b)) and a[i] == b[i]:
-        i += 1
+    i, end = _shared_ends(a, b)
     if i < 3 or i >= len(a) or i >= len(b):
         return None
     old_mid, new_mid = a[i:], b[i:]
@@ -262,9 +260,6 @@ def object_substitution(old: str, new: str) -> tuple[str, str] | None:
     # is another fact's object, not an update (a missed update is safer than a wrong
     # supersession); one word, or more after an article, is the object's head; from a
     # preposition on it is a detail both keep. The cases: tests/unit/test_triples_follow_rows.py.
-    end = 0
-    while end < min(len(old_mid), len(new_mid)) and old_mid[-1 - end] == new_mid[-1 - end]:
-        end += 1
     if end > 1 and a[i - 1] not in _BEFORE_AN_OBJECT | _ARTICLES:
         return None
     detail = [n for n in range(len(old_mid) - end, len(old_mid)) if old_mid[n] in _PREPOSITIONS]

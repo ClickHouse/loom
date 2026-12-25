@@ -299,9 +299,10 @@ def _value_replaced(a: str, b: str) -> bool:
     ("dark_mode is enabled" / "dark_mode is disabled"): a changed value, however short the
     span ("Option A" / "Option B") and however few words the texts share. Another form or
     spacing of the same words ("retries" / "retried", "10 km" / "10km"), a contraction
-    ("she's" / "she is") and a swap of function words alone ("a" / "the") say the same. A
-    synonym ("likes" / "enjoys") reads as a new value: nothing in the words tells the two
-    apart."""
+    ("she's" / "she is") and a span that only adds words ("NY" / "downtown NY since May")
+    say the same. A swap of function words alone ("a" / "the") reads as the same, also where
+    it changes the meaning ("to" / "from"). A synonym ("likes" / "enjoys") reads as a new
+    value: nothing in the words tells the two apart."""
     from server.memory.domain.triples_follow_rows import replaced_span
 
     spans = replaced_span(a, b)
@@ -315,13 +316,15 @@ def _value_replaced(a: str, b: str) -> bool:
     wa, wb = _content_word_sets(*((a, b) if one_word else spans), negation_as_not=True)
     if wa and wb:
         return not (wa <= wb or wb <= wa)
-    return any(w not in _CONTENT_STOP for s in spans for w in canonical(s).split())
+    wa, wb = (set(canonical(s).split()) for s in spans)
+    return not (wa < wb or wb < wa or wa | wb <= _CONTENT_STOP)
 
 
 def _contracts(span: str, other: str) -> bool:
-    """Whether `span` is `other` with an apostrophe for the space and the letters after it
-    ("she's" / "she is", "we'll" / "we will")."""
-    return "'" in span and bool(re.fullmatch(re.escape(span).replace("'", r" \w*"), other))
+    """Whether `span` is `other` with an apostrophe for the space and the one or two letters
+    after it ("she's" / "she is", "I've" / "I have"). With more letters another verb would
+    read as a contraction ("she's" / "she needs")."""
+    return "'" in span and bool(re.fullmatch(re.escape(span).replace("'", r" \w{1,2}"), other))
 
 
 # The fold below takes only the Porter stemmer's inflection steps and its short-word test:
@@ -422,15 +425,16 @@ def _content_word_sets(
     content word: "26" vs "27"). A word ending in "e" meets the stem a cut tail left in
     either value ("create" / "created" read "creat", "cache" / "caches" read "cach");
     otherwise a word and the same word plus "e" stay apart ("Simon" / "Simone", "plan" /
-    "plane"). With `negation_as_not` every negation word reads as "not", for the
-    duplicate test once the `negations` agree ("never skips" / "does not skip"); a
+    "plane"). With `negation_as_not` every negation word, "no" too, reads as "not", for
+    the duplicate test once the `negations` agree ("never skips" / "does not skip"); a
     templated substitution keeps each word, so "Without … is None" / "Without … is 30"
     holds two fills."""
     stems = [
         [
             ("not", False) if negation_as_not and "not" in negations(w) else _word_stem(w)
             for w in canonical(t or "").split()
-            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
+            if (len(w) >= 3 or w.isdigit() or (negation_as_not and w == "no"))
+            and w not in _CONTENT_STOP
         ]
         for t in (a, b)
     ]
