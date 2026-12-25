@@ -40,9 +40,10 @@ def _fact_identifier_one_trip_sql(where_sql: str, order: str) -> str:
     breaks the prefix and the primary index cannot prune); skip indexes are
     off because this is a primary-key read."""
     return f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version
+               toString(valid_at) AS valid_at, version, label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {where_sql}
           AND (org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)
@@ -152,9 +153,10 @@ async def find_by_identifier(
         return await ch.query_all(_fact_identifier_one_trip_sql(where_sql, order), params=params)
     return await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version
+               toString(valid_at) AS valid_at, version, label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {where_sql}
         ORDER BY {order}
@@ -233,9 +235,10 @@ async def find_chunks_by_identifier(
     no scope column), ordered by cosine relevance to
     the question when a vector is given, else longest first. Rows come back in
     the hit shape the injector reads: `memory_key` is the chunk key
-    `chunk:{session}:{idx}`, `content_excerpt` the chunk text, with the chunk's trace
-    (`source_url`) and its `parent_memory_key`, whose classes `with_parent_classes` reads
-    once over every chunk an answer took (`provenance.chunk_class`)."""
+    `chunk:{session}:{idx}`, `content_excerpt` the chunk text, with the namespace
+    the chunk is stored in, its trace (`source_url`) and its `parent_memory_key`, whose
+    classes `with_parent_classes` reads once over every chunk an answer took
+    (`provenance.chunk_class`)."""
     ch = ch or _default_client()
     ids = [str(i).strip().lstrip("@") for i in (identifiers or []) if str(i).strip().lstrip("@")][
         :8
@@ -289,12 +292,12 @@ async def find_chunks_by_identifier(
     return await ch.query_all(
         f"""
         SELECT concat('chunk:', session_id, ':', toString(chunk_index)) AS memory_key,
+               namespace, parent_memory_key, label_set_id, reach_removed,
                'episodic' AS memory_type,
                content AS content_excerpt,
                toString(created_at) AS created_at,
                toString(created_at) AS valid_at,
-               source_url,
-               parent_memory_key
+               source_url
         FROM loom.memory_chunks FINAL
         WHERE {where_sql}
           AND ({_CHUNK_KEY}) IN (
@@ -330,7 +333,8 @@ async def find_chunks_by_session_date(
     chunk leg (agent under scope `private` with an agent named, user when one
     is named). Rows come back
     in the injector's hit shape: `memory_key` = `chunk:{session}:{idx}`, with the
-    `source_url` and `parent_memory_key` of `find_chunks_by_identifier`."""
+    namespace the chunk is stored in, its `source_url` and its `parent_memory_key`, as
+    `find_chunks_by_identifier` gives them."""
     ch = ch or _default_client()
     if int(limit) <= 0 or not start_date or not end_date:
         return []
@@ -370,12 +374,13 @@ async def find_chunks_by_session_date(
     return await ch.query_all(
         f"""
         SELECT concat('chunk:', c.session_id, ':', toString(c.chunk_index)) AS memory_key,
+               c.namespace AS namespace, c.parent_memory_key AS parent_memory_key,
+               c.label_set_id AS label_set_id, c.reach_removed AS reach_removed,
                'episodic' AS memory_type,
                c.content AS content_excerpt,
                toString(ss.session_date) AS created_at,
                toString(ss.session_date) AS valid_at,
-               c.source_url AS source_url,
-               c.parent_memory_key AS parent_memory_key
+               c.source_url AS source_url
         FROM loom.memory_chunks AS c FINAL
         INNER JOIN (
             SELECT session_id AS ss_session_id, max(valid_at) AS session_date
@@ -475,9 +480,10 @@ async def find_by_key_facet(
     where.append(f"({conds})")
     return await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version
+               toString(valid_at) AS valid_at, version, label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {" AND ".join(where)}
         ORDER BY memory_key ASC
@@ -584,13 +590,15 @@ async def find_by_key_prefix(
     # the live one, so only that row is read, with its write stamp.
     return await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
-               created_at, valid_at, version, status
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt, created_at, valid_at, version, status,
+               label_set_id, reach_removed
         FROM (
-            SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
+            SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+                   content_excerpt,
                    toString(created_at) AS created_at,
                    toString(valid_at) AS valid_at,
-                   version, toString(status) AS status
+                   version, toString(status) AS status, label_set_id, reach_removed
             FROM loom.memory_embeddings FINAL
             WHERE {" AND ".join(where)}
             ORDER BY memory_key ASC, version DESC
@@ -684,9 +692,10 @@ async def find_by_content_terms(
         )
     return await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, memory_type, content_excerpt,
+        SELECT namespace, agent, user_id, session_id, memory_key, memory_type,
+               content_excerpt,
                toString(created_at) AS created_at,
-               toString(valid_at) AS valid_at, version
+               toString(valid_at) AS valid_at, version, label_set_id, reach_removed
         FROM loom.memory_embeddings FINAL
         WHERE {" AND ".join(where)}
         ORDER BY {order}

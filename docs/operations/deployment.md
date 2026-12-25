@@ -465,6 +465,13 @@ Loom sets the table settings it relies on in `032_table_settings.sql`. By defaul
   or `LIMIT BY` on a join side. Every Loom connection to an older server turns the cache
   off when it connects, and on every release a statement that decides access, erasure or
   existence runs with it off ([decision statements](../architecture/clickhouse.md#decision-statements)).
+- **Nothing sends a request again.** Nothing between a Loom process and ClickHouse may
+  send a request again by itself, to the same server or to another replica: no proxy or
+  service-mesh sidecar that retries, and no forward proxy that does, which the driver
+  takes from `HTTPS_PROXY` or `HTTP_PROXY`, in either case, in the process's environment.
+  A second send hides the first from Loom, which then cannot tell a refused memory write
+  from one that may have landed
+  ([publication](../architecture/storage-authority.md#publication)).
 - **Run id claims.** A claim key lives only while a `run.begin` runs; one
   left by a begin that failed or died before writing its row stays until the same user
   and session re-begin and complete that id, or an erasure of its namespace or user.
@@ -2075,7 +2082,7 @@ proxy (`docker compose -p loom-proxy -f dev/docker-compose.proxy.yml up -d`).
 
 | Step            | Do                                                                                                                                                                                                                                                                                                                                                                        |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).                                                    |
+| ClickHouse      | Cloud or a self-managed server with a Keeper, 26.8.66.20 or later, prepared with `loom ch-setup` ([requirements](#clickhouse-requirements)). `LOOM_CH_*` set; TLS on; nothing between Loom and it retries a request. Across a WAN, `LOOM_LATENCY_BUDGET_MULTIPLIER≈20`. On a self-managed server, `system_logs.xml` in `config.d/` ([log retention](#log-retention)).     |
 | Providers       | Real embedder and LLM with keys; `LOOM_REQUIRE_REAL_PROVIDERS=true`. Choose the embedder once. Only the LLM workers you want; check the cost cap.                                                                                                                                                                                                                         |
 | Identity        | `LOOM_AUTH_REQUIRED=true` and `LOOM_IDENTITY_PROVIDER` set explicitly. Platform admins named with `loom set-host`. Know `loom claim-release` before you need it.                                                                                                                                                                                                          |
 | Keys and tokens | A generated `LOOM_JWT_SECRET`, stored where a moved deployment can get it; a rotation plan (`loom signing-key rotate`). Service tokens minted with `--ttl-days` and a re-mint schedule; a token without `exp` is retired only by `loom revoke-token`.                                                                                                                     |

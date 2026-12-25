@@ -1358,9 +1358,6 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
-        # A label removal whose namespace's grant cannot be read hides the rows that carry
-        # it, and marks the request the server's.
-        ("server/auth/namespace_labels.py", "_scope", cond),
         # A label set that names a namespace whose grant cannot be read hides the derived
         # shadow rows that carry the set, and marks the request the server's.
         ("server/auth/namespace_labels.py", "_admission", cond),
@@ -1471,6 +1468,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A write's `derived_from` item or declared namespace whose reach cannot be read
         # refuses the write 503 `derivation_pending`, which is the server's on its own.
         ("server/memory/app/labels.py", "_reaches", never),
+        # A default label naming a namespace whose reach cannot be read refuses the change
+        # 503 `label_reach_unread`, the server's on its own.
+        ("server/identity/app/label_settings.py", "_validated", never),
+        # A namespace's label settings are served either way; this picks which namespaces
+        # of its default label are named and which only counted.
+        ("server/identity/app/label_settings.py", "settings_out_of", never),
         # A listing the caller did not scope.
         ("server/tasks/app/inboxes.py", "handle_inbox_list", never),
         # A repository group is listed either way; this picks whether its maintainer

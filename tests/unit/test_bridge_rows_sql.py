@@ -124,3 +124,37 @@ async def test_two_keys_at_one_version_keep_one_order_at_the_limit(monkeypatch) 
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     hits = await bridge_rows_by_key(_ask(), "Bernard Arnault", top_k=1)
     assert [h.memory_key for h in hits] == ["bernard_arnault_born_in"]
+
+
+@pytest.mark.asyncio
+async def test_each_bridge_row_goes_to_the_runs_record_with_its_label(monkeypatch) -> None:
+    """The bridge read admits a readable derived shadow, and its rows join memory.ask's
+    ranked list, so one can sit in the model's window past the `results` the answer
+    names: each row read carries its own label set and removals, which the window's note
+    records for the run's record."""
+    from server.core import label_scope, request_work
+    from server.memory.app.read_receipts import note_window
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), shadows={"n~derived": (7,)})
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    labelled = (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " memory_type, value, version, status, label_set_id, reach_removed) VALUES ('o',"
+        " 'n~derived', 'a', 'u', 's2', 'bernard_arnault_born_in', 'semantic', 'Roubaix', 1,"
+        " 'active', 7, ['finance#0:default_label'])"
+    )
+    ch = _local_ch(_row("s1", "bernard_arnault_citizen_of", "France"), labelled)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    hits = await bridge_rows_by_key(_ask(), "Bernard Arnault")
+    assert sorted((h.memory_key, h._row_namespace, h._row_label) for h in hits) == [
+        ("bernard_arnault_born_in", "n~derived", (7, ("finance#0:default_label",), ())),
+        ("bernard_arnault_citizen_of", "n", (0, (), ())),
+    ]
+    with request_work.collect_served() as served:
+        note_window("n", hits)
+    assert served.label_sets == {("n~derived", 7)}
+    assert served.removals == {"finance#0"}
+    assert served.namespaces == {"n"}
+    assert not served.fallback_shadows and not served.fallback_targets

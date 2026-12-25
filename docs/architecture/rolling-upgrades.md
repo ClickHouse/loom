@@ -18758,7 +18758,7 @@ in ClickHouse as before.
      role map it reads only the namespaces the map names at admin. So N lists no request
      on a restricted namespace to a token whose own role is below admin, such as the
      `writer` sign-in of a person who is no org admin, and none on a namespace whose
-     settings carry a default label, which the gate refuses to everyone. N-1 lists every
+     default label the token does not hold, which the gate refuses it. N-1 lists every
      request in the subject's own namespaces: to a delegated token, those where its
      creator holds no admin grant; to a token with a role map that acts for no one, those
      the map does not name at admin; on a restricted namespace, to a token whose own role

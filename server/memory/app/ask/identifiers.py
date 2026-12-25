@@ -19,7 +19,7 @@ from server.memory.app.ask.question_shapes import (
 from server.memory.app.ask.result import _is_chunk_hit
 from server.memory.domain.provenance import chunk_class
 from server.memory.domain.query_planner import IDENTIFIER_STOP_WORDS, technical_identifiers
-from server.memory.domain.search_types import row_identity
+from server.memory.domain.search_types import row_identity, row_label, row_namespace
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
 from server.observability import degradations
 
@@ -213,11 +213,15 @@ async def _mention_window_chunks(search_input: Any, question: str, ranked: list[
                 rank_score=0.95,
                 source="chunk",
                 source_class=chunk_class(r),
+                # The row the passage was cut from: its receipt and the run's record.
+                parent_memory_key=str(r.get("parent_memory_key") or ""),
                 valid_at=str(r.get("valid_at") or "")[:19],
             )
         except Exception as exc:  # noqa: BLE001 — skip a row that won't validate
             degradations.partial("memory.ask", "mention_chunk_dropped", exc)
             continue
+        hit._row_namespace = row_namespace(r)
+        hit._row_label = row_label(r)  # what the window's note records it with
         out.append(hit)
     return out
 
@@ -519,7 +523,7 @@ async def _read_latest_word(
 def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
     """The rows `ranked` does not hold yet as hits, deduped by key: a fact at rank 1.0 and a
     chunk just under it, which names the class its text is served under
-    (`provenance.chunk_class`) and whether its parent attests it."""
+    (`provenance.chunk_class`)."""
     have = {getattr(h, "memory_key", "") for h in ranked}
     out: list[Any] = []
     for r in rows:
@@ -539,6 +543,8 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
                 rank_score=0.95 if chunk else 1.0,
                 source="chunk" if chunk else "fact",
                 source_class=chunk_class(r) if chunk else "",
+                # A chunk's row is the memory it was cut from: its receipt and the run's record.
+                parent_memory_key=str(r.get("parent_memory_key") or ""),
                 # The fact's own clock (valid_at), not the ingest wall-clock:
                 # the latest-statement verifier compares this against the
                 # `[user @ ...]` turn stamps in chunks, and created_at is
@@ -550,6 +556,8 @@ def _injected_hits(rows: list[Any], ranked: list[Any]) -> list[Any]:
             degradations.partial("memory.ask", "identifier_rows_dropped", exc)
             continue
         hit._row_identity = row_identity(r)  # the row read (none for a chunk), for the authority
+        hit._row_namespace = row_namespace(r)
+        hit._row_label = row_label(r)  # what the window's note records it with
         out.append(hit)
     return out
 

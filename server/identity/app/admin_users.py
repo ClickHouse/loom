@@ -69,13 +69,13 @@ def _memberships(where: str, where_owner: str) -> str:
 async def _narrow_and_note(
     input: AdminUsersInput,
 ) -> tuple[str, dict[str, Any], list[str]] | None:
-    """Narrows the listing and writes the op's one row. It answers the WHERE fragment
-    both halves of `_memberships` take, with its parameters, and the namespaces it hides,
-    which `_pg_page` binds as one array: the fragment leaves out the restricted namespaces
-    the caller may not read, those with a default label and, with a namespace named, every
-    other one. A call that names a restricted namespace the caller may read writes its
-    `namespace.restricted_access` audit row here, before the read. None when the
-    restricted set cannot be read, noted as `identity: restricted_unread`.
+    """Narrows the listing and writes the op's one row. It answers the WHERE fragment both
+    halves of `_memberships` take, with its parameters, and the namespaces it hides, which
+    `_pg_page` binds as one array: the fragment leaves out the restricted namespaces the
+    caller may not read, those whose default label the request does not hold and, with a
+    namespace named, every other one. A call that names a restricted namespace the caller
+    may read writes its `namespace.restricted_access` audit row here, before the read. None
+    when the restricted set cannot be read, noted as `identity: restricted_unread`.
 
     Naming a hidden namespace matches no row, as a name the org does not hold: a refusal
     would tell a token whose claim does not cover the name that it exists.

@@ -595,10 +595,11 @@ async def refuse_label_settings(
 ) -> None:
     """A selected namespace with label settings refuses the export: the bundle carries no
     setting, so the target would serve to every reader a namespace with a default label,
-    which the source's gate refuses to every caller. An account lands with every namespace
-    of `content` it owns or holds a grant on, whether its own content moves or not: its
-    refusal names those namespaces, the account's own among them when its content moves,
-    since an export that names one refuses while the account keeps its settings."""
+    which the source's gate serves only to a request that holds its label. An account lands
+    with every namespace of `content` it owns or holds a grant on, whether its own content
+    moves or not: its refusal names those namespaces, the account's own among them when its
+    content moves, since an export that names one refuses while the account keeps its
+    settings."""
     for org, names in selected.items():
         configured = set(await namespace_labels.configured_names(org))
         if not (held := [ns for ns in names if ns in configured]):
