@@ -865,7 +865,9 @@ _MEMBERSHIP_OWNED_SQL = f"""
 
 
 # `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
-# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`.
+# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`. The grants are read
+# by one probe per spelling (`pg_registry.each_spelling`); `OFFSET 0` keeps the probes from
+# being joined to the org's grants.
 _PG_GRANT_ROWS = f"""
     SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
            g.granted_at AS joined_at, g.granted_by, g.subject,
@@ -873,10 +875,16 @@ _PG_GRANT_ROWS = f"""
            coalesce(n.title, '') AS title, coalesce(n.description, '') AS description,
            coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{{}}') AS tags,
            coalesce(n.classification, 'standard') AS classification, 0 AS owned
-    FROM loom.namespace_grants AS g
+    FROM {pg_registry.each_spelling("$2::text[]")}
+    CROSS JOIN LATERAL (
+        SELECT g.org, g.namespace, g.subject, g.role, g.status, g.pending_role,
+               g.pending_since, g.granted_at, g.granted_by
+        FROM loom.namespace_grants AS g
+        WHERE g.org = $1 AND lower(g.subject) = s.spelling AND {unended_grant("g")}
+        OFFSET 0
+    ) AS g
     LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
-    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND {unended_grant("g")}
-      AND coalesce(n.active, true)
+    WHERE coalesce(n.active, true)
 """
 _PG_MEMBERSHIP_SQL = f"{_PG_GRANT_ROWS} ORDER BY g.granted_at DESC"
 # `_MEMBERSHIP_OWNED_SQL` on the heads.

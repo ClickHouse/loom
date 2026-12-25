@@ -17,6 +17,7 @@ from server.auth import (
     delegation,
     jit,
     login,
+    pg_alias_rows,
     pg_scim,
     pg_sso_links,
     scim,
@@ -39,9 +40,9 @@ ORG = "people"
 # The most shared buffers one person's statement may touch, whatever the org's size: an
 # index probe and its few rows, where reading the org costs one buffer per ~20 accounts.
 BUFFERS = 20
-# The grant map's one statement may read no more buffers than its two parts read apart at
-# 100,000 accounts: 17 for the registry's rows, 4 for the grants.
-GRANT_MAP_BUFFERS = 21
+# The grant map's one statement at 100,000 accounts: 18 for the registry's three probes and
+# the links' row, 2 for the aliases, 4 for the grants.
+GRANT_MAP_BUFFERS = 24
 # A read's bound where it is not BUFFERS, by its name in `_reads`.
 READ_BUFFERS = {"grant map": GRANT_MAP_BUFFERS}
 # The deployment IdP's view, which a sign-in with no org reads (`sso_links.reach`).
@@ -99,7 +100,7 @@ async def admin(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     links' copy taken as passed, and a connection to it with the server's JSON codecs."""
     import asyncpg
 
-    monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP})
+    monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP, pg_alias_rows.STEP})
     async with own_database() as dsn:
         await pg.close_pool()
         monkeypatch.setattr(settings, "storage_authority", "postgres")
@@ -196,10 +197,23 @@ def _reads(person: str) -> dict[str, Read]:
     }
 
 
+def _outside(nodes: list[dict[str, Any]], subplan: str) -> list[dict[str, Any]]:
+    """The plan's nodes less the subtree of the part named `subplan`. The grant map's
+    `holders` reads the org's accounts, but only for a person with a verified alias, which
+    no seed holds (`grant_cache._pg_read_sql`)."""
+    left, stack = {id(n) for n in nodes}, [n for n in nodes if n.get("Subplan Name") == subplan]
+    while stack:
+        node = stack.pop()
+        left.discard(id(node))
+        stack.extend(node.get("Plans", []))
+    return [n for n in nodes if id(n) in left]
+
+
 async def _assert_indexed(admin: Any, sent: list[Statement], reads: dict[str, Read]) -> None:
     """Each read's statements on the registry or the grants, prepared again under the
-    custom plan and the generic one: neither table read in full, at most BUFFERS shared
-    buffers each (READ_BUFFERS where it names the read), and the read's indexes used."""
+    custom plan and the generic one: neither table read in full (but by the grant map's
+    `holders`, `_outside`), at most BUFFERS shared buffers each (READ_BUFFERS where it names
+    the read), and the read's indexes used."""
     for read, (call, wanted) in reads.items():
         bound = READ_BUFFERS.get(read, BUFFERS)
         sent.clear()
@@ -212,7 +226,11 @@ async def _assert_indexed(admin: Any, sent: list[Statement], reads: dict[str, Re
             used: set[str] = set()
             for statement in statements:
                 nodes = await plan_nodes(admin, statement, plan)
-                scanned = {n.get("Relation Name") for n in nodes if n["Node Type"] == "Seq Scan"}
+                scanned = {
+                    n.get("Relation Name")
+                    for n in _outside(nodes, "CTE holders")
+                    if n["Node Type"] == "Seq Scan"
+                }
                 assert not scanned & {"namespaces", "namespace_grants"}, (read, plan, statement)
                 root = nodes[0]
                 buffers = root.get("Shared Hit Blocks", 0) + root.get("Shared Read Blocks", 0)
@@ -251,17 +269,16 @@ async def test_the_folded_match_keeps_a_person_held_in_many_orgs_in_one_org(
 @pytest.mark.parametrize(
     ("accounts", "small_orgs"), [(10_000, 2_000), (10_000, 20_000), (100_000, 2_000)]
 )
-async def test_the_widening_in_a_large_org_beside_many_small_ones_reads_the_person(
+async def test_each_read_in_a_large_org_beside_many_small_ones_reads_the_person(
     admin: Any, accounts: int, small_orgs: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Beside many one-account orgs, the restricted-grant widening reads the person's
-    grants of a large org under the generic plan too."""
+    """Beside many one-account orgs, each per-person read reads the person's rows of a
+    large org under the generic plan too."""
     person = await _seed(admin, accounts)
     for sql in _SMALL_ORGS:
         await admin.execute(sql, small_orgs)
     await admin.execute("ANALYZE loom.namespaces, loom.namespace_grants")
-    reads = {"restricted grants": _reads(person)["restricted grants"]}
-    await _assert_indexed(admin, record_statements(admin, monkeypatch), reads)
+    await _assert_indexed(admin, record_statements(admin, monkeypatch), _reads(person))
 
 
 async def test_an_address_in_another_case_still_misses_where_an_exact_match_is_kept(

@@ -17,7 +17,7 @@ from typing import Any, Literal
 from server.core import pg, pg_grants, pg_registry
 from server.core.ch import decision_reads, decision_settings, own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
-from server.core.pg_registry import equals, equals_any, exactly, folded
+from server.core.pg_registry import each_spelling, equals, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
 
 # The namespace switches a capture reads: nullable Bool columns, NULL when never set.
@@ -345,12 +345,20 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
     return [str(r["email"]) for r in rows]
 
 
-# `login_emails` on the registry's and the links' heads.
+# `login_emails` on the registry's and the links' heads: per spelling (`each_spelling`), one
+# probe of each folded index.
 _PG_LOGIN_EMAILS = f"""
-SELECT min(n.contact_email) AS email FROM loom.namespaces AS n
-WHERE n.org = $1 AND n.active AND n.contact_email <> ''
-  AND ({equals_any(folded("n.owner_email"), "$2::text[]")}
-       OR ({equals_any(folded("n.contact_email"), "$2::text[]")} AND {pg_grants.VERIFIED_EMAIL}))
+SELECT min(n.contact_email) AS email
+FROM {each_spelling("$2::text[]")}
+CROSS JOIN LATERAL (
+    SELECT n.contact_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active AND n.contact_email <> ''
+        AND {equals(folded("n.owner_email"), "s.spelling")}
+    UNION
+    SELECT n.contact_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active AND n.contact_email <> ''
+        AND {equals(folded("n.contact_email"), "s.spelling")} AND {pg_grants.VERIFIED_EMAIL}
+) AS n
 GROUP BY {folded("n.contact_email")}
 ORDER BY {folded("n.contact_email")}
 """
