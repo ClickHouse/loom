@@ -5,6 +5,7 @@ and without the lexeme fallback, and the long tail of point readers."""
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -800,6 +801,14 @@ async def _written_namespaces(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasing._written(ORG, [NS, f"{NS}-26-1"])
 
 
+_TWIN = "prefix:2:code-embed"
+
+
+async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # Three rows over one live key of a one-server twin reach the copy and the delete.
+    await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -839,4 +848,17 @@ def cases() -> list[Case]:
         Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
         Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),
         Case("code_repo.bundle", MODULE, _bundle, {}),
+        Case(
+            "code_repo.twin_purge",
+            MODULE,
+            _twin_purge,
+            {
+                "code_vector_tables": (
+                    f'{{"{_TWIN}": {{"table": "loom.code_chunks_prefix", "dim": 2}}}}',
+                )
+            },
+            rows=rows_by_substring(
+                {"AS live": [{"rows": 3, "live": 1, "engine": "ReplacingMergeTree", "stalled": 0}]}
+            ),
+        ),
     ]

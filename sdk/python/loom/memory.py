@@ -466,8 +466,8 @@ _COALESCED_REFUSALS: dict[str, tuple[int, str, str]] = {
     "review_required": (
         409,
         "KEY_HOLDS_FACT",
-        "the key holds an accepted fact and the namespace requires independent review; "
-        "prepare a correction (knowledge.corrections.open) for an admin to accept",
+        "This key already holds a shared fact. Submit a correction with "
+        "knowledge.corrections.open for an admin to review.",
     ),
 }
 # Verdicts of a row that wrote nothing a coalesced set answers from the row: a restatement
@@ -489,11 +489,10 @@ def _answered_alone(row: dict[str, Any]) -> bool:
     )
 
 
-# The line memory.set alone puts first in `advisories` for a write the namespace's review
-# rule stored as a proposal; a coalesced result of such a write carries it too.
+# The batch names the keys held for review but does not say which rule held each one.
 _REVIEW_ADVISORY = (
-    "review_required: This namespace requires independent review: the write is stored as a "
-    "proposal and is served after an admin accepts it."
+    "review_required: Your memory is a proposal. An admin must accept it "
+    "before it appears in team recall."
 )
 
 
@@ -1259,8 +1258,9 @@ class MemoryClient:
         key, or a close write against a pinned row, the `PreconditionFailed`
         (`PINNED_CONFLICT`, 409); a write to a `read_only` key a `LoomError`
         with code `LOCKED` (423); coalesced or not. Where the namespace
-        requires independent review, a service account's set of a new key is
-        stored as a proposal (`status: "proposed"` and a `review_required:`
+        requires proposals from this writer or independent review of a service
+        account's writes, a new shared fact is stored as a proposal
+        (`status: "proposed"` and a `review_required:`
         line in `advisories`), and its set over a key that holds a fact
         raises a `LoomError` with code `KEY_HOLDS_FACT` (409), coalesced or
         not.
@@ -2794,10 +2794,10 @@ class MemoryClient:
         request), `pinned`, `memory_protected`, `locked`, `rejected` (close to
         a pinned row; `pinned_blocker_id` names the row that refused the entry for
         `pinned`, `memory_protected` and `rejected`), `checks_required` or
-        `review_required`. Where the namespace requires independent review, a
-        service account's batch also answers `proposed` (the keys stored as a
-        proposal an admin accepts) and `skipped_review_required` (the keys that
-        hold a fact, not written).
+        `review_required`. When independent review or writer proposals
+        require this caller to submit proposals, the batch also answers
+        `proposed` (keys stored for an admin to review) and
+        `skipped_review_required` (keys already holding an accepted fact).
         Each `written` entry carries the `ontology_notes` of its `relations`,
         as `set()` answers them. A note never means the write failed; nothing
         needs retrying.

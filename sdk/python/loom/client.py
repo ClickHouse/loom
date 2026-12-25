@@ -4209,6 +4209,15 @@ class NamespaceOps:
             await self._agent.call("namespace.register_ontology", body, **options),
         )
 
+    async def remove_category(
+        self, body: _ops.NamespaceRemoveCategoryBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceRemoveCategoryOutput:
+        """`namespace.remove_category`."""
+        return cast(
+            "_ops.NamespaceRemoveCategoryOutput",
+            await self._agent.call("namespace.remove_category", body, **options),
+        )
+
     async def restore(
         self, body: _ops.NamespaceRestoreBody | None = None, /, **options: Any
     ) -> _ops.NamespaceRestoreOutput:

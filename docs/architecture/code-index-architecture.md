@@ -1192,6 +1192,52 @@ Bulk passes leave extra copies per key until a merge. `code/app/index/compaction
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted
 only by `loom code compact --table code_chunks --apply`.
 
+A twin also keeps every key the index has dropped, since each tombstone is mirrored to it
+and a tombstone is the newest row of its key. Once per
+`LOOM_CODE_TWIN_PURGE_INTERVAL_SECONDS` (six hours) the ingest pass counts a namespace's
+twin rows and live keys, and when the rows reach `LOOM_CODE_TWIN_PURGE_MIN_RATIO` times the
+keys it purges the rows `FINAL` no longer serves (`code/app/index/twin_purge.py`). It copies
+each key whose newest twin row is live and older than the interval, and which the base
+label's table also serves, to one version past the cutoff, then deletes every row up to the
+cutoff in one lightweight `DELETE`, a housekeeping path of the governance journal
+(`code.twin_purge`). The delete's predicate is constant, so no engine refuses it as a
+mutation that reads a table, and it reaches the parts one at a time after it returns: until
+then a dropped key's older version may show in the shortlist. The rerank drops it, since it
+re-reads each key on `loom.code_chunks`, and a copy made meanwhile skips it, since it copies
+only keys the base label's table serves. A twin on a self-hosted replicated engine
+(`Replicated*`) is never purged: the copy could read a replica that has not fetched every
+part and miss their keys, and the delete, which every replica applies, would remove their
+rows everywhere; only the compaction above, which keeps tombstones, runs there. Nor is one
+whose engine `system.tables` does not show, read under the database the twin lives in. On
+shared storage a replica's part list trails the shared one by moments, and the rows the copy
+reads are older than the interval less a writer's hold on a row. A purge waits while a
+mutation on the twin queued before its cutoff is not done: the last purge's delete may be
+among them, and another copy would add the live rows once more. Deleted rows keep their disk
+until a merge rewrites their part. The time is recorded first, so a failed purge waits an
+interval.
+
+Only a supervised pass purges. Like any unit of the walk the purge starts only before the
+pass budget's stop, and each statement is sent with a bound that ends halfway through the
+tail the budget leaves before the pass's deadline, which erasure waits for, and within its
+usual deadline: the DDL class's (`LOOM_CH_TIMEOUT_DDL_S`) for the copy and the delete, which
+take the namespace's twin rows whole. The rest of the tail is the pass's to finish in, a cut
+purge included. Each write is sent once, with no retry by the client. ClickHouse runs a
+write on after its client gives up on it, until its bound and the block it is writing then,
+and the error the purge sees does not always say whether the server stopped it, so a copy
+that failed once sent returns only once it has reached its bound and a few seconds more, and
+the pass outlasts it. A refresh (`code.refresh`) runs its pass with no deadline and purges
+nothing, so with `LOOM_CODE_INGEST_ENABLED=false` no twin is purged, and an entry another
+Loom instance indexes runs no pass here. How large a twin one purge covers:
+[compaction](../operations/maintenance.md#compaction-and-optimize).
+
+The rows written within the interval are left alone. The interval is at least an hour and at
+least the ingest pass's deadline (`LOOM_CODE_INGEST_MAX_PASS_SECONDS`), against the time
+each writer of chunk rows holds a row between stamping its version and writing it
+(`CodeSettings._check_twin_purge_interval` gives the writers, and the margin over the
+deadline it assumes). A twin fill (`loom code vector-twin`) that lands around a purge, after
+its copy's read or, on another replica of a shared twin, moments before it, loses those rows
+to the delete until it runs again: run it again after such a purge, or with the purge off.
+
 ## Compiler tier: SCIP
 
 The compiler tier holds `tier='scip'` symbols and edges. The server never parses

@@ -239,6 +239,12 @@ class RequestWork:
     answer_facts: dict[str, str] = field(default_factory=dict)
     # What the handler adds to its call's audit row beyond its answer (`note_audit`).
     audit_notes: dict[str, Any] = field(default_factory=dict, repr=False)
+    # The labels of the labelled rows the request or pass wrote or acted on, by (org,
+    # target, identifier): an audit row whose subject names the identifier carries them
+    # (`server.core.audit_label`).
+    row_labels: dict[tuple[str, str, str], list[dict[str, Any]]] = field(
+        default_factory=dict, repr=False
+    )
     # Unique to this bag, the request or worker pass it was bound for, as the key of state
     # only its own calls share (`share_key`). It equals only itself, and no other object can
     # be it while a key holds it. Not an init field: no caller can pass another bag's key,
@@ -848,6 +854,13 @@ def audit_notes() -> dict[str, Any]:
     """What `note_audit` kept for this call; empty outside a request."""
     bag = _current.get()
     return dict(bag.audit_notes) if bag is not None else {}
+
+
+def row_labels() -> dict[tuple[str, str, str], list[dict[str, Any]]] | None:
+    """The labels of the rows this request or pass noted (`audit_label.note`) by (org,
+    target, identifier), as a mapping it may add to; None outside a request or pass."""
+    bag = _current.get()
+    return bag.row_labels if bag is not None else None
 
 
 def bound() -> bool:

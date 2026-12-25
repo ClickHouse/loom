@@ -288,15 +288,17 @@ in ClickHouse as before.
     does not hold on an N-1 replica, which attests or revokes the row it reads.
     `namespace.register_category`'s `if_match_sha256` does not hold there either: N-1
     replaces the category unguarded and takes no claim on its name, so its write can also
-    land between an N replica's check and insert. Its answer names the field in
-    `ignored_args` and carries no `written`, which is how a caller tells: N answers
-    `written` as `true` or `false` on every path, and each client decodes a missing
-    `written` as no value, never as `true`. N's conflict
-    resolver does not read the `memory.unsupersede` record of an Undo made on an N-1
-    replica, or before the upgrade: it carries neither the restored hash nor the restore
-    version. The restored row then reads as a statement made at the Undo, newer than the
-    memory it was retired behind, so a confident update verdict can retire that memory
-    although the person kept both. Pinning it prevents that.
+    land between an N replica's check and insert; `namespace.remove_category`'s checks do
+    not hold against it either, since N-1's register can land between an N replica's
+    check and its row, which then removes the category N-1 just wrote or is outranked by
+    it. N-1's answer to the register names the field in `ignored_args` and carries no
+    `written`, which is how a caller tells: N answers `written` as `true` or `false` on
+    every path, and each client decodes a missing `written` as no value, never as `true`.
+    N's conflict resolver does not read the `memory.unsupersede` record of an Undo made
+    on an N-1 replica, or before the upgrade: it carries neither the restored hash nor
+    the restore version. The restored row then reads as a statement made at the Undo,
+    newer than the memory it was retired behind, so a confident update verdict can retire
+    that memory although the person kept both. Pinning it prevents that.
     N-1's `knowledge.list` rows carry no `namespace`, on any list; one naming `namespaces`
     lists `namespace` alone there, and each build refuses the cursor the other wrote for
     such a list, so a client paging it starts again.
@@ -19692,9 +19694,9 @@ in ClickHouse as before.
      canonical; N-1 names its stored class and no attestation. Under shared scope N does
      not read the promoted row a set chunk becomes the hit of, so it names `imported` and
      no attestation on that hit. N names on a governed definition its source's copied
-     class, `imported` when its source was not read and `""` for Loom's own text, and
-     whether an attestation binds its source's text, and `imported` on a shared copy a
-     search at another time serves, whose history keeps no class; N-1 names `""` on both.
+     class and `""` for Loom's own text, and whether an attestation binds its source's
+     text, and `imported` on a shared copy a search at another time serves, whose
+     history keeps no class; N-1 names `""` on both.
      `memory.ask` holds an unattested `external` row out of the hits of the question's own
      search (`memory_ask_exclude_unverified_external`, on by default): on N that covers
      such a row only that search's legs, the tiers, a set chunk or a governed definition
@@ -19905,7 +19907,75 @@ in ClickHouse as before.
      `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
      side; the mixed-version gate does not check this rule.
 
-824. **A Go module the tier moved past without building** (no migration): N's
+824. **A lesson on a symbol names `imported` for a memory that names no class** (no
+     migration; no wire field added or removed). On the lessons of a definition
+     (`definitions[].lessons[]` on `code.symbol`, `code.trace` and `code.edit_context`),
+     N names `imported` for a memory that stores no class or a class N does not know
+     (`provenance.fenced_class`), as both builds do on the lessons of a file
+     (`lessons[]`); N-1 names no class on such a lesson. So over MCP N fences its
+     `excerpt` and `suggestion`, and N-1 serves them unfenced. Nothing is stored in
+     another form, so a rollback needs no step.
+     `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+825. **An audit row names a labelled row only to its readers** (no migration; a stored
+     form: the audit subject key `row_labels`). N's audit row of a write, removal or read
+     of a row stored in a derived shadow, or carrying a removal, holds the row's
+     namespace and label columns under `row_labels`, and N's `audit.list`, namespace
+     snapshot audit tail and `erasure.export` serve such a row only to a caller whose
+     label scope admits each entry, without the key
+     ([labels](labels.md#audit-rows-of-labelled-rows)). A row without the key is served
+     as stored, to every reader of its namespace. No release before N stores a labelled
+     write: 1.4 ends at migration 119 and computes no label, and N is the first release
+     after 1.4, whose upgrade is a full stop, so no 1.4 process reads or writes an audit
+     row while N serves and none lists N's rows with the key. A rollback is the full
+     stop's restore. `tests/unit/test_audit_label.py` and
+     `tests/integration/test_labelled_audit_rows.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+826. **A `memory.get` poll names the row's class** (no migration; no wire field added or
+     removed). When the `if_version` of a `memory.get` request holds the live version, N
+     answers `unchanged: true` with the class the whole answer names, read with the row
+     the poll reads: the class the row stores, and `imported` for one that stores none or
+     a class N does not know (`provenance.fenced_class`). N-1 answers that poll with
+     `source_class: ""`. So over MCP N fences a copied row's `memory_type` on that answer,
+     and N-1 serves it unfenced. A client that reads the class off a poll reads `""` from
+     N-1 and the row's class from N; the whole answer names the row's class on both
+     builds. Nothing is stored, so a rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+827. **The dashboard reads an admin claim as admin on every namespace only where the server
+     admits it past its claim** (no migration; no stored form or wire field differs). N's
+     dashboard reads an `admin`, `org_admin` or `platform_admin` claim a token wields as
+     admin on every namespace only with `LOOM_AUTH_REQUIRED=false`, for a platform admin,
+     or where whoami says `reads_org` (rule 465: an org admin's own reach, or a flat `*`
+     claim), and never on a delegated token (rule 461). It reads a flat token's other admin
+     claim per namespace from the `namespace.list_mine` row, as it reads a writer claim:
+     the row's `token_role` where the gate answered one, the flat claim on a `jwt` row
+     without one, else the grant's role, since the gate caps a claim at the grant its
+     subject holds on a namespace the token names and goes by the grant alone on one a
+     claim over named namespaces does not name. With no row the role is unknown: the
+     controls `canCall` and `callReason` gate hold back there and send nothing. N-1's
+     dashboard reads every admin claim that is not delegated as admin everywhere, so a tab
+     on N-1's bundle offers a token whose admin claim names other namespaces, or whose
+     grant there is lower, controls whose calls answer 403. A replica older than rule 465
+     answers whoami without `reads_org`, and N's dashboard then takes the platform admin
+     role for it: a tab on N's bundle whose whoami such a replica answered reads an org
+     admin's and a `*` admin claim's role per row too. On a namespace where the token's
+     subject holds a lower grant it shows that role and holds back the controls above it;
+     on one with no row the controls `canCall` and `callReason` gate hold back, naming the
+     role they need to an org admin and saying the server decides to a `*` claim; and on
+     either it hides the Admin drawer, its org-wide entries included, though the server
+     would admit the calls, until a reload reaches a replica that answers the field. A
+     platform admin reads as admin everywhere throughout. The dashboard's gating only
+     chooses what it offers: the server checks every call on both builds, so the window
+     admits nothing more. Nothing is stored, so a rollback needs no step.
+     `frontend/src/lib/role.test.ts`, `frontend/src/lib/namespaceRole.test.ts` and
+     `frontend/src/lib/canCall.test.ts` check N's side; the mixed-version gate does not
+     check this rule.
+
+828. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -19913,7 +19983,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 825), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 829), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -19944,7 +20014,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 825) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 829) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -19983,7 +20053,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 825), which the move can
+     a mark that stands there other than a revision mark (rule 829), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -20089,7 +20159,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-825. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+829. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -20104,7 +20174,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     824), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     828), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's

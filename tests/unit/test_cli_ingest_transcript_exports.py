@@ -1740,3 +1740,19 @@ def test_an_export_import_ends_with_the_notes_of_its_answers(
         printed.append(capsys.readouterr())
     assert printed[0].err == "" and printed[1].out == printed[0].out
     assert printed[1].err == run_notes_of(answer for _op, answer in server.answered)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[" * 100_000 + "]" * 100_000, "[" + "9" * 5000 + "]"],
+    ids=["too deep", "too many digits"],
+)
+def test_an_export_the_parser_refuses_is_an_invalid_export(tmp_path: Path, text: str) -> None:
+    """Fails when a `conversations.json` nested past the JSON parser's depth, or holding
+    an integer past its digit limit, raises an error the CLI's invalid-export handler
+    does not name the member for."""
+    src = tmp_path / "refused.zip"
+    with zipfile.ZipFile(src, "w") as zf:
+        zf.writestr("conversations.json", text)
+    with pytest.raises(ValueError, match="invalid JSON in conversations.json"):
+        read_export_zip(src)

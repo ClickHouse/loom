@@ -587,6 +587,15 @@ def test_parse_error_fails_at_once(world: World) -> None:
     assert e.value.reason == "parse" and len(world.llm.calls) == 1
 
 
+def test_a_reply_nested_past_the_parsers_depth_fails_at_once(world: World) -> None:
+    """Fails when an uncut reply the JSON parser refuses for its depth is retried as an
+    error, a model call each time, and not ended `parse` as one that is no JSON is."""
+    world.llm.replies = [("[" * 100_000 + "]" * 100_000, "stop")]
+    with pytest.raises(link_suggestions.JobFailed) as e:
+        run(job("m1"))
+    assert e.value.reason == "parse" and len(world.llm.calls) == 1
+
+
 def test_cut_reply_retries_at_twice_the_cap(world: World) -> None:
     """Fails when a reply cut at its cap is not asked once more at twice the cap, or the
     second reply is not the one used."""

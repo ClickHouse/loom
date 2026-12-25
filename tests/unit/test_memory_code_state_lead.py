@@ -293,7 +293,13 @@ def test_a_parked_page_holds_link_states_only_and_its_reader_labels_the_hit_agai
 def test_a_lesson_that_names_code_carries_its_state_revision_and_write_day() -> None:
     def row(key: str, text: str, **code: Any) -> dict[str, Any]:
         written = datetime(2026, 3, 2, 10, 0)
-        hit = {"memory_key": key, "namespace": "team", "value": f'"{text}"', "created_at": written}
+        hit = {
+            "memory_key": key,
+            "namespace": "team",
+            "value": f'"{text}"',
+            "created_at": written,
+            "source_class": "asserted",  # as memory.for_file names a row written in Loom
+        }
         return hit | code
 
     said = "Keep 32 buckets (src/a.cpp:8)."
