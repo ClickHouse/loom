@@ -47,6 +47,32 @@ def test_hidden_helper_and_shared_sink(capture: Capture) -> None:
     assert not result["baseline"]["graph_used"]
 
 
+def test_three_calls_in_replay_keep_both_helpers_above_the_shared_sink(capture: Capture) -> None:
+    check = capture.definitions[3]
+    capture.definitions.append(
+        check.model_copy(
+            update={
+                "unit_id": "step",
+                "symbol": "step",
+                "path": "step.py",
+                "signature": "def step():",
+                "body": "def step():\n    return writer()\n",
+            }
+        )
+    )
+    check.body = "def check():\n    return step()\n"
+    site = capture.edges[2]
+    capture.edges.append(
+        site.model_copy(update={"from_symbol": "step", "from_symbol_id": "step", "path": "step.py"})
+    )
+    site.to_symbol = site.to_symbol_id = "step"
+    n = neighborhood(project(capture), capture.ranked)
+    assert n.bridges == {"check", "step"}
+    values = support(n)
+    assert min(values["check"], values["step"]) > values["log"]
+    assert evaluate(capture, "connections", 140)["ids"] == ["handler", "writer", "check"]
+
+
 def test_one_supporter_per_concept_and_no_walk_on_abstain(capture: Capture) -> None:
     capture.definitions[0].concept = capture.definitions[1].concept
     assert not evaluate(capture, "connections", 400)["graph_used"]

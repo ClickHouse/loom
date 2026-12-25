@@ -872,7 +872,11 @@ go on. Such a session says so when it starts:
   independently of active files. Set `LOOM_PROMPT_CONNECTIVITY=support`,
   `pagerank` or `weighted` for graph ranking on structural questions.
   [What a prompt gets](https://loom.clickhouse.com/docs/features/integrations/claude-code/#what-a-prompt-gets)
-  covers the scope and expiry checks. All three options are off by default.
+  covers the scope and expiry checks. Set `LOOM_PROMPT_REUSE=on` to reuse
+  a verified read across completed turns for a bare edit at that line.
+  Explicit reads and requests to check again still run. For a disposable
+  session, `LOOM_PROMPT_RECEIPTS=on` records the route, outcome and pointer
+  size locally without prompt or source text. These options default to off.
 - **`/clickhouse-loom:loom-status` says why pointers do or do not arrive.** Its
   `pointers` line gives the mode, the option as set, whether this Loom holds
   the checkout's own repository, whether the token reads that index, the

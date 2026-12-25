@@ -176,6 +176,9 @@ BASELINE = {
     "server/knowledge/app/source_sync_recording.py": 4,
     "server/knowledge/app/sources.py": 5,
     "server/knowledge/app/upload_routes.py": 3,
+    # A put's recording options (`MediaOptionsInvalid`) and its transcript's form
+    # (`TranscriptInvalid`): Loom-written, each names a field or a path and quotes no value.
+    "server/knowledge/app/worker_originals.py": 2,
     "server/knowledge/app/writes.py": 1,
     "server/knowledge/domain/datasets.py": 2,
     # a string check: `_target`'s ValueError is one of two Loom-written words, and the

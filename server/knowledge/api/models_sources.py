@@ -2083,9 +2083,10 @@ class KnowledgeSourceSync(BaseModel):
     # http_<status> (the source refused or failed that file), unreachable,
     # extraction_failed:<code>, extractor_unavailable, fetch_failed:<error>,
     # write_refused:<code>, write_failed:<error>; for a source assigned to a worker
-    # subject too_large, failed, over_cap (the source is at its document limit) and
+    # subject too_large, failed, over_cap (the source is at its document limit),
     # over_budget (the model gateway refused the embedding call for the namespace's
-    # identity).
+    # identity), and for its originals no_extractor, extraction_failed, object_missing,
+    # object_mismatch, object_refused and object_outside.
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
     failed_reasons: dict[str, int] = Field(
         default_factory=dict,
@@ -2093,6 +2094,21 @@ class KnowledgeSourceSync(BaseModel):
         f"`failed` documents failed, documents by reason, each one of {', '.join(FAILED_REASONS)}. "
         "Empty when none failed, for a worker that does not report them, for a source whose "
         "copies are in a mirror, and for every other source.",
+    )
+    objects_audio: int = Field(
+        default=0,
+        description="A source assigned to a worker subject: the object rows its last turn "
+        "handled whose media type is audio; 0 otherwise, and on a mirrored source.",
+    )
+    objects_video: int = Field(
+        default=0,
+        description="A source assigned to a worker subject: the object rows its last turn "
+        "handled whose media type is video; 0 otherwise, and on a mirrored source.",
+    )
+    objects_document: int = Field(
+        default=0,
+        description="A source assigned to a worker subject: the object rows its last turn "
+        "handled of any other media type; 0 otherwise, and on a mirrored source.",
     )
     too_large: int = Field(
         default=0,
@@ -3041,6 +3057,9 @@ class KnowledgeSourceListOutput(AudienceEcho):
     # (LOOM_KNOWLEDGE_SLACK_PRIVATE_CHANNELS_ENABLED) and the caller may add sources here;
     # False otherwise. Whether the namespace is restricted is namespace.get's classification.
     slack_private_channels: bool = False
+    # Whether a slack source of private channels may keep them for each channel's members
+    # here (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED); False otherwise.
+    slack_private_channel_members: bool = False
     # Whether this deployment lets a linear source keep private teams for their members
     # (sign-in and LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED) and the caller may add sources
     # here; False otherwise. The kind option is private_teams access members.

@@ -266,6 +266,7 @@
  "knowledge_source_sync_request_gap_seconds",
  "knowledge_source_worker_copy_max_age_seconds",
  "knowledge_source_worker_copy_withhold_seconds",
+ "knowledge_source_worker_max_original_bytes",
  "knowledge_sources_max_per_namespace",
  "knowledge_stt_cap_share",
  "knowledge_stt_daily_audio_seconds",

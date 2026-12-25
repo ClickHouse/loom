@@ -742,6 +742,15 @@ def _before(text: str, floor: float | None) -> bool:
     return floor is not None and at is not None and at < floor
 
 
+def _log_claim_failed(code: str, at: float) -> None:
+    """Log a claim that got no turn, once every _CLAIM_LOG_EVERY_S for each code. The code
+    is the client's or the server's fixed one: no server text."""
+    logged_at = _claim_failed_logged_at.get(code)
+    if logged_at is None or at - logged_at >= _CLAIM_LOG_EVERY_S:
+        _claim_failed_logged_at[code] = at
+        log.warning("source claim failed: code=%s", code)
+
+
 async def run_turn(
     loom: LoomOps,
     backend: SyncBackend,
@@ -773,11 +782,7 @@ async def run_turn(
         return TurnReport("unavailable", retry_after_s=POLL_INTERVAL_S)
     except LoomError as e:
         # A worker whose claims all fail syncs nothing, and no status in Loom says so.
-        # The code is the client's or the server's fixed one: no server text.
-        at, logged_at = now(), _claim_failed_logged_at.get(e.code)
-        if logged_at is None or at - logged_at >= _CLAIM_LOG_EVERY_S:
-            _claim_failed_logged_at[e.code] = at
-            log.warning("source claim failed: code=%s", e.code)
+        _log_claim_failed(e.code, now())
         return TurnReport("none", retry_after_s=POLL_INTERVAL_S)
     if claimed.get("status") != "claimed":
         retry, attention = claimed.get("retry_after_s"), claimed.get("attention")
@@ -798,7 +803,8 @@ async def run_turn(
     try:
         pacer = Pacer(now=now, sleep=sleep, rand=rand)
         turn = _Turn(loom, backend, claimed, limits, now, pacer, wall=wall, sleep=sleep)
-    except LoomError:
+    except LoomError as e:
+        _log_claim_failed(e.code, now())  # a claim answer this build does not read
         return TurnReport("stopped")
     report = await turn.run()
     log.info(
@@ -1191,7 +1197,10 @@ class _Turn(_Paced):
             # The server paces the source: the next turn goes on from the checkpoint,
             # after the wait the answer asked.
             paced = e.retry_after_s or POLL_INTERVAL_S
-        except LoomError:
+        except LoomError as e:
+            # The source's status never names this code: the log does. It is the client's
+            # or the server's fixed one: no server text.
+            log.warning("source turn failed: source=%r code=%s", self.source, e.code)
             error = error or "internal"
         try:
             await self._commit(
@@ -1203,7 +1212,9 @@ class _Turn(_Paced):
             )
         except ClaimLost:
             return self._report("lost")
-        except LoomError:
+        except LoomError as e:
+            # No status in Loom records a last commit that failed: the log names its code.
+            log.warning("source turn not committed: source=%r code=%s", self.source, e.code)
             return self._report("stopped")
         return self._report("done", listing, error, paced)
 
@@ -2173,7 +2184,8 @@ async def _identity_turn(
 ) -> TurnReport:
     try:
         turn = _IdentityTurn(loom, backend, claimed, limits, now, pacer)
-    except LoomError:
+    except LoomError as e:
+        _log_claim_failed(e.code, now())  # a claim answer this build does not read
         return TurnReport("stopped")
     report = await turn.run()
     log.info(
@@ -2319,13 +2331,16 @@ class _IdentityTurn(_Paced):
             error = e.code if e.code in _TURN_ERRORS else "protocol"
             if e.observation is not None:
                 self.pacer.report(e.observation)
-        except LoomError:
+        except LoomError as e:
+            # The identity status says only `failed`: the log names the code, a fixed one.
+            log.warning("identity turn failed: source=%r code=%s", self.source, e.code)
             error = "internal"
         try:
             await self._put(done=True, complete=complete and not error, error=error)
         except ClaimLost:
             return TurnReport("lost", counts=dict(self._counts))
-        except LoomError:
+        except LoomError as e:
+            log.warning("identity turn not committed: source=%r code=%s", self.source, e.code)
             return TurnReport("stopped", counts=dict(self._counts))
         return TurnReport("done", error=error, counts=dict(self._counts))
 

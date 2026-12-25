@@ -143,6 +143,48 @@ describe("a live source's detail", () => {
     expect(third).toHaveTextContent("not probed yet");
   });
 
+  // Fails when an operation's table hides whose credential its calls read with, or its
+  // parameters, beside the source worker and the live profile a mapped source names.
+  it("shows each mapped operation's mode and parameters", () => {
+    detail(
+      liveRow({
+        name: "status",
+        engine: "mapped",
+        host: "",
+        login: "",
+        objects: [],
+        worker_id: "83d061b4-2542-4db7-adc0-4b81b3280c08",
+        profile_digest: DIGEST,
+        operations: [
+          op({
+            id: "service_status",
+            address: "live:team/status/service_status",
+            kind: "get",
+            credential_mode: "service",
+            params: [{ name: "id", type: "string", required: true, max_length: 64 }],
+          }),
+          op({
+            id: "my_tickets",
+            address: "live:team/status/my_tickets",
+            credential_mode: "connected",
+            attested: true,
+            params: [{ name: "query", type: "string", required: true }],
+          }),
+        ],
+      }),
+    );
+    expect(screen.getByText("83d061b4-2542-4db7-adc0-4b81b3280c08")).toBeInTheDocument();
+    expect(screen.getByText(DIGEST.slice(0, 12))).toHaveAttribute("title", DIGEST);
+    expect(screen.queryByText("Tables")).toBeNull();
+    const ops = screen.getByRole("table", { name: "Operations of status" });
+    expect(within(ops).getByRole("columnheader", { name: "Reads as" })).toBeInTheDocument();
+    const [service, person] = within(ops).getAllByRole("row").slice(1);
+    expect(service).toHaveTextContent("The source's service credential");
+    expect(service).toHaveTextContent("id: string, required, at most 64 chars");
+    expect(person).toHaveTextContent("Each person's own account; POST attested as a read");
+    expect(person).toHaveTextContent("query: string, required");
+  });
+
   // Fails when a check item's subject is shown only for a failing item, or a pass or a
   // fail rests on its mark alone.
   it("shows each item's subject and says passed or failed in words", () => {

@@ -122,6 +122,7 @@ from server.live.domain.model import (
     Runner,
     SourceRow,
     Spec,
+    op_mode,
 )
 from server.live.domain.spec import (
     Bound,
@@ -278,12 +279,13 @@ def parse_address(op: str) -> tuple[str, str, str] | None:
     return namespace, name, operation
 
 
-def _source(reg: Registration) -> LiveCallSource:
+def _source(reg: Registration, op: Operation | None = None) -> LiveCallSource:
+    """The source a call reads, under the mode a call of `op` runs with (`op_mode`)."""
     return LiveCallSource(
         namespace=reg.namespace,
         name=reg.source_name,
         engine=reg.engine,
-        credential_mode=reg.credential_mode,
+        credential_mode=op_mode(op, reg),
     )
 
 
@@ -377,14 +379,14 @@ async def resolve(
     head = await registrations.head(org, namespace, name)
     if head is None:
         return not_found(call_id, call.op)
-    source = _source(head)
     adapter = engines.adapter(head.engine)
     if adapter is None or adapter.runner is None:
-        return _registration_refused(call_id, call.op, source)
+        return _registration_refused(call_id, call.op, _source(head))
     spec = await registrations.active_spec(head)
     op = spec.operations.get(operation) if spec is not None else None
     if op is None or await reach.audience_admits(namespace, op.audience) is not True:
         return not_found(call_id, call.op)
+    source = _source(head, op)
     reduction = None
     if call.reduce is not None:
         if extra := next((f for f in _WHOLE_ONLY if getattr(call, f) not in (None, False)), None):
@@ -1883,16 +1885,22 @@ _Source = tuple[str, list[_Candidate]]
 async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Source], int]:
     """The live sources the caller reads with the operations it may call, the first by
     namespace and name, and how many it reads past those. Under an audience that narrows
-    the read, a source that reads a person's account (`connected` or `obo`) is not read,
-    nor counted among those past: its every call answers `skipped: audience` there
-    (`broker._classify`)."""
+    the read, an operation that reads a person's account (`connected` or `obo`) is not
+    listed: its every call answers `skipped: audience` there (`broker._classify`). A source
+    whose registration reads one is not read, nor counted among those past, unless its
+    engine's operations each name their own mode (`engines.op_mode_engines`)."""
     if reach.unreadable or reach.org != org:
         return [], 0
     namespaces = await sources.ready_namespaces(org, limit=_NAMESPACES_MAX)
     verdicts = await bounded_gather(_REACH_READS, (reach.admits(ns) for ns in namespaces))
     admitted = [ns for ns, ok in zip(namespaces, verdicts, strict=True) if ok is True]
+    narrowed = reach.narrowed
     heads, total = await sources.ready_heads(
-        org, admitted, limit=_HEADS_MAX, skip_modes=sorted(PERSON_MODES) if reach.narrowed else ()
+        org,
+        admitted,
+        limit=_HEADS_MAX,
+        skip_modes=sorted(PERSON_MODES) if narrowed else (),
+        keep_engines=engines.op_mode_engines() if narrowed else (),
     )
     keys = [(str(h["namespace"]), str(h["source_name"]), str(h["active_spec"])) for h in heads]
     active = await spec_store.active_operations(org, keys)
@@ -1903,6 +1911,9 @@ async def _candidates(org: str, reach: LiveReach) -> tuple[list[_Source], int]:
         ops: list[_Candidate] = []
         for a in active.get((ns, name), ()):
             op = a.operation
+            # The registrations read are of no person's mode, or their operations name one.
+            if narrowed and op.credential_mode in PERSON_MODES:
+                continue
             seen = audiences.get((ns, op.audience))
             if seen is None:
                 seen = audiences[(ns, op.audience)] = (

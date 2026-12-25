@@ -45,13 +45,12 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     """The store client and the real operations, admin routes, sign-in pages and token
     endpoint on a server at `ORIGIN` that requires a token, signs people in with a password
     and has delegation on."""
-    from fastapi import FastAPI
-
     from server.auth import oauth, revocation
     from server.auth.context import set_current_auth
     from server.identity.app.admin_account_routes import router as admin_router
     from server.settings import settings
     from server.transport import http as http_transport
+    from server.transport.request_scope import HTTPApplication
 
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "public_base_url", ORIGIN)
@@ -62,7 +61,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     set_query_tag("test.delegation_consent")
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         app.include_router(http_transport.build_router())
         app.include_router(admin_router)
         oauth.attach(app)

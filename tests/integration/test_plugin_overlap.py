@@ -30,6 +30,10 @@ import pytest
 from tests.integration._eventually import overrides_adopted_sync
 from tests.integration._resources import ch_target, unique_org
 
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
+
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs"
 NAMESPACE = "overlap"

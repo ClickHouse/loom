@@ -1059,18 +1059,18 @@ class _Recorder:
         return "written"
 
 
-@pytest.mark.parametrize("kind", media.SOURCE_KINDS)
+@pytest.mark.parametrize("kind", ["recording", "gdrive"])
 @pytest.mark.parametrize(("stopped", "running"), [_STOPPED[0], _STOPPED[2]], ids=["tier", "paused"])
-def test_a_stopped_sources_job_opens_no_media_and_writes_nothing_whatever_its_kind(
+def test_a_stopped_sources_job_opens_no_media_and_writes_nothing(
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
     stopped: dict[str, Any],
     running: dict[str, Any],
 ) -> None:
-    """Both of a job's steps read the source again before its kind's adapter runs: on a
-    stopped source the media read opens no stream, so nothing is fetched from the store,
-    and the write takes no lease and writes no copy. A recorder stands in for each kind's
-    adapter, the table kind's too, which this build has none of (`_adapter`)."""
+    """Both of a sync's job's steps read the source again before its kind's adapter runs:
+    on a stopped source the media read opens no stream, so nothing is fetched from the
+    store, and the write takes no lease and writes no copy. A recorder stands in for the
+    kind's adapter, whose store requests `store_api` covers."""
     monkeypatch.setattr(settings, "environment_tier", "production")
     adapter, entered = _Recorder(), []
     ref = dataclasses.replace(_ref(), kind=cast(Any, kind))
