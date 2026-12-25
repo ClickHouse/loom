@@ -189,10 +189,11 @@ identities, not a current lifecycle participant whose context was lost.
 ## Rebuild staging
 
 The rebuild inventory accounts for all known live vector columns. History vectors
-are preserved; caches and derived code prefixes have separate actions. The index
-table `chunk_vectors` has the `derive_index` action: its rows are copies of `chunks`
-vectors under a vector index of one width, so it gets no staging copy and no prepared
-table, and [publication](#publication-primitives) empties it. Unknown
+are preserved; caches and derived code prefixes have separate actions. The document
+graph tables, `chunk_vectors` and `chunk_vectors_2` to `_4`, have the `derive_index`
+action: their rows are copies of `chunks` vectors under a vector index of one width, so
+they get no staging copy and no prepared table, and
+[publication](#publication-primitives) empties them. Unknown
 vector surfaces fail the preflight instead of being silently omitted.
 
 The implemented staging primitives require an exclusive coordinator lease and
@@ -338,8 +339,8 @@ identity check guards the resume.
 
 After the last replacement table is live and before the views are re-created,
 publication resets the `derive_index` surface
-(`server/insights/store/provider_index.py`). `chunk_vectors` is truncated when it holds
-rows; the statement carries `max_table_size_to_drop = 0`, so the server's table-size
+(`server/insights/store/provider_index.py`). Each document graph table is truncated
+when it holds rows; the statement carries `max_table_size_to_drop = 0`, so the server's table-size
 limit does not refuse it. Its index is dropped and declared again when the declared
 dimension or quantization differs from the active model's width
 ([the index table](clickhouse.md#where-there-is-a-vector-index-and-why-not-elsewhere)),

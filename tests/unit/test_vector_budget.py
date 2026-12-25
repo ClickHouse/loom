@@ -433,8 +433,8 @@ async def test_an_unread_part_count_raises() -> None:
 def test_every_index_spec_is_counted_by_the_budget() -> None:
     """Every `IndexSpec(...)` constructed under server/ is in `INDEX_SPECS`, whose
     graphs the budget sums: the document and memory indexes, and the one constructor of
-    the class indexes (`classes.CLASS_INDEXES`). Its table and its staging table are
-    ones the schema declares an index on."""
+    the class indexes (`classes.CLASS_INDEXES`). Its graph tables and its staging table
+    are ones the schema declares an index on."""
     built = Counter()
     for path in sorted((ROOT / "server").rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text())):
@@ -446,7 +446,11 @@ def test_every_index_spec_is_counted_by_the_budget() -> None:
         "server/core/vectors/index/classes.py": 1,
     }
     assert INDEX_SPECS == (DOCUMENT_INDEX, MEMORY_INDEX, *CLASS_INDEXES.values())
-    names = (*(s.index_name for s in INDEX_SPECS), *(s.staging_name for s in INDEX_SPECS))
+    names = (
+        *(s.index_name for s in INDEX_SPECS),
+        *(s.staging_name for s in INDEX_SPECS),
+        *(t.removeprefix("loom.") for s in INDEX_SPECS for t in s.tables[1:]),
+    )
     assert sorted(names) == sorted(INDEX_TABLES)
 
 

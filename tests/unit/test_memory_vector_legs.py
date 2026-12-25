@@ -115,9 +115,9 @@ class _WalkCH:
         self.filled.append(sql)
 
 
-@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("table", [repo._INDEX, repo._STAGING])
 async def test_a_fill_takes_the_legs_its_count_took_when_the_gate_opens_between(
-    monkeypatch: pytest.MonkeyPatch, staged: bool
+    monkeypatch: pytest.MonkeyPatch, table: str
 ) -> None:
     """The key leg's gate opens between a batch's count and its fill: the fill copies the
     value leg the count saw, not a batch of both legs that could leave value rows out as
@@ -130,11 +130,11 @@ async def test_a_fill_takes_the_legs_its_count_took_when_the_gate_opens_between(
     monkeypatch.setattr(repo, "key_leg", key_leg)
     ch = _WalkCH(lacking=3)
     span = {"model": MODEL, "dim": WIDTH, "after": "", "upto": '["private","a","u","s","k"]'}
-    assert await repo.missing("o", "n", **span, staged=staged, ch=ch) == 3  # type: ignore[arg-type]
-    await repo.fill("o", "n", **span, rows=9, staged=staged, ch=ch)  # type: ignore[arg-type]
-    await repo.fill("o", "n", **span, rows=9, staged=staged, ch=ch)  # type: ignore[arg-type]
-    value_fill = repo._VALUE_READS[staged].fill
-    assert ch.filled == [value_fill, repo._BUILD_READS[staged].fill]
+    assert await repo.missing("o", "n", **span, table=table, ch=ch) == 3  # type: ignore[arg-type]
+    await repo.fill("o", "n", **span, rows=9, table=table, ch=ch)  # type: ignore[arg-type]
+    await repo.fill("o", "n", **span, rows=9, table=table, ch=ch)  # type: ignore[arg-type]
+    value_fill = repo._VALUE_READS[table].fill
+    assert ch.filled == [value_fill, repo._BUILD_READS[table].fill]
 
 
 def test_a_key_names_its_leg_and_a_sample_of_six_values_starts_again() -> None:

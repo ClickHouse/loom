@@ -489,7 +489,7 @@ async def _run_docs(
         "user_id" if user_id else "namespace",
         scope,
         keys,
-        skip=("loom.chunk_vectors",),
+        skip=steps_held.GRAPH_TABLES,
         spellings=spellings,
     )
     released = {uri for _, uri in keys.filter.docs}

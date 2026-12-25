@@ -1,7 +1,7 @@
 """The build of each namespace's memory vector index: core's build
 (`server/core/vectors/index/build.py`) over the statements of
 `server/memory/store/vector_index.py`, with the erasure steps, the embedder, the audit
-log and the worker's pass context as its hooks.
+log, the worker's pass context and the namespace's retention as its hooks.
 
 A namespace gets an index when its `method` row says `hnsw`; nothing here writes that
 row, but for the rows a build of the index that chose its own namespaces wrote in the
@@ -20,6 +20,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
+from server.identity.app import retention_stamp
 from server.memory.domain import vector_index as memory_index
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 from server.memory.store import vector_index as repo
@@ -43,6 +44,7 @@ HOOKS = build.BuildHooks(
     note_failure=pass_context.note_failure,
     resume_cursor=pass_context.resume_cursor,
     set_cursor=pass_context.set_cursor,
+    expiry_days=retention_stamp.index_ttl_days,
 )
 MEMORY = build.Plane(
     MEMORY_INDEX,

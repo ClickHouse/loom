@@ -8,7 +8,7 @@ sentence names the caller's own namespace and its own figures only, and of the m
 budget only the setting the index would pass.
 
 Fail closed: a fact that could not be read (the fleet, a ClickHouse replica's version,
-the vector index memory budget) refuses `hnsw`.
+the vector index memory budget, the index tables' part counts) refuses `hnsw`.
 
 Pure: no I/O.
 """
@@ -20,7 +20,12 @@ from collections.abc import Sequence
 from typing import Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
-from server.settings import VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING
+from server.settings import (
+    VECTOR_BUILDS_SETTING,
+    VECTOR_ORG_BUILDS_SETTING,
+    VECTOR_ORG_PARTS_SETTING,
+    VECTOR_PART_BUDGET_SETTING,
+)
 
 Method = Literal["brute_force", "hnsw"]
 State = Literal["off", "building", "ready", "failed"]
@@ -54,15 +59,22 @@ RESERVED: Final = (
     "This namespace is an access mirror or a code store, which Loom keeps for its own "
     "rows. It takes no index."
 )
-RETENTION: Final = (
-    "A chunk retention applies to this namespace. The index table has no expiry, so a "
-    "vector would outlive its chunk."
-)
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 BUDGET_REFUSAL: Final = (
     "This index needs about {size} of vector index memory, more than {setting} leaves free "
     "for it. Ask a platform admin to raise {setting}, or free memory by setting another "
     "namespace to brute_force."
+)
+PARTS_UNREAD: Final = "The active parts of the vector index tables could not be read."
+PART_BUDGET_REFUSAL: Final = (
+    "Every index table of this class is at its part budget ({budget:,} active parts). Ask "
+    "a platform admin to raise vector_index_part_budget, or set another namespace to "
+    "brute_force."
+)
+ORG_PARTS_REFUSAL: Final = (
+    "Your organization holds its share of this class's index parts "
+    "(vector_index_parts_per_org_max is {share}). Ask a platform admin to raise it, or set "
+    "another of your namespaces to brute_force."
 )
 
 # One sentence for each reason a search that sets only its query does not read the index;
@@ -183,6 +195,13 @@ HELD_FOR_SLOT: Final = (
     "for a free slot under {limit}. Searches use brute force until it is ready."
 )
 _SLOT_SETTINGS: Final = frozenset({VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING})
+# A build held before it is placed: every index table it could take is at the part
+# budget, or at the org's share of it.
+HELD_FOR_PARTS: Final = (
+    "The build is held: every index table it could be placed in is at {limit}. Searches "
+    "use brute force until a table has room or the limit is raised."
+)
+_PART_SETTINGS: Final = frozenset({VECTOR_PART_BUDGET_SETTING, VECTOR_ORG_PARTS_SETTING})
 
 
 def detail(reason: str, limit: str = "") -> str:
@@ -192,6 +211,8 @@ def detail(reason: str, limit: str = "") -> str:
         return HELD_UNNAMED
     if reason == vi.HELD and limit in _SLOT_SETTINGS:
         return HELD_FOR_SLOT.format(limit=limit)
+    if reason == vi.HELD and limit in _PART_SETTINGS:
+        return HELD_FOR_PARTS.format(limit=limit)
     return DETAIL.get(reason, "").format(limit=limit)
 
 
@@ -214,14 +235,20 @@ class Facts(NamedTuple):
     clickhouse_version: str | None
     clickhouse_refusal: str
     chunks_live: int
-    # A chunk retention applies to the namespace: the deployment's or its own.
-    retention: bool
     # The loaded bytes this namespace's index would take.
     memory_bytes: int
     # The setting that index's graph would pass in the memory budget: the budget or the
     # org's share, '' when it fits (the builds in flight are no refusal), None when the
     # budget could not be read.
     budget_refusal: str | None
+    # The setting a new placement of the namespace's index would be held behind:
+    # vector_index_part_budget or vector_index_parts_per_org_max, '' when a table has
+    # room or the namespace keeps the table it is in, None when the parts could not be
+    # read.
+    part_refusal: str | None = ""
+    # vector_index_part_budget and vector_index_parts_per_org_max, for the sentence.
+    part_budget: int = 0
+    parts_share: float = 1.0
 
 
 def size(count: int) -> str:
@@ -237,8 +264,8 @@ def size(count: int) -> str:
 def refusal(facts: Facts) -> str:
     """Why `hnsw` may not be set for the namespace now, as one sentence; '' when it
     may. The first reason that holds, in this order: indexes are off, the fleet, the
-    ClickHouse release, a reserved name, the namespace's size, a retention, the memory
-    budget."""
+    ClickHouse release, a reserved name, the namespace's size, the memory budget, the
+    part budget."""
     if facts.switched_off:
         return DISABLED
     if not facts.fleet_ready:
@@ -254,12 +281,16 @@ def refusal(facts: Facts) -> str:
             f"This namespace has {facts.chunks_live:,} chunks. The index is offered "
             f"from {facts.min_chunks:,}."
         )
-    if facts.retention:
-        return RETENTION
     if facts.budget_refusal is None:
         return BUDGET_UNREAD
     if facts.budget_refusal:
         return BUDGET_REFUSAL.format(size=size(facts.memory_bytes), setting=facts.budget_refusal)
+    if facts.part_refusal is None:
+        return PARTS_UNREAD
+    if facts.part_refusal == VECTOR_ORG_PARTS_SETTING:
+        return ORG_PARTS_REFUSAL.format(share=facts.parts_share)
+    if facts.part_refusal:
+        return PART_BUDGET_REFUSAL.format(budget=facts.part_budget)
     return ""
 
 

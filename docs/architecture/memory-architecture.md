@@ -2765,7 +2765,8 @@ statement that read a chunk before `chunks.supersede` ended would otherwise writ
 postings after the delete. With no fill that recent, it does not wait.
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
-scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
+scope's rows of the document graph tables (`loom.chunk_vectors` and the three a
+namespace's index can be placed in instead) by dropping partitions: those of
 the named namespaces, or, for a user, those of every namespace that holds a row of the
 user. A row of another user that leaves with such a partition is a copy of a vector
 `loom.chunks` still holds ([Deletes and mutations](clickhouse.md#deletes-and-mutations)).
@@ -2791,8 +2792,8 @@ namespace's state rows, which the census lists
 under `STEP_ONLY_TABLES`. A write that finds its document erased, whether an add, a
 move or a restore, withdraws its chunks and reads the state again, since index rows the
 write inserted first may remain: it writes a `reset` for the namespace when the
-namespace has an index, and drops the namespace's partitions of `loom.chunk_vectors`
-when it has none, as after the erasure of the namespace itself. After such a drop it
+namespace has an index, and drops the namespace's partitions of every document graph
+table when it has none, as after the erasure of the namespace itself. After such a drop it
 reads the state once more, and writes the `reset` when the namespace has an index by
 then. A namespace whose method was turned off and whose index the build has still to
 drop keeps its partitions for that drop, which waits until no search reads the index.

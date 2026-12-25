@@ -126,7 +126,7 @@ def test_compute_alters_per_namespace_override_uses_multiif() -> None:
         ],
     )
     # Namespace retention leaves the audit table alone.
-    assert len(out) == 10
+    assert len(out) == 15
     event_alter = next(s for t, s, _ in out if t.table == "loom.agent_events")
     assert "multiIf" in event_alter
     assert "org = 'clickhouse'" in event_alter
@@ -235,6 +235,11 @@ def test_namespace_retention_preserves_audit_rows() -> None:
     assert tables == [
         "loom.agent_events",
         "loom.agent_events_private",
+        "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
+        "loom.chunk_vectors_staging",
         "loom.chunks",
         "loom.conversations",
         "loom.documents",
@@ -322,7 +327,7 @@ async def test_apply_uses_provided_overrides_without_ch_query() -> None:
 
 @pytest.mark.asyncio
 async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
-    """Namespace retention applies to ten tables and leaves audit rows alone."""
+    """Namespace retention applies to fifteen tables and leaves audit rows alone."""
     ch = _DiffCH({})
     n = await retention_overrides.apply(
         _FakeSettings(),
@@ -332,7 +337,7 @@ async def test_apply_per_namespace_emits_alters_for_all_tables() -> None:
         ],
         leader=True,
     )
-    assert n == 10
+    assert n == 15
 
 
 @pytest.mark.asyncio
@@ -685,16 +690,25 @@ def test_reconcile_worker_is_registered_by_default(monkeypatch: pytest.MonkeyPat
     assert "retention_reconcile" in names
 
 
-# The history and the memory index's copies, which no warm tier takes.
-_UNTIERED = ("loom.memory_versions", "loom.memory_vectors", "loom.memory_vectors_staging")
+# The history and the index tables' copies, which no warm tier takes.
+_UNTIERED = (
+    "loom.memory_versions",
+    "loom.memory_vectors",
+    "loom.memory_vectors_staging",
+    "loom.chunk_vectors",
+    "loom.chunk_vectors_2",
+    "loom.chunk_vectors_3",
+    "loom.chunk_vectors_4",
+    "loom.chunk_vectors_staging",
+)
 
 
 def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> None:
     """Each setting pair reaches exactly its managed physical tables; both event
     streams share the agent-events retention and tiering settings, both receipt stores
-    the receipts' window, a key's version history follows the memory window and the
-    memory vector index the search documents' window, neither with a warm tier. By
-    default only the receipts expire."""
+    the receipts' window, a key's version history follows the memory window, the memory
+    vector index the search documents' window and the document vector index the chunks'
+    window, none with a warm tier. By default only the receipts expire."""
     from server.settings import Settings
 
     assert [t.table for t, _, _ in retention_overrides.compute_alters(Settings())] == [
@@ -706,6 +720,11 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
         "memory_versions": "memory",
         "memory_vectors": "memory_embeddings",
         "memory_vectors_staging": "memory_embeddings",
+        "chunk_vectors": "chunks",
+        "chunk_vectors_2": "chunks",
+        "chunk_vectors_3": "chunks",
+        "chunk_vectors_4": "chunks",
+        "chunk_vectors_staging": "chunks",
         "read_receipts_private": "read_receipts",
     }
     for target in retention_overrides.TARGETS:
@@ -723,6 +742,14 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
                 "loom.memory_vectors_staging",
             ],
             "read_receipts": ["loom.read_receipts", "loom.read_receipts_private"],
+            "chunks": [
+                "loom.chunks",
+                "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
+                "loom.chunk_vectors_staging",
+            ],
         }.get(source, [target.table])
         assert [t.table for t, _, _ in plan] == expected
         assert all(p["retention_global"] == 30 for _, _, p in plan)

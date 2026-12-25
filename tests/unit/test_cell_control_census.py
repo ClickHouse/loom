@@ -235,9 +235,23 @@ GENERIC_SQL_EXCLUSIONS = {
     # The chunks table's merge exclusion of its two text indexes (`loom.chunks`).
     "server/core/schema/chunks_text_index_merges.py": {("statement", "ALTER TABLE", "{TABLE}"): 1},
     "server/core/vectors/index/state.py": {
-        ("sql", "INSERT INTO", "{t}"): 5,
+        ("sql", "INSERT INTO", "{t}"): 6,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
+    # A vector index's own tables: the build's graph build in the staging table and its
+    # swap into a graph table, and the stores' fills and copies into a graph table or the
+    # staging table, each named from the spec's tables.
+    "server/core/vectors/index/staging.py": {
+        ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
+        ("replace_sql", "ALTER TABLE", "{table}"): 1,
+    },
+    "server/knowledge/store/vector_index.py": {
+        ("_copy_revision", "INSERT INTO", "{table}"): 1,
+        ("_copy_revisions", "INSERT INTO", "{table}"): 1,
+        ("_fill_versions", "INSERT INTO", "{table}"): 1,
+        ("_fill", "INSERT INTO", "{table}"): 1,
+    },
+    "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/pg_memory.py": {

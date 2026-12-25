@@ -135,7 +135,7 @@ def test_a_staging_partition_takes_its_graphs_by_the_mutation_and_then_moves_in(
     (older,) = ch.run(staging.MATERIALIZE_STATE, **later, pid=pids["docs"])
     assert older["ids"] == []
 
-    ch.run(staging.replace_sql(DOCUMENT_INDEX), pid=pids["docs"])
+    ch.run(staging.replace_sql(DOCUMENT_INDEX, DOCUMENT_INDEX.index_table), pid=pids["docs"])
 
     assert [int(r["n"]) for r in ch.run(_INDEX_ROWS, ns="docs")] == [4]
     assert [int(r["n"]) for r in ch.run(_INDEX_ROWS, ns="other")] == [0]

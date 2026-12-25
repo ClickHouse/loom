@@ -179,6 +179,8 @@ def _show_status(out: dict[str, Any]) -> None:
             f"{size(out['index_bytes'])} on disk, {size(out['memory_bytes'])} loaded"
             f"{_COUNTED_BY.get(out.get('memory_counted_by') or '', '')}."
         )
+        if table := _table_line(out):
+            lines.append(table)
         if out["checked_recall"] is not None:
             lines.append(
                 f"Checked recall@10 on this namespace's own chunks: {out['checked_recall']:.3f} "
@@ -187,6 +189,19 @@ def _show_status(out: dict[str, Any]) -> None:
     lines += [_replica_line(r) for r in out.get("replicas") or []]
     lines += threshold_line(out)
     print("\n".join(lines + _trade(out) + _class_defaults(out)))
+
+
+def _table_line(out: dict[str, Any]) -> str:
+    """The index table the namespace's index is in, with its active parts against the
+    part budget where the server reports them (to a platform admin); '' when it names
+    no table, as a server one release behind does not."""
+    table, figures = out.get("table"), out.get("part_budget")
+    if not figures:
+        return f"Index table: {table}." if table else ""
+    held = f"{figures['parts']:,} of {figures['budget']:,} parts"
+    if table:
+        return f"Index table: {table} ({held})."
+    return f"Index table: not placed yet; {figures['table']} holds {held}."
 
 
 def _replica_line(replica: dict[str, Any]) -> str:

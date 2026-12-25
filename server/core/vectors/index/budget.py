@@ -26,9 +26,12 @@ the builds in flight at once, for a caller that begins a build itself; the set o
 `refusal` alone, since a build that waits for a slot is no refusal. `refusal` receives
 three sums of the ready graphs' figures a spec, never a row of each namespace.
 
-The part counts (`part_room`) answer whether more active parts fit one index table
-within `vector_index_part_budget` and, on a managed service, the whole service. No
-build of this release allocates parts by them.
+The part counts answer whether more active parts fit one index table within
+`vector_index_part_budget` and, on a managed service, the whole service (`part_room`),
+how many parts one org's partitions hold in a graph table (`org_parts`), and which
+graph table a new build is placed in (`server/core/vectors/index/placement.py`). A
+table read at 80% of the part budget or more is logged once a process
+(`table_parts`). No insert reads them: a write is never refused for the part budget.
 
 Fail closed: a budget or a part count that cannot be read raises, and the caller builds
 nothing.
@@ -112,6 +115,17 @@ PARTS = (
     "WHERE database = currentDatabase() AND table = {table:String} AND active"
 )
 SERVICE_PARTS = "SELECT count() AS parts FROM system.parts WHERE active"
+# The active parts of a graph table that hold an org's partitions: each partition is
+# one (org, namespace, model), so the parts of the org's partition ids are its own.
+# `<graph>` is a graph table a class names (`classes.CLASS_TABLES`), never a request's.
+ORG_PARTS = (
+    "SELECT count() AS parts FROM system.parts WHERE database = currentDatabase() "
+    "AND table = {table:String} AND active AND partition_id IN "
+    "(SELECT DISTINCT _partition_id FROM <graph> WHERE org = {org:String})"
+)
+# The share of vector_index_part_budget at which a graph table is logged as near it.
+# not a setting: the alert on the parts gauge uses the same share
+PARTS_NEAR_SHARE: Final = 0.8
 
 # A graph's place in the budget: (index table, org, namespace).
 GraphKey = tuple[str, str, str]
@@ -440,6 +454,48 @@ def service_part_budget() -> int:
     return settings.vector_index_part_budget * MANAGED_TABLES
 
 
+def graph_table(table: str) -> str:
+    """`table` when a vector class names it a graph table (`loom.`-qualified, as
+    `CLASS_TABLES` names it); raises ValueError before any statement names another."""
+    if not any(table in entry.graph for entries in CLASS_TABLES.values() for entry in entries):
+        raise ValueError("not a graph table of a vector class")
+    return table
+
+
+# The graph tables this process last read at or past `PARTS_NEAR_SHARE` of the budget: a
+# table is logged once when it crosses it, and again only after it fell back under.
+_NEAR: set[str] = set()
+
+
+async def table_parts(table: str, *, ch: _CHClient | None = None) -> int:
+    """The active parts of the graph table `table` (`parts_used`). The first read at or
+    past `PARTS_NEAR_SHARE` of vector_index_part_budget logs a warning naming the table,
+    its parts and the budget. Raises when unread."""
+    parts = await parts_used(graph_table(table).removeprefix("loom."), ch=ch)
+    limit = settings.vector_index_part_budget
+    if parts < PARTS_NEAR_SHARE * limit:
+        _NEAR.discard(table)
+    elif table not in _NEAR:
+        _NEAR.add(table)
+        log.warning(
+            "vector index table %s near its part budget: %s of %s active parts",
+            table,
+            parts,
+            limit,
+        )
+    return parts
+
+
+async def org_parts(table: str, org: str, *, ch: _CHClient | None = None) -> int:
+    """The active parts of the graph table `table` that hold the org's partitions.
+    Raises when unread."""
+    sql = ORG_PARTS.replace("<graph>", graph_table(table))
+    row = await (ch or _default_client()).query_one(
+        sql, {"table": table.removeprefix("loom."), "org": org}
+    )
+    return int((row or {}).get("parts") or 0)
+
+
 async def part_room(table: str, extra: int, *, ch: _CHClient | None = None) -> str | None:
     """None when `extra` more active parts fit `table` within vector_index_part_budget
     and, on a managed service, the service within `service_part_budget()`; else the
@@ -497,3 +553,4 @@ def reset_levels() -> None:
         _DISAGREED.clear()
     global _managed
     _managed = None
+    _NEAR.clear()

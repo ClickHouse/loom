@@ -33,7 +33,9 @@ cannot read them reads no index.
 
 `request_reset`, `request_reset_every_index` and `request_restore_reset` are the writers
 of the `reset` slot, `request_purge` of the `purge` slot and `request_purge_within` of the
-`purge_due` slot.
+`purge_due` slot. The index build writes the `build` slot, and the table slot once, when
+it places a namespace's index in one of its class's graph tables (`write_table`); a
+write copies its index rows into the table that slot names (`placed_tables`).
 
 With the vector index memory budget at 0 every index is turned off for the deployment:
 every org reads as having no indexed namespace (`budget.switched_off`), and no state
@@ -223,6 +225,11 @@ class StateSql(NamedTuple):
     # `due_at` still to come when sooner, on ClickHouse's clock, so a writer that read
     # the state before another wrote a sooner close never pushes that window later.
     write_purge_due: str
+    # The table slot of every namespace of the deployment that holds one
+    # (`IndexSpec.table_slot`), and the namespace's row of it, newer than the one it
+    # holds.
+    table_slots: str
+    write_table: str
 
 
 @functools.cache
@@ -331,6 +338,15 @@ def sql(spec: IndexSpec) -> StateSql:
             "JSONExtractString(argMax(detail, written_at), 'due_at'), 3, 'UTC') AS held_due "
             f"FROM {t} FINAL "
             f"WHERE org = {{org:String}} AND namespace = {{ns:String}} AND slot = '{PURGE_DUE}')"
+        ),
+        table_slots=(
+            f"SELECT org, namespace, value FROM {t} FINAL WHERE slot = '{spec.table_slot}' "
+            "ORDER BY org, namespace"
+        ),
+        write_table=(
+            f"INSERT INTO {t} {_STATE_COLUMNS} "
+            f"SELECT {{org:String}}, {{ns:String}}, '{spec.table_slot}', {{value:String}}, "
+            f"'{{}}', {{actor:String}}, {NEXT_VERSION} " + newest.replace("<slot>", spec.table_slot)
         ),
     )
 
@@ -582,6 +598,44 @@ async def write_report_slots(
     )
 
 
+async def table_slots(
+    spec: IndexSpec, *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], str]:
+    """The value of the table slot (`IndexSpec.table_slot`) of every namespace of the
+    deployment that holds one, by (org, namespace): the graph table its index was
+    placed in. A namespace with no row is absent; its index is in `spec.index_table`."""
+    if in_postgres(spec):
+        rows, _now_ms = await pg_state.read_slots((spec.table_slot,))
+    else:
+        rows = await (ch or _default_client()).query_all(sql(spec).table_slots)
+    return {(str(r["org"]), str(r["namespace"])): str(r["value"] or "") for r in rows}
+
+
+async def write_table(
+    spec: IndexSpec,
+    org: str,
+    namespace: str,
+    table: str,
+    *,
+    actor: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """The namespace's table slot row naming `table`, newer than the one it holds; none
+    for a derived shadow (`_refuse_shadow`). Only the index build writes it, once, when
+    it places a namespace's index (`server/core/vectors/index/placement.py`)."""
+    _refuse_shadow(namespace)
+    if table not in spec.tables:
+        raise ValueError(f"{table} is no graph table of {spec.index_name}")
+    if in_postgres(spec):
+        await pg_state.write_table(org, namespace, table, actor=actor)
+        return
+    await (ch or _default_client()).execute(
+        sql(spec).write_table,
+        params={"org": org, "ns": namespace, "value": table, "actor": actor},
+        settings=STATE_WRITE_SETTINGS,
+    )
+
+
 def _refuse_shadow(namespace: str) -> None:
     """A derived shadow is searched by scan and never indexed: with no state, no index
     copy holds one of its rows, so none mixes into its target's index."""
@@ -749,6 +803,21 @@ async def index_targets(spec: IndexSpec, org: str) -> dict[str, tuple[str, int]]
         return {}
     state = await _state(spec, org)
     return {} if state is None else build_targets(state.rows)
+
+
+async def placed_tables(spec: IndexSpec, org: str) -> dict[str, str]:
+    """The graph table each namespace of `org` takes its index rows in, from the kept
+    state: the table its table slot names (`IndexSpec.table_of`), for each namespace
+    that holds the row. A namespace that holds none, or an org whose state cannot be
+    read, takes them in `spec.index_table`."""
+    state = await _state(spec, org)
+    if state is None:
+        return {}
+    return {
+        str(r.get("namespace") or ""): spec.table_of(str(r.get("value") or ""))
+        for r in state.rows
+        if r.get("slot") == spec.table_slot
+    }
 
 
 async def index_width(spec: IndexSpec, org: str) -> int:

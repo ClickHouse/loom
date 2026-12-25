@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -136,6 +137,18 @@ def test_each_slot_has_its_writers() -> None:
         or re.search(r"""insert\(\s*["']loom\.chunk_vector_state["']""", text)
     }
     assert writing == {PG_STORE}
+    # The table slot, which names the graph table a namespace's index was placed in: the
+    # placement alone writes it, through core's state module.
+    call = re.compile(r"(?<![\w.])(?:\w+\.)*write_table\(")
+    assert {
+        path
+        for path, text in sources.items()
+        if any(
+            call.search(line) and not line.lstrip().startswith(("async def ", "def "))
+            for line in text.splitlines()
+        )
+    } == {"server/core/vectors/index/placement.py", STORE}
+    assert DOCUMENT_INDEX.table_slot == pg_state.TABLE_SLOT == "table/documents"
     inserts = {
         S.write_method: vi.METHOD,
         S.write_reset: vi.RESET,
@@ -143,6 +156,7 @@ def test_each_slot_has_its_writers() -> None:
         S.write_build: vi.BUILD,
         S.write_purge: vi.PURGE,
         S.write_purge_due: vi.PURGE_DUE,
+        S.write_table: DOCUMENT_INDEX.table_slot,
     }
     assert all(s.startswith("INSERT INTO loom.chunk_vector_state ") for s in inserts)
     assert len(inserts) == (ROOT / STORE).read_text().count('f"INSERT INTO {t} ')
@@ -162,6 +176,7 @@ def test_each_slot_has_its_writers() -> None:
         pg_state.WRITE_BUILD: vi.BUILD,
         pg_state.WRITE_PURGE: vi.PURGE,
         pg_state.WRITE_PURGE_DUE: vi.PURGE_DUE,
+        pg_state.WRITE_TABLE: pg_state.TABLE_SLOT,
     }
     statements = {
         v
@@ -364,12 +379,18 @@ def test_a_state_write_names_every_column_of_the_table() -> None:
 
 
 def test_the_index_columns_are_listed_once() -> None:
-    """The batch insert and the two statements that copy inside ClickHouse name the
-    same columns, in the table's order."""
-    assert repo._INDEX_COLUMNS == f"({', '.join(docs.INDEX_COLUMNS)})"
-    assert list(docs.INDEX_COLUMNS) == column_names("chunk_vectors")
-    for statement in (repo.COPY_REVISION, repo.FILL_VERSIONS):
-        assert statement.startswith(f"INSERT INTO loom.chunk_vectors {repo._INDEX_COLUMNS} ")
+    """The batch insert and the statements that copy inside ClickHouse name the same
+    columns, in the table's order, the copies with the retention stamps after them: a
+    copy within a namespace copies them, a revision copy gives them."""
+    stamped = [*docs.INDEX_COLUMNS, *STAMP_COLUMNS]
+    assert stamped == column_names("chunk_vectors") and docs.INDEX_COLUMNS[-1] == "created_at"
+    assert repo._COPIED == ", ".join(stamped)
+    copies = (repo.FILL_VERSIONS, repo.FILL_VERSIONS_UNEXPIRED)
+    given = (repo.COPY_REVISION, repo.COPY_REVISION_SHOWN, repo.COPY_REVISIONS)
+    for statement in (*copies, *given):
+        assert statement.startswith(f"INSERT INTO loom.chunk_vectors ({repo._COPIED}) ")
+    for statement in given:
+        assert f"embedding, {repo._GIVEN} FROM loom.chunks " in statement
 
 
 @needs_clickhouse

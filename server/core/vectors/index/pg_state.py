@@ -53,6 +53,7 @@ from server.core.vectors.index.domain import (
     REPORT_KINDS,
     RESET,
     SERVING,
+    TABLE,
     HeldBytes,
     IndexState,
     ReportSlot,
@@ -94,6 +95,10 @@ WRITE_REPORT_SLOTS = (
     + f"written_at = {_VERSION}"
 )
 WRITE_PURGE = _INSERT + f"VALUES ($1, $2, '{PURGE}', '', '{{}}', $3, {_NOW}) " + _REPLACE
+# The document index's table slot (`IndexSpec.table_slot`), whose row holds the graph
+# table the index build placed the namespace's index in, written once.
+TABLE_SLOT = f"{TABLE}/documents"
+WRITE_TABLE = _INSERT + f"VALUES ($1, $2, '{TABLE_SLOT}', $3, '{{}}', $4, {_NOW}) " + _REPLACE
 # The namespaces sorted in the key's byte order, whatever the database's collation.
 WRITE_RESET = (
     _INSERT
@@ -421,6 +426,13 @@ async def write_report_slots(rows: Sequence[ReportSlot], *, actor: str) -> None:
         _actor(actor),
         list(REPORT_KINDS),
     )
+
+
+async def write_table(org: str, namespace: str, table: str, *, actor: str) -> None:
+    """The namespace's table slot row, naming the graph table `table` and no detail."""
+    if pg.unstorable(org) or pg.unstorable(namespace):
+        return
+    await pg.execute(WRITE_TABLE, org, namespace, table, _actor(actor))
 
 
 async def write_purge(org: str, namespace: str, *, actor: str) -> None:

@@ -13005,8 +13005,34 @@ in ClickHouse as before.
      and the restart, `tests/unit/test_vector_staging_structure.py` that the gate names
      the migration that creates the tables, and the mixed-version gate does not check
      this rule.
+596. **A document index row carries its chunk's time and retention stamps, and expires
+     with it** (`401_vector_index_retention.sql`: `created_at` and the three stamps on
+     `loom.chunk_vectors` and `loom.chunk_vectors_staging`,
+     `materialize_ttl_recalculate_only` on those and on the memory index's tables, and
+     `ttl_only_drop_parts` on both staging tables; `IndexSpec.stamped_migration`): N
+     writes each index row with its chunk's `created_at` and stamps, and its retention
+     pass gives both tables the TTL of `loom.chunks` without the warm tier. N-1 writes
+     index rows without those columns, so a row it writes holds the time of its insert
+     and no stamp, and expires no earlier than its chunk. So a build N begins while
+     `loom.instances` holds a live process below migration 401 writes no `stamped` mark,
+     and once none is live N builds again, once, each ready index of a namespace whose
+     chunks expire that lacks the mark (the count's reason `unstamped`); its graph serves
+     until the new one moves in. N-1 refuses `hnsw` for a namespace whose chunks expire
+     and N does not: an index set through N during the rollout is built again that way.
+     N's audit builds an index again when it counts rows more than twice
+     `merge_with_ttl_timeout` past their expiry (the reason `expired`); N-1 counts none,
+     and a walk N-1 left in a `build` row holds counts without `expired`, which N's walk
+     adds its own to. A rollback needs no step: N-1 neither reads nor writes the
+     columns, and the TTL stays on the index tables. N-1's retention pass has no target
+     for them, so while a release below this one reconciles retention, during the
+     rollout or after a rollback, a change to the chunk window reaches `loom.chunks` and
+     not the index tables: until N reconciles again, an index row can expire on the old
+     window before its chunk, and the hourly audit copies back what that drops.
+     `tests/unit/test_vector_index_worker.py` checks both rebuilds and a walk N-1 left,
+     `tests/unit/test_vector_index_retention.py` that the build names the migration that
+     adds the columns, and the mixed-version gate does not check this rule.
 
-596. **A search reads a graph only once every replica has loaded it** (no migration; the
+597. **A search reads a graph only once every replica has loaded it** (no migration; the
      `warm` key of a `build` row's `detail`; the live setting
      `vector_index_read_timeout_ms`, which replaces the fixed one-second graph read
      limit; `SEARCH_HOLD_SECONDS` from 31 s to 35.25 s): N's build pass warms each ready
@@ -13034,8 +13060,35 @@ in ClickHouse as before.
      read. `tests/unit/test_vector_index_warm.py` checks the hold against the setting's
      bound, `tests/unit/test_vector_index_worker.py` that a pass warms a row with no
      entries, and the mixed-version gate does not check this rule.
+598. **A document index is placed in one of four graph tables within a part budget**
+     (`408_chunk_vector_tables.sql`: `loom.chunk_vectors_2`, `_3` and `_4`, each with the
+     columns, keys and index of `loom.chunk_vectors`; `IndexSpec.tables_migration`; the
+     `table/documents` slot of `chunk_vector_state`; the live settings
+     `vector_index_tables_per_class` and `vector_index_parts_per_org_max`): N places a
+     namespace's index, when a build begins it from nothing, in the graph table with the
+     fewest active parts under `vector_index_part_budget`, records the table in the
+     namespace's `table/documents` slot, and its writers, build, searches, retention pass,
+     index sweep and erasure use that table. N-1 knows `loom.chunk_vectors` alone: it
+     neither writes, reads, expires nor erases a row of the other tables, and ignores the
+     slot. So while `loom.instances` holds a live process below migration 408, N offers
+     the first table alone and writes no slot row, and every index is where N-1 reads
+     it; once none is live, N places new indexes in the others, and an index already
+     placed, with or without a slot row, keeps its table. N holds a first build before it
+     starts while every table offered is at the part budget, and refuses `hnsw` with the
+     part budget's sentence; N-1 does neither, and a first build it begins during the
+     rollout goes to `loom.chunk_vectors`, as N's would. N names `table` and
+     `part_budget` in the vector search status, which N-1 does not answer. Before a
+     rollback, set `vector_index_tables_per_class` to `1`, set every namespace whose
+     status names another table than `chunk_vectors` to `brute_force`, wait until its
+     state reads `off`, which drops its partitions in every graph table, and keep it on
+     `brute_force` until every process runs N again: N-1 would search that namespace's
+     index in `loom.chunk_vectors`, and N, after it, in the table its slot names
+     ([rollback](../operations/upgrades.md#rollback)).
+     `tests/unit/test_vector_index_placement.py` checks the gate, that no slot is written
+     below it and that `IndexSpec.tables_migration` names the migration that creates the
+     tables, and the mixed-version gate does not check this rule.
 
-597. **A memory version's key row is written once every process runs the key leg's
+599. **A memory version's key row is written once every process runs the key leg's
      migration** (`396_memory_vector_key_leg.sql`: the column `leg` of
      `loom.memory_vectors` and `loom.memory_vectors_staging`;
      `vector_index.KEY_LEG_MIGRATION`): N writes a second index row of a memory version,
@@ -13056,7 +13109,7 @@ in ClickHouse as before.
      `tests/unit/test_memory_vector_legs.py` that it names the migration that adds the
      column, and the mixed-version gate does not check this rule.
 
-809. **The vector classes code, conversations, entities, tracker and other take a graph
+600. **The vector classes code, conversations, entities, tracker and other take a graph
      index** (`407_class_index_tables.sql`: `loom.<class>_hnsw`,
      `loom.<class>_hnsw_staging` and `loom.<class>_vector_state` for each;
      `classes.CLASS_INDEX_MIGRATION`, every class's `IndexSpec.migration` and

@@ -1,7 +1,9 @@
 """Every statement that makes a chunk live writes its index row first.
 
-A namespace whose document vector search method is `hnsw` has a row in
-`loom.chunk_vectors` for each live chunk of the serving model. A live chunk with no
+A namespace whose document vector search method is `hnsw` has a row in its graph table
+for each live chunk of the serving model: the one of the four document graph tables its
+index was placed in (`index_state.placed_tables`), `loom.chunk_vectors` before it is
+placed. A live chunk with no
 index row is a chunk no index search finds, so the order is fixed here, for the three
 ways a chunk becomes live: a batch insert, a copy (a move's, a re-flag's or a tag
 rewrite's) and a restore. The index row goes in first and its failure is the write's
@@ -17,6 +19,9 @@ A namespace with no method row costs one cached lookup and the chunk statement a
 A tag rewrite copies many documents' chunks in one statement (`copy_revisions`), and
 their index rows in one more. Retiring and deleting chunks write nothing to the index
 table.
+
+An index row carries its chunk's `created_at` and retention stamps, so the two expire
+together: a copy gives both statements one time and the target's stamps.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
@@ -34,6 +40,7 @@ from server.core.vectors.index import domain as index_domain
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
+from server.identity.app import retention_stamp
 from server.knowledge.domain import vector_index
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
@@ -69,22 +76,25 @@ async def insert_chunks(rows: list[ChunkInsertRow]) -> int:
     for), then the chunks."""
     if not rows:
         return 0
-    index_rows: list[dict[str, Any]] = []
+    by_table: dict[str, list[dict[str, Any]]] = {}
     # The org and namespace of the batch's own rows, never a caller's value.
     for org in sorted({r["org"] for r in rows}):
         namespaces = await index_state.indexed_namespaces(DOCUMENT_INDEX, org)
         if not namespaces:
             continue
-        index_rows += vector_index.index_rows(
+        placed = await index_state.placed_tables(DOCUMENT_INDEX, org)
+        for row in vector_index.index_rows(
             # A hidden chunk takes no index row (`vector_index._INDEXABLE`).
             (cast("dict[str, Any]", r) for r in rows if r["org"] == org and not r.get("hidden")),
             namespaces=namespaces,
             model=get_embedder().model_name,
             width=await index_state.index_width(DOCUMENT_INDEX, org),
-        )
-    if index_rows:
+        ):
+            table = placed.get(row["namespace"], DOCUMENT_INDEX.index_table)
+            by_table.setdefault(table, []).append(row)
+    for table, index_rows in sorted(by_table.items()):
         async with _index_write(index_rows[0]["namespace"]):
-            await vector_index_repo.insert_index_rows(index_rows)
+            await vector_index_repo.insert_index_rows(index_rows, table=table)
     return await chunks_repo.insert_chunks(rows)
 
 
@@ -103,7 +113,8 @@ async def copy_revision(
     """A move's copy of a document's chunks into `to_namespace`, or a revision's chunks
     re-flagged with `flags` (`chunks.copy_revision`), its index rows first when that
     namespace's method is `hnsw`. Whether every chunk landed."""
-    width = await _width_of_index(org, to_namespace)
+    stamp, created_at = await _copy_stamp(org, to_namespace)
+    width, table = await _index_of(org, to_namespace)
     if width:
         shown = (
             None
@@ -121,11 +132,11 @@ async def copy_revision(
                 to_version=to_version,
                 model=get_embedder().model_name,
                 dim=width,
+                stamp=stamp,
+                created_at=created_at,
                 shown=shown,
+                table=table,
             )
-    from server.identity.app import retention_stamp
-
-    stamp = (await retention_stamp.stamps({(org, to_namespace)}))[(org, to_namespace)]
     return await chunks_repo.copy_revision(
         org,
         namespace,
@@ -135,7 +146,8 @@ async def copy_revision(
         to_namespace=to_namespace,
         to_version=to_version,
         to_revision=to_revision,
-        stamp=(stamp.retention_days, stamp.org_retention_days, stamp.warm_days),
+        stamp=stamp,
+        created_at=created_at,
         flags=flags,
     )
 
@@ -148,43 +160,67 @@ async def copy_revisions(
     `hnsw`. Whether every chunk landed."""
     if not moves:
         return True
-    width = await _width_of_index(org, namespace)
+    stamp, created_at = await _copy_stamp(org, namespace)
+    width, table = await _index_of(org, namespace)
     if width:
         async with _index_write(namespace):
             await vector_index_repo.copy_revisions_rows(
-                org, namespace, moves, model=get_embedder().model_name, dim=width
+                org,
+                namespace,
+                moves,
+                model=get_embedder().model_name,
+                dim=width,
+                stamp=stamp,
+                created_at=created_at,
+                table=table,
             )
-    from server.identity.app import retention_stamp
-
-    stamp = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
     return await chunks_repo.copy_revisions(
-        org,
-        namespace,
-        moves,
-        stamp=(stamp.retention_days, stamp.org_retention_days, stamp.warm_days),
+        org, namespace, moves, stamp=stamp, created_at=created_at
     )
+
+
+async def _copy_stamp(org: str, namespace: str) -> tuple[tuple[int, int, int], datetime]:
+    """What a copy into `namespace` gives its chunks and their index rows: the
+    namespace's retention stamps (`retention_days`, `org_retention_days`, `warm_days`)
+    and one time, to the second, so the two rows cross their expiry together."""
+    found = (await retention_stamp.stamps({(org, namespace)}))[(org, namespace)]
+    stamp = (found.retention_days, found.org_retention_days, found.warm_days)
+    return stamp, naive_utc_now_seconds()
 
 
 async def unretire(
     org: str, namespace: str, source_uri: str, versions: Sequence[int], at: datetime
 ) -> None:
     """A restore's un-retirement of a document's ingestions (`restore.unretire`), their
-    index rows filled first when the namespace's method is `hnsw`."""
-    width = await _width_of_index(org, namespace)
+    index rows filled first when the namespace's method is `hnsw`: of the chunks not
+    past their expiry, as a build fills them."""
+    width, table = await _index_of(org, namespace)
     if width:
+        scope = (org, namespace)
+        days = await retention_stamp.index_ttl_days(table, {scope})
         async with _index_write(namespace):
             await vector_index_repo.fill_versions(
-                org, namespace, source_uri, versions, model=get_embedder().model_name, dim=width
+                org,
+                namespace,
+                source_uri,
+                versions,
+                model=get_embedder().model_name,
+                dim=width,
+                days=days[scope],
+                table=table,
             )
     await restore_repo.unretire(org, namespace, source_uri, versions, at)
 
 
-async def _width_of_index(org: str, namespace: str) -> int:
-    """The vector width the namespace's index rows have; 0 when the namespace takes
-    none: its method is not `hnsw`, or the table holds no index."""
+async def _index_of(org: str, namespace: str) -> tuple[int, str]:
+    """The vector width the namespace's index rows have, 0 when the namespace takes
+    none (its method is not `hnsw`, or the table holds no index), and the graph table
+    they go to."""
     if namespace not in await index_state.indexed_namespaces(DOCUMENT_INDEX, org):
-        return 0
-    return await index_state.index_width(DOCUMENT_INDEX, org)
+        return 0, DOCUMENT_INDEX.index_table
+    placed = await index_state.placed_tables(DOCUMENT_INDEX, org)
+    table = placed.get(namespace, DOCUMENT_INDEX.index_table)
+    return await index_state.index_width(DOCUMENT_INDEX, org), table
 
 
 async def _state_without_index(org: str, namespace: str) -> list[dict[str, Any]] | None:

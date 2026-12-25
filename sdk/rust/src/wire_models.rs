@@ -64739,6 +64739,15 @@ pub struct ReplicaWarmth {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct VectorPartBudget {
+    pub table: String,
+    pub parts: Integer,
+    pub budget: Integer,
+    pub share: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VectorSearchReference {
     pub chunks: Integer,
     pub dims: Integer,
@@ -64898,6 +64907,10 @@ pub struct VectorSearchSetOutput {
     pub replicas: Vec<ReplicaWarmth>,
     #[serde(default = "default_vector_search_set_output_budget_limit")]
     pub budget_limit: String,
+    #[serde(default = "default_vector_search_set_output_table")]
+    pub table: Option<String>,
+    #[serde(default = "default_vector_search_set_output_part_budget")]
+    pub part_budget: Option<VectorPartBudget>,
     pub estimate: VectorSearchEstimate,
     #[serde(default = "default_vector_search_set_output_reference")]
     pub reference: Option<VectorSearchReference>,
@@ -65171,6 +65184,10 @@ pub struct VectorSearchStatusOutput {
     pub replicas: Vec<ReplicaWarmth>,
     #[serde(default = "default_vector_search_status_output_budget_limit")]
     pub budget_limit: String,
+    #[serde(default = "default_vector_search_status_output_table")]
+    pub table: Option<String>,
+    #[serde(default = "default_vector_search_status_output_part_budget")]
+    pub part_budget: Option<VectorPartBudget>,
     pub estimate: VectorSearchEstimate,
     #[serde(default = "default_vector_search_status_output_reference")]
     pub reference: Option<VectorSearchReference>,
@@ -130874,6 +130891,12 @@ fn default_vector_search_set_output_replicas() -> Vec<ReplicaWarmth> {
 fn default_vector_search_set_output_budget_limit() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_vector_search_set_output_table() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_set_output_part_budget() -> Option<VectorPartBudget> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_vector_search_set_output_reference() -> Option<VectorSearchReference> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -130969,6 +130992,12 @@ fn default_vector_search_status_output_replicas() -> Vec<ReplicaWarmth> {
 }
 fn default_vector_search_status_output_budget_limit() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_vector_search_status_output_table() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_vector_search_status_output_part_budget() -> Option<VectorPartBudget> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_search_status_output_reference() -> Option<VectorSearchReference> {
     serde_json::from_str("null").expect("schema default")

@@ -336,7 +336,7 @@ vector classes `code`, `conversations`, `entities`, `tracker` and `other`
 ([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). They
 start empty, and every search of those classes reads the scan it read before. No
 class build begins while a process below migration 407 is live
-([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 809).
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 600).
 
 No operation writes a class's `method` row, and a class default of `hnsw` builds no
 graph. For a namespace's reads of a class to use a graph, an operator writes its `hnsw`
@@ -2029,7 +2029,12 @@ the setting, and need the `knowledge_vector_index` and `memory_vector_index` wor
 running. Before rolling back below migration 382, also wait until
 `SELECT count() FROM loom.chunk_vectors_staging` and
 `SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
-know the staging tables, and its erasure does not reach them (rule 595). The chosen
+know the staging tables, and its erasure does not reach them (rule 595). Before
+rolling back below migration 408, set `vector_index_tables_per_class` to `1`, set every
+document namespace whose `loom knowledge vector-search status` names an index table
+other than `chunk_vectors` to `brute_force`, wait until its state reads `off`, and keep
+it there until the newer build serves alone: the build before searches every index in
+`chunk_vectors` (rule 598). The chosen
 methods stay stored, and each index is built again once the newer build serves alone
 and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
 rules 141 and 173). A rollback to a build that has the indexes but not the memory budget

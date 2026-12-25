@@ -363,11 +363,14 @@ async def test_an_orphan_is_a_namespace_postgres_holds_no_method_of(
     db.put(ORG, "kept", vi.METHOD, vi.HNSW)
     db.put(ORG, "postings", terms.TERMS, terms.COMPLETE)
     order: list[str] = []
+    # One row per graph table that holds the namespace: an orphan in two tables is one.
+    first, second = repo._TABLES[:2]
     indexed = [
-        {"org": ORG, "namespace": "kept"},
-        {"org": ORG, "namespace": "postings"},
-        {"org": ORG, "namespace": "bad\x00name"},
-        {"org": "other", "namespace": "kept"},
+        {"graph": first, "org": ORG, "namespace": "kept"},
+        {"graph": first, "org": ORG, "namespace": "postings"},
+        {"graph": second, "org": ORG, "namespace": "postings"},
+        {"graph": first, "org": ORG, "namespace": "bad\x00name"},
+        {"graph": second, "org": "other", "namespace": "kept"},
     ]
     ch.on(repo.INDEXED, lambda *_: order.append("clickhouse") or indexed)
     fetch = db.fetch

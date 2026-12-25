@@ -25509,6 +25509,14 @@ type VectorLeg struct {
 	Skipped   Optional[string] `json:"skipped,omitempty"`
 }
 
+// VectorPartBudget is a model used by Loom operations.
+type VectorPartBudget struct {
+	Table  string  `json:"table"`
+	Parts  int64   `json:"parts"`
+	Budget int64   `json:"budget"`
+	Share  float64 `json:"share"`
+}
+
 // VectorSearchEstimate is a model used by Loom operations.
 type VectorSearchEstimate struct {
 	StorageBytes int64 `json:"storage_bytes"`
@@ -25605,6 +25613,8 @@ type VectorSearchSetOutput struct {
 	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
 	Replicas        *[]ReplicaWarmth                `json:"replicas,omitempty"`
 	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
+	Table           Optional[string]                `json:"table,omitempty"`
+	PartBudget      Optional[VectorPartBudget]      `json:"part_budget,omitempty"`
 	Estimate        VectorSearchEstimate            `json:"estimate"`
 	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`
 	Eligible        bool                            `json:"eligible"`
@@ -25658,6 +25668,8 @@ type VectorSearchStatusOutput struct {
 	MemoryCountedBy *string                         `json:"memory_counted_by,omitempty"`
 	Replicas        *[]ReplicaWarmth                `json:"replicas,omitempty"`
 	BudgetLimit     *string                         `json:"budget_limit,omitempty"`
+	Table           Optional[string]                `json:"table,omitempty"`
+	PartBudget      Optional[VectorPartBudget]      `json:"part_budget,omitempty"`
 	Estimate        VectorSearchEstimate            `json:"estimate"`
 	Reference       Optional[VectorSearchReference] `json:"reference,omitempty"`
 	Eligible        bool                            `json:"eligible"`

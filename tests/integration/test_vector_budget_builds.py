@@ -98,6 +98,14 @@ def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
 
 
+@pytest.fixture(autouse=True)
+def _first_graph_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every build here places its index in `loom.chunk_vectors`, the table the budget's
+    graphs and reads name: the choice among the graph tables is
+    `tests/unit/test_vector_index_placement.py`'s."""
+    monkeypatch.setattr(settings, "vector_index_tables_per_class", 1)
+
+
 class _Namespace:
     def __init__(self, org: str, ns: str = NS) -> None:
         self.org, self.ns = org, ns
@@ -136,6 +144,7 @@ async def _pass(
         ready_graphs=dict(graphs or {}),
         limit=await budget.limit_bytes(),
         flights=flights or budget.Flights(),
+        tables=await index_state.table_slots(DOCUMENT_INDEX),
     )
 
 
@@ -299,7 +308,8 @@ async def test_an_unread_budget_begins_no_build_and_weighs_none(
     await ns.set_hnsw()
     before = await _vector_index.state_rows(ns.org)
 
-    env = await engine.read_pass(build.DOCUMENTS, [await ns.state()], [])
+    state = await ns.state()
+    env = await engine.read_pass(build.DOCUMENTS, [state], [state], [])
 
     assert env.limit is None and env.room is None
     assert await ns.turn(env) == "waiting"

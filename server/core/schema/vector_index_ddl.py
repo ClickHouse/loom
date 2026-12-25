@@ -21,15 +21,19 @@ import re
 # The vector classes whose indexed base tables share a graph table of the class
 # (`server.core.vectors.index.classes.SHARED_GRAPH_CLASSES`).
 _CLASS_GRAPHS: tuple[str, ...] = ("code", "conversations", "entities", "tracker", "other")
-# Every table that holds a copy of a source table's vectors under the index: the graph
-# tables a search reads, and the staging table of each, where a build fills and
-# materializes a namespace's graph.
+# Every table that holds a copy of a source table's vectors under the index, in the order
+# the migrations create them: the graph tables a search reads (each of the four document
+# tables holds the graphs of the namespaces placed in it), and the staging table of each
+# index, where a build fills and materializes a namespace's graph.
 INDEX_TABLES: tuple[str, ...] = (
     "chunk_vectors",
     "memory_vectors",
     "chunk_vectors_staging",
     "memory_vectors_staging",
     *(table for cls in _CLASS_GRAPHS for table in (f"{cls}_hnsw", f"{cls}_hnsw_staging")),
+    "chunk_vectors_2",
+    "chunk_vectors_3",
+    "chunk_vectors_4",
 )
 INDEX_COLUMN = "embedding"
 INDEX_NAME = "embedding_hnsw"

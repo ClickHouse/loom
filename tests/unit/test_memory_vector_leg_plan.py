@@ -170,7 +170,7 @@ async def test_a_ready_graph_proposes_its_keys_nearest_first(world: dict[str, An
     count = vi.candidate_count(fact_limit(_q()))
     assert (read["scope"], read["model"], read["count"]) == ("shared", "m", count)
     assert read["candidate_list"] == max(settings.vector_hnsw_ef_search, count)
-    assert read["seconds"] == vi.SEARCH_READ_SECONDS
+    assert read["seconds"] == settings.vector_index_read_timeout_ms / 1000
 
 
 @pytest.mark.parametrize(

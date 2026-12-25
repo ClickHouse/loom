@@ -24,6 +24,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.chunk_terms import TERMS, TERMS_RESET
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.settings import settings
 
 _SLOTS = (vi.METHOD, vi.RESET, vi.BUILD, vi.PURGE, vi.PURGE_DUE, TERMS, TERMS_RESET)
 _ROWS = (
@@ -83,11 +84,14 @@ async def build_until_ready(
     a second apart while the staging table's merges and the mutation that builds its
     graphs run in the background. The test is the namespace's only writer and no search
     holds an older state, so neither the drop nor the catch-up waits, and the build
-    takes the staging table's parts as they are once their count stops falling."""
+    takes the staging table's parts as they are once their count stops falling. A first
+    build places a document index in `loom.chunk_vectors`, the table the tests read."""
     ch, spec = get_client(), plane.spec
     whole_after_ms, engine.whole_after_ms = engine.whole_after_ms, lambda: 0
     unread_after_ms, engine.unread_after_ms = engine.unread_after_ms, lambda: 0
     settle, vi.MERGE_SETTLE_SECONDS = vi.MERGE_SETTLE_SECONDS, 0
+    per_class = settings.vector_index_tables_per_class
+    settings.vector_index_tables_per_class = 1
     try:
         outcomes: list[str] = []
         while vi.READY not in outcomes[-1:] and len(outcomes) < 120:
@@ -103,6 +107,7 @@ async def build_until_ready(
                 below_live=below_live,
                 staging_live=staging_live,
                 limit=await budget.limit_bytes(),
+                tables=await index_state.table_slots(spec) if len(spec.tables) > 1 else {},
             )
             state = await index_state.build_state(spec, org, namespace)
             outcomes.append(await engine.advance(state, env))
@@ -112,6 +117,7 @@ async def build_until_ready(
         engine.whole_after_ms = whole_after_ms
         engine.unread_after_ms = unread_after_ms
         vi.MERGE_SETTLE_SECONDS = settle
+        settings.vector_index_tables_per_class = per_class
 
 
 async def audit_due(org: str, namespace: str) -> None:

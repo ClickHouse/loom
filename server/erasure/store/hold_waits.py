@@ -12,7 +12,7 @@ from server.core import ch_params, governance_journal
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
-from server.erasure.store.steps_held import held_params_of
+from server.erasure.store.steps_held import held_params_of, vector_rows_sql
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL, HELD_TARGETS_SQL, covered_sql
 
 TABLE: Final = "loom.erasure_hold_waits"
@@ -241,11 +241,14 @@ async def released_vectors_left(
     if not uris:
         return {}
     mine = " AND user_id = {uid:String}" if user_id else ""
+    where = (
+        "org = {org:String} AND namespace = {ns:String} "
+        f"AND source_uri IN {{uris:Array(String)}}{mine}"
+    )
     with sequential_reads():
         rows = await query_all_sliced(
             _ch(ch),
-            "SELECT source_uri, count() AS n FROM loom.chunk_vectors WHERE org = {org:String} "
-            f"AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}{mine} "
+            f"SELECT source_uri, count() AS n FROM ({vector_rows_sql('source_uri', where)}) "
             "GROUP BY source_uri",
             {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
             "uris",

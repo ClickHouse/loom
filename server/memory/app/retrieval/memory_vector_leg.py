@@ -338,7 +338,7 @@ async def _graph(q: SearchQuery, count: int, fallback: str | None, scan: Method)
             vector=q.query_vec,
             count=count,
             candidate_list=max(settings.vector_hnsw_ef_search, count),
-            seconds=vi.SEARCH_READ_SECONDS,
+            seconds=settings.vector_index_read_timeout_ms / 1000,
         )
     except Exception as e:  # noqa: BLE001 — a failed index read is answered by the scan
         log.warning(

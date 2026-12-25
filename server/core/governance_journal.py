@@ -143,6 +143,9 @@ _DOCUMENTS = frozenset(
         "loom.documents",
         "loom.chunks",
         "loom.chunk_vectors",
+        "loom.chunk_vectors_2",
+        "loom.chunk_vectors_3",
+        "loom.chunk_vectors_4",
         "loom.chunk_terms",
         "pg:loom.knowledge_heads",
     }
@@ -506,7 +509,16 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.retired_purge": PathRule(
         "housekeeping",
-        frozenset({"loom.chunks", "loom.chunk_vectors", "loom.chunk_terms"}),
+        frozenset(
+            {
+                "loom.chunks",
+                "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
+                "loom.chunk_terms",
+            }
+        ),
         "worker",
         reason="removes chunk versions no reader is served",
     ),

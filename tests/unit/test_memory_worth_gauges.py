@@ -182,11 +182,13 @@ def test_state_gauge_probes_name_every_probe_once() -> None:
         "agent_trusts_probe",
         "index_cache_probe",
         "slack_follow_probe",
+        "vector_parts_probe",
     }
     # The censuses are wrapped to run where the lease is held.
     assert probes["storage_probe"].__wrapped__ is otel_probes._probe_storage
     assert probes["agent_trusts_probe"].__wrapped__ is otel_probes._probe_agent_trusts
     assert probes["index_cache_probe"].__wrapped__ is otel_probes._probe_index_cache
+    assert probes["vector_parts_probe"].__wrapped__ is otel_probes._probe_vector_parts
     # every key is a parameter of the registrar
     import inspect
 

@@ -2928,7 +2928,7 @@ Set a namespace's document vector search method.
 | `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
 | `embedding_model` | `str` | The embedding model the build is of, or would be. |
 | `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
-| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_live` | `int` | The namespace's live chunks of that model, not past their expiry under a retention. |
 | `chunks_indexed` | `int` | The rows the index holds. |
 | `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
 | `parts` | `int` | The parts the index is stored in. |
@@ -2939,7 +2939,9 @@ Set a namespace's document vector search method.
 | `memory_bytes` | `int` | The bytes the index's graphs take in ClickHouse's vector index cache once loaded, as the build last counted them, or the block model of their parts where it has not. |
 | `memory_counted_by` | `Literal['observed', 'block_capacity']` | How memory_bytes was counted: 'observed' (the cache's growth when the build loaded the graphs) or 'block_capacity' (the allocator's block model of their parts). |
 | `replicas` | `list[ReplicaWarmth]` | Each ClickHouse replica and whether it holds the index loaded, for an index a search may read; empty otherwise. |
-| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight or vector_index_builds_in_flight_per_org; '' when none does. |
+| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight, vector_index_builds_in_flight_per_org, vector_index_part_budget or… |
+| `table` | `str \| None` | The index table the namespace's index is in, named without its database, for a namespace whose method is 'hnsw'; null otherwise. |
+| `part_budget` | `VectorPartBudget \| None` | That table's active parts against the part budget, or for a build held before it was placed the fullest table it could take; null for anyone but a platform admin, and for a namespace whose method is not 'hnsw'. |
 | `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |
@@ -2981,7 +2983,7 @@ Read a namespace's document vector search method and the status of its index.
 | `detail` | `str` | One sentence on what `reason` means and what ends it; '' when the index serves. |
 | `embedding_model` | `str` | The embedding model the build is of, or would be. |
 | `embedding_dim` | `int` | The vector width, in dimensions, the build is of, or would be. |
-| `chunks_live` | `int` | The namespace's live chunks of that model. |
+| `chunks_live` | `int` | The namespace's live chunks of that model, not past their expiry under a retention. |
 | `chunks_indexed` | `int` | The rows the index holds. |
 | `dead_share` | `float` | The share, 0 to 1, of the index's rows whose chunk is no longer live. |
 | `parts` | `int` | The parts the index is stored in. |
@@ -2992,7 +2994,9 @@ Read a namespace's document vector search method and the status of its index.
 | `memory_bytes` | `int` | The bytes the index's graphs take in ClickHouse's vector index cache once loaded, as the build last counted them, or the block model of their parts where it has not. |
 | `memory_counted_by` | `Literal['observed', 'block_capacity']` | How memory_bytes was counted: 'observed' (the cache's growth when the build loaded the graphs) or 'block_capacity' (the allocator's block model of their parts). |
 | `replicas` | `list[ReplicaWarmth]` | Each ClickHouse replica and whether it holds the index loaded, for an index a search may read; empty otherwise. |
-| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight or vector_index_builds_in_flight_per_org; '' when none does. |
+| `budget_limit` | `str` | The setting that holds or queues the build: vector_index_memory_budget_bytes, vector_index_memory_org_share_max, vector_index_builds_in_flight, vector_index_builds_in_flight_per_org, vector_index_part_budget or… |
+| `table` | `str \| None` | The index table the namespace's index is in, named without its database, for a namespace whose method is 'hnsw'; null otherwise. |
+| `part_budget` | `VectorPartBudget \| None` | That table's active parts against the part budget, or for a build held before it was placed the fullest table it could take; null for anyone but a platform admin, and for a namespace whose method is not 'hnsw'. |
 | `estimate` | `VectorSearchEstimate` | What an index of the namespace's live chunks would take. |
 | `reference` | `VectorSearchReference \| None` | Null until the benchmark has a row at the deployment's vector width. |
 | `eligible` | `bool` | Whether 'hnsw' may be set now. |

@@ -154,6 +154,46 @@ def test_status_of_an_index_prints_its_state_and_its_checked_recall(
     assert "7.0 GiB on disk, 1.0 GiB loaded" in out and "0.993" in out
 
 
+@pytest.mark.parametrize(
+    ("table", "figures", "line"),
+    [
+        ("chunk_vectors_2", None, "Index table: chunk_vectors_2."),
+        (
+            "chunk_vectors_2",
+            {"table": "chunk_vectors_2", "parts": 812, "budget": 2500, "share": 0.1},
+            "Index table: chunk_vectors_2 (812 of 2,500 parts).",
+        ),
+        (
+            None,
+            {"table": "chunk_vectors_3", "parts": 40, "budget": 2500, "share": 0.0},
+            "Index table: not placed yet; chunk_vectors_3 holds 40 of 2,500 parts.",
+        ),
+    ],
+)
+def test_status_names_the_index_table_and_its_parts_where_the_server_reports_them(
+    calls: _Calls,
+    capsys: pytest.CaptureFixture[str],
+    table: str | None,
+    figures: dict[str, Any] | None,
+    line: str,
+) -> None:
+    """The index table the namespace's index is in, and its active parts against the
+    part budget where the server reports them (to a platform admin)."""
+    calls.answer = _answer(method="hnsw", state="ready", table=table, part_budget=figures)
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert line in capsys.readouterr().out.splitlines()
+
+
+def test_status_from_a_server_that_names_no_table_prints_no_table_line(
+    calls: _Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.answer = _answer(method="hnsw", state="ready")
+    args = _parse("status", "--namespace", "docs")
+    assert args.func(args) == 0
+    assert "Index table" not in capsys.readouterr().out
+
+
 def test_status_of_a_serving_index_says_which_searches_it_serves(
     calls: _Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:

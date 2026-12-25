@@ -8,6 +8,7 @@ beside the rows it copied, as in a move across two.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,14 @@ from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, ddl
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 PASSAGE = "a" * 64
-COPY = dict(revision=2, upto_version=5, to_version=6, to_revision=2, stamp=(0, 0, 0))
+COPY = dict(
+    revision=2,
+    upto_version=5,
+    to_version=6,
+    to_revision=2,
+    stamp=(0, 0, 0),
+    created_at=datetime(2026, 3, 4, 5, 6, 7),
+)
 
 
 def _chunk(idx: int, **over: Any) -> dict[str, Any]:
