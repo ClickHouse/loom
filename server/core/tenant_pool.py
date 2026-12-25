@@ -43,7 +43,8 @@ _KEY: contextvars.ContextVar[str] = contextvars.ContextVar("loom_tenant_key", de
 
 
 def current_key() -> str:
-    """The running request's tenant key, "-" outside a request."""
+    """The running request's tenant key; outside a request "-", or the org a task that
+    works for one org took (`set_key`)."""
     return _KEY.get()
 
 

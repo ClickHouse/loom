@@ -359,14 +359,16 @@ async def test_a_process_that_never_connected_holds_no_closed_row(monkeypatch) -
 
 class _Slow:
     """A directory client whose every statement takes `takes` seconds of the event loop's
-    time and then answers the restricted names its orgs held when it began, or raises
-    `error`. `sent` holds the orgs each statement named, `began` when it began, `carried`
-    what its task carried, and `running` counts the statements under way."""
+    time, the next ones the seconds of `each` in order, and then answers the restricted
+    names its orgs held when it began, or raises `error`. `sent` holds the orgs each
+    statement named, `began` when it began, `carried` what its task carried, and `running`
+    counts the statements under way."""
 
     def __init__(self, clock: ManualClock) -> None:
         self.clock = clock
         self.restricted: dict[str, set[str]] = {}
         self.takes = 0.0
+        self.each: list[float] = []
         self.error: Exception | None = None
         self.sent: list[list[str]] = []
         self.began: list[float] = []
@@ -394,7 +396,7 @@ class _Slow:
         ]
         self.running += 1
         try:
-            await asyncio.sleep(self.takes)
+            await asyncio.sleep(self.each.pop(0) if self.each else self.takes)
         finally:
             self.running -= 1
         if self.error is not None:
@@ -431,14 +433,36 @@ async def _waited[T](call: Awaitable[T], clock: ManualClock) -> tuple[T | None, 
         return None, clock.t - began
 
 
-async def test_a_slow_read_costs_the_call_that_starts_it_the_wait_bound_and_no_other_call(
+async def test_a_read_answered_within_the_wait_bound_is_waited_for_by_every_call(
+    slow: _Slow, clock: ManualClock
+) -> None:
+    """A read takes 1 s under a snapshot that may stand in. The call that starts it and a
+    call made while it runs both wait for it, with one statement between them, and are
+    served what it read: a restriction stored since the snapshot in hand is enforced for
+    each. Fails when a call that finds a read under way is served the lapsed snapshot at
+    once."""
+    slow.restricted["clickhouse"] = {"vault"}
+    await _lapsed(slow, clock, "clickhouse")
+    slow.restricted["clickhouse"].add("vault-2")  # stored after the snapshot in hand
+    slow.takes = 1
+    fresh = {"vault", "vault-2"}
+    with idle_time(asyncio.get_running_loop(), clock):
+        starter = asyncio.create_task(_waited(nc.restricted_set("clickhouse"), clock))
+        await asyncio.sleep(0.25)
+        assert await _waited(nc.restricted_set("clickhouse"), clock) == (fresh, 0.75)
+        assert await starter == (fresh, 1.0)
+    assert slow.sent == [["clickhouse"]]
+
+
+async def test_a_slow_read_holds_a_call_only_while_the_read_is_under_the_wait_bound_old(
     slow: _Slow, clock: ManualClock
 ) -> None:
     """A read takes 12 s under a snapshot that may stand in. The call that starts it is
-    served that snapshot after `STAND_IN_WAIT_S`, with the read still under way, and the
-    calls made meanwhile at once, with no statement of their own. A call made after the
-    read ended is served what it read, a restriction stored since the snapshot in hand
-    included, and the snapshot it kept is as old as the read's start."""
+    served that snapshot after `STAND_IN_WAIT_S`, with the read still under way; a call
+    made 2 s into the read waits the 3 s the read has left of the bound, and one made
+    after it none, each with no statement of its own. A call made after the read ended is
+    served what it read, a restriction stored since the snapshot in hand included, and
+    the snapshot it kept is as old as the read's start."""
     slow.restricted["clickhouse"] = {"vault"}
     await _lapsed(slow, clock, "clickhouse")
     slow.restricted["clickhouse"].add("vault-2")  # stored after the snapshot in hand
@@ -447,7 +471,8 @@ async def test_a_slow_read_costs_the_call_that_starts_it_the_wait_bound_and_no_o
         began = clock.t
         starter = asyncio.create_task(_waited(nc.restricted_set("clickhouse"), clock))
         await asyncio.sleep(2)
-        assert await _waited(nc.restricted_set("clickhouse"), clock) == ({"vault"}, 0.0)
+        joined = ({"vault"}, STAND_IN_WAIT_S - 2)
+        assert await _waited(nc.restricted_set("clickhouse"), clock) == joined
         assert await starter == ({"vault"}, STAND_IN_WAIT_S)
         assert slow.running == 1
         assert await _waited(nc.restricted_set("clickhouse"), clock) == ({"vault"}, 0.0)
@@ -484,15 +509,15 @@ async def test_a_call_no_snapshot_may_stand_in_for_waits_for_the_read_past_the_w
     assert slow.sent == [["clickhouse"]]
 
 
-async def test_a_store_that_does_not_answer_costs_one_call_per_read_the_wait_bound(
+async def test_a_store_that_does_not_answer_holds_a_call_only_in_the_first_seconds_of_a_read(
     slow: _Slow, clock: ManualClock, caplog: pytest.LogCaptureFixture
 ) -> None:
     """No read is answered: each fails at its statement's deadline, 30 s here. While the
-    snapshot may stand in, one call per read waits `STAND_IN_WAIT_S` and every other call
-    is served at once. Once the snapshot's read began the stale bound ago, a call waits
-    for the read under way and is refused, and so is the call that starts the next read.
-    Each read logs its failure once: a warning while the snapshot stands in, then an
-    error."""
+    snapshot may stand in, a call made in a read's first `STAND_IN_WAIT_S` waits what is
+    left of them and every other call is served at once. Once the snapshot's read began
+    the stale bound ago, a call waits for the read under way and is refused, and so is the
+    call that starts the next read. Each read logs its failure once: a warning while the
+    snapshot stands in, then an error."""
     slow.restricted["clickhouse"] = {"vault"}
     await _lapsed(slow, clock, "clickhouse")
     slow.takes = 30
@@ -516,7 +541,7 @@ async def test_a_store_that_does_not_answer_costs_one_call_per_read_the_wait_bou
         await asyncio.gather(*(call(at) for at in times))
     assert served == {
         0: ({"vault"}, STAND_IN_WAIT_S),  # starts the first read
-        1: ({"vault"}, 0.0),
+        1: ({"vault"}, STAND_IN_WAIT_S - 1),  # the first read is 1 s old
         20: ({"vault"}, 0.0),
         35: ({"vault"}, STAND_IN_WAIT_S),  # the first read failed at 30 s: starts the second
         left - 10: ({"vault"}, STAND_IN_WAIT_S),  # starts the third
@@ -533,9 +558,9 @@ async def test_a_cancelled_call_leaves_the_read_running_and_its_result_is_kept(
     slow: _Slow, clock: ManualClock, held: bool
 ) -> None:
     """The call that started a read of 12 s is cancelled 1 s later. The read goes on and
-    no call starts a second one: the next call is served the snapshot in hand at once, or
-    with none waits for that read, and a call made after the read ended is served what it
-    kept."""
+    no call starts a second one: the next call is served the snapshot in hand once the
+    read is `STAND_IN_WAIT_S` old, or with none waits for that read, and a call made after
+    the read ended is served what it kept."""
     slow.restricted["clickhouse"] = {"vault"}
     if held:
         await _lapsed(slow, clock, "clickhouse")
@@ -549,7 +574,7 @@ async def test_a_cancelled_call_leaves_the_read_running_and_its_result_is_kept(
         with pytest.raises(asyncio.CancelledError):
             await starter
         assert slow.running == 1
-        after = ({"vault"}, 0.0) if held else (fresh, 11.0)
+        after = ({"vault"}, STAND_IN_WAIT_S - 1) if held else (fresh, 11.0)
         assert await _waited(nc.restricted_set("clickhouse"), clock) == after
         await asyncio.sleep(12)
         assert await _waited(nc.restricted_set("clickhouse"), clock) == (fresh, 0.0)
@@ -564,8 +589,9 @@ async def test_a_read_of_several_orgs_holds_its_call_only_for_an_org_with_no_sna
     stand in and, in the second case, one with no snapshot. One statement of 12 s names
     the orgs whose snapshot is not fresh. The call is served the first two orgs'
     snapshots after `STAND_IN_WAIT_S`; with the third org it waits for the read and is
-    served what the read kept. Meanwhile a call for the first two is served at once, and
-    one for the third waits for that same read."""
+    served what the read kept. A call for the first two made 1 s into the read is served
+    once the read is `STAND_IN_WAIT_S` old, and one for the third waits for that same
+    read."""
     slow.restricted = {"acme": {"a"}, "globex": {"g"}, "initech": {"i"}}
     await _lapsed(slow, clock, "globex")
     await nc.restricted_sets(["acme"])  # fresh for `_TTL_S` from now
@@ -577,9 +603,10 @@ async def test_a_read_of_several_orgs_holds_its_call_only_for_an_org_with_no_sna
     with idle_time(asyncio.get_running_loop(), clock):
         call = asyncio.create_task(_waited(nc.restricted_sets(orgs), clock))
         await asyncio.sleep(1)
-        assert await _waited(nc.restricted_sets(["acme", "globex"]), clock) == (in_hand, 0.0)
+        joined = (in_hand, STAND_IN_WAIT_S - 1)
+        assert await _waited(nc.restricted_sets(["acme", "globex"]), clock) == joined
         if cold:
-            assert await _waited(nc.restricted_set("initech"), clock) == ({"i"}, 11.0)
+            assert await _waited(nc.restricted_set("initech"), clock) == ({"i"}, 7.0)
             read = {"acme": {"a"}, "globex": {"g", "g-2"}, "initech": {"i"}}
             assert await call == (read, 12.0)
         else:
@@ -694,6 +721,96 @@ async def test_a_name_noted_after_a_reset_is_in_the_snapshot_the_forgotten_read_
     assert "clickhouse" not in nc._noted  # the read's collector is gone with it
 
 
+async def test_a_forgotten_read_that_ends_last_replaces_no_later_snapshot(
+    slow: _Slow, clock: ManualClock
+) -> None:
+    """`reset` forgets a read of 12 s, `vault-2` is restricted in another process, and the
+    read a later call starts answers with it in 2 s. The first read then ends with the
+    rows from before the restriction. The later read's snapshot stays and takes the
+    first read's restricted names, here one it was noted and the later read's rows lack,
+    and the call that waited for the first read is served the restriction too. Fails
+    when the read that ends last replaces the snapshot of one that began after it, which
+    serves `vault-2` as standard until that snapshot lapses."""
+    slow.restricted["clickhouse"] = {"vault"}
+    slow.each = [12, 2]
+    with idle_time(asyncio.get_running_loop(), clock):
+        began = clock.t
+        waiting = asyncio.create_task(_waited(nc.restricted_set("clickhouse"), clock))
+        await asyncio.sleep(1)
+        nc.reset()
+        slow.restricted["clickhouse"].add("vault-2")  # stored after the first read began
+        later = asyncio.create_task(_waited(nc.restricted_set("clickhouse"), clock))
+        # Noted here before the later read begins: only the first read collects it.
+        nc.note_restricted("clickhouse", "vault-3")
+        every = {"vault", "vault-2", "vault-3"}
+        assert await later == ({"vault", "vault-2"}, 2.0)
+        assert await waiting == (every, 12.0)
+        assert await _waited(nc.restricted_set("clickhouse"), clock) == (every, 0.0)
+    assert slow.began == [began, began + 1]
+    assert nc._read_began["clickhouse"] == began + 1  # the later read's snapshot
+    assert not nc._started and not nc._reading
+
+
+async def test_a_call_that_waited_for_another_orgs_read_still_waits_for_a_young_read(
+    slow: _Slow, clock: ManualClock
+) -> None:
+    """A call spans an org with no snapshot, whose read of 1 s another call started just
+    before, and an org whose snapshot lapsed and may stand in, whose read of 3 s the call
+    starts. Once the first org's read has ended the call still waits for the read it
+    started, which is under `STAND_IN_WAIT_S` old, and is served what both read. Fails
+    when one wait of any kind ends the bound, so that the lapsed snapshot is served while
+    its read is about to answer."""
+    slow.restricted = {"globex": {"g"}, "initech": {"i"}}
+    await _lapsed(slow, clock, "globex")
+    slow.restricted["globex"].add("g-2")  # stored after the snapshot in hand
+    slow.each = [1, 3]
+    with idle_time(asyncio.get_running_loop(), clock):
+        first = asyncio.create_task(nc.restricted_set("initech"))
+        await asyncio.sleep(0)  # the first org's read begins
+        served = await _waited(nc.restricted_sets(["globex", "initech"]), clock)
+        assert served == ({"globex": {"g", "g-2"}, "initech": {"i"}}, 3.0)
+        assert await first == {"i"}
+    assert slow.sent == [["initech"], ["globex"]]
+
+
+@pytest.mark.parametrize(
+    "held", [False, True], ids=["no snapshot of either org", "snapshots that may stand in"]
+)
+async def test_a_call_for_one_org_takes_the_failure_of_a_read_of_several_orgs(
+    slow: _Slow, clock: ManualClock, caplog: pytest.LogCaptureFixture, held: bool
+) -> None:
+    """A read of two orgs fails after 3 s, with a call for one of them made 1 s into it.
+    The read is that org's read too: the call starts no statement of its own and takes
+    the failure, refused with no snapshot and served the one in hand with one that may
+    stand in, as the call that spans both orgs is. The read logs one line for its orgs:
+    an error when a call is refused, a warning otherwise."""
+    slow.restricted = {"acme": {"a"}, "globex": {"g"}}
+    if held:
+        await _lapsed(slow, clock, "acme", "globex")
+    slow.takes = 3
+    slow.error = ConnectionError("clickhouse away")
+    with (
+        caplog.at_level(logging.WARNING, logger=nc.log.name),
+        idle_time(asyncio.get_running_loop(), clock),
+    ):
+        both = asyncio.create_task(_waited(nc.restricted_sets(["acme", "globex"]), clock))
+        await asyncio.sleep(1)
+        one = await _waited(nc.restricted_set("acme"), clock)
+        assert one == ({"a"} if held else None, 2.0)
+        assert await both == ({"acme": {"a"}, "globex": {"g"}} if held else None, 3.0)
+    assert slow.sent == [["acme", "globex"]]
+    line = (
+        "namespace classification lookup failed for 2 orgs; serving the last good snapshot "
+        f"of each: {log_value(slow.error)}"
+        if held
+        else "namespace classification lookup failed for 2 orgs, 2 of them with no snapshot "
+        f"that may stand in: {log_value(slow.error)}"
+    )
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("WARNING" if held else "ERROR", line)
+    ]
+
+
 class _Ticking:
     """A clock whose every reading is 1 s later than the one before."""
 
@@ -709,12 +826,12 @@ class _Ticking:
 async def test_a_snapshot_that_passes_the_stale_bound_between_two_clock_readings_fails_no_call(
     monkeypatch, readings_short: int
 ) -> None:
-    """A call is made while a read runs, and the snapshot in hand passes the stale bound
-    after `readings_short` of that call's readings of the clock. Whichever reading that
-    is, the call is served the snapshot at once, or waits for the read and is served what
-    it kept. Fails when the wait and the answer read the clock apart: a call that found
-    the snapshot short of the bound for its wait and past it for its answer asks a read
-    that has not ended for its result."""
+    """A call is made while a read past its first `STAND_IN_WAIT_S` runs, and the snapshot
+    in hand passes the stale bound after `readings_short` of that call's readings of the
+    clock. Whichever reading that is, the call is served the snapshot at once, or waits
+    for the read and is served what it kept. Fails when the wait and the answer read the
+    clock apart: a call that found the snapshot short of the bound for its wait and past
+    it for its answer asks a read that has not ended for its result."""
     import server.core.ch as ch
 
     ticking = _Ticking()
@@ -723,6 +840,7 @@ async def test_a_snapshot_that_passes_the_stale_bound_between_two_clock_readings
     monkeypatch.setattr(ch, "get_client", lambda: held)
     starter = asyncio.create_task(nc.restricted_set("clickhouse"))
     await held.started.wait()
+    nc._started[nc._reading["clickhouse"]] -= 60  # the read is past its first wait bound
     bound = settings.jwt_revocation_max_stale_seconds
     nc._cache["clickhouse"] = (0.0, frozenset({"vault"}))  # lapsed
     nc._read_began["clickhouse"] = ticking.t + readings_short + 0.5 - bound

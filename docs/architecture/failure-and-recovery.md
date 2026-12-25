@@ -263,11 +263,11 @@ deletion or apply a write twice:
   (600 s) that no grant change has superseded, which it serves
   ([tokens](security.md#tokens)). The single grant lookup
   (`authz.grant_role_for`) counts a failed read as no grant. A read of an org's
-  namespace classifications that failed, or on ClickHouse has not ended, serves the last
-  snapshot while it is younger than `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; past that,
-  or with none, a call waits for a read under way, and a failed read refuses every call
-  on a namespace of the org that the restricted check decides (any but a collection), a
-  direct grant's holder included.
+  namespace classifications that failed, or on ClickHouse has run 5 s without ending,
+  serves the last snapshot while it is younger than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`; past that, or with none, a call waits for a
+  read under way, and a failed read refuses every call on a namespace of the org that
+  the restricted check decides (any but a collection), a direct grant's holder included.
 - **Boot migrations.** A failed migration stops the process before any worker starts.
 - **Erasure.** A federated backend that cannot confirm deletion fails its step; residue
   anywhere in scope fails the saga.

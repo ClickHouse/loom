@@ -24,26 +24,26 @@ code and message, any other error's kind), and the authorization gate denies.
 A read that spans orgs fills the snapshots of all of them from one statement
 (`restricted_sets`), under the same rule.
 A *new* restriction is enforced in this process once a read that began after it has
-answered. A call starts one when it finds the snapshot `_TTL_S` old, and until that read
-ends, or after it failed, calls are answered from the snapshot in hand while it may stand
-in: within `jwt_revocation_max_stale_seconds` at the latest. The ClickHouse read belongs
-to the process, not to the call that finds the snapshot lapsed: at most one task per org
-(a `reset` aside), started in an empty context (`server.core.background.detached_task`),
-whose statement keeps its own deadline. A read of one org is charged to that org, by its
-quota key and its slot of the ClickHouse pool, and a read of several orgs to none. A call
-no snapshot may stand in for waits for the read; one a snapshot may stand in for is
-served it after at most `polled_copy.STAND_IN_WAIT_S` when it started the read, and at
-once when one was already running, while the read goes on. That bound delays no snapshot:
-a call that is served early or cancelled leaves the read running, which ends by itself,
-on its answer or at its statement's deadline, and keeps its snapshot when it answered. A
-stale snapshot can never widen access on a namespace already restricted, and the config
-input is never stale. The same read keeps each code namespace's effective join rule
-(`code_join_policy`), which decides whether a repository branch takes its trunk's readers
-(`branch_access`). Under either authority, once the read that filled the snapshot began
-`jwt_revocation_max_stale_seconds` ago, `may_be_closed` takes every namespace of the org
-as maybe closed, as with no snapshot. Under Postgres a namespace a notice named since the
-read is maybe closed too, and every namespace while the head holds no snapshot of the
-org, until its row is read again.
+answered. A call starts one when it finds the snapshot `_TTL_S` old, so a restriction is
+enforced within `_TTL_S` while the read answers within `polled_copy.STAND_IN_WAIT_S`. The
+ClickHouse read belongs to the process, not to the call that finds the snapshot lapsed:
+at most one task per org (a `reset` aside), started in an empty context
+(`server.core.background.detached_task`), whose statement keeps its own deadline. A read
+of one org is charged to that org, by its quota key and its slot of the ClickHouse pool,
+and a read of several orgs to none. A call no snapshot may stand in for waits for the
+read. One a snapshot may stand in for waits for the read only while the read is under
+`STAND_IN_WAIT_S` old, whichever call started it, and is then answered from the snapshot
+in hand, as after a read that failed: within `jwt_revocation_max_stale_seconds` at the
+latest. That bound delays no snapshot: a call that is served early or cancelled leaves
+the read running, which ends by itself, on its answer or at its statement's deadline, and
+keeps its snapshot when it answered. A stale snapshot can never widen access on a
+namespace already restricted, and the config input is never stale. The same read keeps
+each code namespace's effective join rule (`code_join_policy`), which decides whether a
+repository branch takes its trunk's readers (`branch_access`). Under either authority,
+once the read that filled the snapshot began `jwt_revocation_max_stale_seconds` ago,
+`may_be_closed` takes every namespace of the org as maybe closed, as with no snapshot.
+Under Postgres a namespace a notice named since the read is maybe closed too, and every
+namespace while the head holds no snapshot of the org, until its row is read again.
 
 Under the Postgres authority the org's restricted, closed and code rows are read from the
 head (the partial indexes `namespaces_restricted` and `namespaces_code`, one per arm of the
@@ -108,9 +108,16 @@ _noted: dict[str, list[set[str]]] = {}
 # What a ClickHouse read answers the calls that wait for it: the restricted names it kept
 # for each org it named.
 _Restricted = dict[str, frozenset[str]]
-# org -> the ClickHouse read of the org under way (`_read`): one task for every org its
-# statement names, held here because the event loop keeps only a weak reference to a task.
-_reading: dict[str, asyncio.Task[_Restricted | Exception]] = {}
+# A ClickHouse read (`_read`): one task for every org its statement names.
+_ReadTask = asyncio.Task[_Restricted | Exception]
+# org -> the read of the org under way: until it ends, or a `reset` forgets it, no call
+# starts a second one.
+_reading: dict[str, _ReadTask] = {}
+# Every read that has not ended, one a `reset` forgot included, and when a call started
+# it (`time.monotonic()`): a call a snapshot may stand in for waits for a read only while
+# the read is under `STAND_IN_WAIT_S` old. Held here because the event loop keeps only a
+# weak reference to a task.
+_started: dict[_ReadTask, float] = {}
 # The query tag of the reads. One word: the text after a space in a tag is read as a
 # request id.
 _READ_TAG = "namespace_classification.refresh"
@@ -158,8 +165,8 @@ def reset() -> None:
     """Drop every entry and forget the ClickHouse reads under way: a call made after the
     reset starts a read of its own. A forgotten read is not cancelled, since the calls of
     every org wait for theirs: it answers them when it ends and keeps its snapshot, with
-    the names `note_restricted` notes meanwhile. For tests and an operator-facing cache
-    flush."""
+    the names `note_restricted` notes meanwhile, unless a read that began later answered
+    first (`_keep`). For tests and an operator-facing cache flush."""
     _reading.clear()
     _cache.clear()
     _read_began.clear()
@@ -173,9 +180,10 @@ def _reset_for_tests() -> None:
     test; one whose event loop is closed is only forgotten, since a test's event loop is
     not always the last one's. None of them keeps a snapshot, so the names they were
     noted go too."""
-    for read in set(_reading.values()):
+    for read in _started:
         if not read.get_loop().is_closed():
             read.cancel()
+    _started.clear()
     _noted.clear()
     reset()
 
@@ -308,7 +316,7 @@ async def _read(client: Any, orgs: Sequence[str], rows_of: _Statement) -> _Restr
     return {org: _keep(org, rows, began, noted[org]) for org, rows in found.items()}
 
 
-def _running(org: str) -> asyncio.Task[_Restricted | Exception] | None:
+def _running(org: str) -> _ReadTask | None:
     """The read of `org` under way, if any: until it ends, or a `reset` forgets it, no
     call starts a second one. One that ended is held until the event loop runs
     `_read_ended`."""
@@ -316,9 +324,10 @@ def _running(org: str) -> asyncio.Task[_Restricted | Exception] | None:
     return None if read is None or read.done() else read
 
 
-def _read_ended(orgs: Sequence[str], read: asyncio.Task[_Restricted | Exception]) -> None:
-    """`read` of `orgs` ended: it leaves `_reading`, where a reset may have forgotten it
-    and a later read taken its place."""
+def _read_ended(orgs: Sequence[str], read: _ReadTask) -> None:
+    """`read` of `orgs` ended: it leaves `_started`, and `_reading`, where a reset may
+    have forgotten it and a later read taken its place."""
+    _started.pop(read, None)
     for org in orgs:
         if _reading.get(org) is read:
             del _reading[org]
@@ -365,14 +374,13 @@ async def _after_read(client: Any, orgs: Sequence[str], rows_of: _Statement) -> 
     after the wait the module docstring gives it. One read is started for those of them
     that have none running, in one statement of `rows_of`."""
     idle = tuple(org for org in orgs if _running(org) is None)
-    started = None
     if idle:
         # Shared by every call: no call's context, so no call's deadline or cancellation.
         started = detached_task(_read(client, idle, rows_of), name="namespace-classification")
+        _started[started] = time.monotonic()
         started.add_done_callback(functools.partial(_read_ended, idle))
         _reading.update(dict.fromkeys(idle, started))
     reads = {org: _reading[org] for org in orgs}
-    bounded = started  # the read this call started, until the call has waited for it
     while True:
         # Each org's stand-in is read once a pass, so that the wait and the answer agree
         # on a snapshot that passes the stale bound between two readings of the clock.
@@ -381,25 +389,35 @@ async def _after_read(client: Any, orgs: Sequence[str], rows_of: _Statement) -> 
         # `wait` leaves a read running at the timeout and when this call is cancelled.
         if waiting:
             await asyncio.wait(waiting)  # a snapshot may pass the stale bound meanwhile
-        elif bounded is not None:
-            await asyncio.wait({bounded}, timeout=STAND_IN_WAIT_S)
-        else:
+            continue
+        young, left = _young(reads.values())
+        if not young:
             return {org: _answer(org, read, stale[org]) for org, read in reads.items()}
-        bounded = None
+        await asyncio.wait(young, timeout=left)
 
 
-def _answer(
-    org: str, read: asyncio.Task[_Restricted | Exception], stale: frozenset[str] | None
-) -> frozenset[str]:
-    """`org`'s answer for a call whose wait for `read` is over: what the read kept, or
-    while it runs and after it failed `stale`, the snapshot that may stand in; a failed
-    read with no such snapshot raises `ClassificationUnavailable`. A read is cancelled
-    only as its call is, when the event loop stops."""
+def _young(reads: Iterable[_ReadTask]) -> tuple[set[_ReadTask], float]:
+    """The reads of `reads` under way for less than `STAND_IN_WAIT_S`, which a call a
+    snapshot may stand in for still waits for, whichever call started them, and the
+    longest time one of them has left of it (0 with none)."""
+    now = time.monotonic()
+    left = {read: _started[read] + STAND_IN_WAIT_S - now for read in reads if not read.done()}
+    young = {read for read, seconds in left.items() if seconds > 0}
+    return young, max((left[read] for read in young), default=0.0)
+
+
+def _answer(org: str, read: _ReadTask, stale: frozenset[str] | None) -> frozenset[str]:
+    """`org`'s answer for a call whose wait for `read` is over: what the read kept, with
+    the names the snapshot in hand holds beside them (one noted here or read by a later
+    read since it ended); or while it runs and after it failed `stale`, the snapshot that
+    may stand in; a failed read with no such snapshot raises `ClassificationUnavailable`.
+    A read is cancelled only as its call is, when the event loop stops."""
     if stale is not None and not read.done():
         return stale
     ended = read.result()
     if not isinstance(ended, Exception):
-        return ended[org]
+        hit = _cache.get(org)
+        return ended[org] if hit is None else ended[org] | hit[1]
     if stale is None:
         raise ClassificationUnavailable(caller_text(ended)) from ended
     return stale
@@ -412,11 +430,18 @@ def _keep(
     of `org` read by the ClickHouse statement that began at `began`, and `noted`, the
     names `note_restricted` noted while it ran, kept as its snapshot for `_TTL_S` with its
     closed names and code join rules. A restriction is never undone, so a noted name is
-    restricted whatever the rows, which may predate its write, say."""
+    restricted whatever the rows, which may predate its write, say. When a read that
+    began later has answered, which a `reset` allows, that read's snapshot stays and
+    takes this one's restricted names."""
     rules = {str(r["namespace"]): _rule(r) for r in rows if r.get("namespace")}
     for ns in noted:
         _, closed, policy = rules.get(ns, (False, False, None))
         rules[ns] = (True, closed, policy)
+    hit, later = _cache.get(org), _read_began.get(org)
+    if hit is not None and later is not None and later > began:
+        names = hit[1] | {ns for ns, (restricted, _, _) in rules.items() if restricted}
+        _cache[org] = (hit[0], names)
+        return names
     return _kept(org, rules, None, began)
 
 
@@ -571,7 +596,8 @@ def code_join_policy(org: str, namespace: str) -> str | None:
 def branch_access(cfg: RepoConfig) -> BranchAccess:
     """What decides whether a repository entry takes its trunk's readers, or gives its
     own, from the entry and the org's snapshot. No I/O: a caller that must not read an
-    old snapshot awaits `restricted_set` first."""
+    old snapshot awaits `restricted_set` first, which leaves the old one in place while
+    its read fails or takes longer than `STAND_IN_WAIT_S`."""
     restricted = cfg.classification == RESTRICTED or _snapshot_restricted(cfg.org, cfg.namespace)
     return BranchAccess(
         field=cfg.inherits_trunk_access,

@@ -71,8 +71,7 @@ right. For
 `classification: "restricted"` turns a registered namespace restricted, for good: a read
 or write then needs a token that names it and a live direct grant of the caller's own
 ([restricted namespaces](../guides/tokens-and-grants.md#restrict-a-namespace)). The
-server process that stores it enforces it at once, and the others once they have read the
-classifications again, as each does when a call finds its last read 30 s old. A process
+server process that stores it enforces it at once, and the others within 30 s. A process
 that cannot read the classifications refuses, once its last read began more than
 `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s) ago, every call on a namespace of the org
 that the restricted check decides (any but a collection), a direct grant's holder
@@ -461,6 +460,11 @@ document, in front of more agents:
 | Copy a memory to another namespace       | the memory drawer's **Copy live to namespace…**                 | `memory.copy_to` (writer there)                  | No. The copy is live there at once. A memory written from reads of other namespaces, or one that carries a removal, is not copied (422 `LABELLED_COPY_REFUSED`, [labels](../architecture/labels.md#columns)). From a terminal: `loom memory copy <key> --namespace <source> --to <target>`. |
 | Keep copying the memories a rule selects | the **Copy rules** tab of the destination's Memories page       | `memory.copy_rule.*` ([copy rules](#copy-rules)) | Yes. Each copy a run writes is a proposal, decided as above. A labelled memory is reported `refused` (`labelled`).                                                                                                                                                                          |
 | Share documents                          | a collection's **Share** in [Documents](dashboard.md#documents) | `grants.*` on the collection                     | No. A grant lets the reader read the collection's documents: each is stored once, in its collection, and shared by reference, not copied.                                                                                                                                                   |
+
+If the destination requires an admin to review your writing, **Copy live to namespace…**
+offers **Open proposal form**. Check the destination and the original key before sending.
+A private note stays private when a team requires review. To propose part of it, use
+**Add memory** on the team and enter only the text you want the team to see.
 
 **Propose to namespace…** lists the memory namespaces you can write, other than the
 memory's own: a repository and a collection take no proposals. The proposal keeps the key
