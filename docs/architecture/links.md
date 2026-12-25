@@ -547,8 +547,9 @@ the facet rows.
 A link is `(relation, from, to, basis, authority, asserter)`. The asserter names who
 states it: a declared field (`field:<name>`), the item's text (`stated:text`), a source's
 reference extractor (`extractor:<source key>/<id>@<version>`) or machine block
-(`block:<source key>/<id>@<version>`), a board (`board:<id>`), a person
-(`person:<folded principal>`) or an agent (`agent:<actor>`). The source key is the
+(`block:<source key>/<id>@<version>`), a source's listing of a board
+(`board:<source>/<owner>/<number>`), a person (`person:<folded principal>`) or an agent
+(`agent:<actor>`). The source key is the
 source's name for a namespace source and its id for a mirrored one. A writer owns a
 class of asserters: an entry ending in `:`, `/` or `@` owns every asserter it starts, any
 other entry exactly one, so `board:o/7` never owns `board:o/70` (`owns`).
@@ -646,12 +647,13 @@ counted, never stored. An item holds at most `LOOM_KNOWLEDGE_LINKS_PER_ITEM_MAX`
 links over all its asserters: a write gets the room the other classes leave, keeps its
 strong links first, and counts the rest as capped.
 
-| Writer     | Owns                                                                   | Runs                                                                |
-| ---------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| derive     | the source classes its contributors write, and the item's lookup alias | after each wave of document writes, inside the claim the wave holds |
-| unsourced  | every source class (`field:`, `stated:`, `extractor:`, `block:`)       | for a written document no source sync wrote: it loses them all      |
-| retraction | every class and every alias                                            | when a document is deleted or retired                               |
-| a declarer | its own class (`board:`, `person:`, `agent:`)                          | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
+| Writer          | Owns                                                                   | Runs                                                                |
+| --------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| derive          | the source classes its contributors write, and the item's lookup alias | after each wave of document writes, inside the claim the wave holds |
+| unsourced       | every source class (`field:`, `stated:`, `extractor:`, `block:`)       | for a written document no source sync wrote: it loses them all      |
+| retraction      | every class and every alias                                            | when a document is deleted or retired                               |
+| a board listing | its own board's rows (`board:<source>/<owner>/<number>`)               | a `github` source's sync turn, with `assert_batch`                  |
+| a declarer      | its own class (`person:`, `agent:`)                                    | `assert_links`, `assert_exact`, `assert_aliases`; agent findings    |
 
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
@@ -719,8 +721,9 @@ A source's removal retracts what the source's items own before the removal is re
 (`retract_source`), over the items whose derivation record the source wrote and that is
 `pending` or `current`. One `INSERT … SELECT` marks their `current` records `pending`.
 Then, a page of items at a time in address order, four more tombstone each live link of
-the source classes, then each alias, then each facet value, then mark the page's records
-still `pending` `retracted`. Each statement of a page reads only the page's range of
+the source classes and of the source's own board listings (`board:<source>/`, which a
+source name, holding no `/`, keeps apart from another source's), then each alias, then
+each facet value, then mark the page's records still `pending` `retracted`. Each statement of a page reads only the page's range of
 addresses and its items' rows. A page holds as many items as three million rows of one
 statement allow (`RETRACT_PAGE_ROWS`): a link's tombstone and its two end rows, a facet
 value's tombstone and its item-keyed copy. The first page of an attempt counts each item
@@ -2894,8 +2897,9 @@ build writes is erased by this one.
   holds a contact in clear.
 - Each pair's owner-keyed table is deleted after its other table, by whole key.
 - A held owner keeps its links, aliases and facet values.
-- A write replaces only the rows its own asserter classes hold; a source's removal never
-  tombstones a declarer's link.
+- A write replaces only the rows its own asserter classes hold; a source's removal
+  tombstones its rules' links and its own board listings' rows, never another source's
+  board rows nor a declarer's link.
 - A link is stored only after the namespace's registry accepts it.
 - A link is read only when the reader reads its owner and both its ends, and nothing
   counts a link the reader cannot read.

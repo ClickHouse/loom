@@ -3,14 +3,18 @@
 for every build that reads them and needs the installation's organization projects read,
 an update answers and audits the boards it added and removed, and inspect answers each
 selected board, `pending` before its first listing, and the proposals while the source has
-rules, to a caller shown the source's details alone. Over the in-memory registry of the
+rules, to a caller shown the source's details alone; a stored source's probe checks its
+rules as an add does, and a removal retracts the source's links and empties its board
+state. Over the in-memory registry of the
 source ops' tests and the GitHub API of `tests.unit.github_issues_fake`; every repository
 and board is made up here.
 
 A defect these fail on: a source past the bound stored, boards stored while an older build
 runs, boards stored or audited for an installation that cannot read them, an update whose
-answer or audit row misses a board it changed, a board answered that no item selects, and
-a board's title or field names answered to a caller not shown the source's details."""
+answer or audit row misses a board it changed, a board answered that no item selects, a
+board's title or field names answered to a caller not shown the source's details, a
+stored source's rules left unchecked by its probe, and a removed source's board links or
+board state left behind."""
 
 from __future__ import annotations
 
@@ -24,8 +28,9 @@ from server.core.errors import AuthInsufficientError, OverloadedError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceKindOptions,
+    KnowledgeSourceRemoveInput,
 )
-from server.knowledge.app import source_gates, source_probes
+from server.knowledge.app import item_links_write, source_gates, source_probes
 from server.knowledge.app import sources as app
 from server.knowledge.domain import sources as domain
 from server.knowledge.store import source_boards
@@ -253,7 +258,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The board state reads, by source name, each answered `_held_state()`."""
     reads: list[str] = []
 
-    async def read(org: str, namespace: str, name: str, **_: Any) -> Any:
+    async def read(org: str, namespace: str, name: str, source_id: str, **_: Any) -> Any:
         reads.append(name)
         return _held_state()
 
@@ -303,7 +308,41 @@ def test_inspect_answers_no_board_to_a_caller_not_shown_the_details(
     assert held == []
 
 
-def test_the_probe_options_carry_the_rules_to_the_probe() -> None:
+def test_the_probe_options_carry_the_rules_to_the_probe(
+    world: _World, boards: FakeGitHub, key: tuple[str, Any]
+) -> None:
     probed = app._probe_options("github", {}, (), board_rules=True)
     assert probed[source_probes.GITHUB_BOARD_RULES] is True
     assert app._probe_options("gdrive", {}, (), board_rules=True) == {}
+    # A stored source's probe, as a check or a scheduled probe runs it, checks its rules too.
+    asyncio.run(app.handle_knowledge_source_add(_add(key, kind_options=RULES)))
+    stored = asyncio.run(app.probe_config(_stored(world)))
+    assert stored[source_probes.GITHUB_BOARD_RULES] is True
+
+
+def test_a_removal_retracts_the_sources_links_and_empties_its_board_state(
+    world: _World, boards: FakeGitHub, key: tuple[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The removal's retraction takes the source's board listings' rows with its rules'
+    (`test_item_links_write`), and the board state goes with the source."""
+    asyncio.run(app.handle_knowledge_source_add(_add(key, items=[_repo(API, boards=[7])])))
+    src = _stored(world)
+    calls: list[str] = []
+
+    async def retract(removed: Any) -> int:
+        calls.append(f"retract {removed.source_id}")
+        return 0
+
+    async def forget(org: str, namespace: str, name: str, **_: Any) -> None:
+        calls.append(f"forget {namespace}/{name}")
+
+    monkeypatch.setattr(item_links_write, "retract_source", retract)
+    monkeypatch.setattr(source_boards, "forget", forget)
+    removal = KnowledgeSourceRemoveInput(
+        org=ORG, namespace=NS, name="issues", confirm="issues", delete_documents=False
+    )
+    asyncio.run(app.handle_knowledge_source_remove(removal))
+    # Retracted before the row is retired, and again once it is, for a turn still running.
+    retracted = f"retract {src.source_id}"
+    assert calls == [retracted, f"forget {NS}/issues", retracted]
+    assert "board:issues/" in item_links_write.removal_asserters(src)

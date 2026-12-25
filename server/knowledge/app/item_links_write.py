@@ -92,6 +92,7 @@ from server.knowledge.domain.item_links import (
     Writer,
     alias_diff,
     asserter_kind,
+    board_asserter,
     cap,
     check_lineage,
     diff,
@@ -156,11 +157,10 @@ if TYPE_CHECKING:
 log = logging.getLogger("loom.knowledge.item_links_write")
 
 # The asserter prefixes a source's rules write: what an item no source wrote loses.
-# Explicit declarers write `board:`, `person:` and `agent:` rows, which only they and the
-# owner's deletion remove; a source's sync writes the `board:` ones (`github_boards`).
+# Explicit declarers write `person:` and `agent:` rows, which only they and the owner's
+# deletion remove. A source's board listings write `board:<source>/` rows
+# (`github_boards`), which its removal retracts as well (`removal_asserters`).
 SOURCE_ASSERTERS: Final = ("field:", "stated:", "extractor:", "block:")
-# What removing a source retracts of its items' rows: its rules' and its board listings'.
-REMOVAL_ASSERTERS: Final = (*SOURCE_ASSERTERS, "board:")
 # What an owner's deletion retracts: the prefix of every asserter `asserter_kind` accepts
 # but decision lineage, whose rows the decision owns and only `assert_lineage_links`
 # retracts.
@@ -1925,8 +1925,15 @@ def record_key(src: KnowledgeSource) -> str:
     return src.source_id if src.access == MIRRORED_ACCESS else src.name
 
 
+def removal_asserters(src: KnowledgeSource) -> tuple[str, ...]:
+    """What removing `src` retracts of its items' rows: its rules' classes and its own
+    board listings' rows, `board:<name>/`, which a source name, holding no `/`, keeps
+    apart from every other source's; never a declarer's."""
+    return (*SOURCE_ASSERTERS, board_asserter(f"{src.name}/"))
+
+
 async def retract_source(src: KnowledgeSource) -> int:
-    """Tombstone every live link of REMOVAL_ASSERTERS, every alias and every facet value
+    """Tombstone every live link of `removal_asserters`, every alias and every facet value
     the source's items own, a page of items at a time, between marking their records
     `pending` and `retracted` (`store.retract_source_rows`, its first page sized for
     items at the per-item cap's upper bound, since lowering the cap keeps the links an
@@ -1939,7 +1946,7 @@ async def retract_source(src: KnowledgeSource) -> int:
         written = await store.retract_source_rows(
             src.org,
             *records,
-            REMOVAL_ASSERTERS,
+            removal_asserters(src),
             actor=writer_actor(),
             now_ns=time.time_ns(),
             links_per_item=links_per_item_cap(),

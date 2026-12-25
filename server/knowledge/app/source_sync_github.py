@@ -300,20 +300,35 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     retired = _retired(candidates, by_repo, result.addresses_touched)
     for repo in read:
         _settled(src, repo, decided, retired, stored)
-    for key in kept.keys() - named:
-        kept[key]["documents"] = _documents_left(by_repo[key], stored, retired)
-        kept[key]["pull_documents"] = _documents_left(_pulls_of(by_repo[key]), stored, retired)
+    _unnamed_left(kept, named, by_repo, stored, retired)
     result.kind_state |= {REPOSITORIES: kept, NEXT: next_key, NO_ACCESS: _unreadable(keys, kept)}
-    if result.status not in _TURN_ENDED:
-        # The repositories the source reads: those the installation's list named, and each
-        # of its own not withdrawn from it, whatever this turn's read of it answered, so a
-        # page that failed once withholds none of its board items and removes no link.
-        held = {k for k in keys if (kept.get(k) or {}).get("status") != WITHDRAWN}
-        reads = frozenset(installed.by_name) | held
-        await github_boards.step(src, inst, reads, detail, run, result)
+    await _boards(src, inst, installed, kept, detail, run, result)
     # The copies then hold every repository's issues as a full listing named them.
     result.listed_whole = ended and all((kept.get(k) or {}).get("full_listed_at") for k in keys)
     return result
+
+
+async def _boards(
+    src: KnowledgeSource,
+    inst: Installation,
+    installed: _Installed,
+    states: Mapping[str, Any],
+    detail: Mapping[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+) -> None:
+    """The turn's board step (`github_boards.step`), unless a rate limit or a refused
+    credential ended the turn. Inside the installation are the repositories its list
+    named and each of the source's own not withdrawn from it, whatever this turn's read of
+    it answered, so a page that failed once withholds none of its board items and removes
+    no link; a list that stopped once it named the source's own leaves the rest unknown."""
+    if result.status in _TURN_ENDED:
+        return
+    held = {
+        k for k in github.repositories_of(src) if (states.get(k) or {}).get("status") != WITHDRAWN
+    }
+    reads = frozenset(installed.by_name) | held
+    await github_boards.step(src, inst, reads, detail, run, result, complete=installed.complete)
 
 
 async def _installation(
@@ -830,6 +845,20 @@ def _retired(
     """The candidates the turn's retirement removed: none is written on the turn that
     names it, so each whose address the turn `touched` is one `retire_absent` retired."""
     return {f for f in candidates if by_repo[_repository_of(f)][f]["source_uri"] in touched}
+
+
+def _unnamed_left(
+    states: dict[str, Any],
+    named: Collection[str],
+    by_repo: Mapping[str, Mapping[str, dict[str, str]]],
+    stored: Collection[str],
+    retired: Collection[str],
+) -> None:
+    """The documents each repository no longer an item (`named`) still holds, its issues
+    and its pull requests: its entry goes once none is left (`_forget_unnamed`)."""
+    for key in states.keys() - named:
+        states[key]["documents"] = _documents_left(by_repo[key], stored, retired)
+        states[key]["pull_documents"] = _documents_left(_pulls_of(by_repo[key]), stored, retired)
 
 
 def _documents_left(

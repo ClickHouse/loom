@@ -5890,16 +5890,22 @@ link's attributes, and an item gone from the board has its link removed, but onl
 a complete listing: a listing that fails, stops at a rate limit, runs past 10,000 items
 or the pass's time writes nothing and removes nothing, and an item listed but not stored
 yet keeps its link. A board whose item count is past 10,000 is not read past its first
-page. A board no item selects any more has its links removed at the next turn. A source
-writes and removes only its own links: two sources of a namespace that select one board
-each link their own items, and neither's listing or deselection removes the other's.
+page. A board no item selects any more has its links removed at the next turn, and a
+source's removal removes every board link it wrote and its boards' state. A source writes
+and removes only its own links: two sources of a namespace that select one board each link
+their own items, and neither's listing, deselection or removal removes the other's.
 
 An item the installation may not see, or one of a repository outside it, is counted
 `withheld` and never fetched another way. A repository of the source counts as inside it
 until its status is `withdrawn_pending`, so a turn whose read of the repository failed
-keeps its items' links. A draft is counted in `drafts`, an issue of a repository the
-source does not hold, or a pull request of one whose item does not set `pulls`, in
-`not_indexed`, and one listed before the source stored it in `pending`.
+keeps its items' links. A turn reads the installation's list of repositories whole once
+a full interval and otherwise only until it names the source's own, so for an
+installation of more than 100 repositories a turn may not know whether another is inside
+it: it counts such a repository as the board's last listing did, `withheld` if that
+listing counted it so and `not_indexed` otherwise. A draft is counted in `drafts`, an
+issue of a repository the source does not hold, or a pull request of one whose item does
+not set `pulls`, in `not_indexed`, and one listed before the source stored it in
+`pending`; an archived item is not counted.
 `knowledge.source.inspect` answers each selected board in `boards`, to a caller shown the
 source's details: its title, status (`ok`, `pending`, `no_permission`, `no_access`,
 `too_large` or `failed`), when its last complete listing started, its carried fields'

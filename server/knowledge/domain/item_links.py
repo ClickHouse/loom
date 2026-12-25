@@ -355,8 +355,9 @@ def block_asserter(source_key: str, block_id: str, version: int) -> str:
 
 
 def board_asserter(board_id: str) -> str:
-    """`board:<id>`; a closing `/` is kept, which makes the asserter a class of one
-    board's rows under `owns`."""
+    """`board:<id>`: a board listing's rows, `board:<source>/<owner>/<number>` for a
+    source's listing of one board. An id ending in `/` is kept, which `owns` reads as the
+    class of every asserter it starts: `board:<source>/`, all of a source's listings."""
     return _asserter("board", board_id)
 
 

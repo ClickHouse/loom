@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import pytest
 
+from server.clients.github_issues import BoardItem
 from server.knowledge.domain.item_links import owns
 from server.knowledge.domain.kinds import github
 from server.knowledge.domain.kinds.github_boards import (
     BoardId,
-    ListedItem,
     asserter,
     attributes,
     board_address,
@@ -32,8 +32,8 @@ FIELDS = {
 }
 
 
-def _item(kind: str = "issue", name: str = REPO, n: int = 1, **kw: object) -> ListedItem:
-    return ListedItem(kind, name, n, bool(kw.get("archived")), kw.get("values") or {})  # type: ignore[arg-type]
+def _item(kind: str = "issue", name: str = REPO, n: int = 1, **kw: object) -> BoardItem:
+    return BoardItem(kind, name, n, bool(kw.get("archived")), kw.get("values") or {})  # type: ignore[arg-type]
 
 
 def test_two_items_of_one_owner_naming_a_board_select_it_once() -> None:
@@ -94,6 +94,9 @@ def test_a_listing_counts_what_it_does_not_link() -> None:
         _item(name="acme/unheld", n=5),
         _item(n=6),
         _item(n=8, archived=True),
+        _item("draft", "", 0, archived=True),
+        _item("hidden", "", 0, archived=True),
+        _item(name="elsewhere/tools", n=9, archived=True),
     ]
     stored = {github.address(REPO, 1)}
     p = plan(
@@ -114,6 +117,23 @@ def test_a_listing_counts_what_it_does_not_link() -> None:
     }
     assert dict(p.withheld_by_repository) == {"elsewhere/tools": 2}
     assert p.pending == {github.address(REPO, 6)}
+
+
+def test_after_a_partial_installation_list_only_a_repository_known_outside_is_withheld() -> None:
+    """`reads` then holds only the part of the installation's list a turn read: a
+    repository past it is outside only when the board's last listing counted it so."""
+    items = [_item(name="elsewhere/tools", n=2), _item(name="acme/unlisted", n=3)]
+    p = plan(
+        items,
+        fields={},
+        reads={REPO},
+        indexed={REPO: False},
+        stored=set(),
+        attribute_cap=16,
+        outside={"elsewhere/tools"},
+    )
+    assert (p.counts["withheld"], p.counts["not_indexed"]) == (1, 1)
+    assert dict(p.withheld_by_repository) == {"elsewhere/tools": 1}
 
 
 def test_a_change_of_a_repository_that_reads_pulls_is_a_member() -> None:

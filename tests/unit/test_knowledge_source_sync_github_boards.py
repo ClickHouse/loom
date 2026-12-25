@@ -8,18 +8,22 @@ removes nothing and is not asked for again before the board's interval, and a bo
 item count is past the bound is not read past its first page; links the writer refuses
 fail the board; a board no item selects any more has its rows retracted, and no other
 board's nor another source's; items the installation may not see are counted, never
-fetched; a rule proposes a board without reading its items, an owner whose list fails
-keeps its proposals and stops no other owner's; without the projects permission nothing
-is read; and the state is read on every replica's writes and written only when changed.
-Every board and item is made up here.
+fetched, and a turn that read only part of the installation's list counts a repository
+past it as the last listing did; a rule proposes a board without reading its items, an
+owner whose list fails keeps its proposals and stops no other owner's; without the
+projects permission nothing is read; and the state is read on every replica's writes,
+written only when changed, and none of it is read by a source added again under the
+name. Every board and item is made up here.
 
 A defect these fail on: a link written for an item the source does not store or one the
 installation may not see; a rewrite of an unchanged row; a removal after an incomplete
 listing; a board whose listing never ends asked for on every turn; every page of a board
 read only to find it too large; a board shown `ok` while every link was refused; a
-refresh or a deselection that retracts another board's or another source's rows; a
+refresh or a deselection that retracts another board's or another source's rows; counts
+that move between turns that read the installation's list whole and turns that do not; a
 proposed board's items read; one owner's failed list dropping every owner's proposals; a
-read without the permission; a stale state read; a state row written on every turn."""
+read without the permission; a stale state read; a state row written on every turn; a
+removed source's state read by its successor."""
 
 from __future__ import annotations
 
@@ -85,9 +89,9 @@ class World:
 def world(links: Store, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     held = World()
 
-    async def read(org: str, namespace: str, name: str, **_: Any) -> Any:
+    async def read(org: str, namespace: str, name: str, source_id: str, **_: Any) -> Any:
         held.sequential.append(sequential_reads_active())
-        return source_boards._parsed(held.states.get(name, ""))
+        return source_boards._parsed(held.states.get(name, ""), source_id)
 
     async def write(org: str, namespace: str, name: str, state: Any, **_: Any) -> None:
         held.writes += 1
@@ -166,9 +170,11 @@ async def _step(
     detail: dict[str, Any] | None = None,
     due: bool = True,
     reads: frozenset[str] = frozenset({REPO}),
+    complete: bool = True,
 ) -> source_sync.TurnResult:
     """One step, every board due: the state's listing times are cleared first, unless
-    `due` is False. The pass is cut once it was asked `cut_after` times whether it is."""
+    `due` is False. The pass is cut once it was asked `cut_after` times whether it is.
+    `reads` is the installation's whole list unless `complete` is False."""
     if src.name in world.states and due:
         state = json.loads(world.states[src.name])
         for entry in state["boards"].values():
@@ -182,9 +188,9 @@ async def _step(
         asked[0] += 1
         return cut_after is not None and asked[0] > cut_after
 
-    run = SimpleNamespace(cut_by=cut_by)
+    run: Any = SimpleNamespace(cut_by=cut_by)
     held = {step_module.HELD: True} if detail is None else detail
-    await step_module.step(src, inst or _inst(), reads, held, run, result)  # type: ignore[arg-type]
+    await step_module.step(src, inst or _inst(), reads, held, run, result, complete=complete)
     return result
 
 
@@ -361,6 +367,28 @@ async def test_items_it_may_not_see_are_counted_and_never_fetched(
     assert {r.url.path for r in hub.requests} == {"/graphql"}
 
 
+async def test_a_partial_installation_list_counts_as_the_last_listing_did(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    """A turn that read the installation's list only until it named the source's own
+    repositories: an installation repository past it stays `not_indexed`, and one outside
+    the installation stays `withheld`, as the turn that read the list whole counted them."""
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    hub.board_item("acme", 7, repo=TOOLS, n=2)
+    hub.board_item("acme", 7, repo=OUTSIDE, n=3)
+    world.stored = {_issue(1)}
+    await _step(world, _src(), reads=frozenset({REPO, TOOLS}))
+    whole = _state(world)["boards"]["acme/7"]
+    assert (whole["counts"]["not_indexed"], whole["counts"]["withheld"]) == (1, 1)
+    assert whole["withheld_by_repository"] == {OUTSIDE: 1}
+    await _step(world, _src(), complete=False)
+    partial = _state(world)["boards"]["acme/7"]
+    assert (partial["counts"], partial["withheld_by_repository"]) == (
+        whole["counts"],
+        whole["withheld_by_repository"],
+    )
+
+
 async def test_deselecting_one_board_leaves_anothers_rows(
     world: World, hub: FakeGitHub, links: Store
 ) -> None:
@@ -382,8 +410,9 @@ async def test_deselecting_one_board_leaves_anothers_rows(
 async def test_two_sources_listing_one_board_leave_each_others_rows(
     world: World, hub: FakeGitHub, links: Store
 ) -> None:
-    """Two sources of the namespace select board 7: each counts the other's items
-    withheld, and neither its refresh nor its deselection removes the other's rows."""
+    """Two sources of the namespace, on installations that each cover only their own
+    repository, select board 7: each counts the other's items withheld, and neither its
+    refresh nor its deselection removes the other's rows."""
     hub.board_item("acme", 7, repo=REPO, n=1)
     hub.board_item("acme", 7, repo=TOOLS, n=2)
     tools_issue = github.address(TOOLS, 2)
@@ -475,12 +504,12 @@ async def test_an_approved_board_leaves_the_proposals_before_their_next_listing(
     assert [p["number"] for p in _state(world)["proposed"]] == [8]
     asked = len(hub.board_queries())
     # The proposals' listing is not due: only the approved board's own listing is asked.
-    run = SimpleNamespace(cut_by=lambda: False)
+    run: Any = SimpleNamespace(cut_by=lambda: False)
     held = {step_module.HELD: True}
     approved = _src(_repo(boards=[8]), rules=rules)
     await step_module.step(
-        approved, _inst(), frozenset({REPO}), held, run, source_sync.TurnResult()
-    )  # type: ignore[arg-type]
+        approved, _inst(), frozenset({REPO}), held, run, source_sync.TurnResult(), complete=True
+    )
     assert [q.get("number") for q in hub.board_queries()[asked:]] == [8]
     assert _state(world)["proposed"] == []
 
@@ -530,6 +559,21 @@ async def test_the_state_is_read_fresh_and_written_only_when_it_changed(
     assert world.writes == 1
     await _step(world, _src(_repo()), due=False)
     assert world.writes == 2 and _state(world)["boards"] == {}
+
+
+async def test_a_source_added_again_under_the_name_reads_none_of_the_removed_ones_state(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    """A turn of the removed source that ran past the removal wrote its state after the
+    removal emptied it: the source added again lists the board at once all the same."""
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    await _step(world, _src())
+    asked = len(hub.board_queries())
+    again = dataclasses.replace(_src(), source_id="5d2e8c1b-7a4f-4b3e-9c6d-1e0f2a3b4c5d")
+    await _step(world, again, due=False)
+    assert len(hub.board_queries()) == asked + 1
+    assert _state(world)["source"] == again.source_id
 
 
 async def test_a_source_with_no_board_reads_no_state(world: World, hub: FakeGitHub) -> None:

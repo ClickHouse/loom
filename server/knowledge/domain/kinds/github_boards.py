@@ -10,8 +10,8 @@ asserted as `board:<source>/<owner>/<number>`, an exact asserter: the source's l
 that board owns those rows alone, never another board's nor another source's in the
 namespace that lists the same board. The link carries the board's status and the values of
 its other declared fields as attributes keyed by field id (`field.<id>`), so a renamed
-field keeps its key. An item the installation cannot read, or one in a repository the
-source does not read, is counted, never fetched another way.
+field keeps its key. An item the installation cannot read, or one in a repository outside
+it, is counted, never fetched another way.
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ from __future__ import annotations
 import fnmatch
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Any, Final, Literal
+from dataclasses import dataclass
+from typing import Any, Final, Literal, Protocol
 
 from server.knowledge.domain.item_links import board_asserter
 from server.knowledge.domain.kinds.github import ADDRESS_ROOT, address, pull_address
@@ -109,17 +109,27 @@ def matching_rule(rules: Sequence[str], title: str) -> str:
     return next((r for r in rules if fnmatch.fnmatchcase(folded, r.casefold())), "")
 
 
-@dataclass(frozen=True, slots=True)
-class ListedItem:
-    """One item of a board listing: an issue, a change request, a draft, or an item whose
-    content the installation may not see (`hidden`)."""
+class ListedItem(Protocol):
+    """One item of a board listing, as the client reads it (`github_issues.BoardItem`): an
+    issue, a change request, a draft, or an item whose content the installation may not
+    see (`hidden`)."""
 
-    kind: Literal["issue", "change", "draft", "hidden"]
-    full_name: str  # `owner/name` lower-cased; '' for a draft or a hidden item
-    number: int
-    archived: bool
+    @property
+    def kind(self) -> Literal["issue", "change", "draft", "hidden"]: ...
+
+    # `owner/name` lower-cased; '' for a draft or a hidden item
+    @property
+    def full_name(self) -> str: ...
+
+    @property
+    def number(self) -> int: ...
+
+    @property
+    def archived(self) -> bool: ...
+
     # each set value by field id: (the field's data type, its canonical text)
-    values: Mapping[str, tuple[str, str]] = field(default_factory=dict)
+    @property
+    def values(self) -> Mapping[str, tuple[str, str]]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,25 +201,28 @@ def plan(
     indexed: Mapping[str, bool],
     stored: Collection[str],
     attribute_cap: int,
+    outside: Collection[str] | None = None,
 ) -> Plan:
-    """Classify a complete listing's items: a hidden one and one of a repository the
-    source does not read (`reads`, also counted by repository) are `withheld`, a draft is
-    counted in `drafts`, an archived item is neither member nor counted, one of a
-    repository the source does not index (or a change request of one whose item does not
-    set `pulls`) is `not_indexed`, one whose address is not `stored` yet is `pending`, and
+    """Classify a complete listing's items. An archived item is neither member nor
+    counted; a hidden one is `withheld`; a draft is counted in `drafts`. One of a
+    repository past `reads` is `withheld`, and counted by repository, when the repository
+    is `outside` the installation, else `not_indexed`; with `outside` None every one past
+    `reads` is, as when `reads` holds the installation's whole list. One of a repository
+    the source does not index (or a change request of one whose item does not set
+    `pulls`) is `not_indexed`, one whose address is not `stored` yet is `pending`, and
     every other is a member with its attributes (`attributes`)."""
     members: dict[str, dict[str, str]] = {}
     counts: Counter[str] = Counter({c: 0 for c in COUNTS})
     withheld: Counter[str] = Counter()
     pending: set[str] = set()
     for item in items:
+        if item.archived:
+            continue
         if item.kind == "hidden":
             counts["withheld"] += 1
         elif item.kind == "draft":
             counts["drafts"] += 1
-        elif item.archived:
-            continue
-        elif item.full_name not in reads:
+        elif item.full_name not in reads and (outside is None or item.full_name in outside):
             counts["withheld"] += 1
             withheld[item.full_name] += 1
         elif not readable(item, reads, indexed):

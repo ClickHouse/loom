@@ -1,8 +1,11 @@
 """The board state of a `github` source: one row per source in the erased sync-state table
 under the source's own `(org, namespace)`, keyed `knowledge_source_boards:<name>`. Its
 detail holds the proposals of the source's board rules and each selected board's last
-listing: titles, field names and counts, never an item's content. The namespace's sources
-lease serializes its writers, as it does the source's sync state.
+listing: titles, field names and counts, never an item's content. The sync writes it
+inside the source's turn, whose turn lease serializes those writes. A removal empties it
+(`forget`) under the namespace's sources lease, so a turn still running then may write it
+again after: a state names the source that wrote it by id, and a source added again
+under the name reads none of the removed one's.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ VERSION = 1
 
 class BoardsState(TypedDict, total=False):
     v: int  # VERSION
+    source: str  # the id of the source whose state it is
     # each proposal: owner, number, title, rule, first_seen
     proposed: list[dict[str, Any]]
     proposals_capped: int  # proposals past the room selection leaves
@@ -36,19 +40,21 @@ def key(name: str) -> str:
     return PREFIX + name
 
 
-def _parsed(detail: str) -> BoardsState:
-    """A row's detail as BoardsState, every key set; an empty state for none, for one that
-    is no JSON object and for one of another version."""
+def _parsed(detail: str, source_id: str) -> BoardsState:
+    """A row's detail as the state of source `source_id`, every key set; an empty state
+    for none, for one that is no JSON object, for one of another version and for one
+    another source of the name wrote."""
     try:
         found = json.loads(detail) if detail else {}
     except ValueError:
         found = {}
-    if not isinstance(found, dict) or found.get("v") != VERSION:
+    if not isinstance(found, dict) or (found.get("v"), found.get("source")) != (VERSION, source_id):
         found = {}
     boards = found.get("boards")
     proposed = found.get("proposed")
     return BoardsState(
         v=VERSION,
+        source=source_id,
         proposed=[p for p in proposed if isinstance(p, dict)] if isinstance(proposed, list) else [],
         proposals_capped=int(found.get("proposals_capped") or 0),
         proposals_tried_at=str(found.get("proposals_tried_at") or ""),
@@ -67,14 +73,17 @@ def encoded(state: BoardsState) -> str:
     return json.dumps({**state, "v": VERSION}, separators=(",", ":"), sort_keys=True)
 
 
-async def read(org: str, namespace: str, name: str, *, ch: _CHClient | None = None) -> BoardsState:
-    """The source's board state; an empty one while none is stored."""
+async def read(
+    org: str, namespace: str, name: str, source_id: str, *, ch: _CHClient | None = None
+) -> BoardsState:
+    """The board state of the source `name` of id `source_id`; an empty one while none of
+    it is stored."""
     row = await (ch or _default_client()).query_one(
         f"SELECT detail FROM {TABLE} FINAL WHERE org = {{org:String}} "
         "AND namespace = {ns:String} AND state_key = {key:String} LIMIT 1",
         params={"org": org, "ns": namespace, "key": key(name)},
     )
-    return _parsed(str(row["detail"]) if row else "")
+    return _parsed(str(row["detail"]) if row else "", source_id)
 
 
 async def write(

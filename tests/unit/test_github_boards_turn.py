@@ -1,9 +1,11 @@
 """A `github` source's sync turn (server/knowledge/app/source_sync_github.py) runs its board
-step after its repositories, with the repositories the source reads, and keeps the step's
-flag of whether the board state holds anything in its sync state; a repository whose read
-failed on the turn is still read, one withdrawn from the installation is not, and a turn a
-rate limit ended runs no board step. Over the world and GitHub API of
-test_knowledge_source_sync_github; every repository is made up here."""
+step after its repositories, with the repositories the source reads and whether the
+installation's list it read was whole, and keeps the step's flag of whether the board state
+holds anything in its sync state; a repository whose read failed on the turn is still
+read, one withdrawn from the installation is not, a turn that read the list only as far as
+the source's own repositories says so, and a turn a rate limit ended runs no board step.
+Over the world and GitHub API of test_knowledge_source_sync_github; every repository is
+made up here."""
 
 from __future__ import annotations
 
@@ -38,10 +40,22 @@ def steps(monkeypatch: pytest.MonkeyPatch) -> list[frozenset[str]]:
     called: list[frozenset[str]] = []
 
     async def step(
-        src: Any, inst: Any, reads: frozenset[str], detail: Any, run: Any, result: Any
+        src: Any, inst: Any, reads: frozenset[str], detail: Any, run: Any, result: Any, **_: Any
     ) -> None:
         called.append(reads)
         result.kind_state[github_boards.HELD] = True
+
+    monkeypatch.setattr(github_boards, "step", step)
+    return called
+
+
+@pytest.fixture
+def complete(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether each board step was told the installation's list it read was whole."""
+    called: list[bool] = []
+
+    async def step(*_: Any, complete: bool) -> None:
+        called.append(complete)
 
     monkeypatch.setattr(github_boards, "step", step)
     return called
@@ -72,6 +86,18 @@ def test_a_repository_whose_read_failed_is_read_and_a_withdrawn_one_is_not(
     assert states["acme/open"]["status"] == "no_access"
     assert states[WEB]["status"] == "withdrawn_pending"
     assert steps[-1] == frozenset({API, "acme/open"})
+
+
+def test_a_turn_that_read_part_of_the_installations_list_says_so(
+    world: _World, hub: FakeGitHub, complete: list[bool]
+) -> None:
+    """The first turn reads the installation's list whole; the next stops once it named the
+    source's own repositories, a page before a third, unheld one."""
+    hub.repo("acme/zeta")
+    hub.repo_page_size = 1
+    _sync()
+    _sync()
+    assert complete == [True, False]
 
 
 def test_a_turn_a_rate_limit_ended_runs_no_board_step(

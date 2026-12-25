@@ -2126,10 +2126,11 @@ async def test_a_boards_source_and_its_member_links_reach_no_reader_of_another_n
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A github source whose item selects a board, synced in this process over the GitHub
-    fake: a viewer of another namespace calling `knowledge.source.inspect` on it, from
-    either namespace, is answered as for a missing source, and its `knowledge.get` of the
-    board's address names no member link and no member. The control: a viewer of the
-    source's namespace reads the issue's member link."""
+    fake: a viewer of another namespace calling `knowledge.source.inspect` on it gets the
+    role gate's 403 on the source's namespace, which its token does not name, and the 404
+    of a missing source on its own, and its `knowledge.get` of the board's address names
+    no member link and no member. The control: a viewer of the source's namespace reads
+    the issue's member link."""
     from server.knowledge.app.source_sync import run_sync
 
     org, ns = unique_org("leak-github-boards"), f"gb-{uuid.uuid4().hex[:8]}"
@@ -2155,7 +2156,7 @@ async def test_a_boards_source_and_its_member_links_reach_no_reader_of_another_n
         for at in (ns, other_ns):
             named = {**source, "namespace": at}
             found = await _post_in_process(client, outsider, "knowledge.source.inspect", named)
-            assert found.status_code in (403, 404), found.text[:300]
+            assert found.status_code == (403 if at == ns else 404), found.text[:300]
             assert "Roadmap" not in found.text
             body = {"org": org, "namespace": at, "source_uri": GITHUB_BOARD, "links": links}
             got = await _post_in_process(client, outsider, "knowledge.get", body)

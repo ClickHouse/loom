@@ -2552,6 +2552,7 @@ async def handle_knowledge_source_inspect(
             contract=contracts.get(src.name),
             table_contract=await _table_contract(src, assignment, detail, viewer),
             **_participants(detail),
+            **await _boards_shown(src, details=details),
             **shown,
         )
         if output.sync.copies_withheld is not None:
@@ -2637,30 +2638,35 @@ async def handle_knowledge_source_inspect(
         await _fill_governance([src], [output], views, viewer)
         output.archive_imports = await _archive_imports(src, viewer)
         await _fill_inspected_coverage(src, output, detail, details=details)
-        if details and src.kind == "github":
-            await _fill_boards(src, output)
         return output
 
 
-async def _fill_boards(src: KnowledgeSource, output: KnowledgeSourceInspectOutput) -> None:
-    """A github source's boards, as its last turns left them (`store.source_boards`): each
-    board its items select, `pending` before its first listing, and while it has board
-    rules, what they propose. No read for a source with neither."""
+async def _boards_shown(src: KnowledgeSource, *, details: bool) -> dict[str, Any]:
+    """A github source's boards, to a caller shown its `details`, as its last turns left
+    them (`store.source_boards`): each board its items select, `pending` before its first
+    listing, and while it has board rules, what they propose. No read for a source with
+    neither."""
+    if not details or src.kind != "github":
+        return {}
     chosen = github_boards.selected(src.items)
     rules = kinds.option(src, github.BOARD_RULES.key)
     if not chosen and not rules:
-        return
-    state = await source_boards.read(src.org, src.namespace, src.name)
+        return {}
+    state = await source_boards.read(src.org, src.namespace, src.name, src.source_id)
     entries = state["boards"]
-    output.boards = [
-        BoardView.model_validate({**entries.get(b.text(), {}), "board": b.text()}) for b in chosen
-    ]
+    shown: dict[str, Any] = {
+        "boards": [
+            BoardView.model_validate({**entries.get(b.text(), {}), "board": b.text()})
+            for b in chosen
+        ]
+    }
     if rules:
-        output.proposed_boards = [
+        shown["proposed_boards"] = [
             ProposedBoard.model_validate(p)
             for p in github_boards.open_proposals(state["proposed"], chosen)
         ]
-        output.proposals_capped = state["proposals_capped"]
+        shown["proposals_capped"] = state["proposals_capped"]
+    return shown
 
 
 async def _inspect_plan(input: KnowledgeSourceInspectInput) -> source_access.ReadPlan:
@@ -3846,10 +3852,13 @@ async def probe_config(
     """The config a probe of a stored source checks against: a slack source's from its
     row or its sync state's copy (`slack_sources.config_of`), so a token of another
     workspace is refused even after an older build rewrote the row; a github source's with
-    the private repositories its stored attestation covers (`_probe_options`). `detail`, the
+    the private repositories its stored attestation covers and whether it has board rules
+    (`_probe_options`), which need the boards read as an item's `boards` do. `detail`, the
     members of that state a caller already read, spares the read."""
     if src.kind != "slack":
-        return _probe_options(src.kind, src.config, github.attested_ids(src.kind_options))
+        rules = bool(src.kind_options.get(github.BOARD_RULES.key))
+        attested = github.attested_ids(src.kind_options)
+        return _probe_options(src.kind, src.config, attested, board_rules=rules)
     from server.knowledge.app.slack_sources import config_of
 
     if detail is None:
@@ -4053,8 +4062,9 @@ async def _require_kind_options_settable(
     """Refuse the kind options an update `sent` that cannot be set: a page store source's
     unshare bound that it cannot hold at its rate for the pages it stores (counted here, as
     a turn counts them) and those its last id pass listed (from its sync state), then any
-    option until every process runs the build that reads them. The value goes first, as on
-    an add."""
+    option until every process runs the build that reads them, then a github source's
+    board rules while its installation does not read the owners' boards. The value goes
+    first, as on an add."""
     if src.kind == "notion" and notion_kind.UNSHARE_BOUND.key in sent:
         pages = await store.count_items(src.org, *domain.home(src))
         last = notion_kind.UnsharePass.of((await sync_detail(src)).get(notion_kind.UNSHARE))
@@ -4066,6 +4076,10 @@ async def _require_kind_options_settable(
         )
     # The items a change writes are gated in `_update_plan`, after it builds them.
     await source_gates.require_fleet(source_gates.gate_of(src.kind, src.items, sent, src.config))
+    if src.kind == "github" and sent.get(github.BOARD_RULES.key):
+        # Rules set in this call need the boards read their proposals list; an item's
+        # `boards` are checked by its probe.
+        await source_probes.require_boards_readable(_stored_credential(src))
 
 
 def _require_unshare_held(bound_s: int, smallest: int, listing: int) -> None:
@@ -4153,10 +4167,6 @@ async def _update(
     options = _update_options(src, sent)
     if sent:
         await _require_kind_options_settable(src, sent, options)
-    if src.kind == "github" and sent.get(github.BOARD_RULES.key):
-        # Rules set in this call need the boards read their proposals list; an item's
-        # `boards` are checked by its probe.
-        await source_probes.require_boards_readable(_stored_credential(src))
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     if repo not in (None, src.repo):
         # The catalogue leg (a mirrored source's sync turn) retags the source's documents:
@@ -5487,8 +5497,6 @@ async def handle_knowledge_source_remove(
             await retire(src)
             await _write_removed(retired, queued)
             await _mark_removed(src, stamp)
-            if src.kind == "github":
-                await source_boards.forget(src.org, src.namespace, src.name)
             await _drop_exclusions(src)
             await _drop_audits(src.org, src.namespace, [src])
             await catalog_admin.blank_card(src)
@@ -5607,12 +5615,16 @@ LATE_RETRACT_SHARE = 0.9  # not a setting: a bound inside one write
 async def _mark_removed(src: KnowledgeSource, at: datetime) -> None:
     """Once the registry row is retired: the removal's mark in the source's sync state
     (`domain.REMOVAL_MARK`, its id and `at`), the only cause the governance pass's link
-    repair reads. Under the sources lease, as every sync-state write: a turn writes no
-    state for a source no longer registered, and an add of the name starts a new one. A
-    failure is logged: the source is removed, and the repair leaves it alone."""
+    repair reads, and a github source's board state emptied (`source_boards.forget`).
+    Under the sources lease, as every sync-state write: a turn writes no state for a
+    source no longer registered, and an add of the name starts a new one. A failure is
+    logged: the source is removed, the repair leaves it alone, and a source added again
+    under the name reads none of its board state, which names the source by id."""
     mark = {"source_id": src.source_id, "at": at.isoformat()}
     try:
         await _update_state(src, await _read_state(src), {domain.REMOVAL_MARK: mark})
+        if src.kind == "github":
+            await source_boards.forget(src.org, src.namespace, src.name)
     except Exception as e:  # noqa: BLE001 — the source is retired; unmarked, the repair leaves what a late wave wrote
         log.warning("a removed source in %s not marked: %s", src.org, type(e).__name__)
 

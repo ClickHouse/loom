@@ -50,7 +50,7 @@ from server.knowledge.domain.item_links import (
     Writer,
 )
 from server.knowledge.domain.kinds import github, github_boards
-from server.knowledge.domain.kinds.github_boards import BoardId, ListedItem
+from server.knowledge.domain.kinds.github_boards import BoardId
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import source_boards
 from server.knowledge.store.source_boards import BoardsState
@@ -80,17 +80,21 @@ async def step(
     detail: Mapping[str, Any],
     run: sync.Pass,
     result: sync.TurnResult,
+    *,
+    complete: bool,
 ) -> None:
     """The turn's board step, after its repositories: `reads` are the repositories the
-    source reads, `owner/name` lower-cased, and `detail` the sync state. Its statements
-    are tagged as the turn's, with the step after the turn's id."""
+    source reads and those the installation's list named, `owner/name` lower-cased,
+    `complete` whether that list named every repository of the installation, and `detail`
+    the sync state. Its statements are tagged as the turn's, with the step after the
+    turn's id."""
     chosen = github_boards.selected(src.items)
     rules: tuple[str, ...] = tuple(kinds.option(src, github.BOARD_RULES.key) or ())
     if not chosen and not rules and not detail.get(HELD):
         return
     with query_step_tag("knowledge.github_boards"):
         with sequential_reads():  # a replica behind the last turn's write would undo it
-            state = await source_boards.read(src.org, src.namespace, src.name)
+            state = await source_boards.read(src.org, src.namespace, src.name, src.source_id)
         before = source_boards.encoded(state)
         boards = state["boards"]
         for b in chosen:
@@ -107,7 +111,7 @@ async def step(
                 boards[b.text()]["status"] = "no_permission"
             result.note = "; ".join(filter(None, [result.note, NO_PERMISSION_NOTE]))
         else:
-            await _read(src, inst, reads, chosen, rules, state, run, result)
+            await _read(src, inst, reads, chosen, rules, state, run, result, complete=complete)
         await _deselected(src, set(boards) - {b.text() for b in chosen}, state)
         if source_boards.encoded(state) != before:
             await source_boards.write(src.org, src.namespace, src.name, state)
@@ -123,6 +127,8 @@ async def _read(
     state: BoardsState,
     run: sync.Pass,
     result: sync.TurnResult,
+    *,
+    complete: bool,
 ) -> None:
     """The proposals when due, then each selected board due a listing, the one whose last
     listing started longest ago first, while the pass has time and no rate limit ended
@@ -141,7 +147,8 @@ async def _read(
         if run.cut_by():
             return
         if due(boards[b.text()].get("tried_at"), github_boards.BOARD_REFRESH_S, now):
-            if not await _refresh(src, inst, b, reads, boards[b.text()], run, result):
+            entry = boards[b.text()]
+            if not await _refresh(src, inst, b, reads, entry, run, result, complete=complete):
                 return
 
 
@@ -278,11 +285,16 @@ async def _refresh(
     entry: dict[str, Any],
     run: sync.Pass,
     result: sync.TurnResult,
+    *,
+    complete: bool,
 ) -> bool:
     """List the board whole and write its members' links (`_written`); False when a rate
     limit ended the step. The listing's start is the entry's `tried_at` however it ends,
     so a board whose listing never completes is asked for no more often than one that
-    does."""
+    does. A repository past `reads` is outside the installation when its list was
+    `complete`; after a list that stopped early, only one the board's last listing
+    counted so is, and the others are `not_indexed`, so the counts do not move between
+    turns that read the list whole and turns that do not."""
     started = utc_now()
     entry["tried_at"] = started.isoformat()
     try:
@@ -297,17 +309,17 @@ async def _refresh(
         key: readable and github.takes_pulls(item)
         for key, item in github.repositories_of(src).items()
     }
-    listed = [ListedItem(i.kind, i.full_name, i.number, i.archived, i.values) for i in page.items]
-    wanted = github_boards.candidates(listed, reads, indexed)
+    wanted = github_boards.candidates(page.items, reads, indexed)
     heads = await link_targets.document_heads(src.org, [(src.namespace, u) for u in wanted])
     revisions = {uri: h.revision for (_, uri), h in heads.items()}
     planned = github_boards.plan(
-        listed,
+        page.items,
         fields=page.fields,
         reads=reads,
         indexed=indexed,
         stored=frozenset(revisions),
         attribute_cap=settings.knowledge_relation_attributes_max,
+        outside=None if complete else frozenset(entry.get("withheld_by_repository") or ()),
     )
     try:
         counts = await _written(src, b, planned, revisions)
