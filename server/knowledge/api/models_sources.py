@@ -796,6 +796,11 @@ class KnowledgeSourceContainer(BaseModel):
     health_since: str = Field(
         default="", description="Since when it has its health, ISO UTC; when first seen otherwise."
     )
+    first_seen: str = Field(
+        default="",
+        description="When Loom first recorded it, ISO UTC; one never read whole is behind from "
+        "this time.",
+    )
     failures: int = Field(default=0, ge=0, description="Sync turns in a row it failed; 0 when ok.")
     failing_items: int = Field(
         default=0,

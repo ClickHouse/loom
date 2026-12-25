@@ -3120,7 +3120,7 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
 def _record_containers(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
     """The turn's container records merged into the sync state's `containers`: a
     container with an item that waited this turn keeps its synced-through time, and each
-    container the turn read whole counts its items given up after `_WAIT_PASSES`. A
+    container recorded `ok` counts its items given up after `_WAIT_PASSES`. A
     malformed stored entry is dropped, never raised on, and counted on the turn
     (`containers_dropped`) for `_end_turn` to log with its source."""
     key = source_containers.CONTAINERS

@@ -29,7 +29,14 @@ def _at(minutes_ago: int) -> str:
 def _entry(
     health: str = "ok", *, synced: str = "", since: str = EARLIER, **kw: Any
 ) -> dict[str, Any]:
-    return {"name": "", "synced_through": synced, "health": health, "health_since": since, **kw}
+    return {
+        "name": "",
+        "synced_through": synced,
+        "health": health,
+        "health_since": since,
+        "first_seen": EARLIER,
+        **kw,
+    }
 
 
 # ---- record -----------------------------------------------------------------------------
@@ -62,9 +69,22 @@ def test_a_held_record_keeps_the_stored_time_whatever_it_reached() -> None:
 
 def test_a_change_of_health_starts_health_since_again() -> None:
     first = containers.record(None, _seen(), now=EARLIER)
-    assert first["health_since"] == EARLIER
+    assert (first["health_since"], first["first_seen"]) == (EARLIER, EARLIER)
     assert containers.record(first, _seen(synced=STAMP), now=STAMP)["health_since"] == EARLIER
-    assert containers.record(first, _seen("failing"), now=STAMP)["health_since"] == STAMP
+    failing = containers.record(first, _seen("failing"), now=STAMP)
+    assert (failing["health_since"], failing["first_seen"]) == (STAMP, EARLIER)
+
+
+def test_a_container_that_never_completes_a_read_falls_behind_however_its_health_flips() -> None:
+    """Fails when a container never read whole is dated from its last change of health:
+    one that fails and recovers turn after turn would then never read behind."""
+    entry = containers.record(None, _seen(), now=_at(300))
+    for minutes_ago, health in ((240, "failing"), (180, "ok"), (120, "failing"), (60, "ok")):
+        entry = containers.record(entry, _seen(health), now=_at(minutes_ago))
+    assert (entry["synced_through"], entry["health_since"]) == ("", _at(60))
+    stored = {"C1": entry}
+    assert containers.synced_through(stored) == NOW - timedelta(minutes=300)
+    assert containers.behind(stored, lag_bound_s=90 * 60, now=NOW) == [("C1", 300 * 60.0)]
 
 
 def test_failures_count_the_turns_in_a_row_a_container_failed() -> None:
@@ -94,7 +114,7 @@ def test_merge_keeps_an_unreached_container_as_stored_and_first_sees_a_new_one()
     kept, new = merged["C1"], merged["C2"]
     assert (kept["health"], kept["failures"], kept["error"]) == ("failing", 2, "http_503")
     assert (kept["synced_through"], kept["health_since"]) == (EARLIER, EARLIER)
-    assert (new["health"], new["synced_through"], new["health_since"]) == ("ok", "", STAMP)
+    assert (new["health"], new["synced_through"], new["first_seen"]) == ("ok", "", STAMP)
     # A container never named is shown by its id.
     assert {c["id"]: c["name"] for c in containers.shown(merged)[containers.CONTAINERS]} == {
         "C1": "design",
@@ -126,7 +146,7 @@ def test_synced_through_is_the_earliest_live_container() -> None:
         "failing": _entry("failing", synced=_at(50)),
         "no_access": _entry("no_access", synced=_at(30)),
         "archived": _entry("stopped", synced=_at(900)),  # never holds the source back
-        "new": _entry(synced="", since=_at(20)),  # never read whole: since first seen
+        "new": _entry(first_seen=_at(20)),  # never read whole: since first seen
     }
     assert containers.synced_through(stored) == NOW - timedelta(minutes=50)
     del stored["failing"]
@@ -196,7 +216,7 @@ def test_shown_lists_the_failing_first_then_the_oldest_and_counts_every_one() ->
         "ok-old": _entry(synced=_at(50)),
         "failing-long": _entry("no_access", since=_at(500)),
         # Never read whole: dated from when it was first seen, as `behind` dates it.
-        "first-seen": _entry(since=_at(1)),
+        "first-seen": _entry(first_seen=_at(1)),
         "bad": "x",
     }
     block = containers.shown(stored)

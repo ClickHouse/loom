@@ -278,6 +278,7 @@ containers keeps its own entry under the `containers` key of the source's sync-s
 | `synced_through`                    | Every change in the container before this time is in Loom; empty before its first complete read.                                         |
 | `error`                             | A fixed code of why it is not `ok` (`http_503`, `not_found`, `archived`), never the upstream's text.                                     |
 | `health_since`, `failures`          | Since when it has had its health, and the turns in a row it was `failing`, `rate_limited` or `no_access`.                                |
+| `first_seen`                        | When it was first recorded, kept through every change of health.                                                                         |
 | `failing_items`, `failing_item_ids` | Its documents given up on, after three failed passes or at once when refused or too large, and the first five ids in order.              |
 
 - **A failing container.** A Slack channel or Linear project whose read fails is recorded
@@ -313,13 +314,13 @@ containers keeps its own entry under the `containers` key of the source's sync-s
   that fixes it, inviting the app back, is the administrator's.
 - **The source's time.** A source with containers is synced through the earlier of its
   `last_synced_at` and the earliest live container's time. A container never read whole
-  counts from when it was first recorded. The source's health (a read's coverage, the
-  lagging container) and its catalogue card use that time, so a source whose one
-  channel lags reads `behind` once that channel passes the bound, while its status
-  stays `ok`. A mirrored source's entries are under its mirror, which the card reads;
-  its namespace row, which a read's coverage reads, keeps their earliest time
-  (`containers_synced_through`), a time with no name or id, so both read it `behind` at
-  the same time.
+  counts from when it was first recorded (`first_seen`), however often its health
+  changed since. The source's health (a read's coverage, the lagging container) and its
+  catalogue card use that time, so a source whose one channel lags reads `behind` once
+  that channel passes the bound, while its status stays `ok`. A mirrored source's
+  entries are under its mirror, which the card reads; its namespace row, which a read's
+  coverage reads, keeps their earliest time (`containers_synced_through`), a time with
+  no name or id, so both read it `behind` at the same time.
 - **Surfaces.** `knowledge.source.list` and `inspect` answer `sync.containers` (at most
   50: failing ones first, then the one synced longest ago, stopped ones last) and
   `sync.containers_total`, and name the container past the freshness bound longest in
@@ -329,10 +330,11 @@ containers keeps its own entry under the `containers` key of the source's sync-s
   `<name>: behind in <container>` line of its own. The dashboard shows a table of the
   containers in the source's details and a `Behind:` line on its row. A mirrored source
   shows none of them, as it shows none of its counts.
-- **Failing items.** Each turn records which container listed each document, and the
-  record counts the `file_waits` entries given up on under their container; the map
-  keeps its one entry per document. A container the turn did not list keeps its stored
-  count.
+- **Failing items.** Each turn records each document's container (the project that
+  listed it, or the channel its file id names), and the record counts the `file_waits`
+  entries given up on under their container; the map keeps its one entry per document.
+  A container the turn did not record `ok` (one that failed, stopped or was not
+  reached) keeps its stored count.
 - **Other kinds.** Google Drive and Notion list a source as one stream, a changes feed or
   a search, and a failing document already holds their stamp only until the give-up
   count, so they have no container to keep apart. A recording source and a source a
@@ -3165,16 +3167,16 @@ The sync turn (`server/knowledge/app/source_sync_slack.py`) checks the token, it
 workspace, the legal holds, the exclusion list and each channel before it reads a
 message. A channel's status moves as follows:
 
-| Stored status                                                                | Slack answers                                      | New status                                                 |
-| ---------------------------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------- |
-| `ok`, `archived` or none                                                     | public, unshared, the app a member, not archived   | `ok`                                                       |
-| same                                                                         | archived                                           | `archived`                                                 |
-| same                                                                         | the app is not a member                            | `not_in_channel`; the turn fails `not_in_channel: #<name>` |
-| same                                                                         | private, or `missing_scope` naming `groups:`       | `channel_private`, `stopped_at` set                        |
-| same                                                                         | shared with another organisation                   | `channel_external`, `stopped_at` set                       |
-| same                                                                         | `channel_not_found`, confirmed by one history read | `channel_not_found`                                        |
-| same                                                                         | `channel_not_found`, then any other answer         | unchanged; the turn fails                                  |
-| `channel_private`, `channel_external`, `not_in_channel`, `channel_not_found` | not asked                                          | unchanged                                                  |
+| Stored status                                                                | Slack answers                                      | New status                                                                                                            |
+| ---------------------------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `ok`, `archived` or none                                                     | public, unshared, the app a member, not archived   | `ok`                                                                                                                  |
+| same                                                                         | archived                                           | `archived`                                                                                                            |
+| same                                                                         | the app is not a member                            | `not_in_channel`; the turn fails `not_in_channel: #<name>`                                                            |
+| same                                                                         | private, or `missing_scope` naming `groups:`       | `channel_private`, `stopped_at` set                                                                                   |
+| same                                                                         | shared with another organisation                   | `channel_external`, `stopped_at` set                                                                                  |
+| same                                                                         | `channel_not_found`, confirmed by one history read | `channel_not_found`                                                                                                   |
+| same                                                                         | `channel_not_found`, then any other answer         | unchanged; recorded `failing` (`channel_not_shown`) this turn; the turn fails only when every readable channel failed |
+| `channel_private`, `channel_external`, `not_in_channel`, `channel_not_found` | not asked                                          | unchanged                                                                                                             |
 
 The app's channels come from `users.conversations` (at most five pages), so a channel the
 list holds costs no lookup. A `Retry-After` ends the turn `rate_limited` and pauses the
@@ -3428,10 +3430,13 @@ however the turn ends. Names come from `users.info` through a per-process cache 
 
 A Slack turn never sets `TurnResult.full`: no single listing covers the source, since each
 channel's walk is its own and resumes across turns. It writes `full_listed_at` as the
-oldest finished walk's start, and `complete` says whether it served the request: a plain
-request once leg 1 ran, a full one (`sync_now(full=true)`) once every readable channel's
-walk started after it. A generic `complete` would never settle while one channel lacks
-the app.
+oldest finished walk's start, and sets `TurnResult.unserved` at its end, which says
+whether it served the request: a plain request once leg 1 ran, a full one
+(`sync_now(full=true)`) once the walk of every readable channel that did not fail this
+turn started after it. A turn stopped short, or one in which every readable channel
+failed, serves neither. `complete` is a served turn in which no channel failed, so a
+failed channel still holds the stamp and retirements. The generic rule would never
+settle a request while one channel lacks the app.
 
 ### Governance on a Slack turn
 

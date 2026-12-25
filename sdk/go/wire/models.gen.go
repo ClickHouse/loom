@@ -11333,6 +11333,7 @@ type KnowledgeSourceContainer struct {
 	Error          *string   `json:"error,omitempty"`
 	SyncedThrough  *string   `json:"synced_through,omitempty"`
 	HealthSince    *string   `json:"health_since,omitempty"`
+	FirstSeen      *string   `json:"first_seen,omitempty"`
 	Failures       *int64    `json:"failures,omitempty"`
 	FailingItems   *int64    `json:"failing_items,omitempty"`
 	FailingItemIds *[]string `json:"failing_item_ids,omitempty"`

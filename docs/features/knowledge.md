@@ -3774,17 +3774,20 @@ and the tracker, asked about that document, answers its own not-found error or r
 it trashed, archived or in none of the source's projects; an answer that only lacks the
 document, or a lookup that fails, retires nothing. A project the key's account cannot
 see, any other failure on a list page, an answer that carries a GraphQL error beside its
-data and a page that promises another without a cursor leave the turn `failed` and
-retire nothing, while the other projects' documents are still written. The API reports
-most failures as GraphQL errors, often with HTTP 200 or 400, so a turn reads the errors'
-type as well as the status: a `429` or an error typed `RATELIMITED` is `rate_limited`, a
-`401` or an authentication error is `credential_invalid`, and either ends the turn. A
-document the tracker no longer finds (`not_found`), one over the size bound and one it
-refuses (`graphql_<type>` for a GraphQL error typed `FORBIDDEN`, `INVALID_INPUT`,
-`FEATURE_NOT_ACCESSIBLE` or `USER_ERROR`; `http_<status>` for a `4xx` with no type)
-are given up on their revision at once; any other GraphQL error, whatever its status, a
-`5xx`, a timeout and an answer without the document (`no_document`) make it wait. List
-pages are paced half a second apart.
+data and a page that promises another without a cursor record that project `failing`
+with its reason code. It keeps its synced-through time, the turn retires nothing, and
+the other projects' documents are still written; the turn ends `failed` only when every
+project failed
+([a source's containers](../architecture/document-sources.md#a-sources-containers)).
+The API reports most failures as GraphQL errors, often with HTTP 200 or 400, so a turn
+reads the errors' type as well as the status: a `429` or an error typed `RATELIMITED` is
+`rate_limited`, a `401` or an authentication error is `credential_invalid`, and either
+ends the turn. A document the tracker no longer finds (`not_found`), one over the size
+bound and one it refuses (`graphql_<type>` for a GraphQL error typed `FORBIDDEN`,
+`INVALID_INPUT`, `FEATURE_NOT_ACCESSIBLE` or `USER_ERROR`; `http_<status>` for a `4xx`
+with no type) are given up on their revision at once; any other GraphQL error, whatever
+its status, a `5xx`, a timeout and an answer without the document (`no_document`) make
+it wait. List pages are paced half a second apart.
 
 ## Searching
 

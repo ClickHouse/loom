@@ -11047,6 +11047,8 @@ export interface KnowledgeSourceContainer {
   synced_through?: string;
   /** Since when it has its health, ISO UTC; when first seen otherwise. */
   health_since?: string;
+  /** When Loom first recorded it, ISO UTC; one never read whole is behind from this time. */
+  first_seen?: string;
   /** Sync turns in a row it failed; 0 when ok. */
   failures?: number;
   /** Its documents given up on, after three failed passes or at once when refused or too large, which hold it back no more. */

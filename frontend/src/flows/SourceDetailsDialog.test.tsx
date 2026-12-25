@@ -2145,6 +2145,7 @@ describe("a source's containers", () => {
     error: "",
     synced_through: "2026-03-01T12:00:00+00:00",
     health_since: "2026-03-01T11:00:00+00:00",
+    first_seen: "2026-03-01T10:00:00+00:00",
     failures: 0,
     failing_items: 0,
     failing_item_ids: [],

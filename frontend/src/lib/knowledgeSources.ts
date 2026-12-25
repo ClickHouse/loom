@@ -160,6 +160,8 @@ export interface KnowledgeSourceContainer {
   /** Every change in it before this time is in Loom; "" before its first complete read. */
   synced_through: string;
   health_since: string;
+  /** When Loom first recorded it; one never read whole is behind from then. */
+  first_seen: string;
   /** Sync turns in a row it failed. */
   failures: number;
   /** Its documents given up on (after three failed passes, or at once when refused or too

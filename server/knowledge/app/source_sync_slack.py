@@ -1280,24 +1280,24 @@ async def _list_recent(t: _Turn, cid: str, phase: PassBudget) -> str:
             # The days handed down hold messages newer than `since`: the walk owes them.
             entry["walk_owed"] = entry["walk_owed"] or entry["since"]
     entry["since"] = slack_domain.ts_of(start - _SKEW)
+    if got.done:
+        _settle_walk_owed(entry)
     # The channel read without its error; its time moves only with a leg that reached the
     # present, since a cut one moved `since` all the same, and not while the walk owes
     # newer messages a cut leg handed it.
-    synced = slack_domain.iso_second(start - _SKEW) if got.done and not _walk_owes(entry) else None
+    synced = slack_domain.iso_second(start - _SKEW) if got.done and not entry["walk_owed"] else None
     t.result.container(cid, name=t.name(cid), health="ok", synced_through=synced)
     if got.done:
         return "done"
     return "stop" if got.why == "stop" else "bound"
 
 
-def _walk_owes(entry: dict[str, Any]) -> bool:
-    """Whether the pending walk is still above the `since` a cut leg 1 handed it newer
-    days from (`walk_owed`); once it went below it, or ended, the mark is cleared."""
+def _settle_walk_owed(entry: dict[str, Any]) -> None:
+    """Clear `walk_owed`, the `since` a cut leg 1 handed the walk newer days from, once the
+    pending walk went below it or ended: those days are listed."""
     owed, before = entry["walk_owed"], entry["before"]
-    if owed and before and slack_domain.ts_key(before) > slack_domain.ts_key(owed):
-        return True
-    entry["walk_owed"] = ""
-    return False
+    if not (owed and before and slack_domain.ts_key(before) > slack_domain.ts_key(owed)):
+        entry["walk_owed"] = ""
 
 
 def _hand_to_walk(t: _Turn, cid: str, *, top: datetime) -> None:
