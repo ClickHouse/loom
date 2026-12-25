@@ -44,7 +44,7 @@ def test_an_unknown_or_retired_type_is_refused_listing_the_accepted_ones(spellin
         resolve(TREE, "n", spelling)
     assert refused.value.extra == {"reason": "entity_type_unknown", "entity_type": spelling}
     assert str(refused.value) == (
-        f"No entity type {spelling} in n. Accepted types: component, microservice, service; "
+        f"No entity type {spelling} in 'n'. Accepted types: component, microservice, service; "
         'namespace.list_ontology {kind: "entity_type"} lists them all.'
     )
 
@@ -54,7 +54,7 @@ def test_a_pending_type_is_refused_until_an_admin_accepts_it() -> None:
         resolve(TREE, "n", "vendor")
     assert refused.value.extra["reason"] == "entity_type_pending"
     assert str(refused.value).startswith(
-        "vendor is pending in n; an admin accepts it before it can filter. Accepted types:"
+        "vendor is pending in 'n'; an admin accepts it before it can filter. Accepted types:"
     )
 
 
@@ -62,13 +62,13 @@ def test_a_namespace_with_no_accepted_type_says_how_to_add_one() -> None:
     with pytest.raises(ValidationError) as refused:
         resolve(type_tree.EMPTY, "n", "service")
     assert str(refused.value) == (
-        "n has no accepted entity types; an admin adds them with namespace.register_ontology."
+        "'n' has no accepted entity types; an admin adds them with namespace.register_ontology."
     )
 
 
 def test_a_type_too_broad_names_a_subtype_when_it_has_one() -> None:
     assert str(too_broad(resolve(TREE, "n", "service"), "n")) == (
-        "service covers more than 10,000 entities in n; add subject, object or entity, "
+        "service covers more than 10,000 entities in 'n'; add subject, object or entity, "
         "or name a subtype (microservice)"
     )
     leaf = too_broad(resolve(TREE, "n", "microservice"), "n")
@@ -216,7 +216,7 @@ async def test_a_type_set_past_its_row_cap_is_refused_for_that_cause() -> None:
     with pytest.raises(ValidationError) as refused:
         await type_filter.entity_set(SetCH(CAPPED), "o", "n", resolve(TREE, "n", "service"))
     assert str(refused.value) == (
-        "Could not read the entities of service in n within the read's row cap; "
+        "Could not read the entities of service in 'n' within the read's row cap; "
         "add subject, object or entity"
     )
     assert refused.value.extra == {"reason": "entity_type_too_broad", "entity_type": "service"}
