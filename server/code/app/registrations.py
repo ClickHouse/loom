@@ -20,7 +20,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from server.code.api.models_symbol import RegistrationWire
 from server.code.app.spans import code_span
 from server.code.domain.anchor import extension, language
-from server.code.domain.extract.registrations import OBSERVER_METHODS, Registration
+from server.code.domain.extract.registrations import (
+    CONDITIONAL_RECEIVER,
+    OBSERVER_METHODS,
+    Registration,
+)
 from server.code.domain.index.overlay_merge import bare, norm
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
 from server.code.domain.index.test_gate import is_test_path
@@ -87,6 +91,7 @@ class _Door(NamedTuple):
     calls: Sequence[Row]
     registered: Sequence[Row]
     common: bool = False  # too many rows share the key to link any
+    conditional: Sequence[Row] = ()  # handlers the source registers only in a branch
 
 
 class _Facts:
@@ -174,11 +179,15 @@ def _any(member: str) -> str:
     return f"*.{member.rpartition('.')[2]}"
 
 
+def _conditional(row: Row) -> bool:
+    return row["role"] == "on" and str(row["receiver"]).startswith(CONDITIONAL_RECEIVER)
+
+
 def _event_receiver(row: Row) -> str:
     """A named bus has its own identity even when another bus shares its type.
     A path may contain spaces. Only a leading type can precede a module token.
     """
-    receiver = str(row["receiver"])
+    receiver = str(row["receiver"]).removeprefix(CONDITIONAL_RECEIVER)
     if receiver.startswith("type:"):
         _, _, module = receiver.partition(" ")
         if module.startswith("module:"):
@@ -195,7 +204,14 @@ def _event(row: Row, facts: _Facts) -> _Door:
     receiver = _event_receiver(row)
     calls = [r for r in calls if _event_receiver(r) == receiver]
     handlers = [r for r in handlers if _reason(r) == SAME_EVENT and _event_receiver(r) == receiver]
-    return _Door(row, SAME_EVENT, row["key"], calls, handlers)
+    return _Door(
+        row,
+        SAME_EVENT,
+        row["key"],
+        calls,
+        [r for r in handlers if not _conditional(r)],
+        conditional=[r for r in handlers if _conditional(r)],
+    )
 
 
 async def _calls_of(rows: list[Row], facts: _Facts) -> list[_Door]:
@@ -225,7 +241,7 @@ def _doors_to(row: Row, facts: _Facts) -> Iterator[_Door]:
             common = any(facts.cut(row, "field_call", k) for k in called)
             yield _Door(row, reason, member, calls, entries, common)
     elif row["role"] == "on":
-        handlers = _same_object(facts.at(row, "on"), row)
+        handlers = _same_object((r for r in facts.at(row, "on") if not _conditional(r)), row)
         for a in _same_object(facts.at(row, "list_add"), row):
             calls = facts.at(row, "list_call", a["container"], a["receiver"])
             yield _Door(row, reason, a["container"], calls, handlers)
@@ -234,6 +250,14 @@ def _doors_to(row: Row, facts: _Facts) -> Iterator[_Door]:
         calls = facts.at(row, "list_call", receiver=same)
         entries = facts.at(row, row["role"], receiver=same)
         yield _Door(row, reason, key, calls, entries)
+
+
+def _location_note(reason: str, places: Collection[tuple[str, int]]) -> str:
+    path, line = min(places)
+    note = f"{reason} at `{path}:{line}`"
+    if more := len(places) - 1:
+        note += f" and {more} more site{'s' if more > 1 else ''}"
+    return note
 
 
 async def _linked_sites(
@@ -257,11 +281,11 @@ async def _linked_sites(
     sites, common = _links(doors, up=up)
     notes = [f"common {r.removeprefix('same_')}, not linked" for r in sorted(common)]
     if unresolved:
-        path, line = min(unresolved)
-        note = f"unresolved event receiver at `{path}:{line}`"
-        if more := len(unresolved) - 1:
-            note += f" and {more} more site{'s' if more > 1 else ''}"
-        notes.append(note)
+        notes.append(_location_note("unresolved event receiver", unresolved))
+    if not up:
+        guarded = {(str(r["path"]), int(r["line"])) for d in doors for r in d.conditional}
+        if guarded:
+            notes.append(_location_note("conditional registration", guarded))
     return sites, "; ".join(notes)
 
 
@@ -393,6 +417,8 @@ def _wire(row: Row, facts: _Facts, *, function: str = "", namesakes: str = "") -
     """`function`: the one it registers, in an answer about several; `namesakes`: how many
     functions it can be."""
     text = f"{_where(row, facts)} at `{row['path']}:{row['line']}`"
+    if _conditional(row):
+        text = f"conditionally {text}"
     if function:
         text = f"`{function}` {text}"
     if namesakes:
@@ -475,7 +501,7 @@ async def seed_registrations(
                 unsure: list[tuple[Row, str]] = []
                 if up:
                     certain, unsure = await _registered(facts, wanted, namesakes)
-                    own = [r for r, _ in certain]
+                    own = [r for r, _ in certain if not _conditional(r)]
                 else:
                     calls = await facts.of({s.name for s in wanted}, ("emit",), paths)
                     own = [r for r in calls if (r["symbol"], r["path"]) in wanted]

@@ -82,6 +82,10 @@ class AdminPermit:
         await self._approval._validate(fresh)
         if current_auth() is not self._auth:
             raise Refused()
+        # Decided here and not by the gate, which notes what it admits: a stored answer
+        # of the call records this check too.
+        scope = self._approval.scope
+        authz.note_admitted(self._auth, scope.org, scope.namespace, Role.ADMIN)
 
 
 async def current_permit(scope: Scope, *, fresh: bool = True) -> AdminPermit:

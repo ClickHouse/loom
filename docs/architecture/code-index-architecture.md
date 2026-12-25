@@ -1158,6 +1158,15 @@ a candidate only when both rows have just that type. A literal event such as
 such as `subscribe()` can also denote a callback passed to that method. The reader
 leaves these ambiguous keys out of event matches in both directions.
 
+A handler registered inside an `if` branch, a conditional expression, a switch or
+match case, or a loop body or increment keeps the qualifier `conditionally`.
+The same applies on the right side of a short-circuit expression or assignment
+and to an optional member access such as `bus?.on("paid", bill)`. The `receiver` field prefixes the
+emitter tokens with `conditional:`. The handler contributes no candidate in either
+direction. A matching emitter reports the first conditional registration's path and
+line and a count of any others. An unguarded registration on that bus still counts.
+The check stops at a function boundary and does not infer conditions from early exits.
+
 When the receiver at the requested function's registration or dispatch site has no
 token, the candidate lookup skips that site. The answer's `note` gives the first such
 path and line and the number of other sites. A registration still appears in
