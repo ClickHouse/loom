@@ -1101,8 +1101,12 @@ async def _source_retirements(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await sources.assigned_copies(ORG, NS, item.source_id, "", 500, ch=ch)
     await sources.count_assigned_copies(ORG, NS, item.source_id, ch=ch)
-    # The absent share's base: the source's documents, an email thread once.
-    await sources.count_assigned_documents(ORG, NS, item.source_id, ch=ch)
+    # The absent share's base: the source's documents, an email thread once, in total
+    # and in each of its largest partitions; and the partition of each observed copy.
+    await sources.count_assigned_documents_by_partition(
+        ORG, NS, item.source_id, besides="", limit=257, ch=ch
+    )
+    await sources.assigned_partitions(ORG, NS, item.source_id, [f"{item.source_id}/a"], ch=ch)
     # The source list's count of withheld copies: several sources' copies in one
     # statement, grouped by the source id each address names.
     await sources.count_copies_by_source(
