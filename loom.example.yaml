@@ -1105,7 +1105,8 @@ settings:
   # failing) every bearer is refused with a retryable 503 and, with auth required,
   # /v1/health/ready answers 503; the turn of a crawl source is refused and the weekly
   # reminder pass holds. A subject's cached grants, and an org's namespace
-  # classifications, are trusted as long when a re-read fails. [restart]
+  # classifications, are trusted as long when a re-read fails, the classifications also
+  # while one runs past 5 s. [restart]
   # jwt_revocation_max_stale_seconds: 600.0
 
   # Seconds a subject's grant rows are cached for the namespace gate, which caps a
@@ -1513,6 +1514,11 @@ settings:
   # and not a limit; refused as effort_unsupported on any provider but anthropic or
   # openai. [restart]
   # assistant_reasoning_effort: ""
+
+  # Thinking an answer asks a Claude model for on the anthropic and bedrock routes: ""
+  # sends no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes
+  # ignore it. [live]
+  # assistant_thinking: ""
 
   # Let the anthropic provider clear old tool results once a request's input tokens pass
   # an eighth of assistant_max_context_bytes; citations still verify against Loom's
@@ -2647,8 +2653,9 @@ settings:
   # so more is not faster. [restart]
   # code_ingest_dependents_concurrency: 4
 
-  # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
-  # and counted. [restart]
+  # Number of waiting dependent paths. Loom saves reverse lookup cursors for the rest. A
+  # drain stages at least one path from a cursor even when the queue size is zero.
+  # [restart]
   # code_ingest_dependents_pending_max: 5000
 
   # Closure repair: a bare function name the commit added with exactly ONE live
@@ -4550,13 +4557,13 @@ settings:
   # knowledge_source_sync_max_pass_seconds: 600
 
   # The smallest page a source's listing asks for after a page failed with a server
-  # error or no answer; at this size a failing page is asked again at the same size.
-  # [live]
+  # error or no answer, or, in a source worker's mapped listing, an answer too large to
+  # read; at this size a failing page is asked again at the same size. [live]
   # knowledge_page_size_floor: 1
 
   # Times one failing listing page is asked again, each at half the size before and
-  # never below knowledge_page_size_floor, before the listing is stuck there; 0: stuck
-  # at once. [live]
+  # never below knowledge_page_size_floor, before the listing is stuck there, a source
+  # worker's mapped listing included; 0: stuck at once. [live]
   # knowledge_page_retries: 6
 
   # Seconds the source governance worker waits after a pass that left work it could do

@@ -50,7 +50,7 @@ def test_every_grant_read_takes_the_one_live_predicate_and_rank() -> None:
     takes `grant_sql.LIVE_GRANT` and `grant_sql.GRANT_RANK_SQL`, never its own
     spelling, so no copy drops the status-less rows the gate admits or ranks
     a role no grant confers first."""
-    from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
+    from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT, UNENDED_GRANT
 
     live = re.compile(r"\bstatus\s*=\s*'(active)?'")
     rank = re.compile(r"multiIf\(\s*(\w+\.)?role\s*=")
@@ -61,5 +61,6 @@ def test_every_grant_read_takes_the_one_live_predicate_and_rank() -> None:
         if any(live.search(s) or rank.search(s) for s in _grant_statements(p))
     ]
     assert hits == []
-    assert LIVE_GRANT == "revoked_at IS NULL AND status = 'active'"
+    assert UNENDED_GRANT == "revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())"
+    assert LIVE_GRANT == f"{UNENDED_GRANT} AND status = 'active'"
     assert "org_admin" not in GRANT_RANK_SQL

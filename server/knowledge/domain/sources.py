@@ -362,6 +362,7 @@ DOCUMENT_MAPS = frozenset(
         "rolling_purge_below",
         "rolling_expired",
         "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
+        "slack_bot_threads_left_out",  # a chat source's (`source_sync_slack.BOT_THREADS_SEEN`)
     }
 )
 # The sync state's end of a source's first full listing that completed, set once: a source
@@ -1494,6 +1495,14 @@ def governed(src: KnowledgeSource) -> bool:
     return served(src) or mirror_synced(src)
 
 
+def retention_governed(src: KnowledgeSource) -> bool:
+    """Whether a source takes retention: one this build serves, or one assigned to a worker
+    subject whose copies live in the namespace itself, which also takes the first-run
+    backfill window. A mirrored source takes neither: the governance pass reads the
+    source's namespace."""
+    return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
+
+
 def mines(src: KnowledgeSource) -> bool:
     """Whether the sync worker mines `src`'s documents for decisions: a source this
     build serves, with `mine_decisions` on, that is not rolling. A mirrored document is
@@ -2100,6 +2109,10 @@ SYNC_FIELDS: dict[str, type] = {
     "secrets_masked": int,
     "secrets_held": int,
     "documents_refused": int,
+    # A Slack source's: the threads the last turn left out under its bot thread rule, and
+    # those its memory of left-out threads dropped past its bound.
+    "bot_threads_left_out": int,
+    "bot_threads_forgotten": int,
     # The dependency a held turn waits for, shown while the status names it
     # (`dependency_hold_of`). The failed items by class are counted when read (`sync_of`).
     "dependency_hold": dict,

@@ -64,3 +64,11 @@ async def test_no_keys_means_no_main_read() -> None:
     assert await repo.symbols_by_ids("o", "n", ["nope"]) == []
     assert not [s for s in ch.statements if "FROM loom.code_symbols FINAL" in s]
     assert await repo.symbols_by_ids("o", "n", []) == []
+
+
+@pytest.mark.asyncio
+async def test_unranked_ids_preserve_both_tiers_in_the_same_reads() -> None:
+    ch = _CH(SIDE, MAIN)
+    rows = await _repo(ch).symbols_by_ids("o", "n", ["s1"], collapse=False)
+    assert {row["tier"] for row in rows} == {"scip", "treesitter"}
+    assert len(ch.statements) == 2

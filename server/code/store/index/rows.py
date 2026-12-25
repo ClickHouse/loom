@@ -113,6 +113,7 @@ CODE_EDGE_COLS: dict[str, Any] = {
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
+    "site_ranges": [],
 }
 
 
@@ -131,6 +132,7 @@ CODE_CALL_MISS_COLS: dict[str, Any] = {
     "tombstoned_at": None,
     "created_at": None,
     "version": 0,
+    "site_ranges": [],
 }
 
 
@@ -436,7 +438,7 @@ _TABLE_COLS: dict[str, dict[str, Any]] = {
 # have picked over all of them. Widen this set only with that invariant in
 # mind; moved_of() refuses to touch these columns.
 VERSION_INVARIANT_COLS: dict[str, frozenset[str]] = {
-    "code_chunks": frozenset({"content", "content_hash", "lexemes", "path", "chunk_id"}),
+    "code_chunks": frozenset({"content", "content_hash", "path", "chunk_id"}),
     # Every copy of a key is one event a hook posted again under one token identity
     # (`code.hook_events`): a re-post repeats the event, so its copies differ only in
     # `ingested_at`.

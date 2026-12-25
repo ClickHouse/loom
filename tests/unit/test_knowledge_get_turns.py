@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.auth import reach
+from server.auth.authz import Role
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     CursorFiltersChangedError,
@@ -188,6 +190,29 @@ def test_emails_go_to_namespace_admins_only(stored: dict[str, Any]) -> None:
     for refused in (False, None):
         stored["admin"] = refused
         assert [p.email for p in _discussion(_row()).participants] == [None, None]
+
+
+def test_a_read_narrowed_to_an_audience_answers_no_participant_email(
+    stored: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read narrowed to an audience answers a participant's address, or asks
+    the gate for the admin role to decide it, or when a namespace admin's read for itself
+    alone answers no address."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def row_reach(*args: Any) -> bool:
+        asked.append(args)
+        return True
+
+    monkeypatch.setattr(discussion_hits.authz, "row_reach", row_reach)
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org="acme", audience=audience)):
+        narrowed = _discussion(_row())
+    assert [p.email for p in narrowed.participants] == [None, None]
+    assert [p.name for p in narrowed.participants] == ["Ana Ruiz", "Ben"]
+    assert asked == []
+    assert [p.email for p in _discussion(_row()).participants] == ["ana@acme.com", None]
+    assert asked == [("acme", "team", Role.ADMIN)]
 
 
 def test_a_page_lists_the_low_confidence_words_in_its_turns(stored: dict[str, Any]) -> None:

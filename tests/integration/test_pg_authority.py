@@ -38,6 +38,7 @@ from tests.integration._eventually import eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._publisher_wait import publisher_wait_s
 from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._review_rule import rules_off
 from tests.integration._stored_memory import seal_as_boot, stored_row, stored_rows
 
 if TYPE_CHECKING:
@@ -1716,8 +1717,9 @@ def _announced_to(monkeypatch: pytest.MonkeyPatch, org: str, ns: str) -> None:
     tombstones."""
     from server.memory.app import webhooks
 
-    async def hooks() -> Any:
-        return {(org, ns): (("wh-delete-check", frozenset({"memory.tombstoned"})),)}
+    async def hooks() -> webhooks.Registry:
+        hook = webhooks.Subscription("wh-delete-check", frozenset({"memory.tombstoned"}))
+        return {(org, ns): (hook,)}
 
     monkeypatch.setattr(webhooks, "_fresh_hooks", hooks)
 
@@ -2930,7 +2932,7 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
                 [row],
                 [{}],
                 writer="human:test",
-                rules={},
+                rules=rules_off([row]),
                 protection=frozenset(),
                 idempotency=(org, key, 1),
             )
@@ -2973,7 +2975,12 @@ async def _commit(row: dict[str, Any], admission: Admission | None = None) -> Co
 
     audits = [audit_row_for(row, request_id="", writer="")]
     return await pg_memory.commit_versions(
-        [row], audits, writer="human:test", rules={}, protection=frozenset(), admission=admission
+        [row],
+        audits,
+        writer="human:test",
+        rules=rules_off([row]),
+        protection=frozenset(),
+        admission=admission,
     )
 
 
@@ -3247,7 +3254,7 @@ async def test_a_delivery_pass_releases_an_erased_namespaces_claims_and_publishe
         row = _copy(head, org, ns)
         audits = [audit_row_for(row, request_id="", writer="")]
         await pg_memory.commit_versions(
-            [row], audits, writer="human:test", rules={}, protection=frozenset()
+            [row], audits, writer="human:test", rules=rules_off([row]), protection=frozenset()
         )
     await refusals.lock_erasure(pg_conn, org)
     await refusals.lock_namespaces(pg_conn, org, [erased])
@@ -3280,7 +3287,7 @@ async def test_a_delivery_pass_counts_no_attempt_while_a_user_erasure_is_unfinis
     # Not due before the erasure's ledger row, so no lane publishes it first.
     monkeypatch.setattr(pg_memory, "DUE_AFTER_S", 3600.0)
     await pg_memory.commit_versions(
-        [row], audits, writer="human:test", rules={}, protection=frozenset()
+        [row], audits, writer="human:test", rules=rules_off([row]), protection=frozenset()
     )
     erasure = uuid.uuid4()
     await pg_conn.execute(
@@ -3928,7 +3935,7 @@ async def test_the_sweep_labels_its_key_whatever_other_key_holds_its_id(
             [copy],
             [audit_row_for(copy, request_id="", writer="")],
             writer="human:test",
-            rules={},
+            rules=rules_off([copy]),
             protection=frozenset(),
         )
         result = await sensitivity_sweep.apply([candidate], ch=ch)
@@ -3985,7 +3992,7 @@ async def test_a_relabel_refused_for_a_head_written_since_its_read_fences_nothin
             [newer],
             [audit_row_for(newer, request_id="", writer="")],
             writer="human:test",
-            rules={},
+            rules=rules_off([newer]),
             protection=frozenset(),
         )
         return await insert(rows, read, **kw)
@@ -4435,7 +4442,7 @@ async def test_a_write_built_before_an_erasure_never_brings_the_memory_back(
     try:
         with pytest.raises(pg_memory.MemoryErased):
             await pg_memory.commit_versions(
-                [row], [{}], writer="human:test", rules={}, protection=frozenset()
+                [row], [{}], writer="human:test", rules=rules_off([row]), protection=frozenset()
             )
     finally:
         await pg.close_pool()
@@ -4943,10 +4950,10 @@ async def test_a_redaction_refuses_a_lock_on_a_profile_key_rebuilt_without_it(
     }
     try:
         await pg_memory.commit_versions(
-            [profile], [{}], writer="human:test", rules={}, protection=frozenset()
+            [profile], [{}], writer="human:test", rules=rules_off([profile]), protection=frozenset()
         )
         await pg_memory.commit_versions(
-            [rebuilt], [{}], writer="human:test", rules={}, protection=frozenset()
+            [rebuilt], [{}], writer="human:test", rules=rules_off([rebuilt]), protection=frozenset()
         )
         with pytest.raises(HTTPException) as refused:
             await pg_memory.redact(
@@ -5454,7 +5461,7 @@ async def test_a_redaction_leaves_another_key_holding_the_same_id_alone(
             [copy],
             [audit_row_for(copy, request_id="", writer="")],
             writer="human:test",
-            rules={},
+            rules=rules_off([copy]),
             protection=frozenset(),
         )
     finally:
@@ -5519,7 +5526,7 @@ async def test_a_search_document_is_judged_by_its_own_keys_revision(
             [copy],
             [audit_row_for(copy, request_id="", writer="")],
             writer="human:test",
-            rules={},
+            rules=rules_off([copy]),
             protection=frozenset(),
         )
         rewritten = (await call("memory.set", _set(ns, "k", "the badge was reissued"))).json()
@@ -5550,7 +5557,11 @@ async def test_a_delete_not_yet_in_clickhouse_is_restored(
     )
     try:
         await pg_memory.commit_versions(
-            [tombstone], [{}], writer="human:test", rules={}, protection=frozenset()
+            [tombstone],
+            [{}],
+            writer="human:test",
+            rules=rules_off([tombstone]),
+            protection=frozenset(),
         )  # committed, not published
     finally:
         await pg.close_pool()
@@ -5594,10 +5605,14 @@ async def test_an_export_shows_the_authoritys_heads_before_clickhouse_has_them(
     )
     try:
         await pg_memory.commit_versions(
-            [tombstone], [{}], writer="human:test", rules={}, protection=frozenset()
+            [tombstone],
+            [{}],
+            writer="human:test",
+            rules=rules_off([tombstone]),
+            protection=frozenset(),
         )  # committed, not published
         await pg_memory.commit_versions(
-            [added], [{}], writer="human:test", rules={}, protection=frozenset()
+            [added], [{}], writer="human:test", rules=rules_off([added]), protection=frozenset()
         )
     finally:
         await pg.close_pool()
@@ -5665,7 +5680,11 @@ async def test_a_users_export_shows_only_visible_heads_before_its_limit(
     )
     try:
         await pg_memory.commit_versions(
-            [in_collection], [{}], writer="human:test", rules={}, protection=frozenset()
+            [in_collection],
+            [{}],
+            writer="human:test",
+            rules=rules_off([in_collection]),
+            protection=frozenset(),
         )
         got = await export_memory_heads(
             org,
@@ -6153,7 +6172,7 @@ async def test_an_erasure_takes_an_in_flight_requests_claim(
                 [row],
                 [{}],
                 writer="human:test",
-                rules={},
+                rules=rules_off([row]),
                 protection=frozenset(),
                 idempotency=(org, key, 1),
             )
@@ -6333,7 +6352,7 @@ async def test_a_retry_that_retakes_an_erased_claim_never_lets_the_old_request_c
                 [row],
                 [{}],
                 writer="human:test",
-                rules={},
+                rules=rules_off([row]),
                 protection=frozenset(),
                 idempotency=(org, key, 1),
             )
@@ -6782,7 +6801,7 @@ async def test_a_writer_with_follow_ups_hands_its_lease_over_ended_as_far_back_a
             [row],
             [audit_row_for(row, request_id="", writer="")],
             writer="human:test",
-            rules={},
+            rules=rules_off([row]),
             protection=frozenset(),
             follow_ups=True,
         )
@@ -7216,7 +7235,7 @@ async def test_a_restores_failed_search_document_is_left_to_the_worker(
             [retired],
             [audit_row_for(retired, request_id="", writer="")],
             writer="human:test",
-            rules={},
+            rules=rules_off([retired]),
             protection=frozenset(),
         )
     finally:
@@ -7291,7 +7310,7 @@ async def _late_revision(org: str, ns: str, *, staged: bool) -> dict[str, Any]:
         [late],
         [audit_row_for(late, request_id="", writer="")],
         writer="human:test",
-        rules={},
+        rules=rules_off([late]),
         protection=frozenset(),
         targets=pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW,
         documents=[document] if staged else [],
@@ -7366,7 +7385,7 @@ async def test_the_orphan_scan_leaves_a_late_revision_to_the_delivery_that_owes_
                 [served],
                 [audit_row_for(served, request_id="", writer="")],
                 writer="human:test",
-                rules={},
+                rules=rules_off([served]),
                 protection=frozenset(),
             )
             owes.append(0)
@@ -8228,6 +8247,7 @@ async def test_an_erasure_pages_through_revisions_whose_head_is_gone(
         assert await _memory_rows(pg_conn, org) == {f"{ns}/shared": 1}
 
 
+@pytest.mark.usefixtures("process_ch")  # a completion reads ClickHouse's replica listing
 @pytest.mark.parametrize("then", ["parked", "settled"])
 async def test_a_fenced_holder_is_waited_out_after_its_delivery_moves_on(
     own_pg: Any, org: str, then: str
@@ -8834,7 +8854,7 @@ async def test_redacting_an_older_version_leaves_a_live_head_of_the_same_text(
     head["version"], head["pinned"] = int(head["version"]) + 10**9, False
     try:
         await pg_memory.commit_versions(
-            [head], [{}], writer="human:test", rules={}, protection=frozenset()
+            [head], [{}], writer="human:test", rules=rules_off([head]), protection=frozenset()
         )
     finally:
         await pg.close_pool()
@@ -9980,8 +10000,10 @@ async def test_a_finding_never_cites_a_row_the_authority_moved_past(
             [newer],
             [audit_row_for(newer, request_id="", writer="")],
             writer="human:test",
-            rules={},
+            rules=rules_off([newer]),
             protection=frozenset(),
+            # Its writer holds the delivery until the park: a lane sends one that comes due.
+            follow_ups=True,
         )
     finally:
         await pg.close_pool()
@@ -10714,7 +10736,7 @@ async def test_a_refusal_step_does_not_wait_for_a_delivery_send_and_the_next_cap
         [row],
         audits,
         writer="human:test",
-        rules={},
+        rules=rules_off([row]),
         protection=frozenset(),
         targets=targets,
         documents=documents,

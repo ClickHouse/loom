@@ -2450,3 +2450,79 @@ def test_a_fresh_read_of_a_copy_without_its_comment_time_compares_the_issue_alon
     tracker.issues[uid(1)]["updatedAt"] = at(30)
     got = _read_fresh(world, _uri(1))
     assert isinstance(got, Fresh) and (got.changed, got.revision) == (True, at(30))
+
+
+@pytest.mark.parametrize(
+    ("item", "visibility", "reached"),
+    [
+        # Moved to a project of a team the source does not read.
+        ({"type": "team", "include": ["documents"]}, "public", False),
+        # A workspace reads every public team's projects.
+        ({"type": "workspace", "include": ["documents"]}, "public", True),
+        # A private team the source withholds reaches nothing, on a workspace too.
+        ({"type": "workspace", "include": ["documents"]}, "private", False),
+    ],
+)
+def test_a_fresh_read_of_a_document_the_turn_wrote_reads_its_project_as_the_turn_does(
+    world: _World,
+    tracker: FakeTracker,
+    fresh_asked: list[str],
+    item: dict[str, Any],
+    visibility: str,
+    reached: bool,
+) -> None:
+    """A project document a team or workspace source wrote reads present, unchanged, in one
+    request while a team the source reads documents through reaches its project. Once its
+    project is reached only by another team, it reads `moved` where the turn's full listing
+    no longer reaches it and retires its copy, and present where the turn keeps it."""
+    eng = tracker.team(1, "ENG")
+    link = "https://tracker.example.com/acme/document/plan-1c2d"
+    project = {"id": uid(8100), "name": "Planner"}
+    doc = tracker.node(
+        "documents", 1, updated=10, url=link, project=project, teams=[eng], trashed=False
+    )
+    world.sources = [_teams_source({**item, "id": eng} if item["type"] == "team" else item)]
+    _sync()
+    assert link in world.docs
+    tracker.requests.clear()
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed, got.revision, got.permalink) == ("present", False, at(10), link)
+    assert [r["op"] for r in tracker.requests] == ["DocumentReach"]
+    assert fresh_asked == []
+    other = tracker.team(2, "OPS", visibility=visibility)
+    tracker.sets["documents"][doc]["teams"] = [other]
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.changed) == (("present", False) if reached else ("moved", True))
+    assert fresh_asked == ([] if reached else [world.sources[0].name])
+    _full(world)
+    _sync()
+    assert (link in world.docs) is reached
+
+
+def test_a_fresh_read_of_an_archived_document_reads_it_as_the_turn_keeps_it(
+    world: _World, tracker: FakeTracker, fresh_asked: list[str]
+) -> None:
+    """The turn keeps an archived project document's copy, marked archived: a fresh read
+    finds it present, archived and unchanged, and asks nothing."""
+    eng = tracker.team(1, "ENG")
+    link = "https://tracker.example.com/acme/document/plan-1c2d"
+    project = {"id": uid(8100), "name": "Planner"}
+    tracker.node(
+        "documents",
+        1,
+        updated=10,
+        url=link,
+        project=project,
+        teams=[eng],
+        trashed=False,
+        archivedAt=at(9),
+    )
+    world.sources = [_teams_source(_team(eng, include=["documents"]))]
+    _sync()
+    assert world.docs[link]["metadata"]["source_status"] == "archived"
+    got = _read_fresh(world, link)
+    assert isinstance(got, Fresh)
+    assert (got.state, got.status, got.changed) == ("present", "archived", False)
+    assert fresh_asked == []

@@ -142,6 +142,7 @@ _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
 _names_replaced_cut: Any = None
 _oriented_reads: Any = None
+_type_filter_reads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
@@ -157,6 +158,7 @@ _run_reads_recorded: Any = None
 _run_reads_label_fallback: Any = None
 _write_derivation_missing: Any = None
 _write_label_declared_empty: Any = None
+_labels_derivation_skipped: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _op_cost: Any = None
@@ -984,8 +986,9 @@ def _init_unshare_instruments(meter: Any) -> None:
 
 def _init_ontology_instruments(meter: Any) -> None:
     """The instruments of a vocabulary register: the code-ref rows it could not write under
-    the refs lease and left to the follow, and its wait for the namespace's claim."""
-    global _ontology_refs_owed, _ontology_lease_wait
+    the refs lease and left to the follow, and its wait for the namespace's claim; and the
+    facts reads an entity type filters."""
+    global _ontology_refs_owed, _ontology_lease_wait, _type_filter_reads
     _ontology_refs_owed = meter.create_counter(
         name="loom.ontology_refs.owed",
         description="Vocabulary entries whose code-ref rows a register left owed, by result: "
@@ -999,6 +1002,13 @@ def _init_ontology_instruments(meter: Any) -> None:
         "outcome: held (it went on) or busy (it answered 503 after the wait)",
         unit="s",
         explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
+    )
+    # Checked per served row against an anchor's neighbourhood, or bound as the type's
+    # entities on an unanchored facts.list.
+    _type_filter_reads = meter.create_counter(
+        name="loom.ontology.type_filter_reads",
+        description="facts reads filtered by entity type, by how the filter was applied",
+        unit="1",
     )
 
 
@@ -1160,6 +1170,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_label_refusals, _run_reads_incomplete, _run_reads_recorded
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
+    global _labels_derivation_skipped
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1266,6 +1277,14 @@ def _init_run_instruments(meter: Any) -> None:
     _write_label_declared_empty = meter.create_counter(
         name="loom.write.label_declared_empty",
         description="Writes stored as content from outside Loom, by op and declaration",
+        unit="1",
+    )
+    # Rows a background derivation left out of what it read (`labels.derivable`): shadow
+    # rows always, and before every build carries a derived row's removals, rows that carry
+    # removals. By worker.
+    _labels_derivation_skipped = meter.create_counter(
+        name="loom.labels.derivation_skipped",
+        description="Rows a derivation left out as labelled or carrying removals, by worker",
         unit="1",
     )
     # Bot writes whose token run read namespaces the label leaves out because the write's
@@ -3342,10 +3361,11 @@ def record_governance_removals(
 ) -> None:
     """Add one privacy_remove answer of source governance, or its chat threads rewritten
     without their messages past retention. `kind`: the source kind (recording, gdrive,
-    notion, linear, slack); `cause`: retention, rule, store_deleted, source_removed, or
-    retention_shortened for the rewrites; `reason`: why a person asked the removal, a
-    `document` rule's or a source's removal for good (privacy, legal, quality or other),
-    '' otherwise. No org, namespace, source name or address. Never raises."""
+    notion, linear, slack, or mcp for a source assigned to a worker); `cause`: retention,
+    rule, store_deleted, source_removed, or retention_shortened for the rewrites;
+    `reason`: why a person asked the removal, a `document` rule's or a source's removal
+    for good (privacy, legal, quality or other), '' otherwise. No org, namespace, source
+    name or address. Never raises."""
     try:
         attributes = {"kind": kind, "cause": cause, "reason": reason}
         if _governance_removed is not None and removed > 0:
@@ -3776,6 +3796,19 @@ def record_oriented_read() -> None:
 
 
 @public_only
+def record_type_filter(*, kind: str) -> None:
+    """Count one facts read with an entity-type filter, by `kind`: `anchored`, checked per
+    served row, or `set`, an unanchored `facts.list` that binds the type's entities
+    (`server.memory.app.facts`)."""
+    if _type_filter_reads is None:
+        return
+    try:
+        _type_filter_reads.add(1, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_graph_support_reread(*, op: str) -> None:
     """Count one hop of `facts.traverse`, frontier of `facts.path`, page of `facts.list`,
     neighbour read of `facts.related` or entity test of `namespace.summary` and
@@ -3946,6 +3979,17 @@ def count_write_label_declared_empty(op: str, declaration: str) -> None:
         return
     try:
         _write_label_declared_empty.add(1, attributes={"op": op, "declaration": declaration})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_labels_derivation_skipped(worker: str, n: int) -> None:
+    """Count `n` rows a derivation left out as labelled or carrying removals."""
+    if _labels_derivation_skipped is None or n <= 0:
+        return
+    try:
+        _labels_derivation_skipped.add(n, attributes={"worker": worker})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

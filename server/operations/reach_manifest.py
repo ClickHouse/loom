@@ -114,7 +114,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "code.edit_context": ("sdk_method",),
+    "code.edit_context": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "code.enclosing": (
         "sdk_method",
         "plugin_hook",
@@ -1009,6 +1012,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.set_retention": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.set_rules": (
@@ -1037,7 +1041,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "sdk_example",
     ),
-    "knowledge.source.worker.put_batch": ("sdk_method",),
+    "knowledge.source.worker.put_batch": (
+        "sdk_method",
+        "sdk_example",
+    ),
     "knowledge.source.worker.put_identities": ("sdk_method",),
     "knowledge.source.worker.renew": ("sdk_method",),
     "knowledge.source.worker.stored": (

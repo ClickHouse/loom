@@ -19,6 +19,7 @@ from pydantic import (
 from server.code.api.models_common import (
     _CodeIdentity,
     _drop_empty_lessons,
+    _FocusPaths,
     _lead_namespaces,
     _LessonsOut,
     _NamedNamespace,
@@ -42,7 +43,9 @@ from server.operations.reply_shape import ReplyChars
 QUERY_MAX_CHARS = 20000
 
 
-class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput, AudienceInput):
+class CodeSearchInput(
+    _NamedNamespace, _FocusPaths, _ResultLessons, ReplyChars, PerItemInput, AudienceInput
+):
     # The question, identifier or phrase to search for; a symbol-shaped query tries the
     # symbol table first, then the file table when it reads as a path or a path:line
     # (`route` says whether they answered). A long one (a pasted issue body) is clipped to
@@ -175,6 +178,11 @@ class CodeSearchInput(_NamedNamespace, _ResultLessons, ReplyChars, PerItemInput,
     # Keep only files of these languages by extension (cpp, c, python/py, js, ts, go, rust,
     # java, sql, md, ...); an unknown name is a 422 listing the known ones. At most 8.
     langs: list[str] = Field(default_factory=list, max_length=8)
+    # Rank by connections between independent query matches using support counts,
+    # uniform PageRank or tier-weighted PageRank, off by default.
+    connectivity: Literal["off", "support", "pagerank", "weighted"] = Field(
+        default="off", json_schema_extra=MCP_HIDDEN
+    )
     # Leg ablation for A/B: None/"hybrid" = both legs; "lexical" skips the vector leg
     # AND the embedding call; "vector" skips the lexical leg. A per-request field only —
     # there is no deployment setting, served defaults do not change. Routes read

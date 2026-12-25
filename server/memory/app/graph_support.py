@@ -1,18 +1,25 @@
 """Whether a namespace's graph facts are all linked to the rows that hold them, by
-links that name their row's sort key.
+links that name their row's sort key, and whether the current request reads a
+namespace's graph at all.
 
 The relink worker (`memory.app.graph_relink`) links the facts of values written before
 rows were linked, and gives the links written without their row's key that key. Until
 a sweep that keys links has gone past a namespace, a read of that namespace cannot
 decide what a row holds from row links alone, unless every link of the namespace was
 written keyed from its first one: the write path records that before the namespace's
-first row link (`claim`), as its link format (`store.graph_projections`)."""
+first row link (`claim`), as its link format (`store.graph_projections`).
+
+No graph read tests a row's removals, and the graph keeps the entities, names and edges
+a build that does not run migration 420 projected from rows that carry them, so a request
+whose label scope leaves out rows of a namespace reads none of its graph (`withheld`)."""
 
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from typing import Any
 
+from server.core import label_scope
 from server.core.ttl_cache import ENTRY_LIFE_MAX_S, TtlCache
 from server.memory.domain.graph_relink import WORKER, Cursor, furthest
 from server.memory.store import graph_projections
@@ -34,7 +41,8 @@ _formats: TtlCache[tuple[str, str], bool] = TtlCache(
     ENTRY_LIFE_MAX_S, name="memory.graph_link_formats", maxsize=10_000
 )
 # (org, namespace) -> True, for the namespaces this process has claimed: their format is
-# recorded and kept where a restore of the links brings it back.
+# recorded and kept beside the links, where a restore of the links or a switch of the
+# memory authority finds it.
 _kept: TtlCache[tuple[str, str], bool] = TtlCache(
     ENTRY_LIFE_MAX_S, name="memory.graph_link_formats_kept", maxsize=10_000
 )
@@ -85,7 +93,7 @@ async def claim(org: str, namespace: str, *, ch: Any) -> None:
     at = (org, namespace)
     if _kept.get(at):
         return
-    found = await graph_projections.link_format(org, namespace, ch=ch)
+    found = await graph_projections.link_format(org, namespace, ch=ch, sure=True)
     if found is None:
         held = await relink_store.holds_links(ch, org=org, namespace=namespace)
         value = graph_projections.LEGACY if held else graph_projections.LINK_FORMAT
@@ -105,6 +113,20 @@ def _note(at: tuple[str, str], found: int | None) -> bool:
     keyed = found == graph_projections.LINK_FORMAT
     _formats.put(at, keyed)
     return keyed
+
+
+async def withheld(org: str, namespaces: Iterable[str]) -> frozenset[str]:
+    """Those of `namespaces` whose entity graph the current request reads none of: the ones
+    whose rows its label scope leaves out (`LabelScope.leaves_out`: a removal of the
+    namespace lapsed for it, or the removals could not be read). Such a request is served
+    no fact, edge, entity, name, alias or community of them, whatever rows back it
+    (docs/architecture/labels.md, "Derived rows"). None for a worker or with auth off,
+    which hide no row."""
+    names = sorted(set(namespaces))
+    if not names:
+        return frozenset()
+    scope = await label_scope.scope(org, names)
+    return frozenset(ns for ns in names if scope.leaves_out(ns))
 
 
 def forget() -> None:

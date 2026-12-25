@@ -589,6 +589,11 @@ _INSTEAD: dict[str, str] = {
         "composite's parts, its lint findings and the digest first",
         "the CLI's `loom call` with this operation, the composite's name and its digest",
     ),
+    "knowledge.source.worker_approve": person_decision(
+        "a namespace admin approves a source worker profile by its digest under Worker "
+        "profiles in the Sources section of the dashboard's Documents page, over HTTP or an SDK",
+        "with `loom knowledge source worker-approve`",
+    ),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,
@@ -760,11 +765,19 @@ _EXCLUDE_AUTHORS = (
     "stored one, so it names `answer_app` to keep the posts marked `loom_answer` out. Tell "
     f"the user which authors to leave out. {_NO_WORKAROUND}"
 )
+_BOT_THREADS = (
+    "A namespace admin sets whether a chat source leaves out the threads no person wrote "
+    "in, with `loom call knowledge.source.update org=<org> namespace=<ns> name=<source> "
+    '\'bot_threads:={"exclude": true, "keep_channels": ["<channel id>"]}\'` (the SDK '
+    "CLI): the rule replaces the stored one. Tell the user which channels and authors to "
+    f"keep. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,
+    "bot_threads": _BOT_THREADS,
     "reads_as": (
         "A namespace admin maps a bot's identity labels to source principals on their own "
         "sign-in with the SDK CLI: `loom call knowledge.source.update org=<org> "
@@ -842,6 +855,14 @@ _PERSON_FIELD_INSTEAD = {
         'name=<source> group_evidence:=\'{"mode": "org"}\' dry_run:=true`, then the same '
         "call with `preview_sha256=<hash>` in place of `dry_run:=true` (the SDK CLI). Tell the "
         f"user which evidence to set. {_NO_WORKAROUND}"
+    ),
+    "profile_digest": (
+        "A person binds a source to a worker profile by its digest: a new source in the "
+        "dashboard (Add a source → Account: A worker subject's connection), and any source "
+        "over HTTP or with `loom knowledge source assign --namespace <ns> --name <source> "
+        "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
+        "change another field of an assignment, send the digest it is already bound to. "
+        f"{_NO_WORKAROUND}"
     ),
     "delete_documents": (
         "A person removes a source's documents for good, which cannot be restored: in the "

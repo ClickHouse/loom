@@ -28,6 +28,15 @@ starts no turn and ends the one an upload belongs to. `put` answers `unchanged` 
 a version a person erasure's keep-out holds, and retires the copy
 (docs/architecture/speaker-erasure.md#upstream-ids-forms-and-change-history).
 
+A source whose copies live in its namespace takes retention and a first-run backfill
+window (docs/architecture/source-governance.md#assigned-sources). `claim` answers the
+turn the earliest item time a new copy is stored at (`item_floor`), and the worker
+fetches no listed document older than it that holds no copy; `put` answers `unchanged`
+for an upload past retention, or before the window with no copy stored at its id or at
+the listed id a moved document names (`moved_from`), and stores nothing. A commit
+retires a reported copy already past retention that no legal hold keeps as retention
+retires it, for good.
+
 Every op requires the assignment: the caller is a service account calling as itself whose
 subject is the row's `worker_subject`. Anyone else is answered as for a source that does
 not exist: `none` by claim, CLAIM_LOST by the others. The others name their namespace,
@@ -111,7 +120,7 @@ from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
 from server.core import leases, naming, request_work, source_context
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, iso_utc_ms, utc_now
 from server.core.errors import (
     ChecksRequiredError,
     ClaimLostError,
@@ -119,6 +128,7 @@ from server.core.errors import (
     LabelTooWideError,
     ModelCallDeferred,
     ModelCallRefused,
+    PreconditionFailedError,
     SecretRefusedError,
     SourceAddressTakenError,
     ValidationError,
@@ -161,7 +171,11 @@ from server.knowledge.app import (
     coverage_sources,
     document_effects,
     document_gate,
+    document_removals,
+    document_state,
+    item_links_write,
     leak_probe,
+    legal_holds,
     mirrors,
     private_sync,
     removal_audit,
@@ -170,6 +184,8 @@ from server.knowledge.app import (
     source_claims,
     source_controls,
     source_exclusions,
+    source_profile,
+    source_push_turns,
     source_retirements,
     suppression,
     writes,
@@ -178,7 +194,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.source_worker_budget import WORKER_FEATURES, TurnBudget
-from server.knowledge.domain import access_list, card_tags, convert
+from server.knowledge.domain import access_list, card_tags, convert, entry_links
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -186,6 +202,7 @@ from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     MAX_ITEM_ID_BYTES,
+    PUSH_READER,
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
@@ -198,7 +215,16 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
-from server.knowledge.domain.source_contract import WordResult, check_link_pattern
+from server.knowledge.domain.facets import UNDECLARED_COUNT
+from server.knowledge.domain.item_links import HELD_BACK, WriteCounts
+from server.knowledge.domain.legal_holds import source_names_of
+from server.knowledge.domain.source_contract import WORDS, WordResult, check_link_pattern
+from server.knowledge.domain.source_controls import (
+    RETENTION_UNREADABLE,
+    Controls,
+    ControlsUnreadable,
+    new_pass_id,
+)
 from server.knowledge.domain.source_fields import DATE_KEY, stamped, stored_date, stored_link
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -213,6 +239,7 @@ from server.knowledge.store import source_retirements as retirement_queue
 from server.knowledge.store import sources as store
 from server.memory.app import labels as write_labels
 from server.memory.app.provenance import writer_actor
+from server.memory.domain import lineage
 from server.memory.domain.labels import LabelSet
 from server.observability import audit, metrics
 from server.observability.budget_shape import note_budget_shape
@@ -267,10 +294,26 @@ QUALIFICATION_REQUIRED = "qualification_required"
 # `upstream_disabled` and its `disabled_action`: an older build refuses the code.
 UPSTREAM_DISABLED_FEATURE = domain.UPSTREAM_DISABLED
 
-# A turn's secret policy, by source and holder: its puts read the source's controls and
-# compile its allow patterns once, and screen under a policy at most 30 s old.
-_turn_policies: TtlCache[tuple[str, str, str, str, str], screening.ScreenPolicy] = TtlCache(
-    30, name="knowledge.worker_screen_policy"
+UNREAD_TEXT = (
+    "Loom couldn't read this source's retention settings; nothing was stored. A namespace "
+    "admin saves them again."
+)
+
+
+class _TurnControls(NamedTuple):
+    controls: Controls
+    policy: screening.ScreenPolicy
+
+
+# A turn's controls, by source and holder: its puts read the source's controls and
+# compile its allow patterns once, and screen and gate under controls at most 30 s old.
+_turn_controls: TtlCache[tuple[str, str, str, str, str], _TurnControls] = TtlCache(
+    30, name="knowledge.worker_turn_controls"
+)
+# A turn's profile reads, by source and holder (`turn_profiles`): its puts' derives read
+# the source's stored profile once, and a profile change reaches them within 30 s.
+_turn_profiles: TtlCache[tuple[str, str, str, str, str], source_profile.ProfileMemo] = TtlCache(
+    30, name="knowledge.worker_profiles"
 )
 
 
@@ -315,6 +358,12 @@ def _claim_parts(claim: str) -> tuple[TurnKind, int] | None:
 def _turn_id(version: int, holder: str) -> str:
     """A turn as the sync state names it: the row version it runs on and its holder."""
     return f"{version}.{holder}"
+
+
+def _same_registration(state: schedule.TurnState, version: int) -> bool:
+    """Whether the stored cursor is the registration's at row version `version`: a turn
+    of that version committed it. Another row version starts the listing over."""
+    return state.turn.startswith(f"{version}.")
 
 
 def _lost() -> ClaimLostError:
@@ -491,8 +540,10 @@ async def _claim(
         return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=idle)
     # An agent's subject reads its own namespace and nothing else, whatever names it.
     home = agents.home_of(subject)
-    # A claim names no namespace, so the transport draws no namespace bucket for it: the
-    # poll's is drawn here, on the caller's home or its own slot, before the first read.
+    # The claim op skips the transport's namespace authorization (`skip_namespace_authz`),
+    # so the transport draws no namespace bucket for it: the poll's is drawn here, on the
+    # caller's home or its own slot, before the first read, and `_row_of` checks the
+    # caller's write role on each source it offers from elsewhere.
     # The org's bucket, and with it the share of the agent's trust domain, only when
     # the transport's early charge did not draw them.
     admit_route(
@@ -511,6 +562,11 @@ async def _claim(
             offers = [found.offer() for found in rows.values()]
         else:
             offers = await _offers_across(input.org, subject)
+    if input.name:
+        # A claim that names a source weighs it alone, by the name `sync_now` reads, so an
+        # owner's service claims the source it pushes and no other.
+        named = (input.namespace, domain.normalize_name(input.name))
+        offers = [offer for offer in offers if (offer.namespace, offer.name) == named]
     if not lists_stored:
         # Neither claimed nor counted as waiting: such a source waits for the rollout.
         offers = [offer for offer in offers if offer.access != MIRRORED_ACCESS]
@@ -665,7 +721,8 @@ def _unqualified(
 ) -> Iterator[KnowledgeSourceWorkerAttention]:
     """The mirrored sources among `offers` whose `document_permissions` a person must
     see to: unproven while the calling worker puts no access probe, or failed by the
-    leak probe. Their turns go on; each copy is read through its own access list."""
+    leak probe. Their turns go on; each copy is read through its own access list. A push
+    source is never among them: its owner sends each list, and no probe reads one."""
     waits = {"probe_failed"}
     if conformance.QUALIFY_CANARY not in features:
         waits.add("unproven")  # no turn of this worker puts a probe that proves it
@@ -675,6 +732,7 @@ def _unqualified(
         )
         for offer in offers
         if offer.access == MIRRORED_ACCESS
+        and offer.config.reader != PUSH_READER
         and not schedule.needs_person(offer.state, offer.version)
         and conformance.permissions_state(offer.detail, offer.config.profile_digest) in waits
     )
@@ -682,8 +740,8 @@ def _unqualified(
 
 class _Started(NamedTuple):
     """What a claimed turn starts from: the source with the sync state read under its
-    lease, how many copies it holds, the upstream ids of its exclusion list, and the
-    turn's upstream share (None for a claim that asked for none)."""
+    lease, how many copies it holds, the upstream ids of its exclusion list, the turn's
+    upstream share (None for a claim that asked for none), and its `item_floor`."""
 
     found: _Due
     copies: int
@@ -693,6 +751,7 @@ class _Started(NamedTuple):
     qualify: KnowledgeSourceWorkerQualify | None
     # The spec the turn binds: the assigned one, or the revision it qualifies.
     digest: str
+    floor: str
 
 
 async def _under_lease(
@@ -707,16 +766,16 @@ async def _under_lease(
     """What the turn `claim` just took the lease of starts from: `found` with the sync
     state read under that lease, how many copies the source holds once those of
     excluded documents are retired, the upstream ids of the exclusion list read here,
-    the share of `want_rps` reserved for the turn, and the qualification it runs and the
-    spec it binds, which the worker's `features` and the digests it `held` decide; None
-    when that state is not `claimable`, for a source whose exclusion list cannot be
-    read, which joins `waiting`, and once the claim no longer holds the lease. The
-    qualification is judged at the lease's taking, the instant the turn's last commit
-    records as its claim, so a request made since waits for the next turn there too. A
-    qualification with an access probe or bound to a revision is recorded in the sync
-    state (`_qualify_noted`) before the count, which then holds no stale probe.
-    Nobody was told the claim yet, so a read or a write that fails or is cancelled gives
-    the lease back, to the end, before it raises."""
+    the share of `want_rps` reserved for the turn, the turn's item floor, and the
+    qualification it runs and the spec it binds, which the worker's `features` and the
+    digests it `held` decide; None when that state is not `claimable`, for a source whose
+    exclusion list or controls cannot be read, which joins `waiting`, and once the claim
+    no longer holds the lease. The qualification is judged at the lease's taking, the
+    instant the turn's last commit records as its claim, so a request made since waits
+    for the next turn there too. A qualification with an access probe or bound to a
+    revision is recorded in the sync state (`_qualify_noted`) before the count, which then
+    holds no stale probe. Nobody was told the claim yet, so a read or a write that fails
+    or is cancelled gives the lease back, to the end, before it raises."""
     src = found.src
     try:
         stored = await source_ops._read_state(src)
@@ -735,14 +794,13 @@ async def _under_lease(
             listed = await source_exclusions.held(src)
             await source_exclusions.retire_held(src, listed)
         except exclusions.ExclusionsUnreadable:
-            waiting.append(
-                KnowledgeSourceWorkerAttention(
-                    namespace=src.namespace,
-                    name=src.name,
-                    status=schedule.BLOCKED,
-                    reason=exclusions.UNREADABLE,
-                )
-            )
+            waiting.append(_blocked(src, exclusions.UNREADABLE))
+            return None
+        try:
+            floor = await _item_floor(src)
+        except ControlsUnreadable:
+            log.warning("source %s: retention unread", src.source_id)
+            waiting.append(_blocked(src, RETENTION_UNREADABLE))
             return None
         claimed_at = await _lease_taken_at(src, claim)
         if claimed_at is None:
@@ -758,7 +816,7 @@ async def _under_lease(
         if want_rps is not None:
             budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
         excluded = exclusions.upstream_ids(src.source_id, listed)
-        return _Started(fresh, copies, excluded, budget, qualify, digest)
+        return _Started(fresh, copies, excluded, budget, qualify, digest, floor)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
@@ -940,7 +998,7 @@ async def _identity_under_lease(
         if fresh.identities.turn and not fresh.identities.done:
             # The last turn's lease lapsed before its last page landed.
             metrics.record_identity_turn(schedule.FAILED)
-        return _Started(fresh, 0, [], share, None, found.config.profile_digest)
+        return _Started(fresh, 0, [], share, None, found.config.profile_digest, "")
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), holder),
@@ -965,6 +1023,29 @@ async def _write_identities(
             state_value=stored.get("state_value", ""),
             detail=change(detail),
         )
+
+
+def _blocked(src: KnowledgeSource, reason: str) -> KnowledgeSourceWorkerAttention:
+    """A source no turn starts on until a person writes what could not be read."""
+    return KnowledgeSourceWorkerAttention(
+        namespace=src.namespace, name=src.name, status=schedule.BLOCKED, reason=reason
+    )
+
+
+async def _item_floor(src: KnowledgeSource) -> str:
+    """The earliest item time a new copy of `src` is stored at, as the turn answers it
+    (`Controls.upload_floor`); '' for a source that takes no retention or none of it.
+    ControlsUnreadable when the controls cannot be read."""
+    if not domain.retention_governed(src):
+        return ""
+    now = utc_now()
+    controls = await source_controls.controls_of(src)
+    return iso_utc_ms(controls.upload_floor(_window_anchor(src, now), now))
+
+
+def _window_anchor(src: KnowledgeSource, now: datetime) -> datetime:
+    """Where the first-run window counts back from: when the source was added."""
+    return as_aware_utc(src.created_at) or now
 
 
 async def _take(src: KnowledgeSource, kind: TurnKind) -> str:
@@ -1017,8 +1098,8 @@ def _claimed(
             budget=started.budget,
             turn_kind=IDENTITIES,
         )
-    # A cursor is the registration's it was stored for: another row version starts over.
-    same = state.turn.startswith(f"{src.version}.")
+    same = _same_registration(state, src.version)
+    caps, _ = conformance.qualified(src, found.detail, digest=started.digest)
     return KnowledgeSourceWorkerClaimOutput(
         status="claimed",
         claim=claim,
@@ -1039,13 +1120,21 @@ def _claimed(
                 version=src.version,
                 full_interval=source_ops.assigned_full_interval(src),
                 now=now,
+                periodic=source_push_turns.periodic(config),
             ),
             checkpoint=state.checkpoint if same else "",
             remaining_documents=max(0, config.max_documents - copies),
             excluded=started.excluded,
+            page_size_floor=settings.knowledge_page_size_floor,
+            page_retries=settings.knowledge_page_retries,
             access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
             qualify=started.qualify,
+            proven=[word for word in WORDS if caps.proven(word)],
+            cursor_hold_left=schedule.cursor_hold_left(found.detail)
+            if same
+            else schedule.CURSOR_HOLD_PASSES,
+            item_floor=started.floor,
         ),
         budget=started.budget,
     )
@@ -1235,6 +1324,19 @@ def _reader_report(input: KnowledgeSourceWorkerCommitInput) -> dict[str, Any]:
     return {key: value for key, value in report.items() if value is not None}
 
 
+def _contract_report(
+    input: KnowledgeSourceWorkerCommitInput, profile_digest: str, now: datetime
+) -> dict[str, Any]:
+    """The table contract a turn's last commit reports, stored with the profile it ran on
+    and when, which the source shows while it stays assigned on that profile
+    (`sources._table_contract`); {} keeps what the last turn sent."""
+    if not input.done or input.table_contract is None:
+        return {}
+    reported = input.table_contract.model_dump()
+    at = now.replace(microsecond=0).isoformat()
+    return {"table_contract": {**reported, "profile_digest": profile_digest, "at": at}}
+
+
 def _verified(src: KnowledgeSource) -> None:
     """A turn that ended without an error verified the source: this process reads the
     new stamp and state on its next request, serves the copies again and lists the
@@ -1260,9 +1362,9 @@ async def handle_knowledge_source_worker_commit(
 
 
 def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
-    """Refuse a commit whose error code, checkpoint or count of observations is out of
-    bounds, or whose report names a reason only the server's leak probe gives, before any
-    read."""
+    """Refuse a commit whose error code, failure reason, dropped element kind, checkpoint
+    or count of observations is out of bounds, or whose report names a reason only the
+    server's leak probe gives, before any read."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     report = input.qualification
@@ -1273,6 +1375,11 @@ def _check_commit(input: KnowledgeSourceWorkerCommitInput) -> None:
         raise ValidationError(
             f"qualification: a reason starting '{conformance.PROBE_REASON}' is the server's"
         )
+    if not input.failed_reasons.keys() <= set(schedule.FAILED_REASONS):
+        raise ValidationError(f"failed_reasons: each one of {', '.join(schedule.FAILED_REASONS)}")
+    if not input.dropped_elements.keys() <= schedule.DROPPED_KINDS:
+        kinds = ", ".join(sorted(schedule.DROPPED_KINDS))
+        raise ValidationError(f"dropped_elements: each key one of {kinds}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
         raise ValidationError(f"checkpoint: at most {schedule.MAX_CHECKPOINT_BYTES} bytes")
     # The setting has no ceiling, and one bulk delete retires a commit's observations.
@@ -1317,7 +1424,11 @@ async def _commit(
             return turn, answer
         full_interval = source_ops.assigned_full_interval(src)
         full = schedule.claimed_full(
-            state, version=src.version, full_interval=full_interval, claimed_at=turn.claimed_at
+            state,
+            version=src.version,
+            full_interval=full_interval,
+            claimed_at=turn.claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         same_turn = state.turn == turn_id
         _refuse_absence_cut(
@@ -1342,7 +1453,12 @@ async def _commit(
         # What the source's readers are shown as removed: the turn's total so far.
         retired = (state.retired if same_turn else 0) + answer.retired
         held = await _queue_revoked(turn) if revoked else 0
-        after = _profile_read(detail, input, full=full, claimed_at=turn.claimed_at)
+        # Only a turn's last commit says it kept its cursor, so a turn counts once.
+        after = schedule.cursor_noted(
+            _profile_read(detail, input, full=full, claimed_at=turn.claimed_at),
+            kept=_same_registration(state, src.version) and input.checkpoint == state.checkpoint,
+            held=input.done and input.held,
+        )
         if input.done:
             after = schedule.ended(
                 after,
@@ -1359,6 +1475,8 @@ async def _commit(
                 absent_held=absent.held > 0,
                 disabled_action=observations.clean_text(input.disabled_action)
                 or domain.DISABLED_ACTION,
+                periodic=source_push_turns.periodic(turn.config),
+                held=input.held,
             )
         # A document reported gone, denied or absent is no longer one a suite holds.
         after = holds.observed(
@@ -1370,6 +1488,8 @@ async def _commit(
             turn_seq=input.seq,
             turn_done=input.done,
             counts=input.counts.model_dump(),
+            failed_reasons=input.failed_reasons,
+            dropped_elements=input.dropped_elements,
             # With revoked access every copy the source holds goes: the entry is queued.
             retired=retired + held,
             # A listing whose absence check did not run to its end clears no held count,
@@ -1378,6 +1498,7 @@ async def _commit(
                 absent, turn_id, clears=input.done and (checked or not input.absence_retires)
             ),
             **report,
+            **_contract_report(input, turn.config.profile_digest, now),
         )
         after, answer.qualification = _record_qualification(
             turn,
@@ -1388,6 +1509,7 @@ async def _commit(
             qualified=qualified,
             probe=probe,
         )
+        after = _api_version_noted(after, input, turn.config.profile_digest, now)
         await store.write_state(
             src.org,
             src.namespace,
@@ -1605,6 +1727,27 @@ def _qualify_reason(
     return conformance.qualify_due(detail, digest, now=claimed_at) or ""
 
 
+def _api_version_noted(
+    detail: dict[str, Any], input: KnowledgeSourceWorkerCommitInput, digest: str, now: datetime
+) -> dict[str, Any]:
+    """The sync state `detail` once the turn's last commit `input` noted the upstream API
+    version the turn met: held against the version the stored report of the assigned
+    `digest` names when the turn ended `api_version_changed`
+    (`schedule.api_version_noted`), dropped otherwise. Any other commit leaves `detail`
+    as it is."""
+    if not input.done:
+        return detail
+    if input.error != "api_version_changed":
+        return schedule.api_version_dropped(detail)
+    return schedule.api_version_noted(
+        detail,
+        profile_digest=digest,
+        approved=conformance.approved_api_version(detail, digest),
+        reported=input.observed_api_version,
+        now=now,
+    )
+
+
 def _profile_read(
     detail: dict[str, Any],
     input: KnowledgeSourceWorkerCommitInput,
@@ -1817,10 +1960,11 @@ async def _retire_observed(
     turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, absent_held: bool
 ) -> int:
     """Retire the source's copies of the documents `input.observations` name, the rule
-    for `absent` already passed: one bulk delete under the turn's lease, proved again
-    first. With `absent_held` the `absent` ones are left out: over the share nothing a
-    listing lacks is retired. A document the source holds no copy of is ignored. How
-    many were retired."""
+    for `absent` already passed, under the turn's lease, proved again first: the copies
+    past the source's retention that no hold keeps through the retention funnel
+    (`_retire_past_retention`), the rest by one bulk delete. With `absent_held` the
+    `absent` ones are left out: over the share nothing a listing lacks is retired. A
+    document the source holds no copy of is ignored. How many were retired."""
     uris = [
         copy_uri(turn.src, seen.document_id)
         for seen in input.observations
@@ -1830,9 +1974,10 @@ async def _retire_observed(
 
 
 async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
-    """Retire the turn's copies at the addresses `uris`: one bulk delete under the turn's
-    lease, proved again first. An address the source holds no copy at is ignored. How
-    many were retired."""
+    """Retire the turn's copies at the addresses `uris` under the turn's lease, proved
+    again first: the copies past the source's retention that no hold keeps through the
+    retention funnel (`_retire_past_retention`), the rest by one bulk delete. An address
+    the source holds no copy at is ignored. How many were retired."""
     if not uris or not turn.home:
         return 0
     src = turn.src
@@ -1841,11 +1986,67 @@ async def _retire_uris(turn: Turn, uris: Sequence[str]) -> int:
     if not held:
         return 0
     await _still_current(turn)
-    decided = source_retirements.decided_of(item, src)
-    await source_retirements.retire_listed(
-        item, held, decided=decided, records=source_retirements.Deferrals.of(item, decided)
-    )
+    if reported := await _retire_past_retention(turn, held):
+        decided = source_retirements.decided_of(item, src)
+        await source_retirements.retire_listed(
+            item, reported, decided=decided, records=source_retirements.Deferrals.of(item, decided)
+        )
     return len(held)
+
+
+async def _retire_past_retention(turn: Turn, uris: list[str]) -> list[str]:
+    """Retire the copies at `uris` whose item time is past the source's retention, and
+    that no legal hold keeps, through the retention funnel, for good, as the governance
+    pass would; answer the others. A held copy is answered too: the reported path's
+    deferral retires it once the hold is released, whatever the retention says then,
+    since the upstream reported it gone. Every copy is answered when the source takes no
+    retention, or its controls, the copies' heads or the holds cannot be read. The
+    controls are read here, not from the turn's cache: a retention cleared or lengthened
+    is in force at once."""
+    src = turn.src
+    if not domain.retention_governed(src):
+        return uris
+    try:
+        controls = await source_controls.controls_of(src)
+        if (cut := controls.cutoff(utc_now())) is None:
+            return uris
+        heads = await document_state.head_facts(src.org, turn.home, uris)
+        expired = {
+            uri: head
+            for uri, head in heads.items()
+            if not head.deleted
+            and (at := lineage.item_time_of(head.metadata)) is not None
+            and at < cut
+            and controls.in_scope(src.kind, lineage.item_type_of(head.metadata))
+        }
+        if not expired:
+            return uris
+        hold_set = await legal_holds.held_set(src.org, turn.home)
+        past = {
+            uri
+            for uri, head in expired.items()
+            if not hold_set.covers(source_names_of(head.tags), uri)
+        }
+        if not past:
+            return uris
+    except Exception as e:  # noqa: BLE001 — an unread state leaves every copy to the reported path
+        log.warning("source %s: retention unread, copies retired as reported: %s", src.source_id, e)
+        return uris
+    out = await document_removals.privacy_remove(
+        src.org,
+        turn.home,
+        sorted(past),
+        cause="retention",
+        source=src,
+        pass_id=new_pass_id(),
+        actor=SYNC_WORKER_ACTOR,
+        held=hold_set,
+        decided=document_removals.decided_for(src, "retention"),
+    )
+    metrics.record_governance_removals(
+        kind=src.kind, cause="retention", removed=len(out.removed), deferred=len(out.deferred)
+    )
+    return [uri for uri in uris if uri not in past]
 
 
 async def _queue_revoked(turn: Turn) -> int:
@@ -2056,13 +2257,39 @@ async def _retire_kept_out(turn: Turn, uris: list[str]) -> None:
 class Upload(NamedTuple):
     """An upload's checked fields: the link and source date as its copy stores them
     ('' for none), its creation time and author as sent (`source_fields.stamped` keeps
-    what of them a copy may store) and its title as stored."""
+    what of them a copy may store), its title as stored, and the declared links and facet
+    values its copy keeps (`entry_links`), with how many of each it does not."""
 
     link: str
     date: str
     created: str
     author: str
     title: str
+    links: list[entry_links.EntryLink]
+    facets: dict[str, list[str]]
+    links_invalid: int
+    facets_invalid: int
+
+
+def upload_counts(
+    links_invalid: int, facets_invalid: int, derive_counts: WriteCounts | None
+) -> dict[str, Any]:
+    """What an answer counts of an upload: the declared links and facet values its copy
+    does not keep (`Upload.links_invalid`, `.facets_invalid`), and with the counts of its
+    copy's derive (`derive_counts`; None when no write derived it) what of its links and facet
+    values that derive did not store: the links held back (`HELD_BACK`) or found invalid
+    with `links_invalid`, those the relation registry refused, by reason, those past the
+    item's cap, and the facet values its rules dropped or no rule's id names. The worker
+    adds them to its turn's counts, which the source's sync block shows."""
+    counts: dict[str, Any] = {"links_invalid": links_invalid, "facets_invalid": facets_invalid}
+    if derive_counts is not None:
+        reasons = derive_counts.reasons
+        held = sum(reasons.get(reason, 0) for reason in HELD_BACK)
+        counts["links_invalid"] += derive_counts.invalid + held
+        counts["links_refused"] = dict(derive_counts.refused)
+        counts["links_capped"] = derive_counts.capped
+        counts["facets_dropped"] = derive_counts.facets_dropped + reasons.get(UNDECLARED_COUNT, 0)
+    return counts
 
 
 def checked_upload(input: KnowledgeSourceWorkerDocument) -> Upload:
@@ -2090,7 +2317,19 @@ def checked_upload(input: KnowledgeSourceWorkerDocument) -> Upload:
         # The three tags that mark a copy are the server's to set.
         raise ValidationError("tags: no tag starts with `source:`, `source-id:` or `source-kind:`")
     title = observations.clean_title(input.title)
-    return Upload(link, date, input.created_at, input.source_author, title)
+    links, links_invalid = entry_links.clean_links(input.links)
+    facets, facets_invalid = entry_links.clean_facets(input.facets)
+    return Upload(
+        link=link,
+        date=date,
+        created=input.created_at,
+        author=input.source_author,
+        title=title,
+        links=links,
+        facets=facets,
+        links_invalid=links_invalid,
+        facets_invalid=facets_invalid,
+    )
 
 
 async def _keeps_chunks(
@@ -2162,16 +2401,55 @@ async def handle_knowledge_source_worker_put(
     return answer
 
 
-async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
-    """The secret policy of the turn's source (`_turn_policies`)."""
+async def _controls(turn: Turn) -> _TurnControls:
+    """The controls of the turn's source and its secret policy (`_turn_controls`).
+    PreconditionFailedError `retention_unreadable` when they cannot be read, which
+    nothing caches: an upload then stores nothing."""
     src = turn.src
     key = (src.org, src.namespace, src.name, src.source_id, turn.holder)
-    policy = _turn_policies.get(key, MISS)
-    if policy is MISS:
-        controls = await source_controls.controls_of(src)
-        policy = screening.policy_for(controls, source_name=src.name)
-        _turn_policies.put(key, policy)
-    return policy
+    cached = _turn_controls.get(key, MISS)
+    if cached is MISS:
+        try:
+            controls = await source_controls.controls_of(src)
+        except ControlsUnreadable as e:
+            raise PreconditionFailedError(UNREAD_TEXT, reason="retention_unreadable") from e
+        cached = _TurnControls(controls, screening.policy_for(controls, source_name=src.name))
+        _turn_controls.put(key, cached)
+    return cached
+
+
+async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
+    """The secret policy of the turn's source (`_turn_controls`)."""
+    return (await _controls(turn)).policy
+
+
+async def kept_by_controls(turn: Turn, date: str, *, held: bool) -> bool:
+    """Whether the source's retention or first-run window keeps out an upload whose stored
+    source date is `date` ('' for none): its item time is past retention, or before the
+    window with no copy stored (`held` false). An upload with no item time, or one of a
+    source that takes no retention (a mirrored one, whatever controls row it kept from
+    before an access switch), is never kept out. PreconditionFailedError
+    `retention_unreadable` when the controls cannot be read (`_controls`)."""
+    if not domain.retention_governed(turn.src):
+        return False
+    controls = (await _controls(turn)).controls
+    if (at := lineage.item_time_of({DATE_KEY: date})) is None:
+        return False
+    now = utc_now()
+    return controls.keeps_out(at, held=held, anchor=_window_anchor(turn.src, now), now=now)
+
+
+def turn_profiles(turn: Turn) -> source_profile.ProfileMemo:
+    """The profile reads a write of the turn's copies binds (`source_profile.pass_profiles`),
+    so each derive of them reads the source's stored profile once a turn
+    (`_turn_profiles`)."""
+    src = turn.src
+    key = (src.org, src.namespace, src.name, src.source_id, turn.holder)
+    memo = _turn_profiles.get(key, MISS)
+    if memo is MISS:
+        memo = {}
+        _turn_profiles.put(key, memo)
+    return memo
 
 
 def refuse_revision_put(turn: Turn, document_id: str) -> None:
@@ -2192,7 +2470,11 @@ def refuse_revision_put(turn: Turn, document_id: str) -> None:
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     refuse_revision_put(turn, input.document_id)
     now = utc_now()
-    declared = write_labels.source_entry_declaration(turn.src, input)
+    # The card's flag decides only for an entry that declares nothing.
+    derived = not write_labels.declares(input) and await source_push_turns.source_derived(
+        turn.src, turn.config
+    )
+    declared = write_labels.source_entry_declaration(input, derived=derived)
     try:
         turn, permissions, home = await upload_home(turn, input, now)
     except AccessRefused as e:
@@ -2207,8 +2489,23 @@ async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSou
         # Counted here, with no source or address, as the write's private scope drops
         # every public metric.
         metrics.record_access_withheld("acl_stale", 1)
+    upload = checked_upload(input)
+    derive_counts: dict[str, WriteCounts] = {}
     async with mirror_scope(turn.src, home):
-        return await _store_upload(turn, input, text, permissions, home, now, declared)
+        with (
+            item_links_write.counts_into(derive_counts),
+            source_profile.pass_profiles(turn_profiles(turn)),
+        ):
+            answer = await _store_upload(
+                turn, input, upload, text, permissions, home, now, declared
+            )
+    # An answer the upload was checked for counts what of it its copy does not keep and
+    # its copy's derive did not store; `access_missing` and `too_large`, answered before,
+    # count none.
+    counted = upload_counts(
+        upload.links_invalid, upload.facets_invalid, derive_counts.get(answer.source_uri)
+    )
+    return answer.model_copy(update=counted)
 
 
 async def upload_label(
@@ -2347,7 +2644,8 @@ def upload_fields(
     """The tags and metadata the copy at `uri` of a checked upload stores: the three tags
     that mark it the source's, the upload's own, and those of the source's card the
     catalog wants (`wanted`, `catalog_tags.wanted_for`), which the upload's never lose;
-    where it came from, its revision and its dates."""
+    where it came from, its revision, its dates, and the links and facets it declares
+    that the check kept."""
     src = turn.src
     tags = [
         "source-kind:design_doc",
@@ -2355,7 +2653,7 @@ def upload_fields(
         domain.source_id_tag(src.source_id),
         *upload.tags,
     ]
-    metadata = {
+    metadata: dict[str, Any] = {
         "source_kind": src.kind,
         "source_reader": turn.config.reader,
         "source_name": src.name,
@@ -2369,6 +2667,10 @@ def upload_fields(
         metadata[DATE_KEY] = checked.date
     # When the upstream created the document and who did, apart from the source date.
     metadata.update(stamped(checked.created, checked.author))
+    if checked.links:
+        metadata[entry_links.ENTRY_LINKS_KEY] = [dataclasses.asdict(link) for link in checked.links]
+    if checked.facets:
+        metadata[entry_links.ENTRY_FACETS_KEY] = checked.facets
     return card_tags.stamp(wanted, tags, uri=uri, metadata=metadata)
 
 
@@ -2437,6 +2739,7 @@ class CopyRoom:
 async def _store_upload(
     turn: Turn,
     input: KnowledgeSourceWorkerPutInput,
+    upload: Upload,
     text: str,
     permissions: access_list.AccessList | None,
     home: str,
@@ -2455,13 +2758,22 @@ async def _store_upload(
     mirror's scope drops) and leaves one audit row with its label's fields, the implicit
     declaration's included, and its address only by its hash."""
     src = turn.src
-    upload = checked_upload(input)
     uri = copy_uri(src, input.document_id)
-    # No status of its own for either: a worker that does not know one fails its turn on
-    # it. The exclusion list and the keep-out entries name a document by its address in
-    # the namespace.
+    with sequential_reads():  # a replica behind a person's write would say free
+        held = await store.document_at(src.org, home, uri)
+        # A document that moved is held while its copy at the listed id is, which the
+        # commit retires once this one is stored.
+        has_copy = held is not None or await _owns_copy(src, home, input.moved_from)
+    # No status of its own for any, decided in put_batch's order: a worker that does not
+    # know one fails its turn on it. The exclusion list and the keep-out entries name a
+    # document by its address in the namespace; a copy past retention is left to the
+    # governance pass. An upload kept out costs no screen.
     address = assigned_uri(src.source_id, input.document_id)
-    if await _excluded(turn, address) or await _kept_out(turn, address, uri, upload.title, text):
+    if (
+        await _excluded(turn, address)
+        or await kept_by_controls(turn, upload.date, held=has_copy)
+        or await _kept_out(turn, address, uri, upload.title, text)
+    ):
         await _admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
     tags, metadata = upload_fields(
@@ -2486,8 +2798,7 @@ async def _store_upload(
     except SecretRefusedError as e:
         # A code every worker build counts against the one document and goes on past.
         raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
-    with sequential_reads():  # a replica behind a person's write would say free
-        held = await store.document_at(src.org, home, uri)
+    with sequential_reads():  # as the read of the copy above
         if not await CopyRoom(turn, home).takes(uri, held):
             return KnowledgeSourceWorkerPutOutput(status="over_cap")
         # `unchanged` is the server's call: the hash the row builder would write equals
@@ -2557,6 +2868,14 @@ async def _store_upload(
         },
     )
     return KnowledgeSourceWorkerPutOutput(status="stored", source_uri=uri)
+
+
+async def _owns_copy(src: KnowledgeSource, home: str, document_id: str) -> bool:
+    """Whether the source holds its own copy of `document_id` at `home`; False for ''."""
+    if not document_id:
+        return False
+    found = await store.document_at(src.org, home, copy_uri(src, document_id))
+    return found is not None and found["actor"] == SYNC_WORKER_ACTOR
 
 
 async def handle_knowledge_source_worker_renew(
@@ -2631,6 +2950,7 @@ async def _record(
             version=src.version,
             full_interval=source_ops.assigned_full_interval(src),
             claimed_at=claimed_at,
+            periodic=source_push_turns.periodic(turn.config),
         )
         return change(detail, full)
 

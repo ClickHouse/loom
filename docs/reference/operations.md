@@ -474,9 +474,9 @@ Fields for every `facts` op: [operations/facts.md](operations/facts.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`facts.expire_by_adapter`](operations/facts.md#factsexpire_by_adapter) | Tombstone graph-level triples emitted by a specific extractor (e.g. a buggy adapter) without touching the parent memories. | admin | write | no | yes |
-| [`facts.list`](operations/facts.md#factslist) | Subject-relation-object triples from the entity graph, filtered by subject / object / relation / entity; optional source keys. | viewer | read | yes |  |
+| [`facts.list`](operations/facts.md#factslist) | Facts from the entity graph; relation takes a registered name, alias or inverse, and a type filter includes subtypes. | viewer | read | yes |  |
 | [`facts.path`](operations/facts.md#factspath) | Find how two entities are connected: a bounded bidirectional breadth-first search over the same validity-filtered edge set `facts.traverse` walks, meeting in the middle. | viewer | read | no |  |
-| [`facts.related`](operations/facts.md#factsrelated) | The entities that share a relation with `entity` in the namespace's fact graph, ranked by how often the two occur together. | viewer | read | no |  |
+| [`facts.related`](operations/facts.md#factsrelated) | The entities that share a relation with entity, ranked by co-occurrence; neighbor_type takes a type name or alias and includes subtypes. | viewer | read | no |  |
 | [`facts.traverse`](operations/facts.md#factstraverse) | Walk the entity co-occurrence graph N hops out from a seed, one bounded query per hop. | viewer | read | yes |  |
 
 ### grants
@@ -653,7 +653,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 | [`knowledge.source.worker.renew`](operations/knowledge.md#knowledgesourceworkerrenew) | Renew a claimed turn's share of its source's upstream budget, and report the rate-limit answers the turn met since its last exchange. | writer | write, no replay | no |  |
 | [`knowledge.source.worker.stored`](operations/knowledge.md#knowledgesourceworkerstored) | Read one page of what a claimed source holds: for each copy the host's document id, the revision it was uploaded at, its stored hash and whether it is searchable. | writer | idempotent | no |  |
 | [`knowledge.source.worker_accounts`](operations/knowledge.md#knowledgesourceworker_accounts) | List the worker profiles the collection approves, with the caller's own account. | viewer | read | no |  |
-| [`knowledge.source.worker_approve`](operations/knowledge.md#knowledgesourceworker_approve) | Set or revoke the collection's approval of one provisioned worker profile. | admin | write | no | yes |
+| [`knowledge.source.worker_approve`](operations/knowledge.md#knowledgesourceworker_approve) | Set or revoke the collection's approval of one provisioned worker profile. | admin | write | hidden | yes |
 | [`knowledge.source.worker_assign`](operations/knowledge.md#knowledgesourceworker_assign) | Assign a document source to a worker subject, or change that assignment: the subject's own token then syncs the source into this namespace, where every reader of the namespace reads its copies, or… | admin | write | no | yes |
 | [`knowledge.source.worker_assign_preview`](operations/knowledge.md#knowledgesourceworker_assign_preview) | Preview an assignment of a document source to a worker subject and write nothing. | admin | idempotent, no replay | no |  |
 | [`knowledge.source.worker_capabilities`](operations/knowledge.md#knowledgesourceworker_capabilities) | Read what the server behind the caller's own worker account supports; nothing is stored. | viewer | read | no |  |

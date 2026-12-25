@@ -1,13 +1,14 @@
 """The label of a row an audit row records, and which audit rows a reader is served.
 
 An audit row is filed under the namespace its op names, and a reader of that namespace may
-list it (`audit.list`, a namespace snapshot's audit tail, `erasure.export`). A row stored in
-a derived shadow, or carrying a removal, is served only to a reader the label scope admits
-(docs/architecture/labels.md), so the audit row of a write, removal or read of such a row
-carries the row's label in its subject under `FIELD`: the namespace the row is stored under
-and its label columns, one entry for each labelled row the audit row names. A reader is
-served the audit row only when its label scope admits every label there (`served`), and
-never the labels themselves (`without_labels`).
+list it (`audit.list`, a namespace snapshot's audit tail, `erasure.export`, the audit chain
+of `memory.lineage`). A row stored in a derived shadow, or carrying a removal, is served
+only to a reader the label scope admits (docs/architecture/labels.md), so the audit row of
+a write, removal or read of such a row carries the row's label in its subject under
+`FIELD`: the namespace the row is stored under and its label columns, one entry for each
+labelled row the audit row names. A reader is served the audit row only when its label
+scope admits every label there (`served`), and never the labels themselves
+(`without_labels`).
 
 A receipt that names its rows sets the field itself (`subject_field`), empty when none is
 labelled, and an empty field is not stored. Any other audit row of a request or worker pass

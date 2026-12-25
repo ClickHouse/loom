@@ -904,8 +904,27 @@ bytes and an email in a query value is most often encoded (`ada%40example.com`).
 contact rule is broad on purpose, so a path that pins a version after an `@`
 (`pkg@1.2.3`) is dropped as one. Neither writes a link end that holds a contact in
 clear, and both read the stored row only. A worker's copy, at an assigned source's copy
-address, derives with `link_edges` off: its source takes no profile, and its items are
-its worker's.
+address, derives with `link_edges` off while its source has no profile stored, since its
+items are its worker's; once a namespace admin applies one, under that profile alone,
+with no kind rule. Its row may declare its own links and facet values, which the put
+keeps in the copy's metadata (`entry_links`, `entry_facets`): the `entry_links`
+contributor states each link as a `declared` one from the copy, asserter `field:links`,
+under the trust origin `entry` with field `links`, holding back a target that holds a
+contact or, while `person_edges` is off, names a person, as for a field rule; the write
+checks the rest against the registry. The facets contributor reads a declared field by
+the facet rule whose id it names, through a `field` rule over the declared values, and
+counts a field no rule's id names `facet:undeclared`, a value at a time. A copy takes a
+profile change when it is next written: no backfill runs over an assigned source. The
+profile takes no strip rule and no extractor with a key output
+(`source_profile.validate_worker_rules`): the put stores the text and chunks it was
+sent, so neither would run. A put binds `item_links_write.counts_into` around its
+write, and its answer counts what the copy's derive did not store (held back, invalid,
+refused and capped links, dropped and undeclared facet values); the worker sums the
+answers into its turn's counts, which the source's sync block shows as a native source's
+turn shows its `LinkTally`, since the derives of one turn run in many requests and no
+process sees them all. The put and each batch also bind `source_profile.pass_profiles`
+to a memo the turn keeps for 30 seconds (`source_worker_turns.turn_profiles`), so the
+derives of a turn's copies read the source's profile once, not once a put.
 
 **Kind rules.** A source kind may ship default rules (`KindSpec.default_profile`), which
 a derive applies under the source's own (`source_profile.with_defaults`, never stored),
@@ -1013,32 +1032,35 @@ and the links its text states. The re-derivation's first lap derives the copies 
 source whose turns compare none.
 
 **Preview.** A dry run (`source_profile.preview`) samples up to 400 of the source's
-stored addresses in a stable order (`cityHash64`), keeps the first 200 the caller reads,
-and runs the writer's plan on each with the candidate profile (`preview_plan`), writing
-nothing. It reads the heads of the sample as a links read does (`head_rows`), keeps an
-item where that read's visibility check admits its head, and reads its text only at the
-version that check read, so an item written again in between is left out; the answer
-retains the proof of each mirrored copy among the drawn items the caller may read, so a
-copy written again, or access to one that ends, before the answer is sent refuses it. It
-answers the rule changes by key, the sums over the sample, and up to 50 items with up to
-20 links of each side: `added` (a key the item does not hold), `changed` (a key it holds
-whose authority, trust entry or attributes the change rewrites, shown as it would be
-stored) and `removed`. With extractors, each listed item also holds its first 10 matches,
-each extractor's in the title, then in the body, in text order, each with its span, its
-text and up to 60 characters either side, the end it asserted and its outcome, and the
-sums gain `matched`, `read_in_part` (the items an extractor read in part) and
-`match_<reason>` for each drop reason. The plan, its matches and keys read each item as a
-write's derive and key step read it (`source_profile._as_served`, the text
-`item_links_write.served_text` gives, counted as a read by `hidden_reads.served`;
-`key_outputs.key_text`), so a passage a read leaves out gives no match, link, key, facet
-value or count in either, and every span is an offset into the text a read serves. A
-match across the place a passage was cut gives the dry run the link or key it gives the
-write. The write reads machine blocks over the stored text, so a block written as an
-HTML comment gives the write links and facet values the dry run does not list. A range
-check reads the highest number among the drawn items the caller may read, never the
-stored highest, which would count the items hidden from the caller. The answer carries
-the titles and match context of the items it lists, so the dry run is receipted as a
-read of each listed item at the revision it read
+stored addresses that the caller's label scope admits, in a stable order (`cityHash64`),
+keeps the first 200 the caller reads, and runs the writer's plan on each with the
+candidate profile (`preview_plan`), writing nothing. It reads the heads of the sample as
+a links read does (`head_rows`), keeps an item where that read's visibility check admits
+its head, a mirrored copy only where search and listing also show it to the caller
+([who discovers a copy](access-lists.md#who-discovers-a-copy)), and reads its text only
+at the version that check read, so an item written again in between is left out; the
+answer retains the proof of each mirrored copy among the drawn items that pass these
+checks, so a copy written again, or access to one that ends, before the answer is sent
+refuses it. It answers the rule changes by key, the sums over the sample, and up to 50
+items with up to 20 links of each side: `added` (a key the item does not hold),
+`changed` (a key it holds whose authority, trust entry or attributes the change
+rewrites, shown as it would be stored) and `removed`. With extractors, each listed item
+also holds its first 10 matches, each extractor's in the title, then in the body, in
+text order, each with its span, its text and up to 60 characters either side, the end it
+asserted and its outcome, and the sums gain `matched`, `read_in_part` (the items an
+extractor read in part) and `match_<reason>` for each drop reason. The plan, its matches
+and keys read each item as a write's derive and key step read it
+(`source_profile._as_served`, the text `item_links_write.served_text` gives, counted as
+a read by `hidden_reads.served`; `key_outputs.key_text`), so a passage a read leaves out
+gives no match, link, key, facet value or count in either, and every span is an offset
+into the text a read serves. A match across the place a passage was cut gives the dry
+run the link or key it gives the write. The write reads machine blocks over the stored
+text, so a block written as an HTML comment gives the write links and facet values the
+dry run does not list. A range check reads the highest number among the drawn items the
+visibility check admits and, for a mirrored copy, search and listing show the caller,
+never the stored highest, which would count the items hidden from the caller. The answer
+carries the titles and match context of the items it lists, so the dry run is receipted
+as a read of each listed item at the revision it read
 ([read receipts](read-receipts.md#what-gets-a-receipt)).
 
 **Moves.** When a sync finds an item at a new address, `record_move` writes, before the

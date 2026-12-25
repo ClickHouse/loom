@@ -48,13 +48,15 @@ The head tables carry all four (`label_scope.LABELLED_TABLES`): `documents`, `me
 `memory_record_versions` and `session_brief_revisions` carry the head columns their views
 copy (`label_scope.LABELLED_HISTORY`).
 
-Every other table the erasure census knows as holding content is listed in
-`label_scope.UNLABELLED_TABLES` with the reason it needs no label: promoted copies, the
-graph index copies `chunk_vectors` and `memory_vectors` (each candidate is read again on
-its base row, and no shadow is indexed), the code index, ledgers, caches and the parts of
-a document read through it, among others. `tests/unit/test_label_table_census.py` fails
-for a content table in none of the three, and for a labelled table whose columns
-`schemas/schema.sql` lacks.
+A table of rows built from several rows by a worker or a sync step is listed in
+`label_scope.DERIVED_TABLES` with how its rows keep their sources' labels (see
+[Derived rows](#derived-rows)). Every other table the erasure census knows as holding
+content is listed in `label_scope.UNLABELLED_TABLES` with the reason it needs no label:
+promoted copies, the graph index copies `chunk_vectors` and `memory_vectors` (each
+candidate is read again on its base row, and no shadow is indexed), the code index,
+ledgers, caches and the parts of a document read through it, among others.
+`tests/unit/test_label_table_census.py` fails for a content table in none of the four,
+and for a labelled table whose columns `schemas/schema.sql` lacks.
 
 `memory.copy_to`, `memory.cross_promote`, `memory.promote`, a copy rule's run and
 `memory.move_to_team` copy no labelled row out of its namespace. The copy would be stored
@@ -69,8 +71,8 @@ none of them would lapse there. `label_scope.copy_widens` decides, and
 holds a label set or entries, and one that carries a removal, unless the copy stays in the
 row's own namespace, whose summary tests its removals. A removal of the destination itself
 is refused too. No reader of the destination needs it, but a row that carries it is
-labelled, so the destination's `namespace.snapshot` (`labels_not_in_release`) and an
-instance export that selects it would refuse from then on. Moving a private note that
+labelled, so the destination's `namespace.snapshot` would refuse while an upgrade is in
+progress (`labels_not_in_release`). Moving a private note that
 carries its team's removal into that team therefore answers 422. `memory.promote` copies
 into `loom.shared`, which has no label column and so keeps no removal: it refuses every
 one, its own namespace's included (`refuse_labelled_copy` with no destination namespace).
@@ -98,9 +100,9 @@ document that holds a label set, entries or any removal refuses the whole call w
 anything moves (`_refuse_labelled` in `server/knowledge/app/move.py`). A removal of the
 destination refuses too, as on a memory copy: on a document's copy it would leave the
 document out of the destination's pushed and repository sets, answer its tables as missing
-to a source profile's dictionaries and refuse the destination's export. The move reads only
-the namespace it names, never its derived shadow, so a document stored there answers
-`not_found`. A moved document keeps `derived_from_run`, which no read checks.
+to a source profile's dictionaries and leave it behind in the destination's export. The
+move reads only the namespace it names, never its derived shadow, so a document stored
+there answers `not_found`. A moved document keeps `derived_from_run`, which no read checks.
 
 Under the Postgres memory authority, the `row` of `memory_current` and of
 `knowledge_heads` holds the fields in its `jsonb`, and `working_memory` holds them as
@@ -122,26 +124,13 @@ columns therefore keeps a label a later build wrote through its own appends, rep
 and deletes. A working-memory write instead stores the label it computes, with its head's
 added when it keeps the head's text ([working memory](#working-memory)).
 
-The memory snapshot carries no label. `namespace.snapshot` refuses with 409
-`PRECONDITION_FAILED` (`reason: "labels_not_in_release"`) and exports nothing when the
-namespace, or its shadow where the caller may read a row, holds a memory with a label, a
-removal or a cited run (`derived_from_run`), under either memory authority, so no restore
-writes such a row back without its label.
-
-The instance export's bundle carries no label either, and the export reads each namespace
-it carries by name. It would leave the namespace's shadow behind: the labelled writes
-stored in it, and the deletion refusals that `memory.delete` or an erasure records under
-its name for such a memory, which keep a deleted value from being written to it again.
-So when the shadow of a namespace whose content the export carries holds a live memory
-or document, or such a refusal, the export refuses before it writes anything and names
-each such namespace (`instance_export.refuse_labelled_shadows`, which reads the Postgres
-tables under the Postgres memory authority). A memory or a document of the namespace
-itself that carries a label, a removal or a cited run refuses it too
-(`instance_export.refuse_labelled`), and the export removes what it wrote. Nor does it
-carry label settings: an export that selects a namespace whose settings differ from the
-defaults refuses before it writes anything (`instance_export.refuse_label_settings`), or
-the target would serve a namespace with a default label to every reader. The head-state
-hash leaves the columns out, so it reads the same on builds with and without them.
+The head-state hash leaves the columns out, so it reads the same on builds with and
+without them. A namespace snapshot and an instance export carry a memory's entries and
+removals ([Snapshots, restores and transfers](#snapshots-restores-and-transfers)). The
+instance export carries no label settings: an export that selects a namespace whose
+settings differ from the defaults refuses before it writes anything
+(`instance_export.refuse_label_settings`), or the target would serve a namespace with a
+default label to every reader.
 
 ## Label state
 
@@ -473,8 +462,16 @@ that a row every reader of the namespace reads cites no one user's document.
 Stewardship names no target whose head the condition hides, a memory's or a document's,
 while it lives and after it is deleted, as long as a row of it is left, since a tombstone
 carries the label of the row it replaced: its list leaves the item out of its items and
-counts, and its other ops answer as for a key with no item
-([stewardship](stewardship.md#how-a-state-is-derived)).
+counts, its other ops answer as for a key with no item, and the audit row of an assign or
+a review by a reader of the label carries it ([audit rows](#audit-rows-of-labelled-rows),
+[stewardship](stewardship.md#how-a-state-is-derived)). It judges a document, as a memory,
+by its rows under the namespace and its shadow, live ones first (`documents.label_split`),
+so a document a labelled write stored in the shadow stays hidden though its tombstone under
+the namespace carries no label. The heads without text above judge a head under the name
+they read and serve a live head only when its own row is admitted. The reads of an
+address's drafts and past versions judge it the same way, since what they serve are its
+rows under the namespace: `drafts.get_reads` and `drafts._lives` (a document's drafts),
+`past_time` (a point read with a time field) and `code_drafts`.
 
 A keyed or by-id memory read without a time field takes the condition the same way.
 `get_by_key` and `get_by_id` name the namespaces alone (`key_sql`) in the `PREWHERE` and
@@ -879,8 +876,8 @@ entry's label before anything is written (`bulk_labels.write_labelled`,
 `writes.handle_knowledge_bulk_add_op`). The run evidence is read once per call: inside
 `labels.one_call`, the request run's record, the token run's, a cited run's, each
 `derived_from` item and whether the target labels people's writes are each read once (a
-cited run refused 422 `derivation_unknown` is read again for each entry that cites it), and
-each entry adds the items it cites and its declarations. Each entry's label also keeps the
+cited run's record once per call, refused 422 `derivation_unknown` or not), and each entry
+adds the items it cites and its declarations. Each entry's label also keeps the
 label of the version it replaces when the writer is served that version: a memory key's
 versions under the target and its shadow are read for every key at once
 (`labels.key_pairs`), a document's for every address at once
@@ -984,11 +981,13 @@ mirror's scope keeps from every public metric to the end of the request. The tok
 record is read for each copy written, never kept across uploads: a read recorded between
 two uploads labels the later one.
 
-A source whose stored options say `derived: true` carries content built from Loom reads:
-its items take no implicit declaration, and one that sends neither `labels` nor
-`derived_from_run` is refused 422 `VALIDATION_FAILED`, reason `derivation_required`,
-`cause: derived_source` (`labels.source_entry_declaration`); the turn goes on. No
-registration op sets the option yet. A copy is labelled from its upload alone, never
+A table or push source whose card says `derived` (`loom.knowledge_source_cards.derived`,
+set with `derived` on `knowledge.source.worker_assign` or `--derived true` in the CLI)
+carries content built from Loom reads: its items take no implicit declaration, and one
+that sends neither `labels` nor `derived_from_run` is refused 422 `VALIDATION_FAILED`,
+reason `derivation_required`, `cause: derived_source` (`labels.source_entry_declaration`,
+given the flag `source_push_turns.source_derived` reads once per put or put_batch); the
+turn goes on. A copy is labelled from its upload alone, never
 unioned with the copy it replaces, since it holds the upstream's text. A copy is stored,
 listed, counted and retired in the source's home alone, so a copy whose label names a
 namespace is refused: 422 `label_too_wide` with `cause: source_copy` and `limit: 0` on a
@@ -1034,12 +1033,139 @@ account of its label:
   content a label names (`skips_shadow`), labels what it derives with the union of its
   inputs' (`union`), stores what an upstream carries in under the implicit declaration
   (`ingest`), or stores content with no label computed yet, as the op it replays does
-  (`unlabelled`). A `skips_shadow` worker still reads the namespace's rows that carry
-  removals (`reach_removed`), which are stored in the target, and does not carry those
-  removals into what it writes: a reader a removal hides a row from can be served what
-  such a worker derived from it.
+  (`unlabelled`). A `skips_shadow` worker also leaves out a row of the namespace that
+  carries removals (`reach_removed`), since what it writes carries none
+  ([Derived rows](#derived-rows)).
 
 A new op, worker or insert fails the census until it is classified.
+
+## Derived rows
+
+A worker that builds rows from other rows never reads a labelled row, a derived row carries
+the removals of the rows it was built from, and the rows a sync step derives from an item
+carry its head's label:
+
+- A pass picks namespaces from settings that no derived shadow holds, since no op names a
+  shadow, and its input rows go through `labels.derive_from` before any model call or
+  text read. That drops every shadow row and every row with a label set and counts them
+  in `loom.labels.derivation_skipped{worker}`. Until every live build runs
+  `label_scope.DERIVED_LABEL_MIGRATION` it drops a row that carries removals too: an older
+  build's rewrite of the derived row would drop them.
+- No row with a label or removals feeds the entity graph, since no graph read applies
+  them: the entity extractor drops such a row at every build and its candidate read leaves
+  it out, and a `memory.set`, `memory.bulk_set` or revision of one states no relation and
+  projects no entity or edge (`graph_holders.derives_graph`). A build that does not run
+  migration 420 projects entities and edges from a row that carries removals, and the
+  graph keeps them, so the graph is withheld as below.
+- A row derived from heads, in `entity_summaries`, `entity_communities` or
+  `conversation_threads` (and its Postgres twin), is written with `label_set_id = 0` and
+  the sorted union of its sources' removals (`labels.removals_of`). The conversation
+  titler titles a thread from its plain turns and stores their removals on the thread. An
+  item's links, facets and derivation record (`item_links`, `document_facets`,
+  `item_derivations`) copy the owner document head's label columns, its set id included,
+  tombstones too, so a shadow owner's rows carry its set id; `item_link_ends` takes them
+  through its view, and a source removal's facet tombstone takes them from the item's
+  record, since the item-keyed facet copy holds none. An owner whose head took other label
+  columns since its record was written writes its links and facet values again. These
+  seven tables are the `carries_removals` tables.
+- Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, an owner document that
+  is a shadow row or carries a label set or removals derives no link, facet or record: the
+  rows its source wrote are tombstoned and its record reads `pending`, so the sync's
+  catch-up derives it once the release is everywhere. Each such owner counts in
+  `loom.labels.derivation_skipped{worker="item_links"}`.
+- A `resolves_source` table (`session_summaries`, `derived_facts`, the entity graph
+  tables, `decision_sources`, the code and document link tables, `address_aliases`,
+  `link_audit_labels`) holds no label column: a read serves its rows only to a reader of
+  the source rows they came from. A session summary is served only while each source head
+  is admitted under the reader's scope. A worker that derives from summaries (the
+  reflection distiller, the period digest) takes only a summary whose every source is a
+  plain row with no removals. The entity graph of a namespace comes from rows of the
+  namespace itself, never of its shadow, so a reader whose scope leaves out none of those
+  rows reads every source of the graph, and the graph is withheld from any other reader,
+  as below.
+- A worker that writes `loom.memory` rows through a memory op (the profile fold, the
+  structured profile) leaves out a row that carries removals, since the op stores none of
+  them.
+
+Reads of a `carries_removals` table take the label condition, as reads of a labelled table
+do. A thread title or an entity summary whose removals hide it from the reader is not
+served. No graph read tests a removal, and the graph keeps the entities, names and edges
+a build that does not run migration 420 projected from rows that carry removals, so a
+namespace's graph is withheld whole from a reader for whom any removal of the namespace
+lapsed or whose removals could not be read (`graph_support.withheld`). Such a reader is
+served no relation, neighbour, walk or path (`facts.*`), no hub or ranked entity
+(`memory.outline`, `namespace.summary`), no memory by a shared entity
+(`memory.backlinks`), no community, outline community or community id, and no graph-mode
+expansion, relation match or entity boost of a search. Its entity identity answers each
+name as written, with no alias, and `entity.decide` answers 503 `identity_unavailable`.
+
+### Adding a derived table
+
+A table of rows a worker or a sync step builds from several rows registers in
+`label_scope.DERIVED_TABLES` with its rule. A `carries_removals` table is created with
+`label_set_id UInt64 DEFAULT 0` and `reach_removed Array(String) DEFAULT []`, its writers
+set them as above, and every read of it takes the label condition
+(`tests/unit/test_label_scope_reads.py`). A `resolves_source` table holds no label column,
+and its reads resolve their source rows' labels. `tests/unit/test_derived_tables.py`
+holds each registered table to its rule.
+
+## Snapshots, restores and transfers
+
+A namespace snapshot reads the namespace and its derived shadow under the caller's label
+condition, so it holds the labelled rows its caller may read; a shadow that holds no label
+set the caller reads is not read. Each memory row carries its `input_namespaces` and
+`reach_removed`; the set id is computed again on restore, and the cited run is left out.
+Until every live build runs `label_scope.DERIVED_LABEL_MIGRATION`, a snapshot that would
+hold a memory with a label, a removal or a cited run (`derived_from_run`), under either
+memory authority, refuses with 409 `PRECONDITION_FAILED` (`reason:
+"labels_not_in_release"`) and exports nothing, as the snapshot of a build that does not
+run migration 420 does: such a build ignores the label fields, and would restore the row
+into the target without its label.
+
+`namespace.restore` stores a row with entries in the target's shadow under the set id of
+its entries, and a plain row in the target. Before any row, it stores each label set under
+the shadow and each removal entry in the target's summary (`labels.record_write`): a
+removal entry the summary lacks would hide the row from no reader. A labelled row waits
+for every live build to store labelled rows, and a removal for every build to apply them
+(503 `rollout_incomplete`). Once the rows are in, the live version of each restored key
+under the other name (the shadow for a row restored into the target, the target for one
+restored into the shadow) is tombstoned (`snapshot_rows.supersede_other_names`), so the
+key has one current version. A restored row keeps the payload's label: the restore adds
+no entry of what its caller read, and writes no incarnation. The payload of a build that
+does not run migration 420 has no label fields, and its rows restore plain. Such a build
+ignores the label fields and restores every row into the target unlabelled. So a snapshot
+holds labelled rows only once every live build runs the migration, and one taken since is
+restored only by a build that runs it, after a rollback too: no check sees a payload its
+client keeps ([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).
+
+`loom instance export` exports the memories of each namespace and of its shadow, and in
+its `labels` section each namespace their entries and removals name, with its incarnation
+at the export. It leaves behind a document that carries removals
+(`documents_with_removals` in the manifest), since a document lands through
+`knowledge.upsert`, which stores none, and a document of a derived shadow
+(`documents_labelled`). It carries the deletion refusals of each namespace but not of its
+shadow, where `memory.delete` or an erasure records the refusal of a labelled memory's
+value, which keeps that value from being written there again. So when the shadow of a
+namespace whose content the export carries holds such a refusal, the export refuses
+before it writes anything and names each such namespace
+(`instance_export.refuse_shadow_refusals`, which reads the Postgres table under the
+Postgres memory authority). On import an entry or a removal that names a namespace the plan
+lands, at the exported incarnation, names that landing at the destination's incarnation
+of it (`labels.remap_entries`), and the label sets and removal entries are stored before
+the rows. A row with an entry or removal of an earlier incarnation, one erased since, is
+held by no reader of the source and is left out (`memories_of_erased_labels`). An entry
+naming a namespace the plan does not land keeps its name. The plan refuses it while the
+destination org has a namespace of that name or the plan lands one; otherwise the import
+gives the name a fresh incarnation first, so no namespace made under it later reads
+those rows. A key the destination holds under the landing or its shadow is not imported
+again, so it keeps one current version. The plan refuses a labelled row until every live
+build stores labelled rows, and one with removals until every build applies them. A merge
+stores a memory through `memory.bulk_set`, which labels only the import's own writes, so
+the plan refuses a merge of a row that carries a label or removals: land the namespace as
+a created one. A person entry (`user:<p>`, or a bot's form `user:<p>/<bot>`) names the
+destination user the plan maps the person to, and keeps the bot's form only where the plan
+maps the bot too; a row whose label names a person the plan drops or never planned is left
+behind (`memories_of_dropped_users`), as that person's own rows are.
 
 ## Storing a labelled write
 
@@ -1145,7 +1271,10 @@ rows: the shadow it stopped in and every shadow after it are capped, and their t
 the subquery; the process keeps the shadow it stopped in and reads the later ones again.
 Under the Postgres memory authority, which keeps the sets in Postgres, no subquery is
 built: the term binds the ids read, so a capped shadow serves only the sets read. A read of
-the sets that fails serves no shadow row and keeps the removal part of the scope.
+the sets that fails serves no shadow row, keeps the removal part of the scope and marks
+the scope `shadows_unread`, as a set naming a namespace whose gate answer could not be
+verified does: a read serves the rows the scope holds, while an erasure's plan refuses
+([Erasure](#erasure)).
 
 A person entry is held by whom the request reads as, never through a grant
 (`label_scope.entry_admitted`). `user:<p>` and every bot's form of it are held by P read as
@@ -1219,27 +1348,35 @@ repeated `memory.set_aside`, a `memory.verify` revoke with nothing to revoke, a
 The ops that read a row with no label condition note it only when the request's label
 scope admits it (`audit_label.note_admitted`): `memory.outcome_run`, `memory.restore`
 under ClickHouse, `memory.redact`, whose scrub writes no version row,
-`knowledge.update_metadata` and `knowledge.dedup_resolve`. A note of a row the caller is
-not served would drop the caller's audit row of the call from its own list, which would
-tell it the row exists. A row is noted under its org, its target and each of its key,
-id, URI, document id and content hash, and an audit row of that org and target takes the
-entry of each noted row one of whose identifiers is a value in its subject; the transport's
-row keeps the naming fields of an op's input as sent (`audit.input_subject`). An entry so
-rides only an audit row that names its row, or a value the row shares, which lists the audit
-row to fewer readers, never to more, and a request that touches many labelled rows hides no
-other row's audit row. The versions a keyed write or delete leaves behind without serving
-them to its caller, under the other name or hidden from it (`tombstone_unannounced`, a
-document's `_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the
-caller's own audit row of the key or address is listed as it would be with no such version.
+`knowledge.update_metadata`, `knowledge.dedup_resolve`, and `stewardship.assign` and
+`stewardship.review`, whose head read notes the rows their target is judged by (an assign
+that reads no head notes them from its label read alone): its live rows under the namespace
+and its shadow, else its newest deleted one, each read with its label columns whatever the
+condition leaves out. Of a memory's rows the read notes those the scope admits, and of a
+document's, through `audit_label.note`, those `documents.label_split` admits. So the audit
+row of an assign of a deleted target, or of a document stored in the shadow, or under
+Postgres of a memory stored there, any of which reads `missing`, carries the label too,
+whether or not the assign changes the item. A note of a row the caller is not served would
+drop the caller's audit row of the call from its own list, which would tell it the row
+exists. A row is noted under its org, its target and each of its key, id, URI, document id
+and content hash, and an audit row of that org and target takes the entry of each noted row
+one of whose identifiers is a value in its subject; the transport's row keeps the naming
+fields of an op's input as sent (`audit.input_subject`). An entry so rides only an audit
+row that names its row, or a value the row shares, which lists the audit row to fewer
+readers, never to more, and a request that touches many labelled rows hides no other row's
+audit row. The versions a keyed write or delete leaves behind without serving them to its
+caller, under the other name or hidden from it (`tombstone_unannounced`, a document's
+`_remove_unserved`), are noted for no audit row (`audit_label.unnoted`), so the caller's
+own audit row of the key or address is listed as it would be with no such version.
 
 `audit.list` (and the audit section of a compliance report, which pages through it), a
-namespace snapshot's audit tail and `erasure.export` serve such a row only when the
-caller's label scope of each entry's target admits the entry, as it would admit the row
-(`label_scope.admits`), and serve no subject with `row_labels` in it. An entry that cannot
-be read serves the row to nobody, and a scope that cannot be loaded fails the call. A
-request with no caller reads the plain filter, so it is served no row whose entry names a
-shadow. A page of `audit.list` keeps its cursor when the caller is served none of its rows,
-and `erasure.export` counts the rows it serves.
+namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
+serve such a row only when the caller's label scope of each entry's target admits the
+entry, as it would admit the row (`label_scope.admits`), and serve no subject with
+`row_labels` in it. An entry that cannot be read serves the row to nobody, and a scope that
+cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
+served no row whose entry names a shadow. A page of `audit.list` keeps its cursor when the
+caller is served none of its rows, and `erasure.export` counts the rows it serves.
 
 ### Recording the labelled rows a run read
 
@@ -1481,11 +1618,102 @@ ledger records whole seconds, so two erasures of one name recorded in the same s
 share an incarnation: a label entry written between them is still held after the second.
 `label_state.delete` deletes the namespaces' label sets and removal entries and the named
 namespaces' label settings, so a later owner of the name inherits none;
-`pg_label_state.delete` deletes the Postgres twins. A user erasure deletes the label sets
-that hold a person entry of the user, plain or in a bot's form, in any case, under any
-spelling the directory ties to the user (an entry declared under an address too), in both
-stores; a run's read of a person entry names that person among its `subjects`, so the
-same erasure reaches it.
+`pg_label_state.delete` deletes the Postgres twins. A row of another namespace labelled
+with an erased namespace's earlier incarnation, or carrying a removal of it, is held by
+no reader once the incarnation moves, and the erasure reaches it as it reaches a derived
+row. `labels.label_reached_rows` answers what it reaches: each shadow holding a label set
+with an entry naming the erased name, and each target, with its shadow, whose summary
+holds a removal entry naming it, at every incarnation below the one the erasure writes, so
+a later erasure of the name still reaches what an earlier one left.
+
+Who may erase those rows is the requester's reach, read at request time since a step runs
+with no token: `begin_erasure` stores `labels.reach_plan` in the request row's `detail`.
+The plan admits every reached row with auth off or for an org-wide admin; otherwise, for
+each reached namespace whose target the requester administers, the label set ids of its
+rows the requester's label scope reads (0 for a target's own rows), at most
+`label_removals_max` of them. An admin check of a reached target that cannot be read
+refuses the erasure with a retryable 503 `grants_unread` before any saga starts, and so
+does a reached shadow whose label scope is `shadows_unread`: its label sets, or the grant
+of a namespace one names, could not be read, so the scope may lack a set the requester
+reads. Every run and replay of the saga erases by the plan, so a target the requester may
+administer, or a set it may read, is never left out as one it may not. Postgres's ledger
+row keeps the request row's `detail` as the saga registered it, so after a restore of
+either store `loom reconcile` runs the step again with the same plan, and the reached rows
+the restore brought back go again; the step marks nothing in the ledger row, since its
+Postgres and ClickHouse deletes are one step. The step `label_reached.erase`, right after
+`namespace_incarnations.bump`, first deletes the admitted Postgres heads under its
+authority, each with every revision (`steps_pg.delete_pg_reached`), whose delete waits out
+every publisher that may still land a copy in ClickHouse. It then deletes the admitted
+rows from every table that carries the label columns (`steps_labels.REACH_TABLES`), and a
+key whose latest version is admitted goes whole, every version in its head, history and
+dependent tables (`steps_labels.FAMILIES`), as the Postgres head does: deleting the
+reached version alone would serve an older one again. A skill, whose reads fold every act
+and hide the skill while one act is hidden, goes whole once the plan admits one of its acts
+and leaves none of those the erasure reaches. A key whose latest version the plan leaves
+keeps it: its admitted older versions go from ClickHouse, while a Postgres head keeps every
+revision, which the journal holds until its horizon drops them. Each such version carries
+an entry of the erased name's earlier incarnation, which no reader holds. A thread keeps
+its row: the row carries removals for its title alone, the one text it derives from its
+turns, while its metadata and run are the thread's own. So a reached thread's title is
+blanked with its removals (`steps_labels._untitle_threads`): under the ClickHouse
+authority a newer version with no title is written first, a page of threads at a time,
+then the reached versions go; under the Postgres authority the head is blanked in place,
+in pages, whose publication carries that version, and once every publication that may
+still send a titled version read before the blanking has passed its lease, the reached
+versions of the projection go. The titler titles the thread again from the turns left if
+one of them falls within its window (`LOOM_CONVERSATION_TITLER_WINDOW_HOURS`) and enough of
+them are live (`LOOM_CONVERSATION_TITLER_MIN_TURNS`); an older thread stays untitled.
+
+Documents go last. A document whose latest version the plan admits goes through the
+document steps as a released hold's do (`hold_waits.run_page`), a page at a time, which
+take every version of the address with its chunks, postings and original. Those steps
+delete by address, so each page's stored versions are read again first, sequentially
+consistent: a document with a version the step's first read did not find is taken by the
+versions read alone, its newer version staying, while a version written after the page's
+read still goes with the page. One whose latest version the plan leaves, or does not
+reach, keeps that version and loses its admitted versions alone
+(`label_reach._erase_versions`). First go the originals no other stored version of the
+namespace names, through the document steps under a filter that names those originals and
+no document (`steps_labels.taken_originals`, `hold_waits.run_originals`). Then go each
+version's chunks and postings, then its vector copies (`loom.chunk_ivf`), as the document
+step `chunk_ivf.recentre` takes a document's: once no fill that read its chunks can still
+write one, every cluster of the namespace's copy moves to the mean of its rows left under
+the clusters lease, and the rows go. Then go the rows of each revision that no version
+left holds, through the purge of named revisions (`speaker_documents.purge_revisions`):
+its parse, turn map, held values, anchors, datasets, extractor audit samples and published
+copies. A version that shares its revision with one that stays holds that one's text,
+which stays. Each version's rows of `loom.documents` go last, since a rerun reads the
+versions from them. A document a hold covers stays, with a `label_reached` wait row of the
+erasure whose `decision_keys` name the versions the step would take (`version:<n>`; such a
+row names no decision). A derived shadow holds no hold of its own: every target of its
+target's holds keeps its documents, here as in the target's own erasure
+([legal holds](legal-holds.md)). Once no hold keeps the document, the release leg reads
+its stored versions and takes the named ones (`label_reach.release_reached`): the whole
+document when no other version is stored, and the named versions alone when it was written
+again during the hold, since the release cannot judge a version the step never read; a
+version written after the release's read goes with a whole document. Their vector copies
+go at the leg's index rebuild, which keeps the row waiting until they are gone, as for
+every other runner. Meanwhile the receipt counts the document in `held_skipped` and
+`waiting_on_holds` for a caller who reads the holds of its namespace, a shadow's document
+under its target. The memory index of each namespace that lost a row, and the document
+index of each that lost a document or version with vector copies, are built again at their
+next audit; the document index's rebuild is asked for once the documents are gone, also
+when the step stopped part way, since a rerun no longer finds them.
+
+The reached rows a scoped plan does not admit stay, and are counted into `detail` as
+`label_outside`: each version its table keeps once merged (a key's versions in one
+partition count as their newest, a document's versions of other months each), each link
+once, in `item_links`, less the versions a held document's wait row names, which its
+release takes. `erasure.status` answers the count as `derived_outside_scope`. An org
+admin's later erasure of the name erases those rows. A rerun recomputes the same rows
+whatever merged since, and the residue census counts the scope alone, since those rows live
+outside it.
+
+`namespace.delete`, which keeps the data for a restore, moves no incarnation. A user
+erasure deletes the label sets that hold a person entry of the user, plain or in a bot's
+form, in any case, under any spelling the directory ties to the user (an entry declared
+under an address too), in both stores; a run's read of a person entry names that person
+among its `subjects`, so the same erasure reaches it.
 
 ## Rolling upgrades
 
@@ -1544,6 +1772,17 @@ the same key, so after such a write its render can serve two blocks under one ke
 roll back below that migration once a working-memory block is stored in a shadow:
 `loom doctor --rollback-to` names each such block (`rollback_labelled_blocks`). No row
 reaches a reader its label leaves out.
+
+A build that does not run migration 420 (`label_scope.DERIVED_LABEL_MIGRATION`) drops the
+label columns of a derived row it rewrites: an entity summary, a community, a thread, a
+link, a facet or a derivation record. Until every live build runs the migration, a
+derivation leaves out every row that carries removals, so no derived row needs them. Such
+a build has no `label_reached.erase` step, and a namespace saga it resumed would complete
+without it: until every live build runs the migration, a `namespace` or `namespace_list`
+erasure whose reach names another namespace answers 503 `OVERLOADED`, reason
+`rollout_incomplete`, and starts no saga; one that reaches none runs at once. The reach is
+read from the label state, which outlives the rows an earlier erasure deleted, so such a
+name waits for the rollout too.
 
 `ops.capabilities` and `GET /v1/whoami` answer `write_labels: "enforced"` once every
 live build labels each write that computes a label, that is once each runs the

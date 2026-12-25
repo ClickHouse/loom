@@ -4,7 +4,10 @@
 import` lands the bundle in another deployment that may already serve other teams, by a
 plan the operator reviews first. Run both with the CLI where each deployment's servers
 run, with their settings, or ask the servers to run them
-([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). To
+([from the dashboard, the API or the SDK](#from-the-dashboard-the-api-or-the-sdk)). On
+Loom Lite the CLI also takes
+[the sealing root Lite starts with](../use-cases/loom-lite.md#moving-to-the-full-server),
+which opens the model settings saved in the dashboard. To
 move a whole deployment onto new hosts, see
 [moving a deployment](backup-and-recovery.md#moving-a-deployment) instead.
 
@@ -77,11 +80,11 @@ vector search once the worker's walk over every memory reaches them, one slice o
      the target finds it again. The refusal names the erasures. Export the namespace
      once an admin whose reach holds it has previewed and confirmed the person's erasure
      again with the identifiers its first request gave, which judges each copy; an org
-     admin's confirmation reaches every namespace. A preview lists the copies an erasure
-     that named the person by upstream ids alone left only where it matches one of those
-     ids in a namespace it searches, as one holding a source of the id's kind, or for a
-     login a repository, does. The person's identifiers come from whoever asked for the
-     erasure, since the ledger keeps none in the clear;
+     admin's confirmation reaches every namespace. Copies left by an erasure that named
+     the person by upstream ids alone are listed only by a preview that matches one of
+     those ids in a namespace it searches, such as a namespace that holds a source of
+     the id's kind, or a repository namespace for a login. The person's identifiers come
+     from whoever asked for the erasure, since the ledger keeps none in the clear;
      `erasure.list` with `person_email` finds a person's erasures by an email.
    - Under the Postgres memory authority, a selected namespace has documents waiting for
      publication, or the upgrade's one-time steps have not passed (`loom migrate` runs
@@ -108,16 +111,14 @@ vector search once the worker's walk over every memory reaches them, one slice o
    version, and an import refuses a bundle of another: export with a build whose bundles
    the target's build reads, such as the same release.
 
-   A bundle carries no label, removal or cited run
-   ([labels](../architecture/labels.md#every-rewrite-carries-them)), so a memory or a
-   document of the namespace that carries one refuses the export. A write whose label
-   holds an entry, a namespace or a person, is stored in the derived shadow of the
-   namespace it is written to (`<namespace>~derived`). A deletion of such a memory that
-   refuses its value again, as `memory.delete` does, and an erasure of it record their
-   refusals under the shadow. A namespace whose shadow holds a live memory or document,
-   or such a refusal, refuses the export before anything is written, and the refusal
-   names each such namespace. Deleting the shadow's memories with `memory.delete` does
-   not lift the refusal, since each such deletion records one under the shadow.
+   A write whose label holds an entry, a namespace or a person, is stored in the derived
+   shadow of the namespace it is written to (`<namespace>~derived`). The bundle carries
+   the shadow's memories with their labels, but not the deletion refusals recorded
+   there: a deletion of such a memory that refuses its value again, as `memory.delete`
+   does, and an erasure of it record their refusals under the shadow. A namespace whose
+   shadow holds such a refusal refuses the export before anything is written, and the
+   refusal names each such namespace. Deleting the shadow's memories with `memory.delete`
+   does not lift the refusal, since each such deletion records one under the shadow.
 
    A bundle carries no label settings either: a namespace to export whose settings
    differ from the defaults refuses the export before anything is written. So does such
@@ -191,6 +192,25 @@ vector search once the worker's walk over every memory reaches them, one slice o
 
 Imported memories do not retain capture provenance. Capture credentials are issued by
 the destination deployment and apply to new writes there.
+
+A memory keeps its label: the bundle carries the rows of each namespace's derived shadow
+with their label entries, each row's removals, and the incarnation of each namespace they
+name. An entry or removal that names a namespace the plan lands names that landing on the
+target, and one that names a namespace the plan does not land keeps its name, which no
+reader on the target holds. The plan refuses such a name while the target org has a
+namespace of it or the plan lands one: map that namespace, or skip the namespaces whose
+rows name it. A row labelled with a namespace erased on the source since the row was
+written is read by no one there and stays behind, counted as `memories_of_erased_labels`.
+A label that names a person names the `user:` subject the plan maps them to, in any case,
+and a bot's form of it keeps the bot only where the plan maps the bot; a row labelled for
+a person the plan drops, or maps to two users by the case of their name, stays behind,
+counted as `memories_of_dropped_users`. The plan refuses a bundle with labelled rows
+until every server of the target runs a build that stores them. A merge refuses a row
+that carries a label or removals, which `memory.bulk_set` would store without them: land
+the namespace as a created one. A document that carries removals stays behind, named in
+`left_behind` as `documents_with_removals`, and so does a document of a derived shadow,
+as `documents_labelled`
+([labels](../architecture/labels.md#snapshots-restores-and-transfers)).
 
 ## From the dashboard, the API or the SDK
 
@@ -290,8 +310,10 @@ During a rolling upgrade, `instance.export`, `instance.import` and an upload's f
 part answer 503 until every replica serves the transfer tables
 ([rolling upgrades](../architecture/rolling-upgrades.md)). A replica of a build without
 the derived shadow check of [step 3](#procedure) exports a namespace without its shadow
-and leaves behind a labelled write stored there: during an upgrade to a build with the
-check, export once every replica runs it
+and leaves behind a labelled write stored there, and one of a build that carries no label
+refuses a namespace whose shadow holds a live memory or document, or whose own memory or
+document carries a label, a removal or a cited run: during an upgrade, export once every
+replica runs the build that carries labels
 ([labelled writes](./upgrades.md#labelled-writes)). `instance.export`,
 `instance.import`, `instance.transfer.delete` and each `instance.bundle.put_part` and
 `instance.bundle.get_part` write an audit row; the map file stays out of it.
@@ -512,12 +534,15 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   under any spelling the directory ties to the subject or on the row it would write. No
   grant lands under the reserved subject `public`: a source grant to it, or to an email
   the target ties to an account whose login handle is `public`, is counted as
-  `grants_public_reserved` on its namespace. A
-  person is matched as the gate matches them, with the ASCII letters of a stored
-  subject folded to lower case and other letters left as they are. As with
-  `grants.create`, a request to raise a grant the person holds there past the new role
-  stays pending, and the grant answers any other request on its row, a request to join
-  included; one under another spelling stays for the target's admins.
+  `grants_public_reserved` on its namespace. A grant keeps its expiry and reason: one
+  past its expiry is left out (`grants_expired`), and so is one that would replace a
+  live grant there that ends later or never (`grants_outlasted_on_target`). An expiry
+  before 1970 or from 2100 on, or a reason with a NUL character, refuses the plan. A
+  person is matched as the gate matches them, with the ASCII letters of a stored subject
+  folded to lower case and other letters left as they are. As with `grants.create`, a
+  request to raise a grant the person holds there past the new role stays pending, and
+  the grant answers any other request on its row, a request to join included; one under
+  another spelling stays for the target's admins.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again

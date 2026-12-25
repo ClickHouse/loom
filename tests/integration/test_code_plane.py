@@ -2375,3 +2375,188 @@ async def test_a_merged_brief_reads_the_pr_on_the_merge_commit_and_settles_its_v
         expected = ("gaps", ["uncovered_symbol", *unread])
         assert (out.verdict, out.verdict_causes) == expected, out.sections
         assert all(r["verdict"] == "uncovered" for r in claims.values())
+
+
+async def test_edit_flow_requires_current_call_sites_in_the_requested_scope(code_env, monkeypatch):
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+
+    repo, _, ns = code_env
+    org = unique_org("flow")
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    path = "src/orders.py"
+    source = b"""def write():
+    return 1
+
+def save():
+    return write()
+
+def start():
+    return save()
+
+def send(table):
+    return table["orders"]()
+"""
+    await _ingest(repo, org, ns, source=source, path=path)
+    await repo.set_state(org, ns, "git_head", "a" * 40)
+    request = CodeEditContextInput(org=org, namespace=ns, name="start", flow_to="src/orders.py:1")
+    response = await handle_code_edit_context(request)
+    flow = response.flow
+    assert flow["status"] == "found" and flow["shortest"], flow
+    assert [hop["line"] for hop in flow["hops"]] == [8, 5]
+    assert flow["symbols"][1]["source"].splitlines() == [
+        "4\tdef save():",
+        "5\t    return write()",
+    ]
+    assert response.trace_run_id
+    gap = await handle_code_edit_context(request.model_copy(update={"name": "send"}))
+    assert gap.flow["status"] == "no_path" and not gap.flow["hops"]
+    assert gap.flow["boundaries"][0]["form"] == "keyed_dispatch"
+    assert gap.flow["boundaries"][0]["key"] == "orders"
+    assert gap.flow["boundaries"][0]["line"] == 11
+    for scope in (dict(org=unique_org("other")), dict(namespace=ns + "-other")):
+        other = request.model_copy(update=scope)
+        await repo.set_state(other.org, other.namespace, "git_head", "a" * 40)
+        missing = await handle_code_edit_context(other)
+        assert missing.flow["status"] == "missing_endpoint"
+        assert path not in missing.model_dump_json()
+
+
+async def test_edit_flow_uses_the_file_revision_when_ingest_keeps_parser_rows(
+    code_env, monkeypatch
+):
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app import read
+    from server.code.app.symbol import handle_code_edit_context
+    from server.code.store.index import build_row
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+
+    repo, _, ns = code_env
+    org = unique_org("edit-flow")
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    path = "src/calc.py"
+    base = b"""def target():
+    return 1
+
+def middle():
+    return target()
+
+def start():
+    return middle() + 1
+"""
+    current = base.replace(b"+ 1", b"+ 2")
+    head = "b" * 40
+    await _ingest(repo, org, ns, source=base, path=path)
+    # Both tiers describe the same caller. Only the parser sees the next edit.
+    (caller,) = await repo.symbols_by_name(org, ns, "start")
+    compiler = build_row(
+        "code_symbols",
+        org=org,
+        namespace=ns,
+        tier="scip",
+        symbol_id=caller["symbol_id"],
+        qualified_name=caller["qualified_name"],
+        name=caller["name"],
+        kind=caller["kind"],
+        signature=caller["signature"],
+        path=path,
+        start_line=caller["start_line"],
+        end_line=caller["end_line"],
+        indexed_commit="a" * 40,
+    )
+    await repo.insert_rows("code_symbols", [compiler])
+    changed = await _ingest(repo, org, ns, source=current, sha=head, path=path)
+    (ranked,) = await repo.symbols_by_name(org, ns, "start")
+    assert ranked["tier"] == "scip" and ranked["symbol_id"] == caller["symbol_id"]
+    assert changed.chunks_kept and changed.symbols_new == changed.edges_new == 0
+    await repo.set_state(org, ns, "git_head", head)
+    request = CodeEditContextInput(org=org, namespace=ns, name="start", flow_to="target")
+
+    async def mirror(_cfg):
+        return "local-mirror"
+
+    blob = base
+
+    async def show_file(git_dir, revision, name, *, max_bytes):
+        assert (revision, name) == (head, path)
+        return blob
+
+    monkeypatch.setattr(read, "present_dir", mirror)
+    monkeypatch.setattr(read.gitrepo, "show_file", show_file)
+    # The edited caller has a current chunk. The mirror cannot yet verify the next hop.
+    gap = (await handle_code_edit_context(request)).flow
+    assert gap["status"] == "no_path", gap
+    assert gap["boundaries"][0]["form"] == "source_unverified"
+    assert gap["boundaries"][0]["line"] == 5
+    blob = current
+    flow = (await handle_code_edit_context(request)).flow
+    assert flow["status"] == "found", flow
+    assert [h["line"] for h in flow["hops"]] == [8, 5]
+    assert all(s["indexed_commit"] == head for s in flow["symbols"])
+    assert "8\t    return middle() + 2" in flow["symbols"][0]["source"]
+    assert "5\t    return target()" in flow["symbols"][1]["source"]
+
+
+@pytest.mark.parametrize("first_tier", ["scip", "treesitter"])
+async def test_edit_flow_joins_compiler_locations_to_parser_spans_through_a_static_helper(
+    code_env, monkeypatch, first_tier
+):
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.index.scip_delta import ScipDelta, apply_delta
+    from server.code.app.symbol import handle_code_edit_context
+    from server.embedding.fake import fake_model_name
+    from server.settings import settings
+    from tests.integration._resources import unique_org
+
+    repo, _, ns = code_env
+    org = unique_org("edit-flow")
+    monkeypatch.setattr(settings, "code_intel_enabled", True)
+    monkeypatch.setattr(settings, "embedding_model", fake_model_name(settings.embedding_dim))
+    path = "src/orders.cpp"
+    source = b"""int recordOrder() {
+    return 1;
+}
+static int saveOrder() {
+    return recordOrder();
+}
+int submitOrder() {
+    return saveOrder();
+}
+"""
+    head = "a" * 40
+    await _ingest(repo, org, ns, source=source, path=path)
+    await repo.set_state(org, ns, "git_head", head)
+    names = ["recordOrder", path + "::saveOrder", "submitOrder"]
+    symbols = [
+        dict(qualified_name=name, signature="(scip:abc)", line_start=line, line_end=line)
+        for name, line in zip(names, [1, 4, 7], strict=True)
+    ]
+    edges = [
+        dict(
+            edge_kind="calls",
+            from_qualified_name=names[i],
+            from_signature="(scip:abc)",
+            to_qualified_name=names[i - 1],
+            to_signature="(scip:abc)",
+            line=line,
+        )
+        for i, line in [(1, 5), (2, 8)]
+        if i == 1 or first_tier == "scip"
+    ]
+    delta = ScipDelta.model_validate(
+        dict(commit=head, files=[dict(path=path, symbols=symbols, edges=edges)])
+    )
+    await apply_delta(repo, org, ns, delta, tier="clang")
+    await repo.set_state(org, ns, "scip_commit", head)
+    request = CodeEditContextInput(org=org, namespace=ns, name="submitOrder", flow_to="recordOrder")
+    result = (await handle_code_edit_context(request)).flow
+    assert result["status"] == "found", result
+    assert [(h["tier"], h["line"]) for h in result["hops"]] == [(first_tier, 8), ("scip", 5)]
+    assert "5\t    return recordOrder();" in result["symbols"][1]["source"]

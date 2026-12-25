@@ -19254,21 +19254,18 @@ in ClickHouse as before.
      (no migration). On the records rule 797 lists, N names only `imported` or
      `external`, `imported` for a row that names no class, and `""` for text written in
      Loom, which an MCP lean reply leaves out; N-1 names the stored class there, such as
-     `asserted`. N also names `imported` where N-1 names `unknown` for the guidance of a
-     stack entry whose row or document names none (`use_guidance.source_class`): N fences
-     the scope of a definition's dispute that such an entry carries, and `context.pack`
-     fences the stack section that prints it. A record nested in another that names `""`
-     is read by the class of the one that holds it, so N fences a derived item of a
-     copied memory's `memory.evidence` whose source was written in Loom, and a row
-     written in Loom that a copied proposal's keep replaces, which N-1 serves as they
-     are. On `memory.history` N names `expired:anonymize` alone as the `redaction_reason`
-     of a version an anonymized one redacts, where N-1 repeats the anonymized version's
-     reason with its expiry reason. N's `decision.record` writes each edge with the
-     evidence `decision.record` and no explanation, where N-1 writes the decision's
-     scenario and outcome there; both builds read either edge the same way, and an edge
-     N-1 stored keeps its text until the decision is recorded again. A rollback needs no
-     step. `tests/unit/test_untrusted_fence.py` and `tests/unit/test_decision_ops.py`
-     check N's side; the mixed-version gate does not check this rule.
+     `asserted`. A record nested in another that names `""` is read by the class of the
+     one that holds it, so N fences a derived item of a copied memory's `memory.evidence`
+     whose source was written in Loom, and a row written in Loom that a copied proposal's
+     keep replaces, which N-1 serves as they are. On `memory.history` N names
+     `expired:anonymize` alone as the `redaction_reason` of a version an anonymized one
+     redacts, where N-1 repeats the anonymized version's reason with its expiry reason.
+     N's `decision.record` writes each edge with the evidence `decision.record` and no
+     explanation, where N-1 writes the decision's scenario and outcome there; both builds
+     read either edge the same way, and an edge N-1 stored keeps its text until the
+     decision is recorded again. A rollback needs no step.
+     `tests/unit/test_untrusted_fence.py` and `tests/unit/test_decision_ops.py` check N's
+     side; the mixed-version gate does not check this rule.
 
 803. **`session.brief_save` fills no summary for a run under an id the server
      reserves** (no migration; no stored form, wire field or statement changes): N
@@ -20024,14 +20021,15 @@ in ClickHouse as before.
      fetches next; and neither `identifier_chase_added`, `facet_memories_added`, the
      request ledger's injected-row counts nor the window a completion widens counts it.
      The bridge follow by meaning runs when the follow by key read only rows probation
-     holds, and bridge completion's text fallback runs for a prefix only such rows match. N-1's `memory.ask` holds the hits of the
-     question's own search alone, and at another time holds none. N's `memory.ask` at
-     another time holds out of synthesis a hit whose version is `external` and covered by
-     no attestation of that version, and keeps it in `results`; a shared copy there names
-     `imported` (`search/past_time._shared_hit`) and is never held. So while both builds
-     serve, the same question can be answered from an unattested `external` row another
-     leg reached on N-1 and without it on N, whose `results` and counters also leave it
-     out, and a later leg can fetch other rows on N.
+     holds, and bridge completion's text fallback runs for a prefix only such rows
+     match. N-1's `memory.ask` holds the hits of the question's own search alone, and at
+     another time holds none. N's `memory.ask` at another time holds out of synthesis a
+     hit whose version is `external` and covered by no attestation of that version, and
+     keeps it in `results`; a shared copy there names `imported`
+     (`search/past_time._shared_hit`) and is never held. So while both builds serve, the
+     same question can be answered from an unattested `external` row another leg reached
+     on N-1 and without it on N, whose `results` and counters also leave it out, and a
+     later leg can fetch other rows on N.
      N's identifier injection, its chase, option completion, bridge completion and its
      text fallback, and facet completion select `source_class` and `verified` of
      `loom.memory_embeddings`, and its bridge follow by key the class and the attestation
@@ -20188,9 +20186,416 @@ in ClickHouse as before.
      `tests/unit/test_live_search_ops.py` check N's side; the mixed-version gate does not
      check this rule.
 
-835. **A namespace's graph link format** (`165_graph_writes_link_format.sql` under the
-     Postgres authority; one more key per namespace in `loom.graph_projections` and
-     `413_graph_link_formats.sql` under the ClickHouse authority): before its first key link or row
+835. **Code search's text index split on spaces** (`413_code_chunks_lexeme_tokens.sql`): the
+     migration drops the `splitByNonAlpha` text index on `loom.code_chunks.lexemes` and adds
+     `idx_code_chunks_lexeme_tokens`, which splits on spaces, since a column takes one text
+     index; nothing is gated. N-1's lexical leg and its candidate count keep only rows whose
+     whole-token count is above zero, and when every token holds a character other than `_`
+     they first gate on `hasAnyTokens(lexemes, <tokens joined by spaces>)`; under the new
+     index, on a part with no index, or between the drop and the add, when the column has no
+     text index and the gate splits its string and the column on non-alphanumerics, that
+     gate admits every row that holds a token whole, so N-1 returns the rows it returned
+     before. N reports ready only once the migration applied. It looks each token up whole
+     with the index's tokenizer, from the index where a part carries it and from the column
+     where it does not, so its rows are the same on either part. A part written before the
+     migration has no index, and both builds read its `lexemes` until
+     `scripts/ops/materialize_partitions.py` builds it
+     ([upgrades](../operations/upgrades.md#code-searchs-text-index)). Nothing is written by
+     either read. A rollback leaves the new index, which N-1's gate reads as above.
+     `tests/unit/test_code_text_index.py` runs N's leg and N-1's gate on parts with and
+     without the index, N-1's gate on the column with none, and
+     `tests/unit/test_code_lexical_lookup_sql.py` runs N's leg over underscore identifiers;
+     the mixed-version gate does not check this rule.
+
+836. **A read by request id stays inside its caller's scope** (no migration; no wire field
+     added or removed). N's `run.reliance` with `request_id` lists the caller's own
+     receipts of the request, and every reader's only to a caller who administers the
+     namespace, by the rule the session reads hold; a request whose receipts are all
+     another reader's answers `found: false`, as an id that left no receipt does. N-1 lists
+     every reader's receipts of the request to any viewer of the namespace. N's
+     `memory.lineage` reads the audit chain of a shared memory among the events of the
+     memory's own organization and namespace, and leaves out an event that names a
+     labelled row the caller's label scope does not admit, as `audit.list` does, where
+     N-1 reads the chain by the promotion's id alone and serves its every event. A
+     dashboard tab on N-1's bundle prints N's `found: false` with its own sentence, which
+     names no reader, until it reloads. Nothing is stored in another form, so the builds
+     differ only in those answers until the upgrade ends, and a rollback needs no step.
+     `tests/unit/test_run_reliance.py`, `tests/unit/test_memory_lineage.py` and
+     `tests/unit/test_audit_repo.py` check N's side; the mixed-version gate does not check
+     this rule.
+
+837. **A tool observation can lose confidence without a deletion deadline**
+     (`414_capture_demote_days.sql`). A nullable interval on `loom.memory` and
+     `loom.memory_versions` travels through the version view. N schedules it only
+     when every live process has the column. An older worker cannot apply that
+     change, an older Postgres writer can lose the interval, and an older
+     ClickHouse edit can carry it onto new text. N-1 accepts `observe.record`
+     without scheduling the action and returns no `capture_demote_days`. N returns
+     null until the fleet is ready. Check that field before counting a timer as
+     set. Before rolling back under the Postgres authority, pause memory writes
+     including workers that can create a revision. Keep N's delivery workers
+     running. N-1 refuses a delivery that carries the new interval. Resolve any
+     parked deliveries on N. Check the Postgres primary with
+     `SELECT count(*) FROM loom.memory_deliveries WHERE NOT settled`.
+     Wait for zero. Keep writes paused until N-1 takes over. On rollback the
+     sweep leaves scheduled demotions pending. Table deletion still uses the
+     configured window. `tests/integration/test_memory_expiry.py` checks both
+     orders of capture and policy changes.
+
+838. **A chat source's bot thread rule** (`415_bot_thread_controls.sql`;
+     `source_controls.BOT_THREADS_MIGRATION`): the migration adds `bot_threads_exclude`,
+     `bot_threads_keep_channels` and `bot_threads_keep_authors` to
+     `loom.knowledge_source_controls`, off and empty by default, which N-1 reads past, since
+     its statements name their columns. N writes the rule only once `machines.fleet_at`
+     says every live process runs the migration: before that a `knowledge.source.update`
+     with `bot_threads` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) on N,
+     and N-1 names the field in `ignored_args` and stores nothing. N's sync applies a
+     stored rule only while `machines.fleet_at_cached` holds, so while N-1 serves, N copies
+     every thread as N-1 does and the two builds never take turns removing and writing
+     one. N-1 carries no column of the table: each controls row N-1 writes (an update of
+     the source's controls, or a retention or store check change applied) leaves the three
+     to their defaults, which turns the rule off, as rule 613 resets `exclude_authors`;
+     after a rollback and a roll forward an admin sets the rule again. A stored copy N
+     removes under the rule has the cause `excluded_author`, which N-1 knows, with the
+     rule id `bot_thread`; N-1's hold release finds no such entry in the source's
+     `exclude_authors` and keeps the copy (`cancel`), so N's next read of the thread
+     removes it again, and N's release answers `keep` for such a record until
+     `machines.fleet_at_cached` holds. N-1 serves no `bot_threads` on
+     `knowledge.source.list` or `inspect` and no `sync.bot_threads_left_out` or
+     `sync.bot_threads_forgotten`, which clients read as absent and 0. N-1 keeps N's
+     `slack_bot_threads_lists` key and `slack_bot_threads_left_out` map as it keeps any
+     sync state key it does not read (under the Postgres authority it writes the map's
+     entries into the head's `detail`, and N's next write moves them back to
+     `loom.cursor_entries`). An archive import job N counted under the skip reason
+     `bot_thread` shows that code as sent on N-1's dashboard and command line, which have
+     no words for it. A rollback leaves the columns. `tests/unit/test_chat_bot_threads.py`
+     checks the gate on the write and on the sync; the mixed-version gate does not check
+     this rule.
+
+839. **A catalogue card's call of a live operation names the audience its read named** (no
+     migration; no wire field added or removed; no stored form). On a live source's card,
+     N gives each operation's example call the `audience` the request named
+     (`knowledge.catalog`, and `knowledge.get` of the card's `catalog://` address), and so
+     does the call a composite read's card renders. N's search under an audience that
+     narrows the read serves the hit of each operation the card lists, those the audience
+     may call, with that call as its `next`. N-1 names no audience in either call and
+     serves no operation hit under such an audience. While both builds serve, the same
+     search under an audience lists operation hits from N and none from N-1, and a card
+     N-1 served names no audience in its calls, so a call sent from it with no audience by
+     header or token reads for the caller alone. A page of such a search that N parked
+     with an operation hit is read on N-1 with that hit counted in
+     `withheld.changed_since_page`, as a card no longer shown. Nothing is stored in
+     another form, so a rollback needs no step. `tests/unit/test_live_cards.py`,
+     `tests/unit/test_catalog_section.py` and `tests/unit/test_composite_cards.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+840. **A grant carries an expiry and a reason** (`416_grant_expiry.sql` and Postgres
+     migration `165_grant_expiry.sql` add `expires_at` and `reason` to
+     `loom.namespace_grants`; wire change: `grants.create` and `grants.invite` take both and
+     answer the grant's `expires_at`, and `grants.list` answers both). N ends a grant at its
+     expiry in every read that decides liveness (`UNENDED_GRANT` in
+     `server/core/grant_sql.py`), and every writer of a grant row names both columns. N-1
+     reads no expiry, so a grant would admit on N-1 past it, and N-1's rewrites of a row (a
+     member's request, an approval, a revoke) leave both columns out, which would make a
+     grant that ends last. N is the first release after 1.4, whose upgrade is a full stop,
+     so no N-1 process serves on migration 416. A grant written with no expiry admits on N
+     as on N-1. A rollback is the full stop's restore. No gate holds the rollout.
+     `tests/unit/test_grant_expiry.py` and `tests/unit/test_grant_expiry_census.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+841. **The fence reads a record of class `unknown` by the record that holds it** (no
+     migration; no wire field added or removed). A use guidance names `unknown`
+     (`use_guidance.source_class`) for a row that stores no class or a class its build
+     does not know, whose record names `imported` (rules 817 and 824), and for a hit
+     whose row a search does not read, such as a governed definition of Loom's own text,
+     whose record names none. Over MCP N reads a record of class `unknown` by the class
+     of the record that holds it, as it reads one that names none, so on a hit of such a
+     row (`memory.search`, `memory.for_file`, the `results` of `memory.ask`), and on a
+     lesson of a code answer (`lessons[]`), N fences the scope a definition's dispute
+     carries under that guidance (`definition_dispute.applies_to`, with the note that
+     gives its reason), where N-1 serves it as written; another claim of the dispute
+     names its own class and is read by it on both builds. A record of class `unknown` at
+     the top of an answer, or under a record written in Loom, is served as written by
+     both. On a `memory.stack` entry whose row or document names no class, N's guidance
+     names `unknown` where N-1's names `imported`, and both fence the same text.
+     `context.pack` lists each item's guidance in a record of its own (`use_guidance[]`),
+     under no record that names the item's class, so on a line the pack reads as copied N
+     names `imported` there where the guidance names `unknown`, in every section; N-1
+     names it for a stack entry alone and `unknown` in the other sections, where it
+     serves the scope of a definition's dispute as written. A guidance of class `unknown`
+     on any other line, such as a governed definition of Loom's own text, is listed as it
+     is by both. N's `context.pack` fences its `procedures` section in `rendered` for a
+     procedure whose row names no class, sets `section_meta.procedures.copied` and counts
+     the markers in the section's budget (`fence_room`), where N-1 prints the section
+     with no fence, and it fences the same way its startup `memories`, `other_namespaces`
+     and `private_notes` sections for a listed row, a pin or a private note that stores
+     none, or a class the build does not know. N reads a `source_class` that is not a
+     string, which JSON its writer shaped can hold, as naming no class, where N-1 reads
+     it as a class written in Loom or answers the MCP call that serves it with an error.
+     Each process fences its own answers, so while both builds serve, the same call reads
+     that scope or section fenced from N and as written from N-1. Nothing is stored in
+     another form, so a rollback needs no step. `tests/unit/test_untrusted_fence.py`,
+     `tests/unit/test_memory_stack.py` and `tests/unit/test_context_pack_copied.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+842. **A source card's owner webhook and `derived` flag, and push sources**
+     (`418_knowledge_source_card_owner.sql`, which adds `owner_webhook` and `derived` to
+     `loom.knowledge_source_cards`; `OWNER_WEBHOOK_MIGRATION` in
+     `server/knowledge/domain/assigned_source.py`; the reader `push` and the fields
+     `owner_webhook` and `derived` of `knowledge.source.worker_assign` and its preview;
+     the `knowledge.source.worker.claim` fields `name` and `namespace`, and `push_contract`
+     in its `server_features`; the webhook event `source.erasure_notice`). The columns
+     default to `''` and false, and N-1 carries them through its own card writes
+     (`rmt_carry`), so an N-1 edit of a card's description keeps the owner fields N
+     stored. N assigns a source with reader `push`, writes an owner field other than its
+     default and registers a webhook for `source.erasure_notice` only once
+     `machines.fleet_at` says every live process runs migration 418: until then the
+     assignment, its preview and `webhook.register` answer 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and write nothing
+     (`machines.require_fleet`). N-1 makes a push source's turn full by the age of the
+     source's last full listing, where N makes it full only on the owner's full request
+     (`source_push_turns.periodic`), so an incremental session's last commit that N-1
+     answered would be recorded as the source's whole listing; and N-1's `webhook.list`
+     cannot read the new event type back. N-1 names `owner_webhook` and `derived` in an
+     assignment's `ignored_args` and stores nothing of them. It names a claim's `name`
+     and `namespace` in `ignored_args` and offers any source assigned to the caller, and
+     its claim answers list no `push_contract`: a `PushSession` ends a turn it claimed
+     there partial, raises `NotAppliedError` and pushes nothing. N-1's
+     `knowledge.source.sync_now` with `full` leaves a waiting plain request in place,
+     where N replaces it with a full one; a full session whose claimed turn is not full
+     ends it with an empty complete listing, which retires nothing, and raises
+     `PushError`, so the owner runs it again. N-1's put and put_batch read no card flag,
+     so after a rollback an entry of a `derived` source that declares nothing is stored
+     with the implicit `labels: []`, as content from outside Loom, until N serves again.
+     A rollback leaves the columns, which N-1 carries and never reads; before it, remove
+     each webhook registered for `source.erasure_notice` with `webhook.remove`, since
+     N-1's `webhook.list` cannot list it. `tests/unit/test_push_registration.py` checks
+     the gates and `tests/unit/test_card_columns.py` that every card write carries the
+     columns; the mixed-version gate does not check this rule.
+
+843. **The version of the head a privacy removal read** (`419_document_removal_version.sql`,
+     the column `removed_version` of `loom.document_removals` with a default of 0):
+     nothing is gated. N writes, on a record its privacy removal leaves `removed` with a
+     head, the version of that head, and 0 on every other record, and carries the column
+     on every rewrite. N-1 writes its records with the default, and a rewrite N-1 makes
+     of a record N wrote (the purge's `purged`, a release's `removed`) carries only the
+     columns N-1 knows, so the newest version of that record holds 0. After a restore,
+     N's `loom reconcile` judges a `purged` record that holds 0 by the time it entered
+     the state, a head committed before it being the purged document's when ClickHouse
+     holds no row of the address at or above its version, with the line it prints for
+     each head matched that way; it judges a record that holds a version by that
+     version, among the heads committed before the record entered the state: a head at
+     or below it is the purged document's, one above it is kept. N's delivery worker and
+     the publication of N's reconcile judge a claimed delivery the same way. N-1's
+     reconcile and publication judge every record by its time; a delivery N-1 parked
+     above the version a record holds stays parked under N, which parks again whatever
+     carries the text it was parked with
+     ([parked deliveries](../operations/postgres.md#what-the-boot-checks)). The restore
+     procedure runs `loom migrate` before `loom reconcile`
+     ([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)).
+     A rollback leaves the column, which N-1 ignores.
+     `tests/unit/test_document_removals_sql.py`, `tests/unit/test_restore_reconcile.py`
+     and `tests/unit/test_knowledge_removals_domain.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+844. **`context.pack` fences a section that prints a check line** (no migration; no
+     stored form, wire field or setting differs). A decision's `Check …` line quotes a
+     meeting's words and may suggest a glossary term that was copied, and its flag keeps
+     no class for either. N's `context.pack` fences, in `rendered`, a `decisions`,
+     `memories`, `taken_up_memories` or `private_notes` section that prints such a line,
+     whatever the decision's class, and sets `section_meta.<section>.copied`; N-1 prints
+     the section as written and sets `copied` only when a line of it names a copied
+     class. N keeps the fence's room in the section's budget (`fence_room`) whenever a
+     line it may print has a check line, so its section can end a line earlier than
+     N-1's. `sections` and `blocks` carry the body unfenced on both builds. Each process
+     renders its own packs, so while both builds serve, the same call reads the section
+     fenced from N and as written from N-1. Nothing is stored, so a rollback needs no
+     step. `tests/unit/test_context_pack_decisions.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+845. **A live profile in the worker routes file** (the source worker and the worker routes
+     file, no migration): a routes file profile entry may carry `live_ops: true`, which
+     marks its digest as a live profile's whose mapped operations the worker runs on
+     `POST /v1/live-op`. A server one release behind refuses to load a routes file that
+     holds the key, so it is added only once every server replica runs N, and removed
+     before a server rollback. A worker one release behind refuses to start on a
+     configuration that holds `live_ops`; one without the key answers the route `404`,
+     which Loom reads as `denied`. So every worker replica that serves live profiles runs
+     N before its digests go into the routes file. N's routes leave such a profile out of
+     the approval list, refuse it as a document source and enroll no account on it, so a
+     document source never reads through it on either build. `tests/unit/test_mcp_worker_route_config.py`
+     and `tests/unit/test_mcp_worker_routes.py` check N's side, and the mixed-version
+     gate does not check this rule.
+
+846. **Under an audience that narrows the read, a live source's card lists only the
+     operations the audience may call, an operation's catalogue hit reads its namespace's
+     label, and a catalogue page's `next` names the audience** (no migration; no wire
+     field added or removed; no stored form). Under such an audience, N lists no
+     operation of a `connected` or `obo` source, nor one in a namespace the live reach
+     refuses (a bot's working namespace in its delegated or strict run that the audience
+     does not read), on its card (`knowledge.catalog`, and `knowledge.get` of the card's
+     `catalog://` address) or as a `search.query` hit; suggests no operation of a
+     `connected` or `obo` source among `live.query`'s close matches; and labels each
+     operation hit it serves with its namespace's `audience_label` as read for the
+     audience. N-1 lists and suggests those operations, each of whose calls answers
+     `skipped: audience` or `not_found`, and labels every operation hit `item_access`,
+     which a client posts to no audience. N's `knowledge.catalog` names in a cut page's
+     `next` the `audience` the request named by its field, the `X-Loom-Audience` header or
+     its token; N-1 names it only when the field did. While both builds serve, the same
+     search or `not_found` call under such an audience lists such an operation from N-1
+     and not from N, and an operation hit both serve reads the namespace's label from N
+     and `item_access` from N-1. A page of such a search that N-1 parked with such an
+     operation hit is read on N with that hit counted in `withheld.changed_since_page`, as
+     a card that no longer lists it; a page N parked holds no such hit, and N-1 reads it
+     with the same count as N, labelling its operation hits `item_access`. Both builds
+     bind a catalogue cursor to the audience (`principal_of` in its digest): N-1's `next`
+     of a page read for an audience sent by header, followed with no header, is refused
+     `CURSOR_FILTERS_CHANGED` on either build, and N's, which names the audience, is
+     served by either. N's read of the ready registrations for close matches leaves those
+     two modes out by `credential_mode`, a column N-1 writes too, so they take no place
+     under its bound. Nothing is stored in another form, so a rollback needs no step.
+     `tests/unit/test_live_cards.py`, `tests/unit/test_catalog_section.py`,
+     `tests/unit/test_catalog_cards.py` and `tests/unit/test_live_query_handler.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+847. **A derived row carries its sources' removals, and a snapshot, a restore and a transfer
+     keep a row's label** (`420_derived_label_columns.sql`, `166_thread_label_columns.sql`,
+     `167_erasure_ledger_detail.sql`; `label_scope.DERIVED_LABEL_MIGRATION`). The migrations
+     add `label_set_id` and `reach_removed` to `entity_summaries`, `entity_communities`,
+     `conversation_threads` (both stores), `item_links`, `item_link_ends` (and its view),
+     `document_facets` and `item_derivations`, each with the default N-1 reads as an
+     unlabelled row. N-1 rewrites such a row without them, so until `machines.fleet_at` says
+     every live process runs migration 420, N's derivations leave out every source row that
+     carries removals (`labels.derive_from`), and N writes no derived row that needs them; a
+     thread title N-1 writes over N's carries none, as before. N's reads of the seven tables
+     take the label condition, which an unlabelled row passes. N-1 projects entities and
+     edges from a memory that carries removals, and the graph keeps them after the rollout,
+     so N withholds a namespace's whole graph (facts, entities, names, aliases and
+     communities) from a reader for whom a removal of the namespace lapsed or whose
+     removals could not be read; N-1 serves it to that reader. Once every live process
+     runs migration 420, N's `namespace.snapshot` payload adds `input_namespaces` and
+     `reach_removed` to each memory of the namespace and of the derived shadow the caller
+     reads; before, a memory with a
+     label, a removal or a cited run refuses the snapshot with 409 `labels_not_in_release`,
+     as on N-1, since N-1 ignores both fields and restores every row into the target
+     unlabelled. N restores a payload N-1 wrote as plain rows, and answers a restore of a
+     labelled row 503 `OVERLOADED`, reason `rollout_incomplete`, until every live process
+     stores labelled rows. The instance bundle moves to version 4:
+     N-1 refuses N's bundles, and N refuses N-1's, so no build lands a labelled row without
+     its label; export with the target's build. N's export carries the labelled memories
+     N-1's refused, and leaves a labelled document behind where N-1 refused it; a shadow's
+     deletion refusals still refuse it. N's import plan refuses a bundle with labelled rows
+     until every live process stores them. N's namespace saga has a `label_reached.erase`
+     step that N-1 lacks, so a saga N-1 resumed would complete without it: until every live
+     process runs migration 420, a `namespace` or `namespace_list` erasure whose plan
+     reaches another namespace answers the same 503 and starts no saga. The reach is read
+     from the label state (a label set or removal entry naming the erased name), not from
+     the rows, so a name whose rows an earlier erasure deleted waits too, until the rollout
+     ends; the label state also holds a row Postgres has not published yet. The plan rides
+     in the request row's `detail`, which N-1 carries on every checkpoint, and Postgres's
+     ledger row keeps it for a replay after a ClickHouse restore; N-1 leaves that column ''
+     on the rows it registers, none of which holds a plan. A document the step leaves held
+     gets a `label_reached` wait row, which N-1's release leg has no runner for, so it waits
+     until an N process runs the leg. N reads a derived shadow's holds through its
+     namespace's; N-1 reads none for a shadow and deletes a held shadow document as it did
+     before, so during the upgrade only N's reads keep one. A rollback keeps the columns,
+     which N-1 ignores, and the rows N stored in a shadow, which N-1 serves only to readers
+     of their label; `loom doctor --rollback-to` refuses a rollback below migration 420
+     while a derived row in ClickHouse, or a thread head in Postgres, carries removals,
+     which N-1 would serve to every reader of its namespace. A snapshot N took once every
+     live process ran migration 420 holds labelled rows, which N-1's restore writes into
+     the target unlabelled; no check sees a payload its client keeps, so such a snapshot
+     is restored by N alone, after a rollback too
+     ([upgrades](../operations/upgrades.md#rolling-back-below-the-label-releases)).
+     `tests/unit/test_derived_tables.py`, `tests/unit/test_label_derivation.py`,
+     `tests/unit/test_snapshot_labels.py`, `tests/unit/test_instance_label_map.py`,
+     `tests/unit/test_label_reached_erase.py` and `tests/unit/test_doctor_rollback.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+848. **The parties a call runs through are part of its caller on N** (`Idempotency-Key`,
+     `_idempotency_key`; no migration, no stored form, no wire field): a stored answer
+     belongs to the caller that caused it, and a party a call runs through is part of
+     that caller. N keeps each stored idempotent answer for the caller, and the caller
+     holds each party its call runs through: the caller acting for the subject (a trusted
+     caller, or an end user's issuer), the bot of a delegation token and the agent an end
+     user's token names. A call through no party has the same stored-answer key on both
+     builds, pinned or not. A retry of a call through a trusted caller, an end user's
+     issuer, a delegation's bot or an end user's agent is answered from a stored answer
+     by a process of the build that stored it, and runs its handler again on a process of
+     the other, as a retry after the answer expired does, until the answers the other
+     build stored have expired (24 hours); this includes the writes that record their key
+     with what they write (`memory.update` and `memory.update_by_id`, and `memory.set`,
+     `memory.bulk_set` and `memory.append_batch` under the Postgres memory authority). A
+     rollback leaves N's stored answers, which expire.
+     `tests/unit/test_stored_answer_by_acting_party.py` and
+     `tests/unit/test_idempotency_transport.py` check N's side. The mixed-version gate
+     does not check this rule.
+
+849. **A worker turn that met another upstream API version** (`api_version_hold` in the
+     `server_features` of every `knowledge.source.worker.claim` answer;
+     `observed_api_version` and the error `api_version_changed` on
+     `knowledge.source.worker.commit`; the hold in the sync detail; no migration). A
+     worker sends `api_version_changed` with the reported version only to a build whose
+     claim answer lists `api_version_hold`, and to any other `mapping_changed`, which
+     N-1 serves and which blocks the source too. The last commit of a turn N claimed
+     that an N-1 replica serves is refused there, since `api_version_changed` is no
+     error N-1 knows: the turn stops, and the source is claimed again once its claim
+     lapses. N-1 neither stores nor shows a hold: one N stored stays in the sync detail,
+     where N-1 does not read it and keeps it when it ends a turn, and N drops it at the
+     source's next turn that ends otherwise. Until then N shows it only beside the reason
+     `api_version_changed`, so a turn N-1 ended with another outcome shows no hold.
+     `tests/unit/test_api_version_hold.py` checks N's side,
+     `source_worker/tests/test_api_version.py` the worker's choice of error, and the
+     mixed-version gate N-1's answer to the commit a worker sends it.
+
+850. **A source assigned to a worker takes retention and a first-run window once every
+     process reads them** (`421_source_controls_backfill.sql`;
+     `source_controls.SOURCE_BACKFILL_MIGRATION`). The migration adds
+     `knowledge_source_controls.backfill_days`, `Nullable(UInt16)` and null by default,
+     which reads every item. N applies retention to such a source whose copies live in
+     the namespace: its claim answers `item_floor`, its put and each `put_batch` entry
+     answer `unchanged` for an upload past retention or before the window, and its
+     governance pass visits the source. N-1 does none of this: it neither selects nor
+     writes `backfill_days`, its decoder reads a retention above 0 on such a source as
+     unreadable, and its put reads the source's controls for the secret policy. So N
+     answers `set_retention` on such a source, except a dry run, with 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) until `machines.fleet_at` says
+     every live process runs migration 421, and no retention or window exists on one
+     while N-1 serves. `backfill_days` and `backfill_all` are request fields N-1 does
+     not know: it names them in `ignored_args` on a source it serves, and the SDK CLI
+     reports them as not applied; on an assigned source it answers `not_governable`
+     before applying anything, so the dashboard, which sends a window for an assigned
+     source only, never meets an ignored one. The claim's `item_floor`, the answer's
+     `backfill_days` and the upload's `moved_from` are additive. A worker that does not
+     know the floor fetches every item and the put keeps it out; it sends no
+     `moved_from` either, so it reports gone the listed copy of a document it finds
+     moved before the window, whose upload answers `unchanged`. N-1 keeps nothing out by
+     a window, names `moved_from` in a put's `ignored_args` and ignores it in a
+     `put_batch` entry. An N-1 write of the source's controls row (its secret policy)
+     writes no `backfill_days` and so clears the window; none happens once the gate
+     passes. Rolled back to N-1 with retention set on such a source, N-1's put of it
+     fails on the unreadable controls and stores nothing, and N-1 refuses
+     `set_retention` on it (`not_governable`), so a namespace admin turns the retention
+     off on N before the rollback; a window alone is ignored.
+     `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
+     gate checks N's refusal and its dry run, N-1's `not_governable` and that neither
+     build lists a window while N-1 serves.
+
+851. **A webhook limited to one tag** (`422_memory_webhook_tag.sql`): the new columns
+     `required_tag` and `tagged_events` default to the empty string and an empty list.
+     A registration without a tag uses `events` as before. One with a tag leaves
+     `events` empty, so an older writer cannot announce an unrelated memory to it.
+     N-1 rejects the object form of `events` on registration. N waits for every live
+     replica to run migration 422 before accepting that form (`machines.require_fleet`).
+     Until then a registration with a tag returns 503 `rollout_incomplete`. An older
+     server could replace a subscription at the same URL without its tag. Remove
+     filtered registrations before rolling back.
+     `tests/unit/test_memory_webhooks.py` checks both the empty `events` list and
+     the refusal during an upgrade. The mixed-version gate does not check this rule.
+
+852. **A namespace's graph link format** (`168_graph_writes_link_format.sql` under the
+     Postgres authority; one more key per namespace in `loom.graph_projections` under the
+     ClickHouse authority; `423_graph_link_formats.sql` under both): before its first key link or row
      link into a namespace, N records the namespace's link format once, `LINK_FORMAT`
      when it holds no key link or row link yet and `LEGACY` when it does
      (`server/memory/app/graph_support.py`); a claim that fails fails the projection
@@ -20205,19 +20610,23 @@ in ClickHouse as before.
      during a rollout holds links when N claims it, so it is `LEGACY` and waits for the
      sweep. The KeeperMap key stores the format one up in `finished`, so the sweep of
      stale projection slots, which deletes keys at 0, leaves it. No backup holds the
-     KeeperMap, so each process also stores the recorded format in
+     KeeperMap, and a switch of the memory authority copies no `loom.graph_writes` row,
+     so under both authorities each process also stores the recorded format in
      `loom.graph_link_formats` before its first link into a namespace, and a read that
-     finds no key claims the key again at the format stored there: after a restore into
-     an empty Keeper a namespace keeps its format. N reads a namespace with no format
+     finds no format recorded claims it again at the format stored there: after a
+     restore into an empty Keeper or a switch of the authority a namespace keeps its
+     format. N reads a namespace with no format
      recorded again at every graph read, so it follows the format another replica's
      first write recorded. Under the Postgres
      authority the claim inserts the namespace's `loom.graph_writes` row at generation
-     0 when it has none, which a walk reads as before the namespace's first write, and
-     sets `link_format` only where it is NULL. A format N does not know reads as
+     0 when it has none, which a walk reads as before the namespace's first write (a
+     snapshot reads no write time from a row at generation 0), and sets `link_format`
+     only where it is NULL. A format N does not know reads as
      `LEGACY`. A rollback leaves the key, the table and the column: N-1 ignores them.
      `tests/integration/test_graph_born_keyed.py` checks the reads, the race of two
      first writes, a reader beside another replica's first write, a namespace whose
-     key is gone and that a relink pass finds nothing to link or key in a namespace N
+     key is gone (a namespace with no Postgres format is checked in
+     `tests/unit/test_graph_projections_layouts.py`) and that a relink pass finds nothing to link or key in a namespace N
      recorded at `LINK_FORMAT`, `tests/unit/test_graph_projections_layouts.py` each
      authority's statements, and `tests/unit/test_graph_relink_plan.py` the gate and the
      claim; the mixed-version gate does not check this rule.
@@ -20478,6 +20887,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   by put, none past the turn's deadline, and stores the batch's document by put; this
   build then stores the document's next revision in a batch (`put_batch_across`;
   skipped where the base build lists `put_batch` or serves no worker turn);
+- a worker turn the base build claimed, whose claim answer does not list
+  `api_version_hold`, ends `mapping_changed` with no `observed_api_version`; the base
+  build answers that last commit ok, and this build shows the source blocked as
+  `mapping_changed` with no hold (`api_version_hold_across`, rule 849; skipped where the
+  base build lists `api_version_hold` or serves no worker turn);
 - a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
   later release writes them, is searched by each build as a search that asks for brute
   force is; each build answers its status, this build with a block for every vector

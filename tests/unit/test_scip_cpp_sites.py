@@ -11,7 +11,7 @@ from tests.unit.test_scip_to_delta_cli import _pb
 from tests.unit.test_scip_to_delta_skip import _converter
 
 
-def _calls(tmp_path: Path, src: str, encoding: int = 1, *, typed: bool = False):
+def _edges(tmp_path: Path, src: str, encoding: int = 1, *, typed: bool = False):
     pb = _pb()
     index = pb.Index()
     doc = index.documents.add(relative_path="a.cpp", language="cpp", position_encoding=encoding)
@@ -41,10 +41,101 @@ def _calls(tmp_path: Path, src: str, encoding: int = 1, *, typed: bool = False):
     path.write_bytes(index.SerializeToString())
     result = _converter().convert(str(path), None, [], "a" * 40, "", source_root=str(tmp_path))
     assert not result.get("skipped_files")
+    return result["files"][0]["edges"]
+
+
+def _calls(tmp_path: Path, src: str, encoding: int = 1, *, typed: bool = False):
     return [
         (e["from_qualified_name"], e["to_qualified_name"], e["line"])
-        for e in result["files"][0]["edges"]
+        for e in _edges(tmp_path, src, encoding, typed=typed)
     ]
+
+
+@pytest.mark.parametrize("encoding", [0, 1, 2, 3])
+@pytest.mark.parametrize("typed", [False, True])
+def test_invocation_offsets_match_original_utf8(tmp_path: Path, encoding: int, typed: bool) -> None:
+    body = "int real() {\r\n  /* 🦊 */ return target() + target(target(\r\n  ));\n}"
+    (edge,) = _edges(tmp_path, body, encoding, typed=typed)
+    data = (tmp_path / "a.cpp").read_bytes()
+    assert edge["line"] == 3
+    assert [data[a:b] for a, b in edge["site_ranges"]] == [
+        b"target()",
+        b"target(target(\r\n  ))",
+        b"target(\r\n  )",
+    ]
+
+
+def test_duplicate_recursive_occurrences_are_one_invocation(tmp_path: Path) -> None:
+    pb = _pb()
+    index = pb.Index()
+    doc = index.documents.add(relative_path="a.cpp", language="cpp")
+    source = b"void run(){ run(); }"
+    for start, role in [(5, 1), (12, 0), (12, 0)]:
+        occ = doc.occurrences.add(symbol="cxx . . $ run(a81648bb8024aece).", symbol_roles=role)
+        occ.range.extend([0, start, start + 3])
+    (tmp_path / "a.cpp").write_bytes(source)
+    path = tmp_path / "index.scip"
+    path.write_bytes(index.SerializeToString())
+    result = _converter().convert(str(path), None, [], "a" * 40, "", source_root=str(tmp_path))
+    (edge,) = result["files"][0]["edges"]
+    assert edge["from_qualified_name"] == edge["to_qualified_name"] == "run"
+    assert edge["site_ranges"] == [[12, 17]]
+
+
+def test_call_range_requires_the_called_name() -> None:
+    from scripts.scip_harness.scip_cpp_sites import CppSites
+
+    line = "void fn() { foo::bar(); obj.run<int>(); other(); }"
+    sites = CppSites([line], 1, [(1, 5, "fn", "")])
+    for token, expected in [("bar", "foo::bar()"), ("run", "obj.run<int>()"), ("other", "other()")]:
+        span = sites.invocation_range(1, line.index(token))
+        assert span is not None and line[slice(*span)] == expected
+    for token in ["foo", "obj", "int", "ther"]:
+        assert sites.invocation_range(1, line.index(token)) is None
+
+
+@pytest.mark.parametrize(
+    "ranges",
+    [[(3, 3)], [(4, 3)], [(0, 2**32)], [(-1, 4)], [(False, 1)], [(1, 4), (1, 4)], [(2, 4), (1, 4)]],
+)
+def test_delta_rejects_invalid_invocations(ranges) -> None:
+    from pydantic import ValidationError
+
+    from server.code.app.index.scip_delta import ScipEdge
+
+    with pytest.raises(ValidationError):
+        ScipEdge(from_qualified_name="run", to_qualified_name="target", line=1, site_ranges=ranges)
+
+
+@pytest.mark.asyncio
+async def test_delta_apply_merges_and_replaces_call_ranges() -> None:
+    from server.code.app.index.scip_delta import ScipApplyStats, ScipFile, _diff_edges
+
+    async def diff(groups, existing):
+        file = ScipFile.model_validate(
+            {
+                "path": "a.cpp",
+                "edges": [
+                    dict(from_qualified_name="run", to_qualified_name="target", line=1, **group)
+                    for group in groups
+                ],
+            }
+        )
+        return await _diff_edges(None, "org", "ns", "b" * 40, file, ScipApplyStats(), existing, [])
+
+    (row,) = await diff(
+        [{"site_ranges": [[21, 29]]}, {}, {"site_ranges": [[11, 19], [21, 29]]}], []
+    )
+    assert row["site_ranges"] == [(11, 19), (21, 29)]
+    assert row["tier"] == "scip"
+    assert await diff([{"site_ranges": [[11, 19], [21, 29]]}], [row]) == []
+    (moved,) = await diff([{"site_ranges": [[12, 20]]}], [row])
+    assert moved["site_ranges"] == [(12, 20)]
+    (legacy,) = await diff([{}], [moved])
+    assert legacy["site_ranges"] == []
+    (gone,) = await diff([], [moved])
+    assert gone["tombstoned_at"] is not None
+    assert gone["site_ranges"] == moved["site_ranges"]
 
 
 @pytest.mark.parametrize("typed", [False, True])
@@ -285,3 +376,38 @@ def test_dependent_factory_type_uses_the_terminal_identifier(spelling: str):
     source = f"void save(){{auto p=make_shared<{spelling}>();}}"
     sites = CppSites([source], 1, [(1, 5, "save", "")])
     assert sites.factory_type(1, source.index("make_shared")) == (1, source.index("Inner"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ranges", [[], [(11, 19)]])
+async def test_compiler_confidence_follows_the_overload_set_at_the_same_site(ranges) -> None:
+    from server.code.app.index.scip_delta import ScipApplyStats, ScipEdge, ScipFile, _diff_edges
+    from server.core.numbers import float32
+
+    async def diff(confidence, existing):
+        edge = ScipEdge(
+            from_qualified_name="make",
+            to_qualified_name="Widget",
+            line=1,
+            confidence=confidence,
+            site_ranges=ranges,
+        )
+        return await _diff_edges(
+            None,
+            "org",
+            "ns",
+            "b" * 40,
+            ScipFile(path="a.cpp", edges=[edge]),
+            ScipApplyStats(),
+            existing,
+            [],
+        )
+
+    (exact,) = await diff(1.0, [])
+    (ambiguous,) = await diff(0.8, [exact])
+    assert ambiguous["confidence"] == 0.8
+    assert ambiguous["site_ranges"] == ranges
+    stored = {**ambiguous, "confidence": float32(0.8)}
+    assert await diff(0.8, [stored]) == []
+    (exact_again,) = await diff(1.0, [stored])
+    assert exact_again["confidence"] == 1.0

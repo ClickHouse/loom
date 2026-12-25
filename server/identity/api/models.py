@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import date, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal, get_args
 
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
 from server.core.field_classes import MAX_GRANT_CLASSES
 from server.core.input_bounds import ClosedModel
+from server.core.label_scope import RemovalRule, is_person_entry, removal_parts
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.identity.api.models_attribution import (
@@ -23,7 +24,7 @@ from server.identity.api.models_attribution import (
     OptOutRemoveField,
     PreviewShaField,
 )
-from server.identity.api.models_grants import FieldClassName
+from server.identity.api.models_grants import FieldClassName, GrantExpiry, GrantReason
 from server.identity.api.models_labels import (
     DeclassifyReviewField,
     DeclassifyRoleField,
@@ -960,6 +961,39 @@ class NamespaceMarkSeenOutput(BaseModel):
 UInt32 = Annotated[int, Field(ge=0, lt=2**32)]
 
 
+# not a setting: the largest incarnation both label stores hold, Postgres keeping a removal
+# entry's as a bigint and ClickHouse as a UInt64.
+_INCARNATION_MAX: Final = 2**63 - 1
+
+
+def _stored_incarnation(entry: str) -> str:
+    """`entry` when the label stores hold its incarnation; a person entry names none."""
+    if not is_person_entry(entry) and removal_parts(entry)[1] > _INCARNATION_MAX:
+        raise ValueError(f"an incarnation is at most {_INCARNATION_MAX}")
+    return entry
+
+
+# A label entry: `<namespace>#<incarnation>`, or a person's `user:<subject>` with its bot
+# form `user:<subject>/<bot>`. Bounded as stored: a namespace name, an incarnation of at
+# most `_INCARNATION_MAX`; a person entry is as long as its subject and its bot's.
+_LabelEntry = Annotated[
+    str,
+    StringConstraints(pattern=rf"^(user:\S+|[^#\s]{{1,{NAMESPACE_MAX_LEN}}}#\d{{1,19}})$"),
+    AfterValidator(_stored_incarnation),
+]
+# A removal entry: `<namespace>#<incarnation>:<rule>`.
+_RemovalEntry = Annotated[
+    str,
+    StringConstraints(
+        pattern=(
+            rf"^[^#\s]{{1,{NAMESPACE_MAX_LEN}}}#\d{{1,19}}"
+            rf":({'|'.join(get_args(RemovalRule))})$"
+        ),
+    ),
+    AfterValidator(_stored_incarnation),
+]
+
+
 class _SnapshotMemoryRow(BaseModel):
     """One memory row in a snapshot payload: every persisted loom.memory
     column but org, namespace (the restore target supplies them) and
@@ -1038,6 +1072,13 @@ class _SnapshotMemoryRow(BaseModel):
     expire_reason: Annotated[str, CONTENT] = ""
     files: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
     concepts: Annotated[list[str], CONTENT] = Field(default_factory=list, fail_fast=True)
+    # The row's label (docs/architecture/labels.md): the entries a reader must hold, and
+    # the removal entries of the namespaces its readers lose. A restore stores a row with
+    # entries in the target's derived shadow, as the write that labelled it did. Neither
+    # list has a cap of its own: a derived row's label is the union of its sources', as
+    # long as they make it, and the payload's size bounds both.
+    input_namespaces: list[_LabelEntry] = Field(default_factory=list, fail_fast=True)
+    reach_removed: list[_RemovalEntry] = Field(default_factory=list, fail_fast=True)
 
     @field_validator("memory_id")
     @classmethod
@@ -1081,6 +1122,10 @@ class _SnapshotGrantRow(BaseModel):
     field_classes: list[FieldClassName] = Field(
         default_factory=list, max_length=MAX_GRANT_CLASSES, fail_fast=True
     )
+    # When the grant ends (UTC); None when it never ends. A restore keeps it.
+    expires_at: GrantExpiry = None
+    # Why the grant was given ("" for none). A restore keeps it.
+    reason: GrantReason = ""
 
 
 class _SnapshotAuditRow(BaseModel):
@@ -1174,8 +1219,9 @@ class NamespaceRestoreOutput(BaseModel):
     # how many of its memories an erasure had removed from the target (always 0 under
     # ClickHouse), and when there were any, `skipped_protected`, its memories left out
     # because only a person may change the one the target holds (`memory_protection`), and
-    # `grants_public_reserved`, its grants to the reserved subject `public` left out; on a
-    # replay, the counts its first restore recorded.
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out, and
+    # `grants_expired`, its grants past their expiry left out; on a replay, the counts its
+    # first restore recorded.
     counts: dict[str, int]
 
 

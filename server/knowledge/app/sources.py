@@ -51,6 +51,8 @@ from collections.abc import (
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, get_args
 
+import pydantic
+
 from server.auth import authz, machines, reach
 from server.auth.context import current_auth
 from server.auth.directory import ClassificationUnavailable
@@ -100,6 +102,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
     KnowledgeSourceAssignment,
+    KnowledgeSourceBotThreads,
     KnowledgeSourceChannel,
     KnowledgeSourceCheck,
     KnowledgeSourceCheckInput,
@@ -134,6 +137,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceSyncNowInput,
     KnowledgeSourceSyncNowOutput,
+    KnowledgeSourceTableContract,
     KnowledgeSourceTranscription,
     KnowledgeSourceUnshare,
     KnowledgeSourceUpdateInput,
@@ -1132,6 +1136,43 @@ def _participants(detail: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _table_contract(
+    src: KnowledgeSource,
+    assignment: AssignedSourceConfig | None,
+    detail: dict[str, Any],
+    viewer: _WorkerViewer,
+) -> KnowledgeSourceTableContract | None:
+    """The table contract the source's last turn reported, from its sync-state `detail`,
+    while the source is assigned (`assignment`, `_assignment`) on the profile that turn
+    ran: None for any other source, for a report of an earlier profile and before the
+    first. A failed check and its detail name the owner's columns and grants, so only a
+    namespace admin is shown them."""
+    stored = detail.get("table_contract")
+    if (
+        assignment is None
+        or not isinstance(stored, dict)
+        or stored.get("profile_digest") != assignment.profile_digest
+    ):
+        return None
+    kit = stored.get("kit")
+    kit = kit if isinstance(kit, dict) else {}
+    shown = bool(kit) and not kit.get("passed") and await viewer.admin(src)
+    try:
+        return KnowledgeSourceTableContract(
+            contract=stored["contract"],
+            kind=stored["kind"],
+            access=stored["access"],
+            deletion_mode=stored["deletion_mode"],
+            permission_lag_s=stored.get("permission_lag_s"),
+            checked_at=stored.get("at", ""),
+            kit_passed=kit.get("passed") if kit else None,
+            kit_check=kit.get("check", "") if shown else "",
+            kit_detail=kit.get("detail", "") if shown else "",
+        )
+    except (KeyError, pydantic.ValidationError):
+        return None
+
+
 def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
     """`shown`, a sync block's fields, with its held files as the request may read them.
     A token narrowed below the namespace reads their addresses, suites and hashes, never
@@ -1246,7 +1287,9 @@ def assigned_interval(config: AssignedSourceConfig, *, access: str) -> int:
 
 def assigned_full_interval(src: KnowledgeSource) -> int:
     """Seconds between the full listings of a source assigned to a worker subject: 0 for
-    a mirrored one, whose every turn lists everything, so every list is read again."""
+    a mirrored one, whose every turn lists everything, so every list is read again. A
+    push source's turns do not read it: they list everything only on a full request
+    (`source_push_turns.periodic`)."""
     if src.access == domain.MIRRORED_ACCESS:
         return 0
     return int(settings.knowledge_source_sync_full_interval_seconds)
@@ -1261,10 +1304,16 @@ _MIRRORED_COUNTS = (
     "removed",
     "unconverted",
     "unconverted_reasons",
+    "failed_reasons",
     "absent_held",
     "copies",
     "reader_stats",
+    "dropped_elements",
     "fields",
+    "links_invalid",
+    "links_capped",
+    "links_refused",
+    "facets_dropped",
 )
 
 
@@ -1291,6 +1340,7 @@ def _assigned_sync(
     created_at = as_aware_utc(src.created_at) or now
     interval = assigned_interval(config, access=src.access)
     shown = schedule.shown(detail, version=src.version, interval=interval, now=now)
+    shown["api_version_held"] = schedule.api_version_held(detail, config.profile_digest)
     counted = src.access != domain.MIRRORED_ACCESS
     if not counted:
         for key in _MIRRORED_COUNTS:
@@ -1476,7 +1526,7 @@ def _revocation_shown(
     item: revocation_queue.Revocation, *, admin: bool, counted: bool
 ) -> KnowledgeSourceRevocation:
     """A revocation entry as list and inspect answer it: the counts when `counted`, the
-    deferring holds to a namespace `admin` whose request is not narrowed to an audience."""
+    deferring holds to a namespace `admin`."""
     return KnowledgeSourceRevocation(
         state=item.state,
         learned_at=_iso(item.learned_at),
@@ -1485,7 +1535,7 @@ def _revocation_shown(
         removed=item.removed if counted else 0,
         purged=item.purged if counted else 0,
         deferred=item.deferred if counted else 0,
-        hold_ids=[hold_label(h) for h in item.hold_ids] if admin and not reach.narrowed() else None,
+        hold_ids=[hold_label(h) for h in item.hold_ids] if admin else None,
     )
 
 
@@ -1604,9 +1654,10 @@ class _Caller:
 
 
 class _WorkerViewer:
-    """Who the caller is to a namespace's sources: a namespace administrator, or a worker
-    registration's canonical owner who still writes there. Each grant and the caller's
-    subject are read at most once per request, and only once a source needs them."""
+    """Who the caller is to a namespace's sources: a namespace administrator, which no
+    request narrowed to an audience is, or a worker registration's canonical owner who
+    still writes there. Each grant and the caller's subject are read at most once per
+    request, and only once a source needs them."""
 
     def __init__(self, caller: _Caller) -> None:
         self._caller = caller
@@ -1629,7 +1680,7 @@ class _WorkerViewer:
         return await self.admin_in(src.org, src.namespace)
 
     async def admin_in(self, org: str, namespace: str) -> bool:
-        return await self._role(org, namespace, Role.ADMIN)
+        return not reach.narrowed() and await self._role(org, namespace, Role.ADMIN)
 
     async def owner(self, src: KnowledgeSource) -> bool:
         if await self._caller.owner() != (src.org, src.owner_subject):
@@ -1925,6 +1976,7 @@ async def handle_knowledge_source_list(
                 excluded=len(_shown_exclusions(s, excluded)),
                 card=cards.summaries.get(s.name),
                 contract=contracts.get(s.name),
+                table_contract=await _table_contract(s, assignment, detail, viewer),
                 **_participants(detail),
                 **shown,
             )
@@ -2142,13 +2194,14 @@ async def _governance(
     found: list[KnowledgeSource],
     syncs: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, GovernanceView]:
-    """Each served source's governance view, from its controls, acting changes,
-    governance row, rules and sync state (`syncs`, the caller's read; read here when
-    None): four statements and the namespace's retention, whatever the count. One admin
-    check: every pending change field and the rules show to an admin only."""
+    """The governance view of each source that takes retention
+    (`domain.retention_governed`), from its controls, acting changes, governance row, rules
+    and sync state (`syncs`, the caller's read; read here when None): four statements and
+    the namespace's retention, whatever the count. One admin check: every pending change
+    field and the rules show to an admin only."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    if not any(domain.served(s) for s in found):
+    if not any(domain.retention_governed(s) for s in found):
         return {}
     admin = await source_controls.is_admin(org, namespace)
     return await source_controls.governance_views(org, namespace, found, admin=admin, syncs=syncs)
@@ -2157,8 +2210,8 @@ async def _governance(
 def _fill_governance(
     found: list[KnowledgeSource], entries: list[Any], views: Mapping[str, GovernanceView]
 ) -> None:
-    """Each served source's retention, reaction and exclusion rule fields from its view,
-    and a recording source's held store deletions in its sync block; a source whose
+    """The retention, window, reaction and exclusion rule fields of each source with a
+    view, and a recording source's held store deletions in its sync block; a source whose
     retention or rules cannot be read shows blocked."""
     for src, entry in zip(found, entries, strict=True):
         view = views.get(src.name)
@@ -2370,6 +2423,7 @@ async def handle_knowledge_source_inspect(
             ],
             card=cards.summaries.get(src.name),
             contract=contracts.get(src.name),
+            table_contract=await _table_contract(src, assignment, detail, viewer),
             **_participants(detail),
             **shown,
         )
@@ -2471,10 +2525,12 @@ async def _fill_profile(
 ) -> None:
     """The source's stored link profile and its version, as the profile file of
     `update --profile-file` holds it, and its re-derivation, with the lap's counts where
-    `counts`; none for a worker source, which takes no profile (`_set_profile`). A stored
-    row that does not decode, or a read that fails, leaves them out and is noted: the
-    rest of the answer stands."""
-    if domain.is_worker_source(src):
+    `counts`; none for a source worker's own registration, which takes no profile, and
+    no re-derivation for a source assigned to a worker subject, whose copies take its
+    profile at their next upload (`_set_profile`). A stored row that does not decode, or
+    a read that fails, leaves them out and is noted: the rest of the answer stands."""
+    assigned = domain.is_assigned(src)
+    if domain.is_worker_source(src) and not assigned:
         return
     # Imported here: the re-derivation imports the mirrors, which import this module.
     from server.knowledge.app import item_derive
@@ -2485,6 +2541,8 @@ async def _fill_profile(
         degradations.partial("knowledge.source.inspect", "profile_unread", e)
         return
     output.profile, output.profile_version = stored.profile, stored.version
+    if assigned:
+        return
     try:
         output.derivation = await item_derive.shown_derivation(src, stored, counts=counts)
     except Exception as e:  # noqa: BLE001 — the re-derivation must not fail the source's inspect
@@ -2599,11 +2657,12 @@ async def _fill_retirements(
     """How the source's documents were retired and removed over the last
     RETIREMENT_WINDOW_DAYS, where they live, for an admin of its namespace (`viewer`'s
     check); for a mirrored source, whose counts would tell of copies the caller may not
-    read, for a platform admin alone. Anyone else, and a failed read, leaves None."""
+    read, for a platform admin alone. Anyone else, a read narrowed to an audience and a
+    failed read leave None."""
     from server.knowledge.app import mirrors  # it imports this module
 
     if src.access == domain.MIRRORED_ACCESS:
-        if not authz.is_platform_admin(current_auth()):
+        if reach.narrowed() or not authz.is_platform_admin(current_auth()):
             return
     elif not await viewer.admin(src):
         return
@@ -3727,15 +3786,18 @@ async def _set_derivation(
 async def _set_profile(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput, sent: profiles.SourceProfile
 ) -> KnowledgeSourceUpdateOutput:
-    """Preview (`dry_run`) or apply a profile change of a source this server syncs. A
-    worker source's items are its worker's: it takes no profile. A preview answers the
-    text of the items it lists, so it leaves a read receipt of each, at the revision it
-    read, as a read of the items would (`records_receipts`), and it masks none of it, so
-    it is refused where a field class is hidden from the caller. An apply that changed the
-    profile of a source this build re-derives answers the backfill it starts, which runs
-    only where its copies live: none for a mirrored source in a namespace with no live
-    mirror."""
-    _require_native(src)
+    """Preview (`dry_run`) or apply a profile change of a source this server syncs, or of
+    one assigned to a worker subject, whose copies take it at their next upload, with the
+    links and facets their rows declare (`item_links_write._worker_profile`). A source
+    worker's own registration takes none: its items are its worker's. A preview answers
+    the text of the items it lists, so it leaves a read receipt of each, at the revision
+    it read, as a read of the items would (`records_receipts`), and it masks none of it,
+    so it is refused where a field class is hidden from the caller. An apply that changed
+    the profile of a source this build re-derives answers the backfill it starts, which
+    runs only where its copies live: none for a mirrored source in a namespace with no
+    live mirror, nor for an assigned one."""
+    if not domain.is_assigned(src):
+        _require_native(src)
     registration = await card_update_registration(src)
     if input.dry_run:
         await field_masking.refuse_hidden(
@@ -3976,36 +4038,45 @@ async def _config_change(src: KnowledgeSource, sent: dict[str, Any]) -> _ConfigC
     return _ConfigChange(config, probe, notice)
 
 
-_SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns", "exclude_authors"})
+_SCREENING_FIELDS = frozenset(
+    {"secret_policy", "secret_allow_patterns", "exclude_authors", "bot_threads"}
+)
+# The screening fields only a chat source takes (`controls_domain.AUTHORED_KINDS`).
+_AUTHORED_FIELDS = ("exclude_authors", "bot_threads")
 
 
 async def _set_screening(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    """Set the source's secret policy, allow patterns and excluded authors (a chat source's
-    alone: 422 for another kind), for a namespace administrator, sent with no other change,
-    once every live replica screens with them and, for the authors, stores author kinds
-    (503 `rollout_incomplete` before: an older build's controls write would drop them).
-    Each pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
+    """Set the source's secret policy, allow patterns, excluded authors and bot thread rule
+    (the last two a chat source's alone: 422 for another kind), for a namespace
+    administrator, sent with no other change, once every live replica screens with them
+    and, for the authors, stores author kinds, and for the bot thread rule, stores it (503
+    `rollout_incomplete` before: an older build's controls write would drop them). Each
+    pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
     source's controls under the sources lease, its other controls carried; a value the
     source already holds writes nothing."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    if other := sorted(catalog_admin.sent_fields(input) - _SCREENING_FIELDS):
+    sent = catalog_admin.sent_fields(input)
+    if other := sorted(sent - _SCREENING_FIELDS):
         raise ValidationError(
-            "secret_policy, secret_allow_patterns and exclude_authors are set in their own "
-            f"call: send them without {', '.join(other)}",
+            "secret_policy, secret_allow_patterns, exclude_authors and bot_threads are set in "
+            f"their own call: send them without {', '.join(other)}",
             reason="screening_alone",
         )
     await require_source_admin(input.org, input.namespace)
     # After the role check: the refusal names the source's kind.
-    authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
-    if authors is not None and src.kind not in controls_domain.AUTHORED_KINDS:
-        raise BadConfigError("exclude_authors applies to a chat source", reason="exclude_authors")
+    authored = [f for f in _AUTHORED_FIELDS if f in sent]
+    if authored and src.kind not in controls_domain.AUTHORED_KINDS:
+        raise BadConfigError(f"{authored[0]} applies to a chat source", reason=authored[0])
     await source_controls.require_controls_fleet()
     await screening.require_open()
-    if authors is not None:
+    if input.exclude_authors is not None:
         await machines.require_fleet(ch.get_client(), ifc.PROVENANCE_MIGRATION)
+    if input.bot_threads is not None:
+        await machines.require_fleet(ch.get_client(), controls_domain.BOT_THREADS_MIGRATION)
+    authors = None if input.exclude_authors is None else tuple(input.exclude_authors)
     patterns = None if input.secret_allow_patterns is None else tuple(input.secret_allow_patterns)
     for p in patterns or ():
         compile_caller_regex(p, match_only=True, max_mem=screening.ALLOW_PATTERN_MAX_MEM)
@@ -4018,12 +4089,25 @@ async def _set_screening(
             secret_policy=now.secret_policy if input.secret_policy is None else input.secret_policy,
             secret_allow_patterns=now.secret_allow_patterns if patterns is None else patterns,
             exclude_authors=now.exclude_authors if authors is None else authors,
+            bot_threads=(
+                now.bot_threads if input.bot_threads is None else _bot_threads(input.bot_threads)
+            ),
         )
         if after != now:
             await source_controls.write_controls(
                 fresh, after, actor=writer_actor(), raw_scope=stored.raw_scope
             )
     return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
+
+
+def _bot_threads(sent: KnowledgeSourceBotThreads) -> controls_domain.BotThreads:
+    """The bot thread rule an update sent, as stored: each list without repeats, in the
+    order sent."""
+    return controls_domain.BotThreads(
+        sent.exclude,
+        tuple(dict.fromkeys(sent.keep_channels)),
+        tuple(dict.fromkeys(sent.keep_authors)),
+    )
 
 
 async def _set_rate_budget(
@@ -5465,7 +5549,8 @@ async def _drop_governance(
     is written empty, and its follow-mode id, its check's id and the id of the check that
     one replaced join those ids. Answers {name: ids cancelled}, whose candidates the
     caller cancels after the lease. The caller holds the sources lease."""
-    governed = [s for s in srcs if domain.governed(s)]  # a mirrored source's rules go too
+    # A mirrored source's rules go too, and an assigned source's retention.
+    governed = [s for s in srcs if domain.governed(s) or domain.retention_governed(s)]
     if not governed:
         return {}
     names = [s.name for s in governed]
@@ -5764,7 +5849,10 @@ async def _request_assigned_sync(
     operator alone, the request is a full one that accepts the retirement a turn held.
     It is always written, with a stamp of its own in place of a request that waits: a
     turn already running started before that stamp, so only a turn claimed after the
-    acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
+    acceptance retires under it, and it ends with that turn (`schedule.ended`).
+    A full request over a plain one that waits asks for more, as an update's does
+    (`request_full_turn`): it replaces that request, or waits beside it while a turn that
+    started with it runs, so a plain request never answers a full one."""
     async with sources_lease(input.org, input.namespace):
         fresh = await fresh_under_lease(src, "knowledge.source.sync_now")
         if input.accept_absent:
@@ -5777,6 +5865,7 @@ async def _request_assigned_sync(
         if config.paused:
             raise _paused(src)
         state = await _read_state(fresh)
+        waiting = domain.json_object(state.get("detail", ""))
         # A turn compares the stamp with when its lease was taken.
         stamp = _request_stamp()
         if input.accept_absent:
@@ -5785,8 +5874,10 @@ async def _request_assigned_sync(
             # (`full_again`) is answered by this one.
             asked = {"requested_at": stamp, "full": True, "accept_absent": stamp}
             await _update_state(fresh, state, {**asked, "full_again": False})
-        elif not domain.json_object(state.get("detail", "")).get("requested_at"):
+        elif not waiting.get("requested_at"):
             await _update_state(fresh, state, {"requested_at": stamp, "full": bool(input.full)})
+        elif input.full and waiting.get("full") is not True:
+            await request_full_turn(fresh, state=state)
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
@@ -5953,9 +6044,10 @@ async def edit_sync_detail(src: KnowledgeSource, edit: Callable[[dict[str, Any]]
     return True
 
 
-async def request_full_turn(src: KnowledgeSource) -> None:
+async def request_full_turn(src: KnowledgeSource, *, state: dict[str, str] | None = None) -> None:
     """Record a full sync request for `src`, read under the sources lease the caller
-    holds. An assigned source's is a new request, stamped now: a turn already running
+    holds, on its sync state `state` when the caller read it under that lease.
+    An assigned source's is a new request, stamped now: a turn already running
     listed under the state it claimed with, so only a turn claimed after this stamp
     answers it. A waiting request the running turn started with keeps its stamp, by
     which that turn's commits know the request, and with it whether the turn is full,
@@ -5963,7 +6055,8 @@ async def request_full_turn(src: KnowledgeSource) -> None:
     `full_again`, and the turn's end makes it the waiting one (`schedule.ended`).
     Any other source keeps a plain full request that already waits; a retry request
     waiting is replaced, since it resets only its classes (`request_over`)."""
-    state = await _read_state(src)
+    if state is None:
+        state = await _read_state(src)
     if not domain.is_assigned(src):
         change = request_over(domain.json_object(state.get("detail", "")), full=True)
         if change is not None:
@@ -6241,8 +6334,9 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
 
 
 def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
-    """The secret policy a call set and how many allow patterns and excluded authors,
-    never the patterns or the ids: an identifier a pattern names may be one the source's
+    """The secret policy a call set and how many allow patterns and excluded authors, and
+    its bot thread switch with how many channels and authors the stored rule keeps, never
+    the patterns or the ids: an identifier a pattern names may be one the source's
     documents hold, and an author id names a person."""
     out: dict[str, Any] = {}
     if input.secret_policy is not None:
@@ -6251,6 +6345,11 @@ def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
         out["secret_allow_pattern_count"] = len(input.secret_allow_patterns)
     if input.exclude_authors is not None:
         out["exclude_author_count"] = len(input.exclude_authors)
+    if input.bot_threads is not None:
+        rule = _bot_threads(input.bot_threads)  # the stored rule, repeats dropped
+        out["bot_threads_exclude"] = rule.exclude
+        out["bot_threads_keep_channel_count"] = len(rule.keep_channels)
+        out["bot_threads_keep_author_count"] = len(rule.keep_authors)
     return out
 
 

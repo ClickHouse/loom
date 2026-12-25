@@ -6,8 +6,8 @@ caller and that audience may read, echoes the audience, records it on the ledger
 the read receipts, and answers a namespace the audience does not read as one the caller
 cannot read. The org is `_audience_world`'s: the caller `ana` reads the collections K,
 S, P and J and the memory namespaces M and N; the group `g` reads K, everyone reads P,
-the group `h` reads J, `bob`, of both groups, reads M too, and no one but ana reads S and
-N.
+the group `h` reads J, `bob` reads K, J and M by grants of his own, and no one but ana
+reads S and N.
 """
 
 from __future__ import annotations
@@ -65,11 +65,11 @@ def _served(world: World, answer: httpx.Response) -> set[str]:
 def test_a_group_audience_is_served_what_both_the_caller_and_the_group_read(
     world: World,
 ) -> None:
-    """The group reads K, and P through everyone; S it does not read, and J only `h`
-    reads, though every member of `g` is in `h`. The search's leg stays searched and
-    counts the documents of S and J it withheld, so the answer is not complete; its
-    summary states no such count, and its coverage names no collection the audience does
-    not read."""
+    """The group reads K, and P through everyone; S it does not read, and of the two
+    groups only `h` holds a grant on J, though every member of `g` is in `h`. The search's
+    leg stays searched and counts the documents of S and J it withheld, so the answer is
+    not complete; its summary states no such count, and its coverage names no collection
+    the audience does not read."""
     alone = _search(world)
     assert _served(world, alone) == {world.k, world.s, world.p, world.j}, "the control"
     assert "audience" not in alone.json()

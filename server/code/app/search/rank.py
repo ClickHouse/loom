@@ -7,6 +7,7 @@ import logging
 from typing import Any
 
 from server.code.app import fan_in as code_fan_in
+from server.code.app.search.connectivity import rank_connected
 from server.code.app.search.definitions import _held_definitions, _place_definitions
 from server.code.app.search.fusion import _extra_via_labels, leg_provenance
 from server.code.app.search.priors import (
@@ -45,6 +46,8 @@ async def _rank_units(
     min_fan_in: int,
     sort_by: str,
     kind_prior: str | None,
+    connectivity: str,
+    path_prefix: str,
     risk_prefetch: Any,
     rerank_endpoint: str,
     user_recent_dirs: list[str] | None,
@@ -154,6 +157,18 @@ async def _rank_units(
 
     st.fan_in_explain, st.fusion_signals = fan_in_explain, fusion_signals
     st.kind_explain, st.tiebreak_applied = kind_explain, tiebreak_applied
+    if connectivity != "off" and sort_by == "score" and not min_fan_in:
+        return await rank_connected(
+            repo,
+            org,
+            ns,
+            st,
+            ranked,
+            symbol_ids_of,
+            query=query,
+            method=connectivity,
+            path_prefix=path_prefix,
+        )
     return ranked
 
 

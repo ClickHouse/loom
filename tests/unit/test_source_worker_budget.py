@@ -123,6 +123,8 @@ def test_every_claim_answers_the_servers_features(world: _World) -> None:
         "contract_declared",
         "link_patterns",
         "put_batch",
+        "push_contract",
+        "api_version_hold",
     )
     world.assign()
     claimed = _claim()

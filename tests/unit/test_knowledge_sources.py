@@ -538,21 +538,57 @@ def test_list_and_inspect_show_a_revocation_purge_its_holds_to_an_admin_alone(
         assert (revocation.removed, revocation.purged, revocation.deferred) == counts
 
 
-def test_list_and_inspect_narrowed_to_an_audience_name_no_hold_of_a_revocation_purge(
+def _narrowed() -> contextlib.AbstractContextManager[None]:
+    """A request narrowed to an audience: a group, which is neither the caller alone nor
+    a person the request reads as."""
+    audience = reach.Audience("group", name="g", sent="group:g")
+    return reach.bound(reach.Reach(org=ORG, audience=audience))
+
+
+def _gate_answers_admin(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """`row_in_scope` passing every role, as it passes a namespace admin's request, and
+    the log of what it was asked. It takes keywords: `_WorkerViewer._role` passes
+    `hides_answer`, and reads a stub that raises on it as a refusal."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def admin(*args: Any, **kwargs: Any) -> bool:
+        asked.append((*args, kwargs))
+        return True
+
+    monkeypatch.setattr(app.authz, "row_in_scope", admin)
+    return asked
+
+
+def test_a_source_read_narrowed_to_an_audience_is_no_administrator_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request narrowed to an audience reads a namespace's sources as its
+    administrator, or asks the gate for the admin role to decide it, or when a request
+    for the caller alone that the gate passes does not."""
+    asked = _gate_answers_admin(monkeypatch)
+    viewer = app._WorkerViewer(app._Caller())
+    with _narrowed():
+        assert asyncio.run(viewer.admin_in(ORG, NS)) is False
+    assert asked == []
+    assert asyncio.run(viewer.admin_in(ORG, NS)) is True
+    assert asked == [(ORG, NS, Role.ADMIN, {"hides_answer": False})]
+
+
+def test_list_and_inspect_narrowed_to_an_audience_answer_a_revocation_purge_as_to_a_reader(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a source read narrowed to an audience names the holds that defer a
-    revocation purge, in a source's sync block or on a source the list no longer holds,
-    when it answers the purge's state, times or counts otherwise, or when an admin's
-    read for the caller alone names no hold."""
+    revocation purge, lists the purge of a source the list does not hold, counts a
+    mirrored source's, or answers the purge's state, times or counts otherwise for a
+    source whose copies are in no mirror, or when an admin's read for the caller alone
+    names no hold."""
     src = _purged_source(fake)
     done = fake.revocations[src.source_id]
-    # A source the list no longer holds, whose purge is pending again under the hold.
+    # A source the list does not hold, whose purge is pending again under the hold.
     fake.revocations["s-stopped"] = dataclasses.replace(
         done, name="old-drive", source_id="s-stopped", state="pending", done_at=None
     )
-    monkeypatch.setattr(app._WorkerViewer, "admin", AsyncMock(return_value=True))
-    monkeypatch.setattr(app._WorkerViewer, "admin_in", AsyncMock(return_value=True))
+    asked = _gate_answers_admin(monkeypatch)
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)
     inspected = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=src.name)
 
@@ -567,16 +603,27 @@ def test_list_and_inspect_narrowed_to_an_audience_name_no_hold_of_a_revocation_p
         }
         return {where: block.model_dump() for where, block in blocks.items() if block is not None}
 
-    audience = reach.Audience("group", name="g", sent="group:g")
-    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+    def admin_asked() -> list[tuple[Any, ...]]:
+        return [call for call in asked if call[2] is Role.ADMIN]
+
+    with _narrowed():
         narrowed = read()
+    assert admin_asked() == []
     alone = read()
+    assert admin_asked() != []  # the viewer itself ran: the gate made the caller an admin
     assert {w: (b["state"], b["deferred"], b["hold_ids"]) for w, b in alone.items()} == {
         "list": ("done", 2, ["H-3"]),
         "inspect": ("done", 2, ["H-3"]),
         "revoked old-drive": ("pending", 2, ["H-3"]),
     }
-    assert narrowed == {where: {**block, "hold_ids": None} for where, block in alone.items()}
+    assert narrowed == {where: {**alone[where], "hold_ids": None} for where in ("list", "inspect")}
+    fake.rows[(ORG, NS, src.name)] = dataclasses.replace(src, access=domain.MIRRORED_ACCESS)
+    with _narrowed():
+        counted = read()
+    assert {w: (b["removed"], b["purged"], b["deferred"]) for w, b in counted.items()} == {
+        "list": (0, 0, 0),
+        "inspect": (0, 0, 0),
+    }
 
 
 def test_a_connected_sources_revocation_purge_is_shown_to_its_admins_not_its_readers(
@@ -692,7 +739,8 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
-    assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats"}
+    assigned_only |= {"last_full_at", "absent_held", "copies", "reader_stats", "failed_reasons"}
+    assigned_only |= {"dropped_elements"}
     assigned_only |= {"profile_changed", "fields", "identities"}
     # Derived from the setting when shown, never stored; empty with no revoked token. A
     # recording source read by scope shows its window from its stored cursor.
@@ -1150,6 +1198,41 @@ def test_a_mirrored_source_s_retirements_are_a_platform_admin_s_alone(
         return
     assert output.retirements is not None
     assert {r[2] for r in reads} == {"mirror-of-the-namespace"}
+
+
+@pytest.mark.parametrize("mirrored", [True, False])
+def test_a_read_narrowed_to_an_audience_answers_no_retirements(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, mirrored: bool
+) -> None:
+    """Fails when a read narrowed to an audience answers how a source's documents were
+    retired, or reads it, for a caller who administers the source's namespace and is a
+    platform admin, whether the source's copies are in a mirror or not, or when that
+    caller's read for itself alone answers none."""
+    from server.knowledge.app import mirrors
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    if mirrored:
+        fake.rows[key] = dataclasses.replace(fake.rows[key], access=domain.MIRRORED_ACCESS)
+
+    async def live_mirror(org: str, ns: str) -> str:
+        return "mirror-of-the-namespace"
+
+    monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
+    reads, admin_of = _retirement_reads(monkeypatch)
+    admin_of[NS] = True
+    monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
+    output = SimpleNamespace(retirements=None)
+
+    def fill() -> None:
+        viewer = app._WorkerViewer(app._Caller())
+        asyncio.run(app._fill_retirements(fake.rows[key], output, viewer))  # type: ignore[arg-type]
+
+    with _narrowed():
+        fill()
+    assert output.retirements is None and reads == []
+    fill()
+    assert output.retirements is not None and len(reads) == 2
 
 
 def test_a_mirrored_source_with_no_mirror_yet_has_retired_nothing(
@@ -4453,6 +4536,10 @@ class _Governed:
             "secret_policy": "",
             "secret_allow_patterns": [],
             "exclude_authors": ["answer_app"],
+            "bot_threads_exclude": 0,
+            "bot_threads_keep_channels": [],
+            "bot_threads_keep_authors": [],
+            "backfill_days": None,
             "version": 3,
             **over,
         }
@@ -4996,6 +5083,29 @@ def test_dropping_governance_of_sources_with_none_sends_only_the_reads(
     ]
 
 
+def test_dropping_governance_cancels_an_assigned_source_s_pending_change(
+    governed: _Governed,
+) -> None:
+    """Fails when a removed source assigned to a worker subject, which takes retention
+    while its copies live in the namespace, keeps its controls or its pending change: the
+    change would wait where no view shows it, its candidates open."""
+    src = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="scout-notes",
+        kind="mcp",
+        source_id=str(uuid.UUID(int=7)),
+        credential_mode="worker",
+        worker_subject="sa:fleet:scout",
+    )
+    governed.controls_row(src, 30)
+    governed.pending(src, "pc_1")
+    assert asyncio.run(app._drop_governance(ORG, NS, [src])) == {src.name: ["pc_1"]}
+    assert governed.changes["pc_1"]["state"] == "cancelled"
+    assert governed.controls[src.name]["retention_days"] == 0
+    assert governed.states[src.name][1]["unsettled"] == ["pc_1"]
+
+
 def test_the_erasure_step_deletes_the_controls_once_every_turn_has_ended(
     fake: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5119,6 +5229,10 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "secret_policy": "",
         "secret_allow_patterns": [],
         "exclude_authors": ["answer_app"],
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
+        "backfill_days": None,
         "version": 1,
     }
 
@@ -5826,8 +5940,8 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
 ) -> None:
     """Scaled down tenfold, as above: the 9,000 users counted from one users page, the
     projection lists the people after the first until the probe's bound of 2 s ends, then
-    answers the hours of the people it read, scaled to the account, as a floor. It never
-    lists the store's users again nor the first person's month."""
+    answers the hours of the people it read, scaled to the account, as an estimate, not a
+    floor. It never lists the store's users again nor the first person's month."""
     from server.auth import machines
     from server.clients import _vendor
     from server.knowledge.app import extractors
@@ -5856,7 +5970,8 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
     dry = asyncio.run(app.handle_knowledge_source_add(body))
     assert dry.probe is not None and dry.probe.users == 9_000
     t = dry.transcription
-    assert t is not None and t.cut and t.route == "local" and t.files_counted == 2
+    assert t is not None and t.estimated and not t.cut
+    assert t.route == "local" and t.files_counted == 2
     listed = [user for user, *_ in account_store.listings()]
     assert account_store.user_listings() == [""]
     assert listed[:3] == ["u-0", "u-1", "u-2"] and 3 < len(listed) < 20

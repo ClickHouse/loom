@@ -11,6 +11,7 @@ from pydantic import BaseModel, SerializerFunctionWrapHandler, model_serializer
 
 from server.core.content_tag import CONTENT
 from server.core.hashing import hash_text
+from server.core.ifc import UNKNOWN
 from server.memory.domain import proposal_review, record_kinds, trust
 from server.memory.domain.definition_disputes import State
 from server.memory.domain.event_refs import EventFreshness
@@ -245,7 +246,7 @@ def guidance_for_row(
     `discussion`: a decision's trust facts, None for any other row."""
     status = str(row.get("status") or row.get("status_text") or "unknown")
     origin = row.get("source_class")
-    source = cast(Source, origin if origin in SOURCE_CLASSES else "unknown")
+    source = cast(Source, origin if origin in SOURCE_CLASSES else UNKNOWN)
     proc = cast(
         ProcedureState,
         procedure_status if procedure_status in get_args(ProcedureState) else "unknown",

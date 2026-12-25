@@ -743,13 +743,12 @@ async def _impact(
     else:
         known_paths, bare_paths = list(seed_paths), []
     with code_span("impact.hop_walk", seeds=len(seed_ids), depth=input.depth) as sp:
-        # The envelope's disclosure reads (declined sites named like the seeds; compiler
-        # coverage of the seed files) and the test links are independent of the walk:
-        # gathered with it, they add no round trip. Both shapes size their floor.
+        # Declined calls, compiler coverage, pending repairs and test links can all
+        # be read alongside the walk for either request shape.
         (
             (impacted, capped, edited),
             (unresolved_n, ambiguous_n),
-            (scip_paths, marked, stale),
+            (scip_paths, stale, gap),
             unindexed,
             dispatch_missing,
             (linked_rows, links),
@@ -806,7 +805,8 @@ async def _impact(
         scip_paths=scip_paths - _replaced(overlay),
         unindexed_paths=unindexed,
         dispatch_missing=dispatch_missing,
-        scip_stale=bool(marked or stale),
+        scip_stale=bool(stale),
+        repair_gap=gap,
         truncated=truncated,
     )
     if placement_causes:

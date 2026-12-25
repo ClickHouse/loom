@@ -41,7 +41,10 @@ members and `same` decisions add names; rounds repeat until no name is new, or u
 names or 8 rounds cut the gather, which then reads the `not_entity` decisions of the names no round
 read and marks the answer `identity_capped`. The whole gather runs in a 50 ms slice
 (`LOOM_LATENCY_BUDGET_MULTIPLIER` scales it); a read error or the end of the slice answers each name
-as written with `identity_unavailable` in `degraded`.
+as written with `identity_unavailable` in `degraded`. A namespace whose graph the request reads
+none of, because a removal of the namespace lapsed for it or its removals could not be read
+(`graph_support.withheld`), gathers nothing and answers each name as written: the map holds the
+names of rows the request may not read ([labels](labels.md#derived-rows)).
 
 The algebra (`server/memory/domain/entity_identity.py`, pure) then:
 
@@ -71,10 +74,11 @@ namespace's decision version, so a decision makes the next call compute it again
 ## `entity.decide`
 
 `server/memory/app/entity_decide.py` validates the names, then gathers both with every statement
-sequential (a strict gather: an unreadable identity answers 503 `identity_unavailable` and writes
-nothing). The checks read the clusters it gathered: `identifiers_differ` for two commits or
-versions, `identifier_mismatch` unless acknowledged, the decisions in force a `same` or a
-`different` would contradict (409 with `blocking_decisions`), and a capped gather (409
+sequential (a strict gather: an unreadable identity, or that of a namespace whose graph the
+caller reads none of, answers 503 `identity_unavailable` and writes nothing). The checks read
+the clusters it gathered: `identifiers_differ` for two commits or versions,
+`identifier_mismatch` unless acknowledged, the decisions in force a `same` or a `different`
+would contradict (409 with `blocking_decisions`), and a capped gather (409
 `cluster_too_large` for `same` and `different`). The preview compares the clusters with and without
 the decision (`with_decisions`) and counts, concurrently within 150 ms, the facts and memories per
 name, the single-valued values that stop being current, the entity types and the rows a separation

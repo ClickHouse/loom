@@ -35,7 +35,9 @@ when stored; the gate decides every other item on its listing (`sync_item(meta=â
 reading a thread's replies first only when a rule needs repliers its listing left out.
 A channel-day leaves out each message the reaction or a rule drops (a rule's after its
 pending hour when the stored copy may hold the message), and is removed when none is
-left. With retention, the days whose documents were removed for it are read again once
+left. With the bot thread rule on, a thread no person wrote in is not written, and a
+stored copy of one is removed when the thread is next read (`_bot_only`).
+With retention, the days whose documents were removed for it are read again once
 a week, so a thread with a new reply comes back, and a thread is written without its
 messages past retention unless a legal hold keeps it.
 
@@ -76,6 +78,7 @@ import asyncio
 import bisect
 import contextlib
 import functools
+import heapq
 import logging
 import math
 import time
@@ -97,6 +100,7 @@ from server.core.errors import (
     SecretRefusedError,
     ValidationError,
 )
+from server.core.hashing import sha256_text
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,
@@ -128,7 +132,12 @@ from server.knowledge.domain.slack_archive import (
     SkipReason,
     WriteOutcome,
 )
-from server.knowledge.domain.source_controls import PENDING_DELAY, StateDelta
+from server.knowledge.domain.source_controls import (
+    BOT_THREADS_MIGRATION,
+    PENDING_DELAY,
+    BotThreads,
+    StateDelta,
+)
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.sources import (
@@ -212,6 +221,25 @@ _SKEW = timedelta(seconds=60)  # as `sync.capped`: Slack's own indexing delay
 RENDERED_RICH = "slack_rendered_rich"
 SKIPPED_BLOCK_TYPES = "slack_skipped_block_types"
 BEYOND_KEPT = "slack_beyond_kept"
+# The threads the turn left out under the source's bot thread rule (`_bot_only`), which
+# `knowledge.source.list` and `inspect` serve.
+BOT_THREADS_LEFT_OUT = "bot_threads_left_out"
+# The left-out threads the turn dropped from `BOT_THREADS_SEEN` past its bound; the next
+# listing of each reads it again. Served beside `BOT_THREADS_LEFT_OUT`.
+BOT_THREADS_FORGOTTEN = "bot_threads_forgotten"
+# The threads the rule left out with no copy stored: item id -> the revision it was read
+# at, or `{"revision": ..., "uncut": true}` for one judged with the messages a legal hold
+# kept from the retention cut (`_LeftOut`), a map keyed by document
+# (`sources.DOCUMENT_MAPS`). A later listing of one at that revision, by leg 1 or the walk,
+# leaves it out again unread, as a stored copy at its revision is skipped; a listing at
+# another revision drops the entry and reads the thread.
+# An entry is kept while its thread starts at or above its channel's walk floor
+# (`_walk_floor`; a channel the turn did not resolve keeps its entries as they were), under
+# the lists that decided it (`BOT_THREADS_LISTS`, `_lists_key`), at most
+# `knowledge_source_max_documents` of them, as many as the source's documents: past that
+# the threads that started first are dropped first (`BOT_THREADS_FORGOTTEN`).
+BOT_THREADS_SEEN = "slack_bot_threads_left_out"
+BOT_THREADS_LISTS = "slack_bot_threads_lists"
 _ROUND_KEYS: dict[str, Any] = {
     "after": "",
     "started": "",
@@ -348,6 +376,32 @@ class _Permissions(TypedDict, total=False):
     permissions: access_list.AccessList
 
 
+@dataclass(frozen=True, slots=True)
+class _LeftOut:
+    """A thread the bot thread rule left out with no copy (`BOT_THREADS_SEEN`): the revision
+    it was read at, and whether the rule judged it `uncut`, with the messages before the
+    retention cut-off that a legal hold kept in its render. Such an entry holds while a
+    hold covers the thread, and after the hold ends too: the cut then keeps only some of
+    the same bots' messages, which the rule leaves out as well."""
+
+    revision: str
+    uncut: bool = False
+
+    @classmethod
+    def of(cls, stored: Any) -> _LeftOut | None:
+        """An entry as stored (`stored_form`); None for a form this build does not write."""
+        if isinstance(stored, str):
+            return cls(stored)
+        if isinstance(stored, dict) and isinstance(revision := stored.get("revision"), str):
+            return cls(revision, uncut=stored.get("uncut") is True)
+        return None
+
+    def stored_form(self) -> str | dict[str, Any]:
+        """The revision alone, or an object that also says `uncut`: a build that reads only
+        revisions skips such an entry, and so reads that thread again."""
+        return {"revision": self.revision, "uncut": True} if self.uncut else self.revision
+
+
 @dataclass(slots=True)
 class _Turn:
     src: KnowledgeSource
@@ -363,6 +417,10 @@ class _Turn:
     optout: str
     # The authors whose messages the turn leaves out (`_excluded_authors`).
     exclude_authors: tuple[str, ...]
+    # The threads no person wrote in that the turn leaves out (`_bot_threads`), and those
+    # it or an earlier turn left out with no copy, at their revisions (`BOT_THREADS_SEEN`).
+    bot_threads: BotThreads
+    bot_left_out: dict[str, _LeftOut]
     config: dict[str, Any]
     budget: PassBudget
     entries: dict[str, dict[str, Any]]
@@ -559,6 +617,8 @@ async def _turn(
     result.kind_state["next_due_at"] = ""
     result.kind_state[RENDERED_RICH] = 0
     result.kind_state[SKIPPED_BLOCK_TYPES] = {}
+    result.kind_state[BOT_THREADS_LEFT_OUT] = 0
+    result.kind_state[BOT_THREADS_FORGOTTEN] = 0
     gate = source_gate.current()
     if gate is None:
         # `_sync_turn` binds one for every served source: never read ungoverned.
@@ -592,9 +652,10 @@ async def _turn(
     config = {**config, "team_id": auth.team_id}
     result.kind_state["slack_config"] = slack_sources.config_copy(config)
     excluded = await _excluded_authors(gate)
+    bot_threads = await _bot_threads(gate)
     # The handle a person invites the app by, which a confirmed offer's next step names.
     result.kind_state["bot_name"] = auth.bot_name
-    t = _turn_of(src, run, result, token, auth, detail, config, now, gate, excluded)
+    t = _turn_of(src, run, result, token, auth, detail, config, now, gate, excluded, bot_threads)
     await _legs(t)
     if t.archive_kept:
         log.info(
@@ -661,6 +722,60 @@ async def _excluded_authors(gate: source_gate.Gate) -> tuple[str, ...]:
     return gate.controls.exclude_authors
 
 
+async def _bot_threads(gate: source_gate.Gate) -> BotThreads:
+    """The source's rule for threads no person wrote in (`Controls.bot_threads`): off
+    until every live process runs the migration that stores it, so a build that copies
+    such threads and one that leaves them out never take turns removing and writing them."""
+    rule = gate.controls.bot_threads
+    if not rule.exclude or not await fleet_at_cached(BOT_THREADS_MIGRATION):
+        return BotThreads()
+    return rule
+
+
+def _lists_key(rule: BotThreads, exclude_authors: Sequence[str], retention_days: int) -> str:
+    """What decides whether a thread's messages leave it out, beside the messages: the
+    rule's lists, the excluded authors and the retention that cuts a thread's older
+    messages, as one digest (`BOT_THREADS_LISTS`)."""
+    lists = (rule.keep_channels, rule.keep_authors, exclude_authors, (str(retention_days),))
+    return sha256_text("\n".join(",".join(ids) for ids in lists))
+
+
+def _left_out_before(
+    detail: Mapping[str, Any], rule: BotThreads, lists: str
+) -> dict[str, _LeftOut]:
+    """The threads earlier turns left out with no copy (`BOT_THREADS_SEEN`): none while
+    the rule is off, or when other lists decided them (`BOT_THREADS_LISTS`)."""
+    stored = detail.get(BOT_THREADS_SEEN)
+    if not rule.exclude or not isinstance(stored, dict) or detail.get(BOT_THREADS_LISTS) != lists:
+        return {}
+    return {str(k): e for k, v in stored.items() if (e := _LeftOut.of(v)) is not None}
+
+
+def _left_out_state(t: _Turn) -> dict[str, str | dict[str, Any]]:
+    """`BOT_THREADS_SEEN` as the turn leaves it: the threads of the channels the turn
+    resolved (its items) that start at or above the channel's walk floor, which a listing
+    still reaches, and those of the source's other channels as they were, since a turn
+    whose follow listing failed knows no floor of a followed channel. At most
+    `knowledge_source_max_documents` of them, the latest started kept, the others counted
+    (`BOT_THREADS_FORGOTTEN`)."""
+    if not t.bot_threads.exclude:
+        return {}
+    floors = {cid: _walk_floor(t, cid) for cid in t.items}
+    # Item ids are unique, so the bound never orders two entries by their `_LeftOut`.
+    kept: list[tuple[tuple[int, int], str, _LeftOut]] = []
+    for item, entry in t.bot_left_out.items():
+        cid, _, ts = item.partition("/")
+        at = slack_domain.parse_ts(ts)
+        if at is None or cid not in t.entries or (cid in floors and at < floors[cid]):
+            continue
+        kept.append((slack_domain.ts_key(ts), item, entry))
+    bound = int(settings.knowledge_source_max_documents)
+    if len(kept) > bound:
+        t.result.kind_state[BOT_THREADS_FORGOTTEN] = len(kept) - bound
+        kept = heapq.nlargest(bound, kept)
+    return {item: entry.stored_form() for _, item, entry in kept}
+
+
 def _turn_of(
     src: KnowledgeSource,
     run: sync.Pass,
@@ -672,6 +787,7 @@ def _turn_of(
     now: datetime,
     gate: source_gate.Gate,
     exclude_authors: tuple[str, ...],
+    bot_threads: BotThreads,
 ) -> _Turn:
     return _Turn(
         src=src,
@@ -684,6 +800,12 @@ def _turn_of(
         held=gate.held,
         optout=slack_domain.optout_name(gate.controls.optout_reaction),
         exclude_authors=exclude_authors,
+        bot_threads=bot_threads,
+        bot_left_out=_left_out_before(
+            detail,
+            bot_threads,
+            _lists_key(bot_threads, exclude_authors, gate.controls.retention_days),
+        ),
         config=config,
         budget=_turn_budget(run),
         entries=result.kind_state["slack_channels"],
@@ -2287,6 +2409,9 @@ async def _thread(
             t.remove(uri, cause="optout")  # a person's request: at once, never coalesced
         t.result.skipped += 1
         return True
+    if _left_out_unchanged(t, f, uri, prior, at):
+        _count_bot_thread(t)  # left out at this revision before: no person replied since
+        return True
     behind = thread_behind(parent, prior) if prior is not None else ""
     if (
         behind == "grew"
@@ -2505,6 +2630,9 @@ async def _write_thread(
             cause, rule_id = _empty_cause(t, messages, cutoff)
             t.remove(uri, cause=cause, rule_id=rule_id, shown=True)
         return "unchanged"
+    if _bot_only(t, cid, messages, rendered):
+        _leave_out_bot_thread(t, f, uri, stored=prior is not None, cutoff=cutoff)
+        return "unchanged"
     replies = _reply_count(messages)
     return await _write(
         t,
@@ -2517,6 +2645,70 @@ async def _write_thread(
         reactions=reactions,
         cutoff=cutoff,
     )
+
+
+def _bot_only(
+    t: _Turn, cid: str, messages: Sequence[Mapping[str, Any]], rendered: Rendered
+) -> bool:
+    """Whether the source's bot thread rule leaves a thread of channel `cid` out: every
+    turn of its render, the messages its copy would hold, is a bot's
+    (`slack_domain.bot_written`), and the rule keeps neither the channel nor an author of
+    its `messages` (`BotThreads.keeps`)."""
+    return not t.bot_threads.keeps(cid, messages) and slack_domain.bot_written(rendered)
+
+
+def _leave_out_bot_thread(
+    t: _Turn, f: Mapping[str, Any], uri: str, *, stored: bool, cutoff: datetime | None
+) -> None:
+    """Leave the thread `f` out under the bot thread rule: counted (`_count_bot_thread`),
+    kept at its revision (`BOT_THREADS_SEEN`), `uncut` when it started before the retention
+    cut-off and its render cut nothing (`cutoff` None: a legal hold keeps it as it is), and
+    a `stored` copy removed as one the excluded authors emptied (`excluded_author`, with
+    `slack_domain.BOT_THREAD_MARK`)."""
+    _count_bot_thread(t)
+    item = str(f["id"])
+    at = slack_domain.parse_ts(item.partition("/")[2])
+    uncut = cutoff is None and at is not None and _before_cut(t, at)
+    t.bot_left_out[item] = _LeftOut(str(f["modifiedTime"]), uncut=uncut)
+    if stored:
+        t.remove(uri, cause="excluded_author", rule_id=slack_domain.BOT_THREAD_MARK)
+
+
+def _left_out_unchanged(
+    t: _Turn, f: Mapping[str, Any], uri: str, prior: Mapping[str, str] | None, at: datetime
+) -> bool:
+    """Whether the listed thread `f`, started at `at`, with no copy stored, was left out at
+    this revision before (`BOT_THREADS_SEEN`), so no person wrote in it since. A thread
+    started before the retention cut-off that a legal hold covers is read again, since the
+    hold keeps its older messages from the cut, unless the rule judged it with them
+    (`_LeftOut.uncut`); a listing at another revision, of a stored copy or of such a held
+    thread judged with the cut drops the entry."""
+    item = str(f["id"])
+    entry = t.bot_left_out.get(item)
+    if entry is None:
+        return False
+    hold_lifts_cut = _before_cut(t, at) and bool(t.held.covers(t.src.name, uri))
+    if (
+        prior is None
+        and entry.revision == f["modifiedTime"]
+        and (entry.uncut or not hold_lifts_cut)
+    ):
+        return True
+    del t.bot_left_out[item]
+    return False
+
+
+def _before_cut(t: _Turn, at: datetime) -> bool:
+    """Whether a thread started at `at` began before the retention cut-off, so the cut
+    leaves its first messages out of its copy unless a legal hold keeps them."""
+    cut = t.cutoff()
+    return cut is not None and at < cut
+
+
+def _count_bot_thread(t: _Turn) -> None:
+    """A thread the bot thread rule left out: skipped, and in `BOT_THREADS_LEFT_OUT`."""
+    t.result.skipped += 1
+    t.result.kind_state[BOT_THREADS_LEFT_OUT] += 1
 
 
 def _reply_count(messages: Sequence[Mapping[str, Any]]) -> int:
@@ -3722,6 +3914,9 @@ async def _recheck_thread(t: _Turn, d: dict[str, str]) -> str:
     if t.optout and t.optout in reactions:
         t.remove(uri, cause="optout")
         return "removed"
+    if _bot_only(t, cid, messages, rendered):
+        _leave_out_bot_thread(t, f, uri, stored=True, cutoff=cutoff)
+        return "removed"
     replies = _reply_count(messages)
     # A copy noted for governance is written again: the write's check decides the note.
     # So is one that lacks text a changed strip rule now keeps.
@@ -4024,10 +4219,10 @@ class _ArchiveSide:
 
     async def judge(self, channel_id: str, item: ArchiveItem) -> Judged:
         """What live sync would write of an item at an address with no copy: the exclusion
-        list, the message bound, the opt-out reaction, retention, the source's rules and
-        the authors it excludes, then the messages the namespace's keep-out entries remove
-        and the secret screen on the text the write would store. Nothing is written and
-        nothing recorded in the gate's state."""
+        list, the message bound, the opt-out reaction, retention, the source's rules, the
+        authors it excludes and its bot thread rule, then the messages the namespace's
+        keep-out entries remove and the secret screen on the text the write would store.
+        Nothing is written and nothing recorded in the gate's state."""
         t = self.t
         if item.uri in t.excluded:
             return Judged("excluded")
@@ -4035,7 +4230,7 @@ class _ArchiveSide:
             return Judged("too_large")  # live sync gives such an item up whole
         people = await self._named(item.messages) if _rules_need_names(t) else {}
         if item.kind == "thread":
-            judged = self._thread(channel_id, item, people)
+            judged = await self._thread(channel_id, item, people)
         else:
             judged = self._day(channel_id, item, people)
         if judged.reason is not None:
@@ -4060,10 +4255,11 @@ class _ArchiveSide:
             return Judged("secret_refused", dropped=judged.dropped, kept_out=judged.kept_out)
         return judged
 
-    def _thread(self, cid: str, item: ArchiveItem, people: Mapping[str, Person]) -> Judged:
+    async def _thread(self, cid: str, item: ArchiveItem, people: Mapping[str, Person]) -> Judged:
         """A thread, decided by its root: the opt-out reaction on it keeps the thread out;
         a thread written past retention loses its older messages, and then those of the
-        authors the source excludes, as a live write does."""
+        authors the source excludes, as a live write does; after the source's rules, one no
+        person wrote in is kept out under the bot thread rule (`_bot_thread`)."""
         t, root = self.t, item.messages[0]
         if t.optout and root.get("ts") == item.thread_ts:
             if t.optout in slack_domain.reaction_names(root):
@@ -4095,6 +4291,8 @@ class _ArchiveSide:
         )
         if reason := t.gate.check(meta, final=False):
             return Judged(_gate_reason(reason), dropped=dropped)
+        if await self._bot_thread(cid, item, kept, people):
+            return Judged("bot_thread", dropped=dropped)
         return Judged(None, kept=kept, dropped=dropped)
 
     def _day(self, cid: str, item: ArchiveItem, people: Mapping[str, Person]) -> Judged:
@@ -4118,6 +4316,22 @@ class _ArchiveSide:
         if not kept:
             return Judged(_first(dropped), dropped=dropped)
         return Judged(None, kept=kept, dropped=dropped)
+
+    async def _bot_thread(
+        self,
+        cid: str,
+        item: ArchiveItem,
+        kept: tuple[Mapping[str, Any], ...],
+        people: Mapping[str, Person],
+    ) -> bool:
+        """Whether live sync's bot thread rule leaves the thread out (`_bot_only`): `kept`
+        rendered as the write renders it, each member looked up as its render looks them
+        up."""
+        if self.t.bot_threads.keeps(cid, item.messages):
+            return False
+        people = people or await self.t.users.resolve(slack_domain.mentioned(kept))
+        rendered = await asyncio.to_thread(self._rendered, cid, item, kept, people)
+        return rendered is not None and slack_domain.bot_written(rendered)
 
     def _without_excluded(
         self, messages: tuple[Mapping[str, Any], ...], dropped: dict[SkipReason, int]
@@ -4392,6 +4606,12 @@ def _record_follow(t: _Turn) -> None:
     state["slack_purge_below"] = _bounded(t.purge_below, t.now)
     state["slack_purge_whole"] = t.purge_whole
     state[BEYOND_KEPT] = len(t.beyond)
+    state[BOT_THREADS_SEEN] = _left_out_state(t)
+    state[BOT_THREADS_LISTS] = (
+        _lists_key(t.bot_threads, t.exclude_authors, t.gate.controls.retention_days)
+        if t.bot_threads.exclude
+        else ""
+    )
 
 
 __all__ = [

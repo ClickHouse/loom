@@ -48,14 +48,14 @@ async def _withheld(claims: Sequence[pg_documents.Delivery]) -> set[_Claim]:
         return set()
     at = {_key(d): (d.org, d.namespace, address_sha256(d.source_uri)) for d in claims}
     try:
-        records = await document_removals.purged_at(sorted(set(at.values())))
+        records = await document_removals.purges(sorted(set(at.values())))
     except Exception:
         # Fail closed: no delivery is sent on records that were not read.
         await pg_documents.release(claims)
         raise
-    purged: dict[tuple[str, str, str], list[tuple[str, datetime]]] = defaultdict(list)
-    for org, ns, address, doc_id, entered in records:
-        purged[org, ns, address].append((doc_id, entered))
+    purged: dict[tuple[str, str, str], list[tuple[str, int, datetime]]] = defaultdict(list)
+    for org, ns, address, doc_id, below, entered in records:
+        purged[org, ns, address].append((doc_id, below, entered))
     return {
         _key(d)
         for d in claims

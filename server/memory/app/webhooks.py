@@ -36,12 +36,14 @@ import logging
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
+from server.auth import machines
 from server.auth.context import current_auth
-from server.core import hosts, jobs, pg, rmt_carry
+from server.core import ch, hosts, jobs, pg, rmt_carry
 from server.core import webhooks as signed
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
@@ -49,7 +51,9 @@ from server.core.logging_config import request_id_var
 from server.core.polled_copy import PolledCopy
 from server.core.webhook_secrets import webhook_secret_org_prefix, webhook_secret_ref_ok
 from server.insights.domain import security_canary as canary
+from server.knowledge.domain.assigned_source import OWNER_WEBHOOK_MIGRATION
 from server.memory.api.models_webhook import (
+    TaggedEvents,
     WebhookDeliveriesInput,
     WebhookDeliveriesOutput,
     WebhookDelivery,
@@ -62,7 +66,7 @@ from server.memory.api.models_webhook import (
     WebhookRemoveOutput,
 )
 from server.memory.app import provenance
-from server.memory.domain.webhook_events import EventType
+from server.memory.domain.webhook_events import ERASURE_NOTICE, EventType
 from server.memory.store import pg_webhook_jobs
 from server.memory.store import webhooks as store
 from server.memory.store.rows import next_version
@@ -72,8 +76,32 @@ from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
-# (org, namespace) → ((webhook_id, its event types), ...).
-Registry = dict[tuple[str, str], tuple[tuple[str, frozenset[str]], ...]]
+TAG_FILTER_MIGRATION = 422
+
+
+@dataclass(frozen=True, slots=True)
+class Subscription:
+    webhook_id: str
+    events: frozenset[str]
+    require_tag: str = ""
+
+    def accepts(self, event: str, change: Mapping[str, Any]) -> bool:
+        if event not in self.events:
+            return False
+        if not self.require_tag:
+            return True
+        tags = change.get("tags")
+        return isinstance(tags, (list, tuple)) and self.require_tag in tags
+
+
+def _subscription(row: Mapping[str, Any]) -> Subscription:
+    # Older servers read only events. A filtered webhook subscribes to nothing there.
+    tag = str(row["required_tag"])
+    events = row["tagged_events"] if tag else row["events"]
+    return Subscription(str(row["webhook_id"]), frozenset(events), tag)
+
+
+Registry = dict[tuple[str, str], tuple[Subscription, ...]]
 
 
 # ---------------------------------------------------------------- URL rules
@@ -108,10 +136,10 @@ async def url_refusal(url: str) -> tuple[str, str]:
 
 
 async def _read_registry() -> Registry:
-    hooks: dict[tuple[str, str], list[tuple[str, frozenset[str]]]] = {}
+    hooks: dict[tuple[str, str], list[Subscription]] = {}
     for r in await store.live_webhooks():
         key = (str(r["org"]), str(r["namespace"]))
-        hooks.setdefault(key, []).append((str(r["webhook_id"]), frozenset(r["events"])))
+        hooks.setdefault(key, []).append(_subscription(r))
     return {k: tuple(v) for k, v in hooks.items()}
 
 
@@ -142,7 +170,15 @@ async def _fresh_hooks() -> Registry:
 async def subscribers(org: str, namespace: str, event: str) -> list[str]:
     """The ids of the namespace's webhooks that take `event`."""
     hooks = await _fresh_hooks()
-    return [wid for wid, events in hooks.get((org, namespace), ()) if event in events]
+    return [hook.webhook_id for hook in hooks.get((org, namespace), ()) if event in hook.events]
+
+
+async def takes(org: str, namespace: str, webhook_id: str, event: str) -> bool:
+    """Whether `webhook_id` is a live webhook of the namespace that takes `event`, read
+    from the registry itself, so a webhook registered on another process a moment ago
+    counts."""
+    rows = await store.namespace_webhooks(org, namespace)
+    return any(r["webhook_id"] == webhook_id and event in r["events"] for r in rows)
 
 
 async def namespaces_with_hooks(org: str) -> list[str]:
@@ -209,7 +245,9 @@ async def announce(
     True when a webhook took any change (outbox rows were built),
     whether or not their insert landed. A change is a mapping with the memory's org,
     namespace, agent, user_id, session_id, memory_key, memory_id and version (a memory
-    version row is one). The event's actor and request id come from the call, never
+    version row is one). A write or revision carries the new version's tags for the
+    filter only. Without them it reaches unfiltered subscriptions alone.
+    The event's actor and request id come from the call, never
     from the row: a version row's `actor` is its writer's, which a background pass or a
     restore carries forward. `actor` and `request_id` override them. Never raises."""
     if not changes:
@@ -223,10 +261,10 @@ async def announce(
             request_id = request_id_var.get() or ""
         hooks = await _fresh_hooks()
         rows = [
-            _outbox_row(event, wid, c, actor=actor, request_id=request_id, now=now)
+            _outbox_row(event, hook.webhook_id, c, actor=actor, request_id=request_id, now=now)
             for event, c in changes
-            for wid, events in hooks.get((str(c["org"]), str(c["namespace"])), ())
-            if event in events
+            for hook in hooks.get((str(c["org"]), str(c["namespace"])), ())
+            if hook.accepts(event, c)
         ]
         if pg.enabled():
             # A run's events land within its lease, as its ClickHouse inserts do: an
@@ -286,13 +324,25 @@ def _info(row: Mapping[str, Any]) -> WebhookInfo:
         webhook_id=str(row["webhook_id"]),
         url=str(row["url"]),
         secret_ref=ref,
-        events=list(row["events"]),
+        events=list(row["tagged_events"] if row["required_tag"] else row["events"]),
+        require_tag=row["required_tag"],
         created_at=row["created_at"],
         secret_present=signed.read_secret(str(row["org"]), ref) is not None,
     )
 
 
 async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegisterOutput:
+    tag = ""
+    if isinstance(input.events, TaggedEvents):
+        # Earlier servers can replace a filtered subscription with a plain list.
+        await machines.require_fleet(ch.get_client(), TAG_FILTER_MIGRATION)
+        tag = input.events.require_tag
+        events: list[EventType] = sorted(set(input.events.types))
+    else:
+        events = sorted(set(input.events))
+    if ERASURE_NOTICE in events:
+        # An older build's webhook.list could not read the event type back.
+        await machines.require_fleet(ch.get_client(), OWNER_WEBHOOK_MIGRATION)
     if not webhook_secret_ref_ok(input.org, input.secret_ref):
         raise ValidationError(
             "secret_ref must be "
@@ -315,7 +365,14 @@ async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegiste
     existing = await store.namespace_webhooks(input.org, input.namespace)
     # Read, then written: two registrations of one new URL at once can both pass, and
     # make two webhooks (one more than the cap at most); webhook.remove takes either.
-    same_url = next((r for r in existing if r["url"] == input.url), None)
+    # Deliveries already queued belong to the registration that accepted the write.
+    # A different filter needs a new id so older events cannot reach it.
+    matching = [r for r in existing if r["url"] == input.url]
+    if any(r["required_tag"] != tag for r in matching):
+        raise ValidationError(
+            "This URL uses a different tag filter. Remove that webhook before changing the filter."
+        )
+    same_url = matching[0] if matching else None
     cap = settings.memory_webhook_max_per_namespace
     if same_url is None and len(existing) >= cap:
         raise ValidationError(f"a namespace holds at most {cap} webhooks; remove one first")
@@ -331,7 +388,9 @@ async def handle_webhook_register(input: WebhookRegisterInput) -> WebhookRegiste
         "webhook_id": kept["webhook_id"],
         "url": input.url,
         "secret_ref": input.secret_ref,
-        "events": sorted(set(input.events)),
+        "events": [] if tag else events,
+        "required_tag": tag,
+        "tagged_events": events if tag else [],
         "created_at": kept["created_at"],
         "is_deleted": 0,
         "version": next_version(),
@@ -434,4 +493,7 @@ def register_audit_subject(inp: WebhookRegisterInput, _response: object) -> dict
         **audit.input_subject(inp),
         "url_host": f"{parts.scheme}://{parts.netloc}",
         "secret_ref": inp.secret_ref,
+        # Event names are fixed. A tag can contain private text.
+        "events": inp.events.types if isinstance(inp.events, TaggedEvents) else inp.events,
+        "tag_filtered": isinstance(inp.events, TaggedEvents),
     }

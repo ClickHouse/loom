@@ -42,7 +42,8 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     repo = _repo(ch)
     scope = _scope(c["scope"])
     prefix = "src/" if c["path_prefix"] else ""
-    tokens = ["__"] if c["token_gate"] == "underscores" else ["quota", "key"]
+    # One lookup per token: the statement's text follows the token count.
+    tokens = ["quota_key", "parse"][: c["tokens"]]
     await repo.lexical_search_chunks(
         ORG,
         NS,
@@ -51,6 +52,10 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
         [1.0] * len(tokens),
         path_prefix=prefix,
         scope=scope,
+    )
+    # The count of what an audience withheld reads the same lookups.
+    await repo.lexical_candidate_counts(
+        ORG, [NS, "other"], MODEL, tokens, path_prefix=prefix, scope=scope
     )
     await repo.vector_search_chunks(ORG, NS, MODEL, SMALL_VEC, path_prefix=prefix, scope=scope)
     await repo.vector_shortlist_ids(
@@ -178,6 +183,9 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
         per_match=c["per_match"],
     )
     await repo.edges_for_symbols(ORG, NS, ["s1", "s2"], direction="callers", with_revision=True)
+    await repo.edges_for_symbols(
+        ORG, NS, ["s1", "s2"], direction="callees", with_revision=True, with_sites=True
+    )
     # The example read: test call sites, a module's own test files first
     await repo.edges_for_symbols(
         ORG, NS, ["s1"], direction="callers", tests_only=True, first_paths=["tests/test_a.py"]
@@ -389,6 +397,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.call_misses_in_paths(ORG, NS, ["f"], {"src/a.py"})
     await repo.ids_defined_outside(ORG, NS, [("pkg.a::f", "s1")], {"src/a.py"})
     await repo.live_call_misses_for_names(ORG, NS, ["f"])
+    await repo.live_miss_paths_for_names(ORG, NS, ["f"], after="src/a.py", limit=25)
     await repo.live_files_for_path(ORG, NS, "src/a.py")
     # A backfill round's reads: a refused path's file rows, the reuse namespace's vectors
     await repo.live_files_for_paths(ORG, NS, ["src/a.py", "src/b.py"])
@@ -822,7 +831,7 @@ def cases() -> list[Case]:
             {
                 "scope": ("none", "globs", "regex"),
                 "path_prefix": (False, True),
-                "token_gate": ("words", "underscores"),
+                "tokens": (2, 1),
             },
         ),
         Case(

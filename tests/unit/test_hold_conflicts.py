@@ -127,6 +127,10 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 "secret_policy": "",
                 "secret_allow_patterns": [],
                 "exclude_authors": ["answer_app"],
+                "bot_threads_exclude": 0,
+                "bot_threads_keep_channels": [],
+                "bot_threads_keep_authors": [],
+                "backfill_days": None,
                 "version": 1,
             }
             for ns, n in keys

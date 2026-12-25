@@ -39,6 +39,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewOutput,
 )
 from server.knowledge.app.assigned_sources import (
+    assign_person_fields,
     handle_knowledge_source_worker_assign,
     handle_knowledge_source_worker_assign_preview,
     worker_assign_audit_subject,
@@ -91,9 +92,12 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
         named.append("secret_policy")
     if input.secret_allow_patterns is not None:
         named.append("secret_allow_patterns")
-    # Whose messages a chat source keeps out of its copies is an admin's choice too.
+    # Whose messages and which threads a chat source keeps out of its copies is an admin's
+    # choice too.
     if input.exclude_authors is not None:
         named.append("exclude_authors")
+    if input.bot_threads is not None:
+        named.append("bot_threads")
     # Which bots read a mirrored source's documents is a namespace admin's choice.
     if input.reads_as is not None:
         named.append("reads_as")
@@ -237,6 +241,9 @@ knowledge_source_worker_assign = Operation(
     required_role=Role.ADMIN,
     audit=True,
     audit_subject=worker_assign_audit_subject,
+    # Binding a worker profile by its digest is a person's act: MCP serves a call that
+    # keeps the digest the source is assigned and refuses one that binds another.
+    person_fields=assign_person_fields,
 )
 # The assignment's checks with no write, no lease and no audit row: a resend only reads
 # again. `replays=False`: the answer is a read under the caller's access now.

@@ -436,14 +436,14 @@ A read of `memory` by a memory id or a key name alone narrows the sort key only 
 namespace, so `FINAL` merges every head of the namespace. The heads behind a set of ids or
 key names can be read in two steps instead: the sort keys of the stored versions that match,
 without `FINAL` (`final_reads.keys_holding` builds that term), then the heads of those keys
-under `FINAL`. With the keys in `PREWHERE`, as in `dedup.canonical_rows_by_ids` and
-`heads_sql` in `server/memory/store/sql.py`, `FINAL` merges only those keys' rows and reads
-the other columns only in the granules they sit in. `heads_sql` serves the `graph_relink`
-worker's reads of a page of rows and the write path's judgement the worker calls on a page
-with candidates. A key's head can carry another id than an older version of that key, so a
-condition on ids is tested again after `FINAL`. A write keeps one `FINAL` read (`final_sql`)
-for its own few rows: two steps measured slower for them in a small namespace, the chain
-read included.
+under `FINAL`. With the keys in `PREWHERE`, as in `dedup.canonical_rows_by_ids`,
+`dedup.superseded_successors` and `heads_sql` in `server/memory/store/sql.py`, `FINAL`
+merges only those keys' rows and reads the other columns only in the granules they sit in.
+`heads_sql` serves the `graph_relink` worker's reads of a page of rows and the write path's
+judgement the worker calls on a page with candidates. A key's head can carry another id than
+an older version of that key, so a condition on ids is tested again after `FINAL`. A write
+keeps one `FINAL` read (`final_sql`) for its own few rows: two steps measured slower for
+them in a small namespace, the chain read included.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an
@@ -711,9 +711,25 @@ answers the filter from the index's posting lists and can drop rows under
 `ORDER BY … LIMIT`; the skip-index read keeps the gain of skipping the granules no posting
 names and reads the rows of the rest.
 
-`memory_embeddings` also names `embedding_hnsw_idx` in that setting, an index no migration
-declares. The setting does nothing unless an operator adds a vector index of that name by
-hand, and then keeps merges from rebuilding its graph, so no migration resets it.
+The lexical leg of code.search and its candidate count turn the direct read on for
+`code_chunks` (`server/code/store/index/search.py`), with `use_skip_indexes_if_final`,
+without which a `FINAL` read uses no skip index and reads every part's `lexemes`, and
+`use_skip_indexes_if_final_exact_mode`: for each range the index keeps, ClickHouse also
+reads the other parts' rows of the same keys, so `FINAL` keeps each key's newest version and
+the lookups decide on it. A key's versions can hold different `lexemes`, since a chunk
+restored after a tombstone is written again with fresh ones, and without exact mode a part
+holding only a newer version that matches no token is skipped, and `FINAL` keeps an older
+one that does. Their lookups name no tokenizer, since ClickHouse 26.8 reads only such a
+lookup from the index. `tests/unit/test_code_text_index.py` compares the rows and counts of
+both with the skip-index read's over versions spread across parts with and without the
+index, a restore with new `lexemes` among them, with more matches than the `LIMIT`, and
+checks that neither serves an older version beside a part that holds only the newer one, as
+both do with exact mode off.
+
+`memory_embeddings` also names `embedding_hnsw_idx` in
+`exclude_materialize_skip_indexes_on_merge`, an index no migration declares. The setting
+does nothing unless an operator adds a vector index of that name by hand, and then keeps
+merges from rebuilding its graph, so no migration resets it.
 
 ## The write → derive loop
 
@@ -2239,17 +2255,17 @@ within an index worker's pass, and a command writes none.
 
 ## Text indexes and lexical search
 
-| Table               | Index                        | Indexed expression      | Tokenizer         | Merged parts                               |
-| ------------------- | ---------------------------- | ----------------------- | ----------------- | ------------------------------------------ |
-| `chunks`            | `content_text`               | `content_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
-| `chunks`            | `context_text`               | `context_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
-| `code_chunks`       | `idx_code_chunks_content_ng` | `lower(content)`        | `ngrams(3)`       | yes                                        |
-| `code_chunks`       | `idx_code_chunks_lexemes`    | `lexemes`               | `splitByNonAlpha` | yes                                        |
-| `conversations`     | `content_text`               | `lowerUTF8(content)`    | `splitByNonAlpha` | yes                                        |
-| `memory_embeddings` | `content_excerpt_text`       | `content_excerpt_lc`    | `splitByNonAlpha` | yes                                        |
-| `memory_embeddings` | `content_excerpt_stem_text`  | `content_excerpt_stem`  | `splitByNonAlpha` | yes                                        |
-| `memory_embeddings` | `content_excerpt_lemma_text` | `content_excerpt_lemma` | `splitByNonAlpha` | yes                                        |
-| `memory_evidence`   | `content_lc_text`            | `content_lc`            | `splitByNonAlpha` | yes                                        |
+| Table               | Index                           | Indexed expression      | Tokenizer         | Merged parts                               |
+| ------------------- | ------------------------------- | ----------------------- | ----------------- | ------------------------------------------ |
+| `chunks`            | `content_text`                  | `content_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `chunks`            | `context_text`                  | `context_lc`            | `splitByNonAlpha` | with `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` on |
+| `code_chunks`       | `idx_code_chunks_content_ng`    | `lower(content)`        | `ngrams(3)`       | yes                                        |
+| `code_chunks`       | `idx_code_chunks_lexeme_tokens` | `lexemes`               | `splitByString`   | yes                                        |
+| `conversations`     | `content_text`                  | `lowerUTF8(content)`    | `splitByNonAlpha` | yes                                        |
+| `memory_embeddings` | `content_excerpt_text`          | `content_excerpt_lc`    | `splitByNonAlpha` | yes                                        |
+| `memory_embeddings` | `content_excerpt_stem_text`     | `content_excerpt_stem`  | `splitByNonAlpha` | yes                                        |
+| `memory_embeddings` | `content_excerpt_lemma_text`    | `content_excerpt_lemma` | `splitByNonAlpha` | yes                                        |
+| `memory_evidence`   | `content_lc_text`               | `content_lc`            | `splitByNonAlpha` | yes                                        |
 
 All nine use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
 
@@ -3449,7 +3465,7 @@ query hashes are unaffected.
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | HTTP or MCP request             | `<op> <request_id>` (for example `memory.search 5f…`)                                                                                                                                                                                                                                                  |
 | Caller-API request (`/v1/me/*`) | `me.<route> <request_id>` in the route, `me <request_id>` before it runs                                                                                                                                                                                                                               |
-| Refresh of a per-process copy   | `polled_copy.<name>`, not the tag of the request that finds the read due                                                                                                                                                                                                                               |
+| Refresh of a per-process copy   | `polled_copy.<name>`, or `namespace_classification.refresh` for an org's classification snapshot, not the tag of the request that finds the read due                                                                                                                                                   |
 | Worker pass                     | `worker.<name>`                                                                                                                                                                                                                                                                                        |
 | Document source's turn          | `worker.<name>.turn st_<id>` for a sync turn, `worker.<name> st_<id>` for a mining leg, else `worker.<name>:<source id>` (`worker.<name>` alone in a turn the request worker starts); empty when mirrored; its [revalidation pass](document-sources.md#revalidation) appends ` knowledge.revalidation` |
 | Readiness check                 | `readiness.<name>`, whichever probe or op evaluates it                                                                                                                                                                                                                                                 |
@@ -3960,8 +3976,9 @@ Postgres authority):
 | the active rows a host's sweeps list                            | the mirrors, checkouts and caches the sweeps keep                                                                                                                                                     |
 | the namespaces the registry or the directory classes restricted | `loom sql-access` refuses a grant whose scope names one                                                                                                                                               |
 
-Other reads keep the cache, except the fact leg's statement and the canonical rows read
-(`dedup.canonical_rows_by_ids`), which turn it off for a reason of their own
+Other reads keep the cache, except the fact leg's statement, the canonical rows read
+(`dedup.canonical_rows_by_ids`) and the read that names a replaced fact's successor
+(`dedup.superseded_successors`), which turn it off for a reason of their own
 ([the fact leg's head test](#the-fact-legs-head-test)). A sequential read is not a decision
 read, so the mirror candidate stream, whose every candidate still passes the permission
 check, keeps what the cache skips. Two registry reads keep it too: the repository counts of

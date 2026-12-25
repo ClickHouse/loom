@@ -23,9 +23,22 @@ from loom_source_worker.loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
 from loom_source_worker.readers import table as table_reader
 from loom_source_worker.readers.table import TableSource, kept_tags
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
-from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
-from loom_source_worker.sync_types import Page, ReaderError, SourceReader
-from table_fakes import BINDING, ORIGIN, PIN, START_MS, Row, Table, document, profile, secret
+from loom_source_worker.sync import PUT_BATCH, SyncLimits, TurnReport, run_turn
+from loom_source_worker.sync_types import ConfirmsAbsence, Page, ReaderError, SourceReader
+from table_fakes import (
+    BINDING,
+    ORIGIN,
+    PIN,
+    READ_GRANT,
+    START_MS,
+    SYSTEM,
+    Row,
+    Table,
+    described,
+    document,
+    profile,
+    secret,
+)
 from turn_fakes import Loom, over_http
 
 _LIMITS = {
@@ -55,12 +68,23 @@ def _ids(pages: list[Page]) -> list[str]:
     return [item.id for listed in pages for item in listed.items]
 
 
-def _rows(count: int, **keys: Any) -> list[Row]:
-    """`count` rows a second apart from START_MS, `row-1` first."""
+def _rows(count: int, *, apart_ms: int = 1000, **keys: Any) -> list[Row]:
+    """`count` rows `apart_ms` apart from START_MS, `row-1` first."""
     return [
-        Row(f"row-{n}", START_MS + n * 1000, body=f"The whole text of row {n}.", **keys)
+        Row(f"row-{n}", START_MS + n * apart_ms, body=f"The whole text of row {n}.", **keys)
         for n in range(1, count + 1)
     ]
+
+
+def _cursors(table: Table, kind: str) -> list[tuple[str, str]]:
+    """The cursor each statement of `kind` was sent: its time and its id."""
+    return [(values["at"], values["id"]) for values in table.of(kind)]
+
+
+# The cursor of a walk's first statement: the last millisecond a `DateTime64(3)` holds.
+_TOP = ("10413791999.999", "")
+# A checkpoint with no walk open whose listing by change starts at the table's start.
+_CHANGES_FROM_START = '{"v":2,"up":[0,""],"down":null,"walked":false}'
 
 
 async def _refused(call: Any) -> str:
@@ -119,9 +143,7 @@ async def _turn(
     """One turn of the engine over the reader class the backend builds for `held`. With
     `http`, its ops reach `loom` through the worker's HTTP client, which writes each as
     the JSON it sends the server."""
-    backend = ServiceBackend(
-        [held], {"table": partial(TableSource, transport=table, resolve=table.resolve)}
-    )
+    backend = ServiceBackend([held], {"table": table.source})
     loom.digest = held.digest
     ops: LoomOps = loom
     if http:
@@ -177,8 +199,8 @@ async def test_a_binding_outside_the_profiles_namespaces_or_items_is_refused_bef
     assert (report.error, report.counts["listed"]) == ("tool_not_allowed", 0)
     assert table.requests == [] and table.resolved == []
 
-    assert _ids(await _pages(whole.reader(BINDING))) == ["row-1", "row-2"]
-    assert _ids(await _pages(split.reader(bound(items=("acme/widgets",))))) == ["row-1", "row-2"]
+    assert _ids(await _pages(whole.reader(BINDING))) == ["row-2", "row-1"]
+    assert _ids(await _pages(split.reader(bound(items=("acme/widgets",))))) == ["row-2", "row-1"]
 
     # A profile says which namespaces it serves, and names its items exactly when it
     # maps a container column.
@@ -207,16 +229,188 @@ async def test_a_session_that_is_not_readonly_2_is_refused(password: Path, reado
     assert await reader.removed("row-1", deadline=_soon()) == "unknown"
     assert set(table.kinds()) == {"readonly"}
 
-    table = Table(_rows(3))
+    table = Table(_rows(3, apart_ms=100_000))
     reader = table.reader(profile(password, page_rows=2))
     await _pages(reader)
     await reader.fetch("row-1", deadline=_soon())
-    assert table.kinds() == ["readonly", "listing", "listing", "count", "body"]
+    assert table.kinds(kit=True) == [
+        "readonly",
+        *("grants", "grants_final", "roles", "columns", "clock", "unique"),
+        *("walk", "walk", "listing", "count", "body"),
+    ]
     asked, *bounded = table.requests
     assert not {*_LIMITS, "max_result_rows"} & set(asked.url.params)
-    for request, most in zip(bounded, ("2", "2", "1", "1"), strict=True):
+    most_rows = ("1000", "1000", "1000", "10000", "1", "1", "2", "2", "2", "1", "1")
+    for request, most in zip(bounded, most_rows, strict=True):
         settings = {name: request.url.params[name] for name in _LIMITS}
         assert (settings, request.url.params["max_result_rows"]) == (_LIMITS, most)
+
+
+async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
+    password: Path,
+) -> None:
+    """Fails when a turn's last commit leaves out the contract its profile declares or
+    what the turn's checks found, when a turn reads past a failed check, or when a
+    failure does not end the turn with the check's code and name the check."""
+    table, loom = Table(_rows(2)), _Held()
+    report = await _turn(loom, table, profile(password), http=True)
+    assert (report.error, report.counts["uploaded"]) == ("", 2)
+    *earlier, last = loom.sent("commit")
+    assert last["table_contract"] == {
+        "contract": 1,
+        "kind": "table",
+        "access": "namespace",
+        "deletion_mode": "snapshot",
+        "permission_lag_s": None,
+        "kit": {"passed": True, "check": "", "detail": ""},
+    }
+    assert all("table_contract" not in commit for commit in earlier)
+
+    written = "GRANT INSERT ON feed.documents TO reader"
+    for change, code, check, detail in (
+        (
+            {"grants": [READ_GRANT, written], "grants_final": [READ_GRANT, written]},
+            "tool_not_allowed",
+            "grants",
+            "the user holds INSERT ON feed.documents; a table source reads with SELECT only",
+        ),
+        ({"described": {"item_id": "String"}}, "mapping_changed", "columns", "title (title) is"),
+        ({"now_ms": START_MS - 600_000}, "protocol", "clock", "the newest updated_at"),
+    ):
+        table, loom = Table(_rows(2)), _Held()
+        for name, value in change.items():
+            setattr(table, name, value)
+        report = await _turn(loom, table, profile(password))
+        assert (report.error, report.counts["listed"], loom.sent("put")) == (code, 0, [])
+        kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+        assert (kit["passed"], kit["check"]) == (False, check)
+        assert kit["detail"].startswith(detail)
+        assert not {"walk", "listing"} & set(table.kinds())
+
+
+def test_a_rows_links_and_facets_are_read_as_a_put_carries_them() -> None:
+    """Fails when a link object or a facet value a put can carry is left out, when one
+    it cannot is sent, when what was left out is not counted, or when a field with no
+    value to send is sent or spends one of the fields a put carries."""
+    link = {"relation": "cites", "target": "https://acme.example.com/a"}
+    assert table_reader.entry_links(json.dumps([link, 7, "x", link])) == ((link, link), 2)
+    many = json.dumps([link] * (table_reader.PUT_LINKS_MAX + 3))
+    assert table_reader.entry_links(many) == ((link,) * table_reader.PUT_LINKS_MAX, 3)
+    for none in (None, ""):
+        assert table_reader.entry_links(none) == ((), 0)
+    long = json.dumps([{"target": "x" * table_reader.LINKS_TEXT_BYTES}])
+    for unread in ("not json", '{"a": 1}', long, 7, "[" * 10_000):
+        assert table_reader.entry_links(unread) == ((), 1)
+
+    assert table_reader.entry_facets(None) == ({}, 0)
+    assert table_reader.entry_facets(["team"]) == ({}, 1)
+    found = {"team": ["core", 3], "region": ["emea"], "bad": "x", "none": []}
+    assert table_reader.entry_facets(found) == ({"team": ("core",), "region": ("emea",)}, 2)
+    wide = {f"f{n}": ["a", "b"] for n in range(table_reader.PUT_FACETS_MAX + 1)}
+    kept, invalid = table_reader.entry_facets({"empty": [], "unsent": [3], **wide})
+    assert (len(kept), invalid) == (table_reader.PUT_FACETS_MAX, 3)
+    assert "f0" in kept and "empty" not in kept
+    most = table_reader.PUT_FACET_VALUES_MAX
+    values = [f"v{n}" for n in range(most + 3)]
+    assert table_reader.entry_facets({"team": ["v0", *values]}) == (
+        {"team": tuple(values[:most])},
+        3,
+    )
+    long = "x" * (table_reader.PUT_FACET_VALUE_CHARS_MAX + 1)
+    named = "n" * (table_reader.PUT_FACET_NAME_CHARS_MAX + 1)
+    assert table_reader.entry_facets({"team": ["core", long], named: ["a", "b"]}) == (
+        {"team": ("core",)},
+        3,
+    )
+
+
+async def test_what_a_put_cannot_send_costs_a_count_and_never_the_turn(password: Path) -> None:
+    """Fails when a link holding NaN, an infinity or an escaped half of a surrogate pair,
+    a `links` text or a facet name or value UTF-8 cannot write, or a column type UTF-8
+    cannot write, reaches a put or a commit, whose JSON cannot hold it, or when what was
+    left out is not counted."""
+    link = {"relation": "cites", "target": "https://acme.example.com/a", "attributes": {}}
+    unsendable = (
+        '{"relation": "cites", "target": "a", "w": NaN}',
+        '{"relation": "cites", "target": "a", "w": -Infinity}',
+        '{"relation": "cites", "target": "a", "w": 1e999}',
+        r'{"relation": "cites", "target": "\ud800"}',
+    )
+    rows = _rows(2)
+    rows[0].links = f"[{json.dumps(link)}, {', '.join(unsendable)}]"
+    rows[0].facets = {"team": ["core", "\ud800"], "\udc00": ["x"]}
+    rows[1].links = "[\ud800]"
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, "links", "facets"), http=True)
+    assert (report.error, report.counts["uploaded"]) == ("", 2)
+    sent = {put["document_id"]: put for put in loom.sent("put")}
+    assert (sent["row-1"]["links"], sent["row-1"]["facets"]) == ([link], {"team": ["core"]})
+    assert "links" not in sent["row-2"]
+    assert (report.counts["links_invalid"], report.counts["facets_invalid"]) == (5, 2)
+
+    # A failed check's text holds the type the origin answered, escaped.
+    table, loom = Table(_rows(1)), _Held()
+    table.described = {"item_id": "String", "title": "Enum8('\x1b\ud800' = 1)"}
+    report = await _turn(loom, table, profile(password), http=True)
+    assert report.error == "mapping_changed"
+    kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+    assert kit["detail"].startswith("title (title) is Enum8('\\x1b\\ud800' = 1); admitted:")
+
+
+@pytest.mark.parametrize("batched", [False, True], ids=["put", "put_batch"])
+async def test_a_turn_sends_each_rows_links_and_facets_and_counts_what_it_left_out(
+    password: Path, batched: bool
+) -> None:
+    """Fails when an upload, by put or in a batch, leaves out a row's links or facets,
+    carries them for a row that has none, or when the entries the worker or the server
+    left out, or the copy's derive did not store, are not counted."""
+    link = {"relation": "cites", "target": "https://acme.example.com/a", "attributes": {}}
+    rows = _rows(3)
+    rows[0].links, rows[0].facets = json.dumps([link, 7]), {"team": ["core", 3]}
+    rows[1].links = "not json"
+    # What the server answers for a row with links: one it did not keep, and what the
+    # copy's derive did not store; a count that does not read is not added.
+    refused = {
+        "links_invalid": 1,
+        "links_refused": {"relation_unknown": 2, "self_link": "1"},
+        "links_capped": 1,
+        "facets_dropped": 2,
+    }
+
+    class _Refusing(_Held):
+        async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
+            answer = await super().put(arguments)
+            return {**answer, **refused} if arguments.get("links") else answer
+
+        async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+            answer = await super().put_batch(arguments, key=key)
+            results = [
+                {**result, **refused} if entry.get("links") else result
+                for entry, result in zip(arguments["entries"], answer["results"], strict=True)
+            ]
+            return {"results": results}
+
+    table, loom = Table(rows), _Refusing()
+    loom.features = [PUT_BATCH] if batched else None
+    report = await _turn(loom, table, profile(password, "links", "facets"), http=True)
+    assert report.error == ""
+    uploads = [
+        *loom.sent("put"),
+        *(entry for call in loom.sent("put_batch") for entry in call["entries"]),
+    ]
+    assert len(loom.sent("put_batch" if batched else "put")) >= 1
+    sent = {one["document_id"]: one for one in uploads}
+    assert (sent["row-1"]["links"], sent["row-1"]["facets"]) == ([link], {"team": ["core"]})
+    assert not {"links", "facets"} & ({*sent["row-2"]} | {*sent["row-3"]})
+    # 1 the worker could not read on each of two rows, and 1 the server refused.
+    assert (report.counts["links_invalid"], report.counts["facets_invalid"]) == (3, 1)
+    counted = loom.sent("commit")[-1]["counts"]
+    assert (counted["links_invalid"], counted["links_capped"], counted["facets_dropped"]) == (
+        3,
+        1,
+        2,
+    )
+    assert counted["links_refused"] == report.counts["links_refused"] == {"relation_unknown": 2}
 
 
 @pytest.mark.parametrize(
@@ -266,47 +460,108 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         page_rows=1,
         deletion_mode="column",
     )
-    reader = table.reader(held, dataclasses.replace(BINDING, items=(item,)))
-    assert _ids(await _pages(reader)) == [hostile, "plain"]
+    binding = dataclasses.replace(BINDING, items=(item,))
+    # The walk alone, then the listing by change alone.
+    assert _ids(await _pages(table.reader(held, binding, pages_per_call=3))) == ["plain", hostile]
+    reader = table.reader(held, binding)
+    assert _ids(await _pages(reader, _CHANGES_FROM_START, full=False)) == [hostile, "plain"]
     assert (await reader.fetch(hostile, deadline=_soon())).text == "The hostile row."
     assert await reader.removed(hostile, deadline=_soon()) == "present"
+    # The engine asks the table about the copies a complete listing did not name.
+    assert isinstance(reader, ConfirmsAbsence)
+    assert await reader.still_held([hostile, "other's"], deadline=_soon()) == {hostile}
 
     by_kind: dict[str, set[str]] = {}
     for kind, statement, values in table.sent:
-        by_kind.setdefault(kind, set()).add(statement)
         assert hostile not in statement and item not in statement and " OR " not in statement
+        if kind in SYSTEM:
+            assert values in ({}, {"db": "feed", "t": "documents"})
+            continue
+        by_kind.setdefault(kind, set()).add(statement)
         if kind != "readonly":
             assert values["item"] == item
     assert {kind: len(texts) for kind, texts in by_kind.items()} == dict.fromkeys(
-        ("readonly", "listing", "body", "marks"), 1
+        ("readonly", "clock", "unique", "walk", "listing", "body", "marks", "held"), 1
     )
-    (listing,) = by_kind["listing"]
+    (walk,), (listing,), (still,) = by_kind["walk"], by_kind["listing"], by_kind["held"]
     # Every column is written with its table, so a column the profile maps is never
     # read as one of the statement's own aliases.
     table_name = "`feed`.`documents`"
-    assert listing == (
+    statement = (
         "SELECT <t>.`item_id` AS id, "
         "toString(toUnixTimestamp64Milli(toDateTime64(<t>.`changed_at`, 3))) AS at, "
         "<t>.`deleted` != 0 AS deleted, <t>.`is_private` != 0 AS private "
         "FROM <t> "
-        "WHERE (<t>.`changed_at`, <t>.`item_id`) > ({at:DateTime64(3)}, {id:String}) "
+        "WHERE (<t>.`changed_at`, <t>.`item_id`) <past> ({at:DateTime64(3)}, {id:String})<since> "
         "AND <t>.`repository` = {item:String} "
         "AND length(<t>.`item_id`) BETWEEN 1 AND {id_bytes:UInt32} "
-        "ORDER BY <t>.`changed_at`, <t>.`item_id` LIMIT {page_rows:UInt32} FORMAT JSON"
+        "ORDER BY <order> LIMIT {page_rows:UInt32} FORMAT JSON"
     ).replace("<t>", table_name)
-    # The listing's cursor is two parameters: a time that reads the same in every time
-    # zone, and the id as ClickHouse reads an escaped value.
-    assert [(values["at"], values["id"]) for values in table.of("listing")] == [
+    ascending = "<t>.`changed_at`, <t>.`item_id`".replace("<t>", table_name)
+    descending = "<t>.`changed_at` DESC, <t>.`item_id` DESC".replace("<t>", table_name)
+    since = " AND <t>.`changed_at` >= toDateTime64(0, 3)".replace("<t>", table_name)
+    assert listing == statement.replace("<past>", ">").replace("<order>", ascending).replace(
+        "<since>", ""
+    )
+    assert walk == statement.replace("<past>", "<").replace("<order>", descending).replace(
+        "<since>", since
+    )
+    # The newest row of each asked id, with its marks.
+    assert still == (
+        "SELECT <t>.`item_id` AS id, <t>.`deleted` != 0 AS deleted, "
+        "<t>.`is_private` != 0 AS private FROM <t> "
+        "WHERE <t>.`item_id` IN ({id_0:String}, {id_1:String}) "
+        "AND <t>.`repository` = {item:String} "
+        "ORDER BY <t>.`changed_at` DESC LIMIT 1 BY <t>.`item_id` FORMAT JSON"
+    ).replace("<t>", table_name)
+    # A cursor is two parameters: a time that reads the same in every time zone, and the
+    # id as ClickHouse reads an escaped value.
+    assert _cursors(table, "walk") == [
+        _TOP,
+        (f"{START_MS // 1000}.001", "plain"),
+        (f"{START_MS // 1000}.000", hostile),
+    ]
+    assert _cursors(table, "listing") == [
         ("0.000", ""),
         (f"{START_MS // 1000}.000", hostile),
         (f"{START_MS // 1000}.001", "plain"),
     ]
-    sent = table.requests[2].url.params["param_id"]
+    sent = table.asked("listing")[1].url.params["param_id"]
     assert sent == "it's \\\\ a\\tid' OR 1 = 1 --"
     # `FINAL` is the profile's to ask.
     final = Table(_rows(1))
     await _pages(final.reader(profile(password, final=True)))
-    assert "FROM `feed`.`documents` FINAL WHERE" in final.sent[1][1]
+    assert "FROM `feed`.`documents` FINAL WHERE" in final.statements("listing")[0]
+
+
+async def test_a_statement_about_unnamed_copies_names_as_many_as_its_url_holds(
+    password: Path,
+) -> None:
+    """Fails when `held_batches` leaves out, repeats or reorders an id, puts more than
+    500 ids in a statement, stops short of 500 short ids, or cuts a batch whose request
+    the HTTP client refuses as too long under the longest item, so the absence check of
+    a large deletion would end the turn or need more statements than the turn has."""
+    item = "\U0001f600" * 2048
+    held = profile(password, "container", items=[item])
+    slashes = [f"{n:02d}".rjust(2048, "\\") for n in range(3)]
+    short = [f"doc-{n:04d}" for n in range(1000)]
+    plain = [f"plain-{n:02d}".ljust(2048, "x") for n in range(16)]
+    ids = [*slashes, *short, *plain]
+    table = Table([Row(one, START_MS, container=item) for one in ids[::2]])
+    reader = table.reader(held, dataclasses.replace(BINDING, items=(item,)))
+    assert isinstance(reader, ConfirmsAbsence)
+
+    batches = list(reader.held_batches(ids))
+
+    # Two ids of escaped backslashes fill a statement's URL, 500 short ids its count,
+    # and 15 plain ids of 2,048 bytes its URL.
+    assert [len(batch) for batch in batches] == [2, 500, 500, 16, 1]
+    assert [one for batch in batches for one in batch] == ids
+    found: set[str] = set()
+    for batch in batches:
+        found |= await reader.still_held(batch, deadline=_soon())
+    assert found == set(ids[::2])
+    assert max(len(request.url.query) for request in table.requests) <= 65_536
 
 
 async def test_the_password_is_read_each_turn_and_sent_in_a_header_only(password: Path) -> None:
@@ -322,7 +577,8 @@ async def test_the_password_is_read_each_turn_and_sent_in_a_header_only(password
     await _pages(source.reader(BINDING))
 
     keys = [request.headers["x-clickhouse-key"] for request in table.requests]
-    assert keys == ["first-password"] * 4 + ["second-password"] * 3
+    # Each turn's first listing runs the contract's six checks before it.
+    assert keys == ["first-password"] * 11 + ["second-password"] * 10
     for request in table.requests:
         assert request.headers["x-clickhouse-user"] == "reader"
         assert "authorization" not in request.headers
@@ -354,9 +610,9 @@ async def test_a_private_row_is_listed_as_gone_unless_the_profile_allows_it(
         0,
     )
     assert sorted(loom.copies) == ["row-1", "row-3"]
-    assert [values["id"] for values in table.of("body")] == ["row-1", "row-3"]
-    (page,) = await _pages(table.reader(profile(password, "private")))
-    assert page.gone == ["row-2", "row-4"]
+    assert [values["id"] for values in table.of("body")] == ["row-3", "row-1"]
+    walked, _ = await _pages(table.reader(profile(password, "private")))
+    assert walked.gone == ["row-4", "row-2"]
     # A read by key refuses the row too: a private row is no document.
     reader = table.reader(profile(password, "private"))
     for hidden in ("row-2", "row-4"):
@@ -368,7 +624,7 @@ async def test_a_private_row_is_listed_as_gone_unless_the_profile_allows_it(
     # A profile that maps no `private` column reads no mark, and lists every row.
     table = Table(rows)
     listed = _ids(await _pages(table.reader(profile(password))))
-    assert listed == ["row-1", "row-2", "row-3", "row-4"]
+    assert listed == ["row-4", "row-3", "row-2", "row-1"]
 
 
 async def _retired_after(password: Path, mark: str) -> None:
@@ -435,9 +691,11 @@ async def test_the_body_read_repeats_the_container_predicate(password: Path) -> 
     assert await _refused(reader.fetch("8", deadline=_soon())) == "protocol"
     assert await reader.removed("8", deadline=_soon()) == "unknown"
     for kind, statement, values in table.sent[1:]:
+        if kind in SYSTEM:
+            continue
         assert "`feed`.`documents`.`repository` = {item:String}" in statement, kind
         assert values["item"] == "acme/widgets"
-    assert table.kinds() == ["readonly", "listing", "count", "body", "body", "marks"]
+    assert table.kinds() == ["readonly", "walk", "listing", "count", "body", "body", "marks"]
 
 
 async def test_a_stale_table_ends_the_turn_and_retires_nothing(
@@ -462,12 +720,12 @@ async def test_a_stale_table_ends_the_turn_and_retires_nothing(
     del table.sent[:]
     report = await _turn(loom, table, held)
     assert (report.error, report.listing, loom.retired) == ("", "complete", ["row-7"])
-    assert table.kinds()[:3] == ["readonly", "stale", "listing"]
-    assert table.sent[1][1].endswith("FROM `feed`.`documents` FORMAT JSON")
+    assert table.kinds()[:3] == ["readonly", "stale", "walk"]
+    assert table.statements("stale")[-1].endswith("FROM `feed`.`documents` FORMAT JSON")
     # A profile that maps no `fresh_until` asks no such statement.
     plain = Table(_rows(1))
     await _pages(plain.reader(profile(password)))
-    assert plain.kinds() == ["readonly", "listing", "count"]
+    assert plain.kinds() == ["readonly", "walk", "listing", "count"]
 
 
 _WHOLE = b'{"meta":[],"data":[{"id":"row-1","at":"1767571201000"}],"rows":1}'
@@ -520,12 +778,12 @@ async def test_a_cut_body_or_an_exception_in_the_body_is_upstream_unavailable(
     followed, or when an origin that asks for a wait is not reported as one, a removal
     check's included."""
     table = Table(_rows(1))
-    table.instead[("listing", 1)] = answer
+    table.instead[("walk", 1)] = answer
     reader = table.reader(profile(password))
     with pytest.raises(ReaderError) as refused:
         await _pages(reader)
     assert refused.value.code == code
-    assert table.kinds() == ["readonly", "listing"]
+    assert table.kinds() == ["readonly", "walk"]
 
     # The same answer to a read by key fails the turn, not the one document.
     table = Table(_rows(1))
@@ -563,9 +821,11 @@ async def test_a_listed_row_without_a_time_or_an_id_ends_the_turn(
     raises anything but a reader's refusal, or when the same answer to a read by key
     costs more than the one document."""
     answer = httpx.Response(200, content=b'{"data":[' + row + b'],"rows":1}')
-    table = Table(_rows(1))
-    table.instead[("listing", 1)] = answer
-    assert await _refused(_pages(table.reader(profile(password)))) == "upstream_unavailable"
+    for kind, checkpoint in (("walk", None), ("listing", _CHANGES_FROM_START)):
+        table = Table(_rows(1))
+        table.instead[(kind, 1)] = answer
+        listing = _pages(table.reader(profile(password)), checkpoint, full=False)
+        assert await _refused(listing) == "upstream_unavailable"
 
     table = Table(_rows(1))
     table.instead[("body", 1)] = answer
@@ -603,7 +863,7 @@ async def test_the_listing_starts_60_seconds_before_the_checkpoint_and_skips_unc
     assert (first.listing, first.counts["uploaded"]) == ("complete", 3)
     # A copy's revision is the row's time when the profile maps no revision column.
     assert loom.copies["newest"] == str(START_MS + 120_000)
-    closed = {"at": START_MS + 120_000, "id": "", "more": False, "whole": False}
+    closed = {"v": 2, "up": [START_MS + 120_000, ""], "down": None, "walked": False}
     assert json.loads(loom.checkpoint) == closed
 
     # A row is written 30 seconds before the newest one, after the listing passed.
@@ -630,63 +890,74 @@ async def test_the_listing_starts_60_seconds_before_the_checkpoint_and_skips_unc
     # A row's own revision column decides when the profile maps one, and an empty one
     # falls back to the row's time.
     table = Table([Row("a", START_MS, revision="sha-1"), Row("b", START_MS + 1)])
-    (page,) = await _pages(table.reader(profile(password, "revision")))
-    assert [item.revision for item in page.items] == ["sha-1", str(START_MS + 1)]
+    walked, _ = await _pages(table.reader(profile(password, "revision")))
+    assert [item.revision for item in walked.items] == [str(START_MS + 1), "sha-1"]
 
 
 async def test_the_cursor_passes_rows_with_equal_update_times_once(password: Path) -> None:
     """Fails when rows that share one update time are listed twice or skipped at a
-    page's edge, when the cursor is the time alone, when a page that does not move
-    the cursor is asked for again without end, or when a row that sorts before the
-    cursor is passed over as if it had been named and its copy is retired."""
+    page's edge, by the walk or by the listing by change, when the cursor is the time
+    alone, when a page that does not move the cursor is asked for again without end, or
+    when a row out of a leg's order is passed over as if it had been named and its copy
+    is retired."""
     rows = [Row(f"row-{n}", START_MS, body=f"Row {n}.") for n in (3, 1, 5, 2, 4)]
     table = Table(rows)
-    pages = await _pages(table.reader(profile(password, page_rows=2)))
-    assert [[item.id for item in page.items] for page in pages] == [
+    held = profile(password, page_rows=2)
+    walked = await _pages(table.reader(held, pages_per_call=3))
+    assert [[item.id for item in page.items] for page in walked] == [
+        ["row-5", "row-4"],
+        ["row-3", "row-2"],
+        ["row-1"],
+    ]
+    stamp = f"{START_MS // 1000}.000"
+    assert _cursors(table, "walk") == [_TOP, (stamp, "row-4"), (stamp, "row-2")]
+    changed = await _pages(table.reader(held), _CHANGES_FROM_START, full=False)
+    assert [[item.id for item in page.items] for page in changed] == [
         ["row-1", "row-2"],
         ["row-3", "row-4"],
         ["row-5"],
     ]
-    stamp = f"{START_MS // 1000}.000"
-    assert [(values["at"], values["id"]) for values in table.of("listing")] == [
-        ("0.000", ""),
-        (stamp, "row-2"),
-        (stamp, "row-4"),
-    ]
-    assert [(page.more, page.complete) for page in pages] == [
+    assert _cursors(table, "listing") == [("0.000", ""), (stamp, "row-2"), (stamp, "row-4")]
+    assert [(page.more, page.complete) for page in changed] == [
         (True, False),
         (True, False),
-        (False, True),
+        (False, False),
     ]
 
     # A table that answers the same rows again, as one whose time column is finer than
     # a millisecond may, ends the turn; a row named twice in one page is listed once.
-    again = [{"id": "row-1", "at": str(START_MS)}, {"id": "row-1", "at": str(START_MS)}]
-    table = Table(rows)
-    for number in (2, 3):
-        table.instead[("listing", number)] = httpx.Response(200, json={"data": again, "rows": 2})
-    reader = table.reader(profile(password, page_rows=2))
-    assert await _refused(_pages(reader)) == "protocol"
-    table = Table(rows)
-    table.instead[("listing", 1)] = httpx.Response(200, json={"data": again, "rows": 2})
-    pages = await _pages(table.reader(profile(password, page_rows=2)))
-    assert _ids(pages) == ["row-1", "row-2", "row-3", "row-4", "row-5"]
-    # A page of the cursor's own row does not move the cursor.
-    stalled = [{"id": "row-2", "at": str(START_MS)}] * 2
-    table = Table(rows)
-    table.instead[("listing", 2)] = httpx.Response(200, json={"data": stalled, "rows": 2})
-    assert await _refused(_pages(table.reader(profile(password, page_rows=2)))) == "protocol"
+    for kind, checkpoint, first, second in (
+        ("walk", None, "row-5", "row-4"),
+        ("listing", _CHANGES_FROM_START, "row-1", "row-2"),
+    ):
+        again = [{"id": first, "at": str(START_MS)}] * 2
+        table = Table(rows)
+        for number in (2, 3):
+            table.instead[(kind, number)] = httpx.Response(200, json={"data": again, "rows": 2})
+        reader = table.reader(held)
+        assert await _refused(_pages(reader, checkpoint, full=False)) == "protocol"
+        table = Table(rows)
+        table.instead[(kind, 1)] = httpx.Response(200, json={"data": again, "rows": 2})
+        pages = await _pages(table.reader(held, pages_per_call=3), checkpoint, full=False)
+        assert _ids(pages)[:2] == [first, second]
+        # A page of the cursor's own row does not move the cursor.
+        stalled = [{"id": second, "at": str(START_MS)}] * 2
+        table = Table(rows)
+        table.instead[(kind, 2)] = httpx.Response(200, json={"data": stalled, "rows": 2})
+        assert await _refused(_pages(table.reader(held), checkpoint, full=False)) == "protocol"
 
-    # A table whose order is not the cursor's, as one whose time column is finer than a
+    # A table whose order is not the leg's, as one whose time column is finer than a
     # millisecond: `a` was written after `b` within one millisecond. No listing names
     # `a`, so the turn ends at it and no copy is retired.
-    unordered = [{"id": "b", "at": str(START_MS)}, {"id": "a", "at": str(START_MS)}]
-    table, loom = Table([Row("a", START_MS), Row("b", START_MS)]), _Held()
-    loom.copies = {"a": "r", "b": "r"}
-    table.instead[("listing", 1)] = httpx.Response(200, json={"data": unordered, "rows": 2})
-    report = await _turn(loom, table, profile(password))
-    assert (report.error, report.listing) == ("protocol", "partial")
-    assert (report.retired, loom.retired, sorted(loom.copies)) == (0, [], ["a", "b"])
+    for kind, unordered in (("walk", ["a", "b"]), ("listing", ["b", "a"])):
+        answer = [{"id": key, "at": str(START_MS)} for key in unordered]
+        table, loom = Table([Row("a", START_MS), Row("b", START_MS)]), _Held()
+        loom.copies = {"a": "r", "b": "r"}
+        loom.checkpoint, loom.full = ("", True) if kind == "walk" else (_CHANGES_FROM_START, False)
+        table.instead[(kind, 1)] = httpx.Response(200, json={"data": answer, "rows": 2})
+        report = await _turn(loom, table, profile(password))
+        assert (report.error, report.listing) == ("protocol", "partial")
+        assert (report.retired, loom.retired, sorted(loom.copies)) == (0, [], ["a", "b"])
 
 
 async def test_an_oversized_or_reserved_tag_is_left_out(
@@ -719,23 +990,61 @@ async def test_an_oversized_or_reserved_tag_is_left_out(
     )
 
 
+async def test_a_row_sends_what_it_declares_it_was_produced_from(password: Path) -> None:
+    """Fails when a profile that maps `labels` or `derived_from_run` does not send what
+    the row declares, an empty array included (content from outside Loom), when one that
+    maps neither sends either, or when a value that is no array of strings costs more
+    than its row."""
+    rows = [
+        Row("a", START_MS, labels=["handbook"], run="run-7"),
+        Row("b", START_MS + 1000, labels=[]),
+        Row("c", START_MS + 2000, labels=["handbook", 7]),
+    ]
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, "labels", "derived_from_run"))
+    puts = {put["document_id"]: put for put in loom.sent("put")}
+    assert (puts["a"]["labels"], puts["a"]["derived_from_run"]) == (["handbook"], "run-7")
+    assert puts["b"]["labels"] == [] and "derived_from_run" not in puts["b"]
+    assert "c" not in puts and report.counts["uploaded"] == 2
+    (_, body, _) = next(sent for sent in table.sent if sent[0] == "body")
+    assert "`read_from` AS labels" in body and "`run_id` AS derived_from_run" in body
+
+    table, loom = Table([Row("a", START_MS, labels=["handbook"], run="run-7")]), _Held()
+    await _turn(loom, table, profile(password))
+    (put,) = loom.sent("put")
+    assert not {"labels", "derived_from_run"} & set(put)
+
+
 @pytest.mark.parametrize(
     "key", ['"' * 2048, "\\" * 2048, "\x01" * 2048, "é" * 1024, "\U0001f600" * 512, "a" * 2048]
 )
-async def test_a_checkpoint_fits_a_commit_for_every_id_a_copy_may_have(
-    password: Path, key: str
-) -> None:
-    """Fails when the cursor after a row whose id is at the bound of a copy's id is
-    longer than the 4096 bytes a commit takes, so the turn that lists the row never
-    commits and the listing never passes it, or when the listing does not go on from
-    that cursor at the row after it."""
-    table = Table([Row(key, START_MS), Row("after", START_MS + 1)])
+async def test_checkpoint_fits_4096_with_longest_ids(password: Path, key: str) -> None:
+    """Fails when the checkpoint of a walk and a listing by change that each stopped
+    after a row whose id is at the bound of a copy's id is longer than the 4096 bytes a
+    commit takes, so the turn that lists them never commits and the listing never
+    passes them, when it drops the walk's id, when two shorter ids are not both kept, or
+    when the calls after it do not name every row once."""
+    other = "z" * 2048
+    table = Table([Row(key, START_MS), Row(other, START_MS + 1)])
     held = profile(password, page_rows=1)
-    first, *rest = await _pages(table.reader(held))
-    assert len(first.checkpoint.encode()) <= 4096 and first.more
-    assert _ids([first, *rest]) == [key, "after"]
-    assert _ids(await _pages(table.reader(held), first.checkpoint)) == ["after"]
-    assert table.of("listing")[-2]["id"] == key
+    (walked,) = await _pages(table.reader(held, pages_per_call=1))
+    assert _ids([walked]) == [other]
+    (changed,) = await _pages(table.reader(held, pages_per_call=1), walked.checkpoint)
+    assert _ids([changed]) == [key] and changed.more
+    assert len(changed.checkpoint.encode()) <= 4096
+    # The listing by change keeps only its time, and starts LOOKBACK_MS before it.
+    cursor = table_reader._decode(changed.checkpoint)
+    assert cursor == table_reader._Cursor(up=(START_MS, ""), down=(START_MS + 1, other))
+    rest = await _pages(table.reader(held), changed.checkpoint)
+    # The walk passes the row the listing by change named, without naming it again.
+    assert _ids(rest) == [key, other]
+    assert _cursors(table, "walk")[-2:] == [
+        (table_reader._stamp(START_MS + 1), other),
+        (table_reader._stamp(START_MS), key),
+    ]
+    # Two ids a commit holds are both kept.
+    both = table_reader._Cursor(up=(START_MS, key[:300]), down=(START_MS + 1, "b" * 300))
+    assert table_reader._decode(table_reader._encode(both)) == both
 
 
 async def test_a_row_with_an_unusable_value_costs_that_row_and_not_the_turn(
@@ -943,9 +1252,9 @@ async def test_a_row_whose_title_link_tag_or_revision_is_not_utf8_fails_alone(
     assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
     assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
     assert (loom.retired, loom.copies.get("row-1")) == ([], stored)
-    (page,) = await _pages(table.reader(held))
+    walked, _ = await _pages(table.reader(held))
     listed = "" if column == "revision" else "sha-1"
-    assert [item.revision for item in page.items] == [listed, "sha-1"]
+    assert [item.revision for item in walked.items] == ["sha-1", listed]
 
 
 @pytest.mark.parametrize("number", [float("nan"), float("inf")])
@@ -962,6 +1271,29 @@ async def test_a_row_whose_rendering_would_write_a_non_finite_number_fails_alone
     assert (report.error, report.listing) == ("", "complete")
     assert (report.counts["failed"], report.counts["uploaded"]) == (1, 1)
     assert [put["document_id"] for put in loom.sent("put")] == ["row-2"]
+
+
+async def test_a_kept_column_the_table_lacks_ends_the_turn_before_any_read(
+    password: Path,
+) -> None:
+    """Fails when a column a field profile keeps, which the table does not have, passes
+    the columns check, so the turn lists and each row's read fails at the table, instead
+    of ending the turn at its start `mapping_changed` with the column named; or when a
+    kept column the table has fails the check."""
+    held = profile(password, fields={"keep": ["item_id", "notes"]})
+    rows = _rows(2, extra={"notes": "A note."})
+    table, loom = Table(rows), _Held()
+    table.described = {name: kind for name, kind in described(held).items() if name != "notes"}
+    report = await _turn(loom, table, held)
+    assert (report.error, report.counts["listed"], loom.sent("put")) == ("mapping_changed", 0, [])
+    kit = loom.sent("commit")[-1]["table_contract"]["kit"]
+    assert (kit["passed"], kit["check"]) == (False, "columns")
+    assert kit["detail"] == "kept column notes is missing"
+    assert table.kinds() == ["readonly"]
+
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, held)
+    assert (report.error, report.listing, report.counts["uploaded"]) == ("", "complete", 2)
 
 
 @pytest.mark.parametrize("keep", [["item_id", "contact-info"], ["item_id", "1st.email"]])
@@ -1094,36 +1426,44 @@ async def test_the_worker_runs_the_table_reader_and_builds_no_transport_before_a
 
 
 async def test_an_outage_mid_listing_resumes_from_the_checkpoint(password: Path) -> None:
-    """Fails when a turn whose third listing page of five answers 503 does not end
-    `upstream_unavailable`, when the turn after it lists again from the first page,
-    when a copy is retired before a listing was read whole, or when the import of
-    every row does not complete."""
-    table, loom, held = Table(_rows(9)), _Held(), profile(password, page_rows=2)
+    """Fails when a turn whose third walk page answers 503 does not end
+    `upstream_unavailable`, when the turn after it walks again from the newest row,
+    when a copy is retired before one turn walked the table whole, or when the import
+    of every row does not complete."""
+    table, loom = Table(_rows(9, apart_ms=100_000)), _Held()
+    held = profile(password, page_rows=2)
     # A copy of a row the table does not hold: only a whole listing may retire it.
     loom.copies["row-0"] = "r"
-    table.instead[("listing", 3)] = httpx.Response(503)
+    table.instead[("walk", 3)] = httpx.Response(503)
 
     first = await _turn(loom, table, held)
     assert (first.error, first.listing) == ("upstream_unavailable", "partial")
     assert (first.counts["uploaded"], first.retired, loom.retired) == (4, 0, [])
-    # The checkpoint holds the id in base64.
-    resumed = {"at": START_MS + 4000, "id": "cm93LTQ=", "more": True, "whole": True}
+    # The checkpoint holds each id in base64: the walk's first row, where the listing
+    # by change starts, and the row the walk stopped after.
+    newest, walked = START_MS + 900_000, START_MS + 600_000
+    resumed = {
+        "v": 2,
+        "up": [newest, "cm93LTk="],
+        "down": [walked, "cm93LTY="],
+        "walked": False,
+    }
     assert json.loads(loom.checkpoint) == resumed
 
     del table.sent[:]
     second = await _turn(loom, table, held)
-    cursors = [(values["at"], values["id"]) for values in table.of("listing")]
-    assert cursors == [
-        (f"{START_MS // 1000 + 4}.000", "row-4"),
-        (f"{START_MS // 1000 + 6}.000", "row-6"),
-        (f"{START_MS // 1000 + 8}.000", "row-8"),
+    assert _cursors(table, "listing") == [(table_reader._stamp(newest), "row-9")]
+    assert _cursors(table, "walk") == [
+        (table_reader._stamp(walked), "row-6"),
+        (table_reader._stamp(START_MS + 400_000), "row-4"),
+        (table_reader._stamp(START_MS + 200_000), "row-2"),
     ]
     assert (second.error, second.counts["uploaded"], second.counts["listed"]) == ("", 5, 5)
     assert sorted(loom.copies) == ["row-0", *(f"row-{n}" for n in range(1, 10))]
-    # The listing that went on from a checkpoint named only its rest: no copy goes.
-    assert (second.retired, loom.retired) == (0, [])
+    # The walk one turn started and a later one ended named only its rest: no copy goes.
+    assert (second.listing, second.retired, loom.retired) == ("complete", 0, [])
 
-    # The next full listing reads the table whole, uploads nothing, and only then is
+    # The next full listing walks the table whole, uploads nothing, and only then is
     # the copy of the absent row retired.
     del table.sent[:]
     third = await _turn(loom, table, held)
@@ -1132,5 +1472,262 @@ async def test_an_outage_mid_listing_resumes_from_the_checkpoint(password: Path)
         9,
         0,
     )
-    assert table.of("listing")[0]["at"] == "0.000" and table.of("body") == []
+    assert table.of("walk")[0]["at"] == _TOP[0] and table.of("body") == []
+    # The table is asked about the one copy the walk did not name, and holds no row of it.
+    assert table.of("held") == [{"id_0": "row-0"}]
     assert loom.retired == ["row-0"]
+
+
+async def test_walk_is_newest_first(password: Path) -> None:
+    """Fails when a full listing names the rows oldest first, when a walk does not go
+    on below the last row it passed, when its first statement starts below the newest
+    time a table may hold, or when the listing by change after it lists again a row the
+    walk's first page named."""
+    table = Table(_rows(5, apart_ms=100_000))
+    pages = await _pages(table.reader(profile(password, page_rows=2)))
+    assert [[item.id for item in page.items] for page in pages] == [
+        ["row-5", "row-4"],
+        ["row-3", "row-2"],
+        ["row-1"],
+        [],
+    ]
+    assert _cursors(table, "walk") == [
+        _TOP,
+        (table_reader._stamp(START_MS + 400_000), "row-4"),
+        (table_reader._stamp(START_MS + 200_000), "row-2"),
+    ]
+    # Once the walk ended, the call lists by change after its first row.
+    assert _cursors(table, "listing") == [(table_reader._stamp(START_MS + 500_000), "row-5")]
+    assert [(page.more, page.complete) for page in pages] == [
+        (True, False),
+        (True, False),
+        (True, False),
+        (False, True),
+    ]
+    assert json.loads(pages[-1].checkpoint) == {
+        "v": 2,
+        "up": [START_MS + 500_000, ""],
+        "down": None,
+        "walked": False,
+    }
+
+
+async def test_a_call_from_any_checkpoint_lists_the_rest_of_the_call(password: Path) -> None:
+    """Fails when a call that goes on from the checkpoint of a page of a full call, over a
+    table nobody wrote in between, names other rows than the pages after that one, or in
+    another order, as a listing by change that started a minute before the walk's first
+    row would: a resumed listing must name what the call it resumes had left."""
+    table, held = Table(_rows(5)), profile(password, page_rows=2)
+    pages = await _pages(table.reader(held))
+    assert [_ids([page]) for page in pages] == [
+        ["row-5", "row-4"],
+        ["row-3", "row-2"],
+        ["row-1"],
+        [],
+    ]
+    for at, page in enumerate(pages[:-1]):
+        rest = await _pages(table.reader(held), page.checkpoint)
+        assert _ids(rest) == _ids(pages[at + 1 :]), at
+
+
+async def test_incremental_leg_catches_edit_during_walk(password: Path) -> None:
+    """Fails when a row edited during a walk that spans calls, before the walk reached
+    its old place, is not listed at its new revision by the next call's listing by
+    change, so no listing names its edit until the next walk, or when that call does
+    not go on with the walk where it stopped."""
+    rows = _rows(6, apart_ms=100_000)
+    table, held = Table(rows), profile(password, page_rows=2)
+    (first,) = await _pages(table.reader(held, pages_per_call=1))
+    assert _ids([first]) == ["row-6", "row-5"] and first.more
+    # Row 2, below the walk's cursor, is edited: its time moves past the walk's start.
+    edited = START_MS + 630_000
+    rows[1].at = edited
+
+    pages = await _pages(table.reader(held), first.checkpoint, full=False)
+    changed, *walked = pages
+    # The listing by change starts after the walk's first row, which it names no more.
+    assert _cursors(table, "listing") == [(table_reader._stamp(START_MS + 600_000), "row-6")]
+    assert [(item.id, item.revision) for item in changed.items] == [("row-2", str(edited))]
+    assert _ids(walked) == ["row-4", "row-3", "row-1"]
+    assert _cursors(table, "walk")[1] == (table_reader._stamp(START_MS + 500_000), "row-5")
+    # The next call lists by change from a minute before the edit.
+    assert json.loads(pages[-1].checkpoint)["up"] == [edited, ""]
+
+
+async def test_a_call_that_goes_on_with_a_walk_names_each_row_once(password: Path) -> None:
+    """Fails when a call that goes on with a walk names again, in the walk, a row its
+    listing by change named, as when the walk stopped within a minute of the table's
+    newest row: the engine would look up and count the row twice. Fails too when the
+    walk does not pass those rows to its end."""
+    table, held = Table(_rows(6)), profile(password, page_rows=2)
+    (first,) = await _pages(table.reader(held, pages_per_call=1))
+    assert _ids([first]) == ["row-6", "row-5"] and first.more
+    # The next call finds no change after row 6 and walks on to row 3. Its listing by
+    # change ended, so the call after it starts that listing a minute before row 6.
+    cut = await _pages(table.reader(held, pages_per_call=2), first.checkpoint, full=False)
+    assert _ids(cut) == ["row-4", "row-3"] and cut[-1].more
+
+    del table.sent[:]
+    pages = await _pages(table.reader(held), cut[-1].checkpoint, full=False)
+    assert _ids(pages) == [f"row-{n}" for n in range(1, 7)]
+    # The walk goes on below row 3 and passes rows 2 and 1 without naming them.
+    assert _cursors(table, "walk") == [
+        (table_reader._stamp(START_MS + 3000), "row-3"),
+        (table_reader._stamp(START_MS + 1000), "row-1"),
+    ]
+    assert json.loads(pages[-1].checkpoint)["down"] is None and not pages[-1].more
+
+
+async def test_walk_spanning_calls_never_complete(password: Path) -> None:
+    """Fails when a walk one call started and a later call ended marks a page
+    complete, so the absence check judges a listing that did not name every row the
+    table held while it ran, or when the call that ends it leaves `more` true."""
+    table, held = Table(_rows(6, apart_ms=100_000)), profile(password, page_rows=2)
+    first = await _pages(table.reader(held, pages_per_call=2))
+    assert [(page.complete, page.more) for page in first] == [(False, True), (False, True)]
+    rest = await _pages(table.reader(held), first[-1].checkpoint)
+    assert _ids(rest) == ["row-2", "row-1"]
+    assert [(page.complete, page.more) for page in rest] == [
+        (False, True),
+        (False, True),
+        (False, False),
+    ]
+    assert json.loads(rest[-1].checkpoint)["down"] is None
+    # A full call after the walk ended starts the next one.
+    again = await _pages(table.reader(held), rest[-1].checkpoint)
+    assert _ids(again)[:2] == ["row-6", "row-5"] and again[-1].complete
+
+
+async def test_walk_in_one_call_complete_after_final_leg(password: Path) -> None:
+    """Fails when a call that started a walk and ended it marks a page complete before
+    it listed by change to the end after it, or when a row edited while the walk ran,
+    before the walk reached its old place, is not named by that call, so the absence
+    check would retire the copy of a row the table holds."""
+    rows = _rows(4, apart_ms=100_000)
+    table, held = Table(rows), profile(password, page_rows=2)
+    listing = table.reader(held).list_since(None, full=True, deadline=_soon())
+    pages = [await anext(listing)]
+    assert _ids(pages) == ["row-4", "row-3"]
+    edited = START_MS + 410_000
+    rows[0].at = edited
+    pages += [page async for page in listing]
+    assert [[item.id for item in page.items] for page in pages] == [
+        ["row-4", "row-3"],
+        ["row-2"],
+        ["row-1"],
+    ]
+    assert pages[2].items[0].revision == str(edited)
+    assert [page.complete for page in pages] == [False, False, True]
+
+
+async def test_a_full_call_goes_on_with_the_listing_by_change_a_walk_left(password: Path) -> None:
+    """Fails when the call whose page bound cut the listing by change after its walk is
+    complete, or when the full call after it walks again, which the same bound cuts at
+    the same place every turn so the full listing never ends; when that call does not
+    end the listing by change with `more` false, or when the full call after it does
+    not start the next walk."""
+    table = Table(_rows(4, apart_ms=100_000))
+    held = profile(password, page_rows=2)
+
+    def write() -> None:
+        # Rows written while the walk runs, more than one page after its first row.
+        table.rows += [Row(f"row-{n}", START_MS + n * 100_000) for n in range(5, 9)]
+
+    table.before[("walk", 2)] = write
+    first = await _pages(table.reader(held, pages_per_call=4))
+    assert table.kinds()[1:] == ["walk", "walk", "walk", "listing"]
+    assert _ids(first) == ["row-4", "row-3", "row-2", "row-1", "row-5", "row-6"]
+    assert [(page.complete, page.more) for page in first][-1] == (False, True)
+    cut = json.loads(first[-1].checkpoint)
+    assert (cut["down"], cut["walked"]) == (None, True)
+
+    del table.sent[:]
+    rest = await _pages(table.reader(held, pages_per_call=4), first[-1].checkpoint)
+    assert "walk" not in table.kinds() and _ids(rest) == ["row-7", "row-8"]
+    assert [(page.complete, page.more) for page in rest] == [(False, True), (False, False)]
+    assert json.loads(rest[-1].checkpoint)["walked"] is False
+
+    del table.sent[:]
+    again = await _pages(table.reader(held, pages_per_call=4), rest[-1].checkpoint)
+    assert _cursors(table, "walk")[0] == _TOP and again[-1].more
+
+
+@pytest.mark.parametrize(
+    ("marks", "allow_private", "retired"),
+    [
+        ({}, False, []),
+        ({"private": 1}, True, []),
+        ({"deleted": 1}, False, ["row-1"]),
+        ({"private": 1}, False, ["row-1"]),
+        ({"private": None}, False, ["row-1"]),
+    ],
+)
+async def test_a_copy_an_edit_moved_past_the_walk_is_kept_unless_marked(
+    password: Path, marks: dict[str, Any], allow_private: bool, retired: list[str]
+) -> None:
+    """Fails when a full turn retires the copy of a row that an edit moved, while the
+    walk ran, above the walk's cursor and to a time before its first row, or keeps it
+    when the edit also marked the row deleted, or private under a profile that does not
+    allow private rows: neither leg names the row, a row the call names twice keeps the
+    snapshot's count, and only the table, asked by id, shows whether the source may
+    still read it."""
+    rows = _rows(4, apart_ms=100_000)
+    held = profile(password, "deleted", "private", page_rows=2, allow_private=allow_private)
+    table, loom = Table(rows), _Held()
+    first = await _turn(loom, table, held)
+    assert (first.listing, len(loom.copies)) == ("complete", 4)
+    assert table.of("held") == []
+
+    def edit() -> None:
+        # A time between row 3's and row 4's, with `marks`.
+        for name, value in {"at": START_MS + 320_000, **marks}.items():
+            setattr(rows[0], name, value)
+        # Row 4, which the walk named, edited too: the listing by change names it again.
+        rows[3].at = START_MS + 450_000
+
+    # Row 1 is edited once the walk's first page named rows 4 and 3.
+    del table.sent[:]
+    table.before[("walk", 2)] = edit
+    second = await _turn(loom, table, held)
+    # Rows 4, 3 and 2, and row 4 again at its new time.
+    assert (second.listing, second.counts["listed"]) == ("complete", 4)
+    assert table.of("held") == [{"id_0": "row-1"}]
+    assert (second.retired, loom.retired) == (len(retired), retired)
+    assert sorted(loom.copies) == [r.id for r in rows if r.id not in retired]
+
+
+async def test_a_row_before_1970_is_not_walked(password: Path) -> None:
+    """Fails when the walk reaches a row whose time is before 1970, which has no
+    milliseconds since 1970 for a cursor to hold, so every walk ends
+    `upstream_unavailable` at the table's oldest rows."""
+    table = Table([Row("old", -86_400_000), *_rows(2)])
+    pages = await _pages(table.reader(profile(password)))
+    assert _ids(pages) == ["row-2", "row-1"] and pages[-1].complete
+
+
+@pytest.mark.parametrize(
+    "checkpoint",
+    [
+        '{"at":1767571204000,"id":"cm93LTQ=","more":true,"whole":true}',
+        '{"at":1767571204000,"id":"","more":false,"whole":false}',
+        '{"v":3,"up":[0,""],"down":null,"walked":false}',
+        '{"v":2,"up":[0,""],"down":null}',
+        '{"v":2,"up":[0,""],"down":null,"walked":false,"more":true}',
+        '{"v":2,"up":[0,""],"down":null,"walked":1}',
+        '{"v":2,"up":[0,"not base64"],"down":null,"walked":false}',
+        '{"v":2,"up":[-1,""],"down":null,"walked":false}',
+        '{"v":2,"up":null,"down":null,"walked":false}',
+        '{"v":2,"up":[0,""],"down":[1],"walked":false}',
+        "[]",
+        "not json",
+        "",
+    ],
+)
+async def test_v1_checkpoint_starts_a_walk(password: Path, checkpoint: str) -> None:
+    """Fails when a checkpoint of the earlier version, finished or not, or one this
+    reader did not write, is read as a cursor instead of starting a walk, by a call
+    that is not full too."""
+    table = Table(_rows(3))
+    pages = await _pages(table.reader(profile(password)), checkpoint, full=False)
+    assert table.kinds()[1] == "walk" and _cursors(table, "walk")[0] == _TOP
+    assert _ids(pages) == ["row-3", "row-2", "row-1"] and pages[-1].complete

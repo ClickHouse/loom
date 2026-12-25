@@ -106,6 +106,12 @@ class ValidationError(LoomServerError):
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
     answers it with `reason` `closure_needs_one_relation`, or `relation_not_transitive`
     with `relation`.
+    `facts.list`, `facts.related` and `facts.traverse` answer it, with `entity_type`, for a
+    type filter that names no accepted entity type (`entity_type_unknown`) or a pending one
+    (`entity_type_pending`); an unanchored `facts.list` answers it with `reason`
+    `entity_type_too_broad` for a type of more than 10,000 entities, or when the read of its
+    entities passes its row cap: add subject, object or entity, or name a subtype (the
+    first cause only).
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
     for a question over 20,000 characters. `delegation.grant` answers it with `reason`
@@ -175,7 +181,9 @@ class ValidationError(LoomServerError):
     `extractor_version_reused` for an extractor id and version given to another rule, and
     for its backport rules `backports_kind` on a source of another kind than `github` and
     `backport_rule_invalid` for a rule a derive would not run as written, its `field`
-    naming the rule and its part, such as `profile.backports[2].title`; an update
+    naming the rule and its part, such as `profile.backports[2].title`, and
+    `worker_source_rule` for a strip rule or an extractor with a key output on a source
+    assigned to a worker subject, whose put stores the text it was sent; an update
     answers `profile_alone` for `profile` sent beside another change than its `dry_run`;
     nothing was written.
     `knowledge.source.worker.put` answers it with `field` `access` and `reason`
@@ -403,8 +411,8 @@ class DerivationRequiredError(ValidationError):
 class DerivationUnknownError(ValidationError):
     """422 VALIDATION_FAILED, reason `derivation_unknown`: `derived_from_run` names no run
     the writer may cite. An unknown run, another org's, one past retention, and another
-    writer's, unless that writer named this one its companion writer and the run recorded
-    a read, share one body, `namespaces: []`."""
+    writer's, unless that writer named this one its companion writer and the run or a run
+    it continues recorded a read, share one body, `namespaces: []`."""
 
     def __init__(self, message: str) -> None:
         super().__init__(message, reason="derivation_unknown", namespaces=[])
@@ -1230,8 +1238,8 @@ class PreconditionFailedError(LoomServerError):
     server of an older release that cannot place holds (`reason:
     "holds_not_in_release"`): it reads and releases holds; a later release places them.
     `namespace.snapshot` answers it for a namespace holding a memory with a label, a
-    removal or a cited run, which a snapshot from this release does not carry (`reason:
-    "labels_not_in_release"`): take the snapshot on a later release.
+    removal or a cited run until every server runs a release that restores them (`reason:
+    "labels_not_in_release"`): take the snapshot once the upgrade is complete.
     `knowledge.legal_hold.update` and `release` answer it with `confirm` and a
     `preview_sha256` that no longer matches what the change lets run (`reason:
     "preview_stale"`, a fresh `would_run`, no hash): show the new counts and preview again.
@@ -2082,8 +2090,9 @@ class OverloadedError(LoomServerError):
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `knowledge.source.update` with `secret_policy` or `secret_allow_patterns`, or a
     `knowledge.source.held` list, while a live replica runs a build that does not screen
-    documents, or with `exclude_authors` while a live replica runs a build that stores no
-    author kinds (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
+    documents, with `exclude_authors` while a live replica runs a build that stores no
+    author kinds, or with `bot_threads` while one runs a build that stores no bot thread
+    rule (`reason: "rollout_incomplete"`, `retry_after_s` 30, the text
     `machines.ROLLOUT_INCOMPLETE`; nothing was written); a `bots.create` that sets
     `companion_writer` or `declares_derivation` while a live replica runs an older build,
     and, once every replica ran this one and an older build serves again, any content
@@ -2092,8 +2101,11 @@ class OverloadedError(LoomServerError):
     stored or served); a `memory.set`, `memory.pin` or `knowledge.upsert` whose label
     names a namespace while a live replica runs a build that does not store labelled rows,
     or whose label drops a namespace for every reader of its target while one does not
-    apply removals (the same reason, retry and text; nothing was written); a
-    `knowledge.source.held` release
+    apply removals, and a `namespace.restore` of a snapshot row that carries such a label
+    (the same reason, retry and text; nothing was written); a `namespace` or
+    `namespace_list` erasure that reaches rows other namespaces hold labelled with an
+    erased name while a live replica runs a build without the step that erases them (the
+    same reason, retry and text; no saga was started); a `knowledge.source.held` release
     or purge while a live replica runs a build whose purge of a document's older versions
     deletes the decision (the same reason, retry and text; nothing was written); a
     `knowledge.source.held` call on a mirrored source whose readers could not be checked
@@ -2124,7 +2136,9 @@ class OverloadedError(LoomServerError):
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of
     an assigned source (`knowledge.source.worker_assign`, `.worker_assign_preview`,
-    `.update`), an assignment or its preview with `access: mirrored`, a
+    `.update`), an assignment or its preview with `access: mirrored`, a push source's
+    assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
+    `webhook.register` with `source.erasure_notice`, a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
     links or aliases before every live replica runs the link writers, a `grants.create`
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or
@@ -2317,6 +2331,10 @@ class BackendUnavailableError(LoomServerError):
     call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    `facts.list`, `facts.related` and `facts.traverse` with a type filter answer it with
+    `reason: "ontology_unread"` or `"entity_types_unread"` and a 10 s wait when the
+    namespace's vocabulary or its entity types could not be read: nothing was filtered,
+    so resend the call.
     `namespace.confirm_ontology` answers it with `reason: "ref_access_unread"` when the
     repository registry or a grant that decides whether the caller reads a stale ref's
     repository could not be read: nothing was written; resend the call.
@@ -2365,7 +2383,11 @@ class BackendUnavailableError(LoomServerError):
     `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
     a grant that decides whether the caller may read or erase a row added from the
     identifier search that the erasure changes could not be read: nothing was stored;
-    resend the call.
+    resend the call. It answers it with the same reason for a `namespace` or
+    `namespace_list` scope, and `collection.delete` does too, when the admin check of a
+    namespace that holds rows labelled with an erased name, the label sets of its derived
+    shadow, or the grant of a namespace one of those sets names could not be read: no
+    erasure was started; resend the call.
     `knowledge.source.held` answers it with `reason: "sealing_unavailable"`, `retryable:
     false` and no retry hint when a held value cannot be opened, because the secret it
     was sealed under is not set on this server: an operator fixes the deployment's
