@@ -70,6 +70,7 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import (
+    answer_defaults,
     attribution_settings,
     capture_switches,
     label_settings,
@@ -375,6 +376,13 @@ def registry_row(
         # An omitted lifecycle field keeps the stored column (`namespace_lifecycle.patch_of`).
         **namespace_lifecycle.stored(existing),
         **namespace_lifecycle.patch_of(input),
+        # An omitted set keeps the stored one; [] clears it.
+        "assistant_default_namespaces": _set_or_stored(
+            answer_defaults.sent(input, input.namespace),
+            existing,
+            "assistant_default_namespaces",
+            [],
+        ),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
@@ -958,6 +966,7 @@ async def handle_namespace_register(
             row.update(opt_out.column())
         refuse_curator_mode(row)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
+        await answer_defaults.admit(row["assistant_default_namespaces"], existing, ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
@@ -1319,6 +1328,7 @@ _GET_COLUMNS = (
     "preferred_namespaces",
     "archived_down_rank_factor",
     "attribution_opt_out",
+    "assistant_default_namespaces",
     "created_at",
     "updated_at",
 )
@@ -1359,6 +1369,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                toString(classification) AS classification,
                archived_on, preferred_namespaces, archived_down_rank_factor,
                attribution_opt_out,
+               assistant_default_namespaces,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1401,6 +1412,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         ),
     )
     admin = await _caller_administers(input.org, input.namespace)
+    defaults = await answer_defaults.served(input.org, answer_defaults.stored_of(row), admin=admin)
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
     return NamespaceGetOutput(
@@ -1465,6 +1477,9 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         archived_on=row.get("archived_on"),
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
+        assistant_default_namespaces=defaults,
+        # A deployment bound every reader of the namespace may see; it names no member.
+        assistant_max_namespaces=int(settings.assistant_max_namespaces),
         attribution_opt_out=attribution_settings.read_back(row) if admin else None,
         label_settings=await label_settings.settings_out(input.org, input.namespace),
         created_at=row["created_at"],
@@ -1474,8 +1489,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
 
 async def _caller_administers(org: str, namespace: str) -> bool:
     """Whether the caller administers the namespace, which shows them its attribution
-    opt-out list; False when that cannot be read. A refusal decides only that field, so
-    it never marks the answer unverified."""
+    opt-out list and its whole default answer set; False when that cannot be read. A
+    refusal decides only those fields, so it never marks the answer unverified."""
     from server.auth.context import current_auth
 
     try:

@@ -250,7 +250,8 @@ class AssistantClient:
         the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`):
         an `AssistantText` for each piece as it is written, then one `AssistantAnswer`.
         `namespaces` names more namespaces to read (one the caller cannot read is left
-        out and counted); `audience` (`user:<id>`, `group:<name>`, `service_account:<id>`
+        out and counted); None reads the namespace's default answer set and [] the
+        namespace alone; `audience` (`user:<id>`, `group:<name>`, `service_account:<id>`
         or `public`) narrows what it reads to what that reader may read too.
         A refusal before the answer starts raises its typed error; a failure once it
         has started (The native assistant failing, the answer limit) raises the same way, after

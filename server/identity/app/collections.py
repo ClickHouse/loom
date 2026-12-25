@@ -33,6 +33,7 @@ from server.identity.api.models_collections import (
 )
 from server.identity.api.models_labels import LabelSettingsOut
 from server.identity.app import (
+    answer_defaults,
     attribution_settings,
     label_settings,
     namespace_lifecycle,
@@ -453,9 +454,12 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         _page_opt_outs(input.org, administered),
     )
     # Read after the gather: `asyncio.gather` types the results of six awaitables at most,
-    # and this read takes the org's one cached label state, so running it apart adds
-    # little wait.
-    label_rules = await _page_label_settings(input.org, authorized)
+    # and the label read takes the org's one cached label state, so running these apart
+    # adds little wait.
+    label_rules, defaults = await asyncio.gather(
+        _page_label_settings(input.org, authorized),
+        _page_answer_defaults(input.org, authorized, administered),
+    )
     entries = [
         _CollectionEntry(
             namespace=ns,
@@ -469,6 +473,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             document_rules=rules.get(ns),
             attribution_opt_out=opt_outs.get(ns),
             label_settings=label_rules.get(ns),
+            assistant_default_namespaces=defaults.get(ns, []),
             **lifecycles.get(ns, {}),
         )
         for ns in page
@@ -528,6 +533,19 @@ async def _page_lifecycles(org: str, namespaces: list[str]) -> dict[str, dict[st
             return await namespace_lifecycle.served_rows(org, namespaces)
     except Exception as e:  # noqa: BLE001 — the list answers without the archive
         degradations.partial("collection.list", "lifecycle_unread", e)
+        return {}
+
+
+async def _page_answer_defaults(
+    org: str, namespaces: list[str], administered: list[str]
+) -> dict[str, list[str]]:
+    """The default answer set of each of the page's collections, as the caller is served
+    it; none when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # a set saved on another replica a moment ago
+            return await answer_defaults.served_rows(org, namespaces, administered)
+    except Exception as e:  # noqa: BLE001 — the list answers without the default answer sets
+        degradations.partial("collection.list", "answer_defaults_unread", e)
         return {}
 
 

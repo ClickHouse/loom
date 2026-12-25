@@ -1628,8 +1628,8 @@ class OverloadedError(LoomServerError):
     repository's documents, a repository documents option with a collection, link rules,
     path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
-    opt-out list (its dry run too), a
+    `preferred_namespaces`, `archived_down_rank_factor`), changes the attribution
+    opt-out list (its dry run too) or changes the default answer set, a
     `namespace.register_ontology` that sends a relation field,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
     worker subject, its preview and a pause, a resume or a `discover_org_wide` change of

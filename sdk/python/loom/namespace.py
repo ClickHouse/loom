@@ -58,6 +58,7 @@ class NamespaceClient:
         link_suggestions: bool | None = None,
         coverage_sweep: bool | None = None,
         document_review: Literal["off", "agent_drafts"] | None = None,
+        assistant_default_namespaces: list[str] | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
 
@@ -100,6 +101,11 @@ class NamespaceClient:
         person's call changes it, and the answer's `document_rules` holds
         the rules as stored. Raises `NotAppliedError` when the server that
         answered stored the row without it.
+
+        `assistant_default_namespaces` — the namespaces an assistant answer
+        here reads, besides this one, when its request names none; [] reads
+        this namespace alone. Each answer reads only those its asker may read.
+        Raises `NotAppliedError` when the server that answered does not keep it.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -129,6 +135,7 @@ class NamespaceClient:
             "link_suggestions": link_suggestions,
             "coverage_sweep": coverage_sweep,
             "document_review": document_review,
+            "assistant_default_namespaces": assistant_default_namespaces,
         }
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)

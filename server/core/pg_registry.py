@@ -116,6 +116,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("preferred_namespaces", "Array(String)"),
     ("archived_down_rank_factor", "Nullable(Float32)"),
     ("attribution_opt_out", "String"),
+    ("assistant_default_namespaces", "Array(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)

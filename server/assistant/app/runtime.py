@@ -486,13 +486,13 @@ async def open_answer(
     answer_reach: reach.Reach | None = None,
 ) -> Ticket:
     """After `authorize` and the caller's rate-limit buckets: the audience's fleet gate,
-    the answer set over `declared` under the request's bound reach `answer_reach`, the
-    org's vector-scan admission, the cost refusals, the answer's slot, its token and its
-    asker line, run before anything streams, so a refused request is an HTTP error and
-    pays for no line. The stream gives the slot back; so does `Ticket.release` on a
-    refusal after this."""
+    the answer set over `declared` (None: the home namespace's default answer set) under
+    the request's bound reach `answer_reach`, the org's vector-scan admission, the cost
+    refusals, the answer's slot, its token and its asker line, run before anything
+    streams, so a refused request is an HTTP error and pays for no line. The stream gives
+    the slot back; so does `Ticket.release` on a refusal after this."""
     await answer_set_app.admit_audience(answer_reach)
-    candidates = answer_set_app.candidates(auth, org, namespace, declared)
+    candidates = await answer_set_app.candidates(auth, org, namespace, declared)
     # The single user's names are gated as its answer token is, as `authorize` gates home.
     gate = _answer_claims(auth, org, candidates) if single_user(auth) else auth
     readable = await answer_set_app.readable(gate, org, candidates)
@@ -743,7 +743,8 @@ async def ask(
     answer_reach: reach.Reach | None = None,
 ) -> Answer:
     """One whole answer, for `assistant.ask`, over the `declared` namespaces besides
-    `namespace` under the request's bound reach `answer_reach`."""
+    `namespace` (None: its default answer set) under the request's bound reach
+    `answer_reach`."""
     kept = admitted_messages(messages)
     await authorize(auth, org, namespace)
     ticket = await open_answer(auth, org, namespace, declared=declared, answer_reach=answer_reach)

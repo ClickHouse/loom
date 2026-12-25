@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
+from server.assistant.api.models import MAX_NAMESPACES, NamespaceName
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.content_tag import CONTENT
 from server.core.input_bounds import ClosedModel
@@ -89,6 +90,17 @@ DownRankFactorField = Annotated[
         description="The factor, 0 to 1, a search with lifecycle down_rank multiplies this "
         "namespace's archived hits by; null uses the server's "
         "search_archived_down_rank_factor.",
+    ),
+]
+# A namespace's default answer set, set by namespace.register and collection.settings_set;
+# a field left out keeps the stored value.
+AnswerDefaultsField = Annotated[
+    list[NamespaceName] | None,
+    Field(
+        max_length=MAX_NAMESPACES,
+        description="Namespaces an answer here reads, besides this one, when its request "
+        "names none; [] reads this namespace only and null keeps the stored set. At most "
+        "assistant_max_namespaces with this one.",
     ),
 ]
 
@@ -349,6 +361,8 @@ class NamespaceRegisterInput(BaseModel):
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    # Changed once every replica runs its migration (503 `OVERLOADED` until then).
+    assistant_default_namespaces: AnswerDefaultsField = None
     # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
     # each written once every replica runs its migration (503 `OVERLOADED` until then).
     attribution_opt_out_add: OptOutAddField = None
@@ -580,6 +594,12 @@ class NamespaceGetOutput(AudienceEcho):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; None
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
+    # The namespaces an answer here reads when its request names none: whole to an admin
+    # of the namespace, else only those the caller reaches; None when not found.
+    assistant_default_namespaces: list[str] | None = None
+    # The most namespaces one answer reads, this one included (the server's
+    # assistant_max_namespaces); None when not found.
+    assistant_max_namespaces: int | None = None
     attribution_opt_out: OptOutReadField = None
     label_settings: LabelSettingsReadField = None
     # When the namespace was first registered (UTC).

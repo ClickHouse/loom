@@ -226,6 +226,7 @@ SITES = {
     "server/identity/store/namespace_census.py::unregistered_live": "patch: the command fails; beside memory",
     "server/identity/store/namespaces.py::account_handle": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::active_kind": "ch_only: the head's writer or reader under Postgres",
+    "server/identity/store/namespaces.py::answer_defaults": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::classifications": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::fetch_row": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::holds_account": "ch_only: the head's writer or reader under Postgres",

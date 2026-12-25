@@ -134,8 +134,9 @@ export interface AskInput {
   /** The earlier turns, oldest first. */
   history?: AssistantTurn[];
   /** More namespaces to read beside `namespace`; one the caller cannot read is left out
-   *  and counted. A server that did not read them throws `NotAppliedError` once the
-   *  answer ends, in place of the answer. */
+   *  and counted. Absent reads the namespace's default answer set, and [] the namespace
+   *  alone. A server that did not read them throws `NotAppliedError` once the answer
+   *  ends, in place of the answer. */
   namespaces?: string[];
   /** The reader the answer is written for (`user:<id>`, `group:<name>`,
    *  `service_account:<id>` or `public`): it reads only what that reader may read too. A

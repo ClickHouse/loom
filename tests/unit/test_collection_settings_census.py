@@ -37,6 +37,7 @@ SHARED_FIELDS: dict[str, str] = {
     "archived_down_rank_factor": "archived_down_rank_factor",
     "attribution_opt_out_add": "attribution_opt_out",
     "attribution_opt_out_remove": "attribution_opt_out",
+    "assistant_default_namespaces": "assistant_default_namespaces",
     **{f: f"label_settings.{f}" for f in LABEL_FIELDS},
 }
 # On both inputs, with no read-back: how the call itself runs.
@@ -47,6 +48,8 @@ NAMESPACE_ONLY: dict[str, str] = {}
 NO_ROW: dict[str, str] = {
     "archived_down_rank_factor": "a search tuning factor set with `loom call`; the dialogs "
     "show the archive date and the replacements, as a source's archive does",
+    "assistant_default_namespaces": "what an answer reads, set with `loom namespace set` or "
+    "an SDK; the dialogs set how a namespace is searched",
 }
 # The `namespace.register` fields before the archive; never extended.
 EARLIER_FIELDS = frozenset(

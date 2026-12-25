@@ -1,7 +1,7 @@
 """A collection's settings: in its directory row its archive (the date it is archived
-from, the namespaces that replace it, the down-rank factor of its hits) and its
-attribution opt-out list (`attribution_settings`); its label settings in their own table
-(`label_settings`)."""
+from, the namespaces that replace it, the down-rank factor of its hits), its default answer
+set (`answer_defaults`) and its attribution opt-out list (`attribution_settings`); its
+label settings in their own table (`label_settings`)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,12 @@ from server.identity.api.models_collections import (
     CollectionSettingsSetInput,
     CollectionSettingsSetOutput,
 )
-from server.identity.app import attribution_settings, label_settings, namespace_lifecycle
+from server.identity.app import (
+    answer_defaults,
+    attribution_settings,
+    label_settings,
+    namespace_lifecycle,
+)
 from server.identity.domain import settings_preview
 from server.identity.store import collections as collections_repo
 from server.identity.store import namespaces as namespaces_repo
@@ -36,6 +41,8 @@ async def handle_collection_settings_set(
     call without the dry run's `preview_sha256`, answers the previews and writes nothing."""
     org, namespace = input.org, input.namespace
     patch = namespace_lifecycle.patch_of(input)
+    if (defaults := answer_defaults.sent(input, namespace)) is not None:
+        patch[answer_defaults.FIELD] = defaults
     sent = attribution_settings.changes(input) or bool(label_settings.sent(input))
     if not patch and not sent and not input.dry_run:
         raise ValidationError("supply at least one collection setting")
@@ -58,7 +65,11 @@ async def handle_collection_settings_set(
         )
         if verdict.dry_run:
             return await _answer(input, row, False, opt_out, labels, verdict)
-        held = namespace_lifecycle.stored(row)
+        await answer_defaults.admit(defaults, row, ch)
+        held = {
+            **namespace_lifecycle.stored(row),
+            answer_defaults.FIELD: answer_defaults.stored_of(row),
+        }
         changed = any(held[key] != value for key, value in patch.items())
         if opt_out is not None:
             patch, changed = {**patch, **opt_out.column()}, True

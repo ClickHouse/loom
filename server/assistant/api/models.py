@@ -39,9 +39,10 @@ class AskOptions(BaseModel):
         max_length=MAX_NAMESPACES,
         description=(
             "Namespaces the answer reads besides the home namespace, in order; `@me` is your "
-            "personal collection. Omitted or [] reads the home namespace only. Names you "
-            "cannot read are left out and counted in namespaces_unread_count; more than "
-            "assistant_max_namespaces, the home namespace included, is refused."
+            "personal collection. Omitted reads the home namespace's default answer set; [] "
+            "reads the home namespace only. Names you cannot read are left out and counted "
+            "in namespaces_unread_count; more than assistant_max_namespaces, the home "
+            "namespace included, is refused."
         ),
     )
 

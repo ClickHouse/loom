@@ -4564,7 +4564,8 @@
           "user_corrections",
           "link_suggestions",
           "coverage_sweep",
-          "document_review"
+          "document_review",
+          "assistant_default_namespaces"
         ],
         "register_category": [
           "name",
