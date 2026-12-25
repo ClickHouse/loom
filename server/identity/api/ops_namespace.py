@@ -121,7 +121,9 @@ from server.identity.app.namespace_membership import (
 from server.identity.app.namespace_ontology import (
     handle_namespace_list_ontology,
     handle_namespace_register_ontology,
-    register_audit_subject,
+)
+from server.identity.app.namespace_ontology import (
+    register_audit_subject as register_ontology_audit_subject,
 )
 from server.identity.app.namespace_rollback import handle_namespace_rollback
 from server.identity.app.namespace_snapshot import (
@@ -515,7 +517,7 @@ namespace_register_ontology = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
-    audit_subject=register_audit_subject,
+    audit_subject=register_ontology_audit_subject,
 )
 
 

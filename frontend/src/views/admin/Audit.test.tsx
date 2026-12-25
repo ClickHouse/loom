@@ -85,7 +85,7 @@ describe("Audit rows", () => {
       rows: [row("alice", "null"), row("bob", '["team"]'), row("carol", "{not json")],
     });
     render(<Audit />);
-    expect(await screen.findAllByText("Created or changed namespace (private)")).toHaveLength(3);
+    expect(await screen.findAllByText("Created or changed namespace")).toHaveLength(3);
     const table = screen.getByRole("table", { name: "Audit events" });
     for (const actor of ["alice", "bob", "carol"]) expect(within(table).getByText(actor)).toBeTruthy();
     // Details holds the event type alone: no subject to print.
@@ -96,7 +96,7 @@ describe("Audit rows", () => {
 
   it("says whether a registration created the namespace, changed its settings or only previewed them", () => {
     const sent = { namespace: "team", visibility: "org" };
-    const preview = "Previewed a change to the settings of namespace team";
+    const preview = "Previewed a registration of namespace team";
     expect(summarize("namespace.register", { ...sent, created: true })).toBe("Created namespace team (org)");
     expect(summarize("namespace.register", { ...sent, created: false })).toBe(
       "Changed the settings of namespace team (org)",
@@ -129,7 +129,8 @@ describe("Audit rows", () => {
     expect(summarize("namespace.register", { namespace: "team", visibility: "org" })).toBe(
       "Created or changed namespace team (org)",
     );
-    expect(summarize("namespace.register", { namespace: "team" })).toBe("Created or changed namespace team (private)");
+    // No visibility sent: a change keeps the stored one, which the row does not hold.
+    expect(summarize("namespace.register", { namespace: "team" })).toBe("Created or changed namespace team");
   });
 
   it("labels an event type it has no sentence for from the type, the type itself in Details", async () => {
@@ -506,7 +507,7 @@ describe("Audit filter", () => {
       rows: [row("alice", "{}"), row("bob", "{}")],
     });
     render(<Audit />);
-    await screen.findAllByText("Created or changed namespace (private)");
+    await screen.findAllByText("Created or changed namespace");
     const bar = document.querySelector<HTMLElement>('search[aria-label="Filter audit events"]');
     expect(bar).toHaveTextContent("2 events");
     expect(within(bar!).getByRole("textbox", { name: "Filter audit events" })).toBeInTheDocument();
@@ -520,7 +521,7 @@ describe("Audit counts over a partial load", () => {
       next_cursor: "c1",
     });
     render(<Audit />);
-    await screen.findAllByText("Created or changed namespace (private)");
+    await screen.findAllByText("Created or changed namespace");
     const bar = document.querySelector<HTMLElement>('search[aria-label="Filter audit events"]');
     expect(bar).toHaveTextContent("2+ events");
     await userEvent.setup().type(screen.getByRole("textbox", { name: "Filter audit events" }), "carol");
@@ -1184,7 +1185,7 @@ describe("Audit: what the loaded rows cover", () => {
       rows: [row("alice", "{}"), row("bob", "{}"), row("bob", "{}")],
     });
     render(<Audit />);
-    await screen.findAllByText("Created or changed namespace (private)");
+    await screen.findAllByText("Created or changed namespace");
     const box = screen.getByRole("textbox", { name: "Filter audit events" });
     expect(box).toHaveAttribute("placeholder", "Filter the loaded events");
     await userEvent.setup().type(box, "alice");

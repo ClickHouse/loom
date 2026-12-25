@@ -57,6 +57,7 @@ from server.observability import audit
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import post_rows
+from tests.unit.ch_fake import RecordingCH
 
 ISSUER = "https://tokens.acme.example/users"
 JWKS = f"{ISSUER}/.well-known/jwks.json"
@@ -863,38 +864,22 @@ def test_an_address_or_a_person_is_held_as_a_hash_keyed_by_the_root_secret_and_b
 REGISTRY_ORG, REGISTERED = "registry-acme", "launch"
 
 
-class _Registry:
-    """The registry row of `REGISTERED` under ClickHouse alone: none until a call
-    registers it."""
-
-    def __init__(self) -> None:
-        self.stored: dict[str, Any] | None = None
-        self.written: list[dict[str, Any]] = []
-
-    async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
-        if self.stored is None or "FROM loom.namespaces" not in sql:
-            return None
-        return dict(self.stored)
-
-    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
-        return []
-
-    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
-        if table == "loom.namespaces":
-            self.written += rows
-            self.stored = dict(rows[-1])
+def _written(registry: RecordingCH) -> list[dict[str, Any]]:
+    return registry.inserted("loom.namespaces")
 
 
 @pytest.fixture
-def registry(monkeypatch: pytest.MonkeyPatch) -> _Registry:
-    """An org where nobody registered `REGISTERED`, called by `ACCOUNT`, who administers
-    the namespaces it registers."""
-    ch = _Registry()
+def registry(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
+    """An org under ClickHouse alone where nobody registered `REGISTERED`, called by
+    `ACCOUNT`, who administers the namespaces it registers. The registry row is read as
+    last written: none until a call registers the name."""
+    ch = RecordingCH(strict=False)
+    ch.on("FROM loom.namespaces", lambda *_: _written(ch)[-1:])
 
     async def is_admin(*_a: Any, **_k: Any) -> bool:
         return True
 
-    monkeypatch.setattr(namespace, "get_client", lambda: ch)
+    ch.install(monkeypatch, "server.identity.app.namespace")
     monkeypatch.setattr(namespace, "resolve_subject", lambda *_a, **_k: ACCOUNT)
     monkeypatch.setattr(namespace, "_is_admin", is_admin)
     return ch
@@ -914,31 +899,31 @@ async def _registration(**fields: Any) -> dict[str, Any]:
 
 
 async def test_a_registration_row_says_whether_the_call_created_the_namespace(
-    registry: _Registry,
+    registry: RecordingCH,
 ) -> None:
     """Fails when the row of a first registration and the row of a change of a registered
-    namespace's settings hold the same subject keys, so a reader of the audit log cannot
+    namespace's settings hold the same `created`, so a reader of the audit log cannot
     tell who created the namespace."""
     first = await _registration(visibility="public")
     assert (first["created"], first["namespace"]) == (True, REGISTERED)
-    assert first["visibility"] == "public" and len(registry.written) == 1
+    assert first["visibility"] == "public" and len(_written(registry)) == 1
     change = await _registration(description="the launch plans")
     assert (change["created"], change["namespace"]) == (False, REGISTERED)
-    assert len(registry.written) == 2
+    assert len(_written(registry)) == 2
     # Both calls wrote the row.
     assert (first["registered"], change["registered"]) == (True, True)
 
 
-async def test_a_dry_run_of_a_new_name_records_no_creation(registry: _Registry) -> None:
+async def test_a_dry_run_of_a_new_name_records_no_creation(registry: RecordingCH) -> None:
     """A dry run writes nothing, so its row names no creation, and the call that then
     registers the name records it."""
     dry = await _registration(dry_run=True)
-    assert (dry["registered"], dry["created"]) == (False, False) and registry.written == []
+    assert (dry["registered"], dry["created"]) == (False, False) and _written(registry) == []
     assert (await _registration())["created"] is True
 
 
 async def test_a_previewed_change_sent_without_its_value_records_that_it_wrote_nothing(
-    registry: _Registry, monkeypatch: pytest.MonkeyPatch
+    registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the row of a call that changes the opt-out list and sends no
     `preview_sha256` reads as a write: the call answers its preview and writes nothing,
@@ -953,7 +938,7 @@ async def test_a_previewed_change_sent_without_its_value_records_that_it_wrote_n
     monkeypatch.setattr(attribution_settings, "plan", one_person_joins)
     row = await _registration(attribution_opt_out_add=[ADDRESS])
     assert (row["dry_run"], row["registered"], row["created"]) == (False, False, False)
-    assert row["attribution_opt_out_add"] == 1 and registry.written == []
+    assert row["attribution_opt_out_add"] == 1 and _written(registry) == []
 
 
 def test_a_registration_row_counts_the_opt_out_people_and_names_none() -> None:

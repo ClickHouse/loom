@@ -20590,9 +20590,10 @@ in ClickHouse as before.
      nothing: a dry run, or a previewed change sent without `preview_sha256`. N-1 answers
      without `created`, whichever the call did, and stores its row without the two keys:
      a client that reads an absent `created` as false takes a creation N-1 served for a
-     change until the upgrade ends. N's dashboard words a `namespace.register` row by
-     them: a preview for `registered` false or an input that holds `dry_run` true, else
-     a creation for `created` true, a change of the namespace's settings for `created`
+     change until the upgrade ends, and on a retry of a key N-1 answered until that
+     stored answer expires (24 hours). N's dashboard words a `namespace.register` row by
+     them: a preview for `registered` false or an input that holds `dry_run` true, else a
+     creation for `created` true, a change of the namespace's settings for `created`
      false, and "Created or changed namespace" for a row without `created`. That last
      wording is every other row N-1 stores, the row of a previewed change sent without
      `preview_sha256` included, though that call wrote nothing. A tab on N-1's bundle
