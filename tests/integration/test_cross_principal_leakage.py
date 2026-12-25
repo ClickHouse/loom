@@ -12694,9 +12694,10 @@ def test_an_indexed_namespace_answers_no_other_principal(
 ) -> None:
     """Fails when a namespace searched through its document vector index tells another
     principal anything: its reader finds the canary through the index; a caller with no
-    role on it gets the answer a namespace that does not exist gives; and a caller of
-    another org that holds a namespace of the same name gets none of its rows and no
-    word of its index."""
+    role on it gets the answer a namespace that does not exist gives, and one whose
+    search fans out over every namespace it reads finds it in no vector leg, skip or
+    applied option; and a caller of another org that holds a namespace of the same name
+    gets none of its rows and no word of its index."""
     from tests.integration import _vector_index
 
     org, other_org = unique_org("leak-idx"), unique_org("leak-idx-other")
@@ -12730,6 +12731,29 @@ def test_an_indexed_namespace_answers_no_other_principal(
         assert refused.json()["detail"]["code"] == absent.json()["detail"]["code"]
         assert "hnsw" not in refused.text and "vector_index" not in refused.text
         assert nonce not in refused.text.replace(text, "")
+
+    # A reader of a neighbouring namespace whose search fans out over every namespace it
+    # reads: the indexed one is in no vector leg, no skip and no applied option.
+    neighbour = f"plain-{uuid.uuid4().hex[:6]}"
+    reader = mint_test_token(org=org, namespaces=[neighbour], roles=["writer"], subject="erin")
+    near = {"org": org, "namespace": neighbour}
+    put = _post(
+        control_plane_url,
+        reader,
+        "knowledge.add",
+        {**near, "source_uri": "doc://n", "content": "minutes of the rowing club"},
+    )
+    assert put.status_code == 200, put.text[:300]
+    fanned = _post(
+        control_plane_url,
+        reader,
+        "knowledge.search",
+        {**near, **search, "namespace_scope": "all_mine", "coverage": "full"},
+    )
+    assert fanned.status_code == 200, fanned.text[:300]
+    legs = [v for leg in fanned.json()["coverage"]["legs"] for v in leg.get("vector") or []]
+    assert neighbour in [v["namespace"] for v in legs], fanned.text[:300]
+    assert ns not in fanned.text and nonce not in fanned.text.replace(text, "")
 
     # Another org with a namespace of the same name: its own rows, by its own method.
     there = {"org": other_org, "namespace": ns}
@@ -23773,6 +23797,8 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     address of another org; or to the namespace's admin reading for a person whose grant
     lacks the class, named in the body or by the audience the token is bound to; or when
     it reaches the ledger rows, read receipts or search traces of those reads. The
+    duplicate list and the source's held items list mask no title: each refuses the admin's
+    request for that person, and the admin's own duplicate list names both titles. The
     controls: the namespace's admin reads the value, for itself and for a person whose
     grant lists the class, and so does a viewer of another org whose source declares no
     class for the same field."""
@@ -23844,16 +23870,24 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
         finally:
             current_auth_var.reset(bound)
         now = datetime.now(UTC).replace(microsecond=0).isoformat()
-        item = {"id": tag, "name": "Ticket", "modifiedTime": now}
+        text = f"Checkout fails for {value} since the last deploy.\n"
+        items = {uri: {"id": tag, "name": "Ticket", "modifiedTime": now}}
+        if classed:
+            # Two copies of one title and one text, a duplicate cluster: the title spells
+            # the value.
+            for n in ("1", "2"):
+                copy = {"id": f"{tag}-{n}", "name": f"Ticket of {value}", "modifiedTime": now}
+                items[f"{uri}/copy-{n}"] = copy
         with pipeline_actor(SYNC_WORKER_ACTOR):
-            assert await source_sync.write_document(
-                src,
-                item,
-                uri,
-                f"Checkout fails for {value} since the last deploy.\n",
-                ingested_format="",
-                extra_metadata={"labels": ["cust-acme"]},
-            )
+            for at_uri, item in items.items():
+                assert await source_sync.write_document(
+                    src,
+                    item,
+                    at_uri,
+                    text,
+                    ingested_format="",
+                    extra_metadata={"labels": ["cust-acme"]},
+                )
 
     # The accounts of u1 and u2, so `user:u1` and `user:u2` name persons of the org.
     seed_namespaces(
@@ -23911,6 +23945,17 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
         assert value in control.json()["content"], control.text[:300]
         assert control.json().get("audience") == body.get("audience"), control.text[:300]
 
+    def duplicates() -> list[dict[str, Any]] | None:
+        r = _past_own_pace(base, admin, "knowledge.dedup_list", at)
+        assert r.status_code == 200, r.text[:300]
+        return list(r.json()["doc_clusters"]) or None
+
+    (cluster,) = wait_until(duplicates, max_wait=30, description="the copies' duplicate cluster")
+    assert sorted(d["source_uri"] for d in cluster["docs"]) == [f"{uri}/copy-1", f"{uri}/copy-2"]
+    assert all(value in d["title"] for d in cluster["docs"]), cluster
+    held = _past_own_pace(base, admin, "knowledge.source.held", {**at, "name": NAME})
+    assert held.status_code == 200, held.text[:300]
+
     viewer = person(org, [ns], "viewer", "jane")
     reader = person(org, [ns, other], "viewer", "reader")
     stranger = person(plain_org, ["*"], "admin", "ops")
@@ -23935,6 +23980,14 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
     assert answers[4].status_code in (403, 404), answers[4].text[:300]
     for narrowed in answers[5:]:
         assert narrowed.json()["audience"] == "user:u1", narrowed.text[:300]
+    # The two reads that name titles and mask none refuse the admin's request for u1.
+    for op, body in (("knowledge.dedup_list", at), ("knowledge.source.held", {**at, "name": NAME})):
+        for token, sent in ((admin, {**body, "audience": "user:u1"}), (admin_for_u1, body)):
+            r = _past_own_pace(base, token, op, sent)
+            assert r.status_code == 403, (op, r.text[:300])
+            assert r.json()["detail"]["reason"] == "field_class_not_granted", (op, r.text[:300])
+            assert value not in r.text.lower(), (op, r.text[:300])
+            answers.append(r)
 
     ids = [r.headers["X-Request-Id"] for r in answers]
 
@@ -23947,12 +24000,14 @@ async def test_a_classed_value_reaches_no_reader_without_its_class_nor_the_reads
             params["ids"] = ids
         return list(ch_client.query(sql, parameters=params).result_rows)
 
-    served = {r.headers["X-Request-Id"] for r in answers if r.status_code == 200}
+    # The served reads and the four refusals each leave a ledger row.
+    awaited = {r.headers["X-Request-Id"] for r in answers if r.status_code == 200}
+    awaited |= {r.headers["X-Request-Id"] for r in answers[7:]}
 
     def ledger() -> list[Any] | None:
         found = rows("loom.agent_events")
         landed = {v for row in found for v in row if isinstance(v, str)}
-        return found if served <= landed else None
+        return found if awaited <= landed else None
 
     recorded = {
         "loom.agent_events": wait_until(ledger, max_wait=30, description="the reads' ledger rows"),

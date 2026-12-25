@@ -12,7 +12,7 @@ rows live in (memory's in `loom.memory_vector_state`, every other class's in
 `loom.chunk_vector_state`), the graph index tables built from it and its narrow coded
 copy.
 
-Pure: no I/O.
+Pure: no I/O; `codes_first_multiplier` reads a live setting.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from types import MappingProxyType
 from typing import Final, Literal, get_args
 
 from server.core.vectors import code_tables
+from server.settings import settings
 
 VectorClass = Literal[
     "documents", "memory", "code", "conversations", "entities", "tracker", "other"
@@ -159,3 +160,24 @@ def class_of(table: str, column: str = "embedding") -> VectorClass:
 def columns_of(cls: VectorClass) -> list[tuple[str, str]]:
     """The (table, column) pairs of a class, its base column first."""
     return [key for key, found in VECTOR_COLUMNS.items() if found == cls]
+
+
+def codes_first_multiplier(cls: VectorClass) -> float:
+    """The shortlist multiplier of a codes-first scan of the class
+    (`vector_codes_first_multiplier_<class>`), read at call time: the settings are live."""
+    match cls:
+        case "documents":
+            return settings.vector_codes_first_multiplier_documents
+        case "memory":
+            return settings.vector_codes_first_multiplier_memory
+        case "code":
+            return settings.vector_codes_first_multiplier_code
+        case "conversations":
+            return settings.vector_codes_first_multiplier_conversations
+        case "entities":
+            return settings.vector_codes_first_multiplier_entities
+        case "tracker":
+            return settings.vector_codes_first_multiplier_tracker
+        case "other":
+            return settings.vector_codes_first_multiplier_other
+    raise ValueError(f"unknown vector class {cls!r}")

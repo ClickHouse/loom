@@ -456,12 +456,38 @@ async def test_a_count_beside_a_page_is_bounded_and_never_fails_it(
     assert stopped.is_set()
 
 
+@pytest.mark.parametrize(
+    ("unheld", "over", "slots"),
+    [
+        # A page of 125 rows reads its 135 candidate keys in three keyed reads, beside the
+        # exact scan, the codes-first scan and the shadows' scan.
+        ({}, {}, 3 + 3),
+        # Removals on a cut namespace form two more groups, which a short page sends to
+        # the rest of their candidates in up to eight keyed reads each.
+        ({"s": ("acme/private",)}, {}, 3 + 16 + 3),
+        # A filter puts every leg in one group, whose short page reads up to eight at once.
+        ({"s": ("acme/private",)}, {"tags": ["policy"]}, 8 + 3),
+    ],
+    ids=["plain", "removals", "filtered"],
+)
 async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
     monkeypatch: pytest.MonkeyPatch,
+    unheld: dict[str, tuple[str, ...]],
+    over: dict[str, Any],
+    slots: int,
 ) -> None:
-    """The cut read asks for a slot for its scan and each keyed read of an index read it
-    sends at once; with no room it is not sent, and the page is served."""
+    """The cut read asks for a slot for each statement it can send at once, by what the
+    request shows before its plan: a scan per scan method, the scan of the readable
+    shadows and the keyed reads of the groups of graph legs it can form; with no room it
+    is not sent, and the page is served."""
+    from server.core import label_scope
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        held = {ns: entries for ns, entries in unheld.items() if ns in targets}
+        return label_scope.LabelScope(targets=tuple(sorted(targets)), unheld=held)
+
     _nothing_withheld(monkeypatch)
+    monkeypatch.setattr(label_scope, "scope", scope)
     rooms: list[int] = []
 
     def no_room(slots: int) -> bool:
@@ -472,12 +498,11 @@ async def test_a_full_pool_sends_no_cut_read_and_serves_the_page(
     ch = RecordingCH(strict=False).on("FROM loom.chunks", [{**_hit("k", "a"), "distance": 0.1}])
     degradations.begin()
     with coverage_tally.collect() as tally:
-        q = dataclasses.replace(_query(audience_withheld=("s",)), top_k=125)
+        q = dataclasses.replace(_query(audience_withheld=("s",), **over), top_k=125)
         page = await search.hybrid_search(q, ch=ch)
     assert [(h.namespace, h.source_uri) for h in page] == [("k", "a")]
     assert [statement.params["nss"] for statement in ch.calls] == [["k"]]
-    # A page of 125 rows reads its 135 candidate keys in three keyed reads.
-    assert rooms == [4] and tally.audience_uncounted
+    assert rooms == [slots] and tally.audience_uncounted
 
 
 def test_the_cut_rows_at_or_nearer_than_the_last_hit_are_counted() -> None:

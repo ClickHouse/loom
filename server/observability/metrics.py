@@ -133,6 +133,8 @@ _org_identity_stale: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_pass_records: Any = None
+_source_hint_events: Any = None
+_source_hint_turns: Any = None
 _source_qualification: Any = None
 _source_clock_lag: Any = None
 _mode_advice: Any = None
@@ -857,7 +859,7 @@ def _init_catalog_instruments(meter: Any) -> None:
     """The instruments of the source card lint, the catalogue's reads, its clocks and its
     mode advice."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
-    global _mode_advice, _source_pass_records
+    global _mode_advice, _source_pass_records, _source_hint_events, _source_hint_turns
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -876,6 +878,17 @@ def _init_catalog_instruments(meter: Any) -> None:
         "source), and unfolded: one per failed fold of a lapsed worker turn into the "
         "listing, whatever the source's record count; a later claim can fold that turn "
         "again, and its counts are lost once the new turn commits",
+        unit="1",
+    )
+    _source_hint_events = meter.create_counter(
+        name="loom.source.hint_events",
+        description="Deliveries to Standard Webhooks push setups, by result (verified, "
+        "refused, duplicate, joined or unavailable)",
+        unit="1",
+    )
+    _source_hint_turns = meter.create_counter(
+        name="loom.source.hint_turns",
+        description="Sync requests a change notification recorded or made full",
         unit="1",
     )
     _source_qualification = meter.create_counter(
@@ -3569,6 +3582,27 @@ def record_source_pass_records(result: str, count: int) -> None:
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_hint_event(result: str) -> None:
+    """Add one delivery to a Standard Webhooks push setup. `result`: verified, refused,
+    duplicate, joined or unavailable. No org, namespace or source. Never raises."""
+    try:
+        if _source_hint_events is not None:
+            _source_hint_events.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_hint_turn() -> None:
+    """Add one sync request a change notification recorded. Never raises."""
+    try:
+        if _source_hint_turns is not None:
+            _source_hint_turns.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
