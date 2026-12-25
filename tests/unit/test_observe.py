@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -87,6 +86,7 @@ async def test_record_single_insert_no_llm_no_embedding(install_ch, monkeypatch)
     row = rows[0]
     assert row["memory_type"] == "episodic"
     assert row["source_trace"] == "observe.record"
+    assert row["capture_demote_days"] is out.capture_demote_days is None
     assert row["expires_at"] is None
     assert row["on_expire"] == row["expire_reason"] == ""
     assert settings.get("async_insert") == 0
@@ -97,11 +97,16 @@ async def test_record_single_insert_no_llm_no_embedding(install_ch, monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("run_id", ["-", "closed-run"])
-async def test_capture_expiry_uses_the_server_interval_at_receipt(install_ch, monkeypatch, run_id):
+@pytest.mark.parametrize("ready", [False, True])
+async def test_capture_is_independent_of_deletion(install_ch, monkeypatch, run_id, ready):
     from server.settings import settings
 
+    async def fleet_at(migration: int) -> bool:
+        assert migration == observe_handlers._CAPTURE_DEMOTION_MIGRATION
+        return ready
+
+    monkeypatch.setattr(observe_handlers, "fleet_at_cached", fleet_at)
     monkeypatch.setattr(settings, "memory_run_complete_expire_days", 3)
-    monkeypatch.setattr(settings, "retention_memory_days", 0)
     ch = install_ch(StubCH())
     answer = await handle_observe_record(
         ObserveRecordInput(
@@ -111,63 +116,14 @@ async def test_capture_expiry_uses_the_server_interval_at_receipt(install_ch, mo
             session_id="tools",
             run_id=run_id,
             tool_name="Read",
-            expire_after_capture=True,
+            demote_after_capture=True,
         )
     )
     assert len(ch.insert_calls) == 1
     row = ch.insert_calls[0][1][0]
-    assert answer.capture_expiry == "demote"
-    assert row["expires_at"] == row["created_at"] + timedelta(days=3)
-    assert row["on_expire"] == "demote"
-    assert row["expire_reason"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("postgres", "deployment_days", "local_days", "expected"),
-    [
-        (False, 30, 0, "table_retention"),
-        (False, 0, 30, "table_retention"),
-        (False, 0, 1, "table_retention"),
-        (False, 0, 0, "demote"),
-        (False, 0, None, "demote"),
-        (True, 30, 30, "demote"),
-    ],
-)
-async def test_capture_keeps_the_table_deletion_schedule(
-    install_ch, monkeypatch, postgres, deployment_days, local_days, expected
-):
-    from server.settings import settings
-
-    ch = install_ch(StubCH())
-
-    async def namespace_row(org, namespace, **kw):
-        from server.core.ch import query_settings
-
-        assert not postgres and not deployment_days
-        assert query_settings()["select_sequential_consistency"] == 1
-        assert (org, namespace, kw["ch"]) == ("org", "team", ch)
-        return {"retention_days": local_days} if local_days is not None else None
-
-    monkeypatch.setattr(observe_handlers, "pg", SimpleNamespace(enabled=lambda: postgres))
-    monkeypatch.setattr(settings, "retention_memory_days", deployment_days)
-    monkeypatch.setattr(observe_handlers.registration, "namespace_row", namespace_row)
-    answer = await handle_observe_record(
-        ObserveRecordInput(
-            org="org",
-            namespace="team",
-            agent="assistant",
-            tool_name="Read",
-            expire_after_capture=True,
-        )
-    )
-    row = ch.insert_calls[0][1][0]
-    assert answer.capture_expiry == expected
-    if expected == "table_retention":
-        assert row["expires_at"] is None
-        assert row["on_expire"] == row["expire_reason"] == ""
-    else:
-        assert row["expires_at"] and row["on_expire"] == "demote"
+    assert row["capture_demote_days"] == answer.capture_demote_days == (3 if ready else None)
+    assert row["expires_at"] is None
+    assert row["on_expire"] == row["expire_reason"] == ""
 
 
 @pytest.mark.asyncio

@@ -240,7 +240,7 @@ export function buildObservation(event, payload, scope) {
     // The session's run (loom-run.mjs opens it on the first prompt), so the
     // observation joins the run ledger without the agent doing anything.
     run_id: sessionRunId(payload.session_id) || "-",
-    ...(retainFor() === "expire" ? { expire_after_capture: true } : {}),
+    ...(retainFor() === "expire" ? { demote_after_capture: true } : {}),
     // Heuristic, zero-token. Server defers embedding/extraction.
     memory_type: "episodic",
     action_type: actionType,

@@ -20,18 +20,16 @@ from __future__ import annotations
 
 import itertools
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import pg
-from server.core.ch import CHClient, get_client, own_write_reads
+from server.auth.machines import fleet_at_cached
+from server.core.ch import get_client
 from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value as _content_sha256
-from server.identity.app import registration
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_observe import (
-    CaptureExpiry,
     ObserveCrystallizeInput,
     ObserveCrystallizeOutput,
     ObserveRecordInput,
@@ -55,6 +53,7 @@ from server.observability import degradations
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
+_CAPTURE_DEMOTION_MIGRATION = 413
 # 16 rows take 16 key fences and one refusal stripe of each scope.
 _ROWS_PER_WRITE = 16
 
@@ -335,30 +334,13 @@ def _narrated(input: ObserveRecordInput, kind: str) -> tuple[str, list[str]]:
     return narrative, _extract_paths(input.tool_input, input.file_paths, narrative)
 
 
-async def _set_capture_expiry(
-    input: ObserveRecordInput, ch: CHClient, row: dict[str, Any], now: datetime
-) -> CaptureExpiry:
-    """A detached hook can arrive after run.complete, or without a run."""
-    if not input.expire_after_capture:
-        return "not_requested"
-
+async def _capture_demote_days(input: ObserveRecordInput) -> int | None:
+    """Schedule only once every live worker can carry the timer."""
     from server.settings import settings
 
-    # A table TTL treats expires_at as a deletion date even with on_expire=demote.
-    if not pg.enabled():
-        if settings.retention_memory_days > 0:
-            return "table_retention"
-        # A newly configured window must be visible on the next capture, even on a replica.
-        with own_write_reads():
-            namespace = await registration.namespace_row(input.org, input.namespace, ch=ch)
-        if namespace and int(namespace.get("retention_days") or 0) > 0:
-            return "table_retention"
-    row.update(
-        expires_at=now + timedelta(days=settings.memory_run_complete_expire_days),
-        on_expire="demote",
-        expire_reason="Observation captured with run retention set to expire",
-    )
-    return "demote"
+    if input.demote_after_capture and await fleet_at_cached(_CAPTURE_DEMOTION_MIGRATION):
+        return max(0, settings.memory_run_complete_expire_days)
+    return None
 
 
 async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutput:
@@ -447,6 +429,9 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     serialized = _json.dumps(value)
     import server.memory.store as memory_repo
 
+    # Keep confidence independent of expires_at. A later table TTL would otherwise
+    # turn this timer into a deletion deadline.
+    days = await _capture_demote_days(input)
     row = memory_repo.build_first_version_row(
         {
             "org": input.org,
@@ -460,6 +445,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
             "value": serialized,
             "value_json": serialized,
             "confidence": 1.0,
+            "capture_demote_days": days,
             "source_trace": "observe.record",
             "actor": writer_actor(),
             "source_class": "observed",
@@ -473,7 +459,6 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         capture_origin=capture_origin(),
     )
 
-    capture_expiry = await _set_capture_expiry(input, ch, row, now_naive)
     await insert_memory_versions([row], ch=ch)
 
     return ObserveRecordOutput(
@@ -487,7 +472,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         has_error=has_error,
         narrative_chars=len(narrative),
         skipped_reason=skipped,
-        capture_expiry=capture_expiry,
+        capture_demote_days=days,
     )
 
 

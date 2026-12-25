@@ -22,6 +22,9 @@ The sweep runs as a worker (`memory_expiry_sweep`) and as an ADMIN op
 expired row is never visible to get/search whatever the sweep's lag —
 the same posture as ClickHouse TTL, whose deletes are lazy too.
 
+A tool observation can be due for a confidence reduction without expiring.
+It stays visible before and after the pass. Its timer never authorizes deletion.
+
 Locks are honoured: tombstone is a `delete`, demote and anonymize are `value`
 writes; a mode that refuses the class leaves the row hidden but untouched,
 counted under `locked_skipped`.
@@ -35,7 +38,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import governance_journal, org_registry, pg
@@ -64,6 +67,8 @@ _LOCK_CLASS: dict[str, str] = {"tombstone": "delete", "demote": "value", "anonym
 
 
 def effective_action(row: Any) -> str:
+    if getattr(row, "capture_demote_days", None) is not None and row.expires_at is None:
+        return "demote"
     a = str(getattr(row, "on_expire", "") or "")
     return a if a in ACTIONS else DEFAULT_ACTION
 
@@ -110,11 +115,18 @@ class ExpiryResult:
         }
 
 
+def _due_at(row: MemoryRow) -> datetime | None:
+    if row.expires_at is not None:
+        return to_naive_utc(row.expires_at)
+    if row.capture_demote_days is None or row.pinned or row.verified_by:
+        return None
+    return to_naive_utc(row.created_at) + timedelta(days=row.capture_demote_days)
+
+
 def _still_expired(head: MemoryRow, now: datetime) -> bool:
-    """Whether the selected head is a live row past its expiry."""
-    if head.tombstoned_at is not None or head.expires_at is None:
-        return False
-    return to_naive_utc(head.expires_at) <= now
+    """Recheck the selected head in case an edit canceled its timer."""
+    due = _due_at(head)
+    return head.tombstoned_at is None and due is not None and due <= now
 
 
 def awaits_delete(row: MemoryRow | Mapping[str, Any]) -> bool:
@@ -137,6 +149,8 @@ def plan(row: Any, *, now: datetime, cfg: ExpiryConfig) -> dict[str, Any]:
     if action == "demote":
         conf = float(getattr(row, "confidence", 1.0) or 0.0)
         new_conf = max(cfg.demote_floor, min(1.0, conf * cfg.demote_factor))
+        if getattr(row, "capture_demote_days", None) is not None and row.expires_at is None:
+            return {"confidence": round(new_conf, 4), "capture_demote_days": None}
         return {
             "expires_at": None,
             "confidence": round(new_conf, 4),
@@ -263,7 +277,7 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
                         "namespace": row.namespace,
                         "agent": row.agent,
                         "action": action,
-                        "expired_at": row.expires_at,
+                        "expired_at": _due_at(row),
                     },
                 )
             )
@@ -294,7 +308,7 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
         try:
             with (
                 governance_journal.not_journalled("memory.expiry_sweep"),
-                # Its writer or a person gave the row its end, and reads hide it already.
+                # The writer scheduled the action. A captured observation can only be demoted.
                 protection.exempt("retention"),
             ):
                 version_rows, mirrors = await _over_unmoved_heads(

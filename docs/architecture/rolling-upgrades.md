@@ -20010,6 +20010,18 @@ in ClickHouse as before.
      `tests/unit/test_record_reads_name_their_class.py` check N's side; the mixed-version
      gate does not check this rule.
 
+829. **A tool observation can lose confidence without a deletion deadline**
+     (`413_capture_demote_days.sql`). A nullable interval on `loom.memory` and
+     `loom.memory_versions` travels through the version view. N schedules it only
+     when every live process has the column. An older worker cannot apply that
+     change, an older Postgres writer can lose the interval, and an older
+     ClickHouse edit can carry it onto new text. N-1 accepts `observe.record`
+     without scheduling the action and returns no `capture_demote_days`. N returns
+     null until the fleet is ready. Check that field before counting a timer as
+     set. On rollback the sweep leaves scheduled demotions pending. Table deletion
+     still uses the configured window. `tests/integration/test_memory_expiry.py`
+     checks both orders of capture and policy changes.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

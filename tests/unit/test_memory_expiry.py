@@ -60,6 +60,30 @@ def test_effective_action_defaults_to_tombstone() -> None:
     assert X.effective_action(_row(on_expire="bogus")) == "tombstone"
 
 
+def test_capture_timer_cannot_delete_or_override_expiry() -> None:
+    from server.memory.store.rows import build_memory_version_row
+
+    capture = _row(memory_type="episodic", expires_at=None, capture_demote_days=7)
+    assert X.effective_action(capture) == "demote"
+    assert not X._still_expired(capture, capture.created_at + timedelta(days=6))
+    assert X._still_expired(capture, capture.created_at + timedelta(days=7))
+    assert not X.awaits_delete(capture)
+    change = X.plan(capture, now=_NOW, cfg=X.ExpiryConfig())
+    assert change == {"confidence": 0.4, "capture_demote_days": None}
+    updated = build_memory_version_row(capture, **change)
+    assert updated["capture_demote_days"] is None and updated["expires_at"] is None
+    assert build_memory_version_row(capture, tags=["ready"])["capture_demote_days"] == 7
+    for edit in (
+        {"expires_at": _NOW},
+        {"expires_at": None},
+        {"pinned": 1},
+        {"verified_by": "person"},
+        {"tombstoned_at": _NOW},
+        {"content_sha256": "changed"},
+    ):
+        assert build_memory_version_row(capture, **edit)["capture_demote_days"] is None
+
+
 def test_plans() -> None:
     cfg = X.ExpiryConfig(demote_factor=0.5, demote_floor=0.05)
     t = X.plan(_row(), now=_NOW, cfg=cfg)
@@ -465,6 +489,7 @@ async def test_the_batch_statement_reads_the_projection_of_its_own_keys() -> Non
     due = probe[probe.index("WHERE ") + len("WHERE ") : probe.index(" LIMIT 1")]
     for term in (
         "expires_at <= now()",
+        "addDays(created_at, capture_demote_days) <= now()",
         "AND NOT (lock_mode",
         "org = {org_filter:String}",
         "namespace = {ns_filter:String}",
@@ -473,12 +498,13 @@ async def test_the_batch_statement_reads_the_projection_of_its_own_keys() -> Non
         assert due.count(term) == 1, term
     key = "org, namespace, agent, user_id, session_id, memory_key"
     holders = f"({key}) IN ( SELECT {key} FROM loom.memory WHERE {due} )"
+    order = "ORDER BY coalesce(expires_at, addDays(created_at, capture_demote_days)) ASC"
     heads = (
         f"({key}) IN ( SELECT {key} FROM loom.memory FINAL WHERE {holders} AND {due} "
-        "ORDER BY expires_at ASC LIMIT {lim:UInt32} )"
+        f"{order} LIMIT {{lim:UInt32}} )"
     )
     assert batch.endswith(
-        f"FROM loom.memory FINAL WHERE {heads} AND {due} ORDER BY expires_at ASC "
+        f"FROM loom.memory FINAL WHERE {heads} AND {due} {order} "
         "LIMIT {lim:UInt32} SETTINGS select_sequential_consistency = 1"
     ), batch
     assert params == {"lim": 7, "org_filter": "o", "ns_filter": "n", "refused": ["held"]}

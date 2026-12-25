@@ -55,66 +55,32 @@ def _wait_hidden(c: httpx.Client, ns: str, key: str) -> None:
     )
 
 
-@pytest.mark.slow
-def test_detached_observation_expires_only_on_request(admin: httpx.Client, ns: str) -> None:
-    def capture(tool: str, **extra) -> dict:
-        r = _post(admin, "observe.record", _ident(ns, tool_name=tool, **extra))
+@pytest.mark.parametrize("days", [1, 30])
+def test_capture_keeps_the_table_window_in_both_orders(
+    admin: httpx.Client, ns: str, days: int
+) -> None:
+    def capture(tool: str, schedule: bool = True) -> dict:
+        data = _ident(ns, tool_name=tool, demote_after_capture=schedule)
+        r = _post(admin, "observe.record", data)
         assert r.status_code == 200, r.text
-        assert r.json()["capture_expiry"] == ("demote" if extra else "not_requested")
-        return _ident(ns, memory_key=r.json()["memory_key"])
+        saved = r.json()
+        assert (saved["capture_demote_days"] is not None) is schedule
+        return _ident(ns, memory_key=saved["memory_key"])
 
-    kept = capture("Read")
-    timed = capture("Bash", expire_after_capture=True)
-    original = _post(admin, "memory.get", timed).json()
-    assert original["found"] and original["expires_at"] and original["on_expire"] == "demote"
-    assert _post(admin, "memory.get", kept).json()["expires_at"] is None
-
-    # Shorten just the timer. The sweep must use the action the capture chose.
-    r = _post(admin, "memory.touch", {**timed, "ttl_seconds": 1})
-    assert r.status_code == 200, r.text
-    _wait_hidden(admin, ns, timed["memory_key"])
-    r = _post(admin, "memory.sweep_expired", {"org": ORG, "namespace": ns})
-    assert r.status_code == 200, r.text
-    assert r.json()["demoted"] == 1 and not r.json()["failures"]
-
-    changed = _post(admin, "memory.get", timed).json()
-    assert changed["found"] and changed["expires_at"] is None
-    assert changed["value"] == original["value"]
-    assert changed["confidence"] < original["confidence"]
-    assert _post(admin, "memory.get", kept).json()["confidence"] == original["confidence"]
-
-
-def _observe_with_retention(admin: httpx.Client, ns: str) -> tuple[dict, dict]:
+    early = capture("Read")
     r = _post(
         admin,
         "namespace.register",
-        {"org": ORG, "namespace": ns, "owner_email": "", "retention_days": 30},
+        {"org": ORG, "namespace": ns, "owner_email": "", "retention_days": days},
     )
     assert r.status_code == 200, r.text
     rule = _post(admin, "namespace.get", {"org": ORG, "namespace": ns}).json()
-    assert rule["retention_days"] == 30
-    r = _post(admin, "observe.record", _ident(ns, tool_name="Read", expire_after_capture=True))
-    assert r.status_code == 200, r.text
-    saved = r.json()
-    row = _post(admin, "memory.get", _ident(ns, memory_key=saved["memory_key"])).json()
-    assert row["found"]
-    return saved, row
-
-
-def test_observation_preserves_configured_retention(admin: httpx.Client, ns: str) -> None:
-    if admin.get("/v1/health").json()["storage_authority"] != "clickhouse":
-        pytest.skip("requires ClickHouse memory tables")
-    saved, row = _observe_with_retention(admin, ns)
-    assert saved["capture_expiry"] == "table_retention"
-    assert row["expires_at"] is None and not row["on_expire"]
-
-
-def test_postgres_observation_uses_the_demotion_timer(admin: httpx.Client, ns: str) -> None:
-    if admin.get("/v1/health").json()["storage_authority"] != "postgres":
-        pytest.skip("requires the Postgres memory authority")
-    saved, row = _observe_with_retention(admin, ns)
-    assert saved["capture_expiry"] == "demote"
-    assert row["expires_at"] and row["on_expire"] == "demote"
+    assert rule["retention_days"] == days
+    for key in (early, capture("Bash"), capture("Edit", False)):
+        row = _post(admin, "memory.get", key).json()
+        # The table's coalesce(expires_at, created_at + N) must use its window
+        # whether it is shorter or longer than the confidence timer.
+        assert row["found"] and row["expires_at"] is None and not row["on_expire"]
 
 
 @pytest.mark.slow

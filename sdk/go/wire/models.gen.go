@@ -22298,28 +22298,28 @@ type ObserveRecordInput struct {
 	ActionType         *string                     `json:"action_type,omitempty"`
 	Metadata           *map[string]json.RawMessage `json:"metadata,omitempty"`
 	ObservedAt         *string                     `json:"observed_at,omitempty"`
-	ExpireAfterCapture *bool                       `json:"expire_after_capture,omitempty"`
+	DemoteAfterCapture *bool                       `json:"demote_after_capture,omitempty"`
 	IncludePerItem     json.RawMessage             `json:"include_per_item,omitempty"`
 }
 
 // ObserveRecordOutput is the response from observe.record.
 type ObserveRecordOutput struct {
-	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored       *bool              `json:"mirrored,omitempty"`
-	Degraded       *[]string          `json:"degraded,omitempty"`
-	Audience       Optional[string]   `json:"audience,omitempty"`
-	MemoryKey      string             `json:"memory_key"`
-	MemoryID       *string            `json:"memory_id,omitempty"`
-	CaptureExpiry  *string            `json:"capture_expiry,omitempty"`
-	Kind           *string            `json:"kind,omitempty"`
-	Tags           *[]string          `json:"tags,omitempty"`
-	FilePaths      *[]string          `json:"file_paths,omitempty"`
-	ContentSHA256  *string            `json:"content_sha256,omitempty"`
-	ToolName       *string            `json:"tool_name,omitempty"`
-	HasError       *bool              `json:"has_error,omitempty"`
-	NarrativeChars *int64             `json:"narrative_chars,omitempty"`
-	SkippedReason  *string            `json:"skipped_reason,omitempty"`
+	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored          *bool              `json:"mirrored,omitempty"`
+	Degraded          *[]string          `json:"degraded,omitempty"`
+	Audience          Optional[string]   `json:"audience,omitempty"`
+	MemoryKey         string             `json:"memory_key"`
+	MemoryID          *string            `json:"memory_id,omitempty"`
+	CaptureDemoteDays Optional[int64]    `json:"capture_demote_days,omitempty"`
+	Kind              *string            `json:"kind,omitempty"`
+	Tags              *[]string          `json:"tags,omitempty"`
+	FilePaths         *[]string          `json:"file_paths,omitempty"`
+	ContentSHA256     *string            `json:"content_sha256,omitempty"`
+	ToolName          *string            `json:"tool_name,omitempty"`
+	HasError          *bool              `json:"has_error,omitempty"`
+	NarrativeChars    *int64             `json:"narrative_chars,omitempty"`
+	SkippedReason     *string            `json:"skipped_reason,omitempty"`
 }
 
 // OntologyDerivedRule is a model used by Loom operations.

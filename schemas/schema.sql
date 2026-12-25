@@ -5024,6 +5024,7 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `pinned_by` LowCardinality(String) DEFAULT '',
     `verified_via` LowCardinality(String) DEFAULT '',
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
+    `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -6159,6 +6160,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `pinned_by` LowCardinality(String) DEFAULT '',
     `verified_via` LowCardinality(String) DEFAULT '',
     `confirmed_at` Nullable(DateTime) DEFAULT NULL,
+    `capture_demote_days` Nullable(UInt32) DEFAULT NULL,
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
@@ -10615,7 +10617,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `derived_from_run` String,
     `pinned_by` LowCardinality(String),
     `verified_via` LowCardinality(String),
-    `confirmed_at` Nullable(DateTime)
+    `confirmed_at` Nullable(DateTime),
+    `capture_demote_days` Nullable(UInt32)
 )
 AS SELECT
     org,
@@ -10693,7 +10696,8 @@ AS SELECT
     derived_from_run,
     pinned_by,
     verified_via,
-    confirmed_at
+    confirmed_at,
+    capture_demote_days
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

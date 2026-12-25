@@ -27,8 +27,8 @@ test("only explicit run expiry requests expiry at observation capture", async ()
   for (const mode of ["", "keep", "demote", "invalid", " EXPIRE "]) {
     await withEnv({ LOOM_PLUGIN_RUN_RETAIN: mode }, () => {
       const body = buildObservation("PostToolUse", { tool_name: "Read" }, scope);
-      if (mode === " EXPIRE ") assert.equal(body.expire_after_capture, true);
-      else assert.ok(!("expire_after_capture" in body));
+      if (mode === " EXPIRE ") assert.equal(body.demote_after_capture, true);
+      else assert.ok(!("demote_after_capture" in body));
     });
   }
 });

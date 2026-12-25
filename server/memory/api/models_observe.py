@@ -10,7 +10,7 @@ lifecycle is tag-driven (`observation` → `crystallize:ready` →
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from pydantic import BaseModel, Field
 
@@ -62,16 +62,13 @@ class ObserveRecordInput(PerItemInput, AudienceInput):
     # The moment the tool ran, so a capture posted later is dated when it
     # happened. Read only when `observation_date` is absent.
     observed_at: str = Field(default="", max_length=64)
-    expire_after_capture: bool = Field(
+    demote_after_capture: bool = Field(
         default=False,
         description=(
-            "Request demotion after the run expiry interval from receipt unless a memory "
-            "deletion window applies, even without a run."
+            "Lower the observation's confidence once after the run expiry interval from receipt, "
+            "even without a run. This leaves the deletion schedule unchanged."
         ),
     )
-
-
-CaptureExpiry = Literal["not_requested", "demote", "table_retention"]
 
 
 class ObserveRecordOutput(AudienceEcho):
@@ -79,11 +76,10 @@ class ObserveRecordOutput(AudienceEcho):
     # same call gets the same key.
     memory_key: str
     memory_id: str = ""
-    capture_expiry: CaptureExpiry = Field(
-        default="not_requested",
+    capture_demote_days: int | None = Field(
+        default=None,
         description=(
-            "For expire_after_capture, demote sets a timer to lower confidence and "
-            "table_retention keeps the existing deletion schedule without a separate timer."
+            "Days from receipt to a single confidence reduction. Null when none is scheduled."
         ),
     )
     # file_edit / command_run / error / web_fetch / file_read / tool_use.

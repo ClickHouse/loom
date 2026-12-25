@@ -29,16 +29,15 @@ A row leaves the served set only when:
 - **the owner or operator configured one**: see [configured retention](#configured-retention).
 
 With `LOOM_PLUGIN_RUN_RETAIN=expire`, the coding plugins request
-`expire_after_capture` on each `observe.record`. Read `capture_expiry` in the reply.
+`demote_after_capture` on each `observe.record`, even after the run closes or without
+a run. The reply's `capture_demote_days` gives the interval from receipt
+(`LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS`, 7 by default). Null means no timer. Wait for
+every server and worker to upgrade before relying on it.
 
-- `demote` sets a timer from receipt, even after the run closes or without a run.
-  After `LOOM_MEMORY_RUN_COMPLETE_EXPIRE_DAYS` (7 by default), the expiry sweep
-  lowers confidence and clears the timer.
-- `table_retention` leaves the timer unset. With a ClickHouse memory deletion window
-  at the namespace or deployment level, a timer would change the
-  deletion date. The existing schedule still applies. Under the Postgres authority
-  there is no memory table TTL.
-- `not_requested` leaves ordinary retention in place.
+The expiry sweep lowers confidence once. The observation remains readable. An edit to
+the text, a pin, verification or an explicit change to expiry cancels the timer. It
+never sets `expires_at`, so a [table deletion window](#configured-retention) keeps its
+own deadline even if an admin changes the window after capture.
 
 `run.complete`'s `retain` removes nothing. `demote` lowers the confidence of the run's
 rows; `expire` gives them an expiry with `on_expire=demote`, so a row is hidden from when

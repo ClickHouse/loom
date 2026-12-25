@@ -16740,9 +16740,9 @@ fn observe_record() {
         "observe.record:memory_id"
     );
     assert_eq!(
-        encoded["capture_expiry"],
-        serde_json::from_str::<serde_json::Value>("\"not_requested\"").unwrap(),
-        "observe.record:capture_expiry"
+        encoded["capture_demote_days"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "observe.record:capture_demote_days"
     );
     assert_eq!(
         encoded["kind"],

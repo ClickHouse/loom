@@ -510,6 +510,7 @@ def test_the_journal_files() -> None:
         "410_write_trace.sql",
         "411_writer_proposals.sql",
         "412_record_turn_source_class.sql",
+        "413_capture_demote_days.sql",
     ]
 
 
