@@ -123,6 +123,7 @@ class LoomMemoryStore:
                 content,
                 memory_type=self._memory_type,
                 tags=tags or None,
+                wait_for_verdict=True,  # a search right after the add finds the memory
             )
 
     async def search(

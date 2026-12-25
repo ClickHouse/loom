@@ -1497,7 +1497,7 @@ closes with the agent. For parallel store calls, run the graph with `ainvoke`, u
 | LangGraph                                    | Loom                                                                                                                           |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | namespace `("users", "alice")` + key `prefs` | memory key `lg/users/alice/prefs`, tags `lg:users` and `lg:users/alice` (one per prefix, so a prefix search is one tag filter) |
-| `put(value)`                                 | `memory.set`; the JSON object is the memory's value                                                                            |
+| `put(value)`                                 | `memory.set` with `wait_for_verdict`, so a search right after it finds the item; the JSON object is the memory's value         |
 | `put(..., index=False)`                      | `memory_type="episodic"`: kept, not ranked                                                                                     |
 | `put(..., ttl=minutes)`                      | `ttl_seconds`                                                                                                                  |
 | `search(query=…)`                            | `memory.search`, then one `memory.bulk_get` for the values; `SearchItem.score` is the similarity                               |
