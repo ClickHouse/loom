@@ -139,6 +139,29 @@ def test_the_reader_block_prints_a_decisions_open_check_flags_under_its_paragrap
     assert "Check the " not in reader_block([_hit(**CONFIRMED, check_flags=reviewed)])[0]
 
 
+def test_a_loom_search_whose_only_fence_is_a_check_line_says_what_the_markers_mean() -> None:
+    """A `derived` meeting decision prints no copied text, but its open check line fences
+    the flag's words and suggested term in the reader block: the loom_search text prints
+    the sentence that says what the markers mean once, before the hits
+    (`mcp_tools._fence_note`), since the reading rule leaves that sentence to it."""
+    from server.memory.app.ask.reader_render import reader_block, reader_instructions
+    from server.transport.mcp_tools import search_answer
+
+    hit = _hit(**UNCONFIRMED, source_class="derived", check_flags=_FLAGS)
+    block, fenced = reader_block([hit])
+    assert fenced
+    memory = {
+        "results": [hit],
+        "reader_block": block,
+        "reader_instructions": reader_instructions(fenced=fenced),
+    }
+    payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+    text = search_answer(payload, {"query": "q"}, "eng")["content"][0]["text"]
+    note, marker = prompt_fence.UNTRUSTED_NOTE, prompt_fence.DATA_FENCE_MARK.search(text)
+    assert text.count(note) == 1 and marker is not None
+    assert text.index(note) < text.index("Memory hits:") < marker.start()
+
+
 def test_the_reader_block_and_the_cli_label_an_unconfirmed_chat_decision() -> None:
     from server.cli.shell import _hit_label
     from server.memory.app.ask.reader_render import reader_block

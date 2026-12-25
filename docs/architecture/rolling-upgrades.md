@@ -19467,7 +19467,8 @@ in ClickHouse as before.
      and the term it suggests on a row of any class, and the decision text a mark's note
      quotes, and names a copied document's `source_class` on each `document_marks[]` row;
      N's `reader_block` fences a check line's words and suggested term, and a copied hit's
-     type. A decision's `line` on N's `code.why`, `code.catch_up` and `code.review_brief`
+     type, and N's `loom_search` prints the sentence that says what the markers mean
+     whenever its reader block fences text. A decision's `line` on N's `code.why`, `code.catch_up` and `code.review_brief`
      fences them too and is cut to fit with them. N-1
      serves those unfenced. A coding plugin's file hook compares a row's printed line to
      leave out a line it already gave, so the first read from N after one from N-1 prints

@@ -1797,12 +1797,13 @@ def _fence_note(
     notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row or a facet count's values (`fenced_lines`), or a memory or knowledge
-    hit or private note (`notes`) it fences (`_copied`); none otherwise. The reader block
-    (`memory`'s) prints every memory hit, the plain lines the first `top_k`."""
+    a live hit or row or a facet count's values (`fenced_lines`), a memory or knowledge hit
+    or private note (`notes`) it fences (`_copied`), or the reader block (`memory`'s) when
+    it fences any text, as its check lines do on a hit of any class; none otherwise. The
+    reader block prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
-    fenced = bool(fenced_lines) or any(_copied(h) for h in printed)
+    fenced = bool(fenced_lines) or prompt_fence.has_fence(block) or any(_copied(h) for h in printed)
     return [prompt_fence.UNTRUSTED_NOTE] if fenced else []
 
 

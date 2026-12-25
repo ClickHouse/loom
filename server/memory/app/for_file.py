@@ -789,9 +789,10 @@ class _Opening:
         return [line for line in (code_change.compared(self.states), legend) if line]
 
     def note(self) -> list[str]:
-        """The line after the rows when one fences its text (`prompt_fence.UNTRUSTED_NOTE`).
-        It follows them and leads none: a file hook that leaves out a line it was given may
-        take the line after the header that is no row for what was compared."""
+        """The line after the rows when one's lines fence text, a copied row's text or only
+        a check line's words and suggested term (`prompt_fence.UNTRUSTED_NOTE`). It follows
+        them and leads none: a file hook that leaves out a line it was given may take the
+        line after the header that is no row for what was compared."""
         return [prompt_fence.UNTRUSTED_NOTE] if self.fenced else []
 
     def chars(self) -> int:

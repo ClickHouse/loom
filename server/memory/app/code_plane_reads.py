@@ -320,8 +320,8 @@ async def decisions_for_paths(
     `code_changed_since` the commit of that state, `code_rev` the commit the link in that
     state was anchored at, `code_moved` its relocated links and `links` its links on every
     path, `found_on` the paths whose read returned it, in the order given, `line` (the
-    pre-edit block's line, the value cut, fitted to `DECISION_LINE_CHARS` for any row whose
-    lines fence text, `for_file.listing_line`) and `text` (the value as that read holds it:
+    pre-edit block's line, the value cut, fitted to `DECISION_LINE_CHARS` whenever it fences
+    text, `for_file.listing_line`) and `text` (the value as that read holds it:
     cut at its ceiling when `value_truncated`). Each path's read keeps its
     top PER_PATH_ROWS rows. `narrowed`, and nothing read (no grant, memory row or link),
     for a request narrowed to one user or session or whose scope does not resolve: the
