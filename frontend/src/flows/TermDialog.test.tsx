@@ -579,7 +579,8 @@ describe("TermDialog", () => {
     });
 
     // Fails if a change the digest covers but the table leaves out (refs the reader cannot
-    // read, an entity kind) shows the notice with no word of what changed.
+    // read, an entity kind) shows the notice with no word of what changed, or if a change
+    // to a field the dialog shows (the parent type) is said to be to one it does not.
     const spec: EntitySpec = {
       key_pattern: "[a-z]+",
       names: [],
@@ -592,6 +593,7 @@ describe("TermDialog", () => {
     };
     it.each<[string, Partial<OntologyEntry>, string[]]>([
       ["refs the reader cannot read", { code_refs_hidden: 1 }, ["Code refsNone+1 in repositories you cannot read"]],
+      ["the parent type", { parent_type: "service" }, ["Parent typeNoneservice"]],
       ["the entity kind", { entity: spec }, []],
     ])("says what changed when the change is to %s", async (_what, change, changed) => {
       vi.mocked(registerOntologyTerm).mockRejectedValueOnce(moved());
@@ -1803,6 +1805,142 @@ describe("TermDialog", () => {
       await userEvent.type(screen.getByLabelText("Usage notes"), "x");
       await save();
       await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
+    });
+  });
+
+  describe("the parent type", () => {
+    const PAST_WAIT = { timeout: 2000 };
+    const service = term("entity_type", "service");
+    const microservice = term("entity_type", "microservice", { parent_type: "service" });
+    const worker = term("entity_type", "worker", { parent_type: "microservice" });
+    const draft = term("entity_type", "draft", { status: "pending" });
+    const listed = [worker, microservice, service, draft, term("relation_verb", "owns")];
+
+    it("offers the accepted types in tree order, never the type or one below it, and sends a pick", async () => {
+      const { onClose } = open(microservice, [...listed, term("entity_type", "host")]);
+      expect(screen.getByLabelText("Parent type")).toHaveTextContent("service");
+      await userEvent.click(screen.getByLabelText("Parent type"));
+      const list = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+      const offered = list.textContent ?? "";
+      expect(offered.indexOf("None (a top-level type)")).toBeLessThan(offered.indexOf("service"));
+      expect(offered.indexOf("service")).toBeLessThan(offered.indexOf("host"));
+      for (const left of ["microservice", "worker, a kind of microservice", "draft", "owns"])
+        expect(within(list).queryByText(left)).toBeNull();
+      await userEvent.click(within(list).getByText("host"));
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(sent()).toEqual({ description: "", cardinality: "", status: "accepted", parent_type: "host" });
+    });
+
+    it("names a subtype with its parent type, sends none for a top-level pick and nothing unchanged", async () => {
+      open(term("entity_type", "lambda"), listed);
+      await userEvent.click(screen.getByLabelText("Parent type"));
+      const list = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+      expect(within(list).getByText("worker, a kind of microservice")).toBeInTheDocument();
+      await userEvent.keyboard("{Escape}");
+      await save();
+      await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
+      expect(sent()).not.toHaveProperty("parent_type");
+      cleanup();
+      vi.mocked(registerOntologyTerm).mockClear();
+      open(microservice, listed);
+      await choose("Parent type", "None (a top-level type)");
+      await save();
+      await waitFor(() => expect(registerOntologyTerm).toHaveBeenCalledTimes(1));
+      expect(sent()).toMatchObject({ parent_type: "" });
+    });
+
+    it("offers a type named as the none choice's value, and sends its name", async () => {
+      const { onClose } = open(term("entity_type", "lambda"), [...listed, term("entity_type", "-")]);
+      await choose("Parent type", "-");
+      expect(screen.getByLabelText("Parent type")).toHaveTextContent("-");
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(sent()).toMatchObject({ parent_type: "-" });
+    });
+
+    it("says when no other accepted type can be picked", () => {
+      open(service, [service, draft]);
+      expect(screen.getByLabelText("Parent type")).toHaveAccessibleDescription(
+        "No other accepted entity type to pick.",
+      );
+      cleanup();
+      open(null, listed);
+      expect(screen.queryByText("No other accepted entity type to pick.")).toBeNull();
+    });
+
+    it("puts the server's refusal of the parent type on its field, and of a retire on Status", async () => {
+      const words = "Not registered: lambda > worker would put 4 parent types above lambda; a type has at most 3.";
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: words,
+          detail: { reason: "parent_type_depth", field: "parent_type", chain: ["lambda", "worker"] },
+        }),
+      );
+      open(term("entity_type", "lambda"), listed);
+      await choose("Parent type", "worker, a kind of microservice");
+      await save();
+      await waitFor(() =>
+        expect(screen.getByLabelText("Parent type")).toHaveAccessibleDescription(expect.stringContaining(words)),
+      );
+      // the server's sentence alone, with no lead-in of the dashboard's own
+      expect(screen.getByText(words)).toBeInTheDocument();
+      cleanup();
+      const children =
+        "Not registered: service is the parent type of microservice; choose another parent type for it first, or retire it too.";
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_FAILED",
+          message: children,
+          detail: { reason: "type_has_children", field: "status", children: ["microservice"] },
+        }),
+      );
+      open(service, listed);
+      await choose("Status", "Retired");
+      await save();
+      await waitFor(() =>
+        expect(screen.getByLabelText("Status")).toHaveAccessibleDescription(expect.stringContaining(children)),
+      );
+      expect(screen.getByText(children)).toBeInTheDocument();
+    });
+
+    it("says the save kept everything but the parent type on a server a release behind", async () => {
+      vi.mocked(registerOntologyTerm).mockRejectedValueOnce(
+        new NotAppliedError("namespace.register_ontology", ["parent_type"], { labels: { parent_type: "Parent type" } }),
+      );
+      const { onClose, onSaved } = open(term("entity_type", "lambda"), listed);
+      await choose("Parent type", "service");
+      await save();
+      await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+      expect(toast).toHaveBeenCalledWith(
+        "Saved without the parent type: this server does not support parent types yet; try again after its upgrade.",
+        "info",
+      );
+      expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails if an older server's refusal of the parent_type key stays a failure of the line.
+    it("asks the line again without the parent type a server a release behind refuses", async () => {
+      vi.mocked(previewOntologyEntry).mockImplementation(async (_scope, entry) => {
+        if ("parent_type" in entry)
+          throw new ApiError({
+            status: 422,
+            code: "VALIDATION_FAILED",
+            message: "Input validation failed",
+            detail: { errors: [{ loc: ["body", "entry", "parent_type"], msg: "Extra inputs are not permitted" }] },
+          });
+        return line();
+      });
+      open(term("entity_type", "lambda"), listed);
+      await choose("Parent type", "service");
+      const calls = () => vi.mocked(previewOntologyEntry).mock.calls.map((c) => c[1]);
+      await waitFor(() => expect(calls().some((entry) => "parent_type" in entry)).toBe(true), PAST_WAIT);
+      await waitFor(() => expect(calls().at(-1)).not.toHaveProperty("parent_type"), PAST_WAIT);
+      await waitFor(() => expect(screen.getByText("- Customer (entity type): A paying account.")).toBeInTheDocument());
+      expect(screen.queryByText(/^Couldn't render the preview/)).toBeNull();
     });
   });
 

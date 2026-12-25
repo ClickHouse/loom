@@ -67,6 +67,40 @@ def test_a_seed_relations_row_with_no_description_is_delivered_with_the_seeds() 
     assert entry.description == SEED_BY_NAME["caused_by"].description
 
 
+def test_an_entry_carries_its_parent_type_or_the_inverse_and_aliases_its_row_serves() -> None:
+    rows = [
+        _row("microservice", parent_type="service", aliases=["svc"]),
+        # stored, but cut by the type tree (its parent type retired): the line names none
+        _row("lambda", parent_type="function"),
+        _row(
+            "customer_of",
+            "relation_verb",
+            inverse="has_customer",
+            aliases=["client_of"],
+            parent_type="stray",
+        ),
+        _row("references", "relation_verb", status="follows"),
+        _row("broken", "relation_verb", attributes="not json", aliases=["kept"]),
+    ]
+    # `parents` is the tree's links; a relation verb's stray parent type is never one
+    parents = {"microservice": "service", "customer_of": "stray"}
+    v = compile_vocabulary(rows, (), repo_names=NAMES, entries_max=9, parents=parents)
+    assert v is not None
+    served = {e.name: (e.parent, e.inverse, e.aliases) for e in v.entries}
+    seed = SEED_BY_NAME["references"]
+    assert served == {
+        "microservice": ("service", "", ("svc",)),
+        "lambda": ("", "", ()),
+        "customer_of": ("", "has_customer", ("client_of",)),
+        # a row that follows the seed serves the seed's inverse and aliases, as the list does
+        "references": ("", seed.inverse, seed.aliases),
+        # a row this build cannot parse names no inverse and keeps its stored aliases
+        "broken": ("", "", ("kept",)),
+    }
+    # The seed's aliases match as the term's own do.
+    assert "related_to" in v.by_id["relation_verb/references"].keys_text
+
+
 def test_nothing_deliverable_compiles_to_none() -> None:
     rows = [_row("draft", status="pending"), _row("plain", usage_notes="")]
     assert compile_vocabulary(rows, (), repo_names=NAMES, entries_max=100) is None
