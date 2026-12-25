@@ -73,7 +73,12 @@ async def attach_verified_caller_lessons(
         return
     callers = _verified_callers(definitions)
     deadline = started + settings.code_enrich_timeout_s
-    if not callers or deadline <= time.monotonic():
+    if not callers:
+        return
+    if deadline <= time.monotonic():
+        if current_only:
+            for unit in callers.values():
+                unit.lessons_unread = True
         return
     seen = {_key(note) for unit in definitions for note in unit.lessons}
 
@@ -96,7 +101,10 @@ async def attach_verified_caller_lessons(
         results = await gather_edit_reads(list(callers), lessons)  # many in a diff's batch
         attached = 0
         for ((_, caller, _), unit), notes in zip(callers.items(), results, strict=True):
-            if notes and current_only:
+            if current_only:
+                if notes is None:
+                    unit.lessons_unread = True
+                    continue
                 notes = _current(notes)
             if notes:
                 attached += _attach(unit, caller, notes, seen)

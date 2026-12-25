@@ -110,3 +110,47 @@ def test_edit_lesson_deadline_is_visible(monkeypatch: pytest.MonkeyPatch) -> Non
     )
     assert out.definitions[0].lessons_unread
     read.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["read_timeout", "no_time_left", "empty", "superseded", "verified"]
+)
+async def test_compact_caller_distinguishes_unread_from_empty(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    import time
+
+    from server.code.api.models_symbol import CodeEditContextInput
+    from server.code.app.symbol.edit_lessons import attach_current_lessons
+    from server.code.domain.units import CodeUnit
+
+    via = dict(
+        path="src/app.py", symbol="App.start", context={"commit": COMMIT, "text": "cart.checkout()"}
+    )
+    unit = CodeUnit(
+        path="src/cart.py",
+        symbol="Cart.checkout",
+        examples=[{"evidence": "indirect_call", "via": via}],
+    )
+    read = _setup(monkeypatch, [])
+
+    async def notes(*args: Any, symbol_name: str, **kwargs: Any) -> list[dict[str, Any]] | None:
+        if symbol_name == unit.symbol:
+            if case == "no_time_left":
+                monkeypatch.setattr(settings, "code_enrich_timeout_s", 0)
+            return []
+        assert symbol_name == "App.start"
+        if case == "read_timeout":
+            return None
+        if case == "empty":
+            return []
+        return [_note("caller", status="superseded" if case == "superseded" else "active")]
+
+    read.side_effect = notes
+    await attach_current_lessons(
+        CodeEditContextInput(include_lessons=True), "o", "n", unit, COMMIT, started=time.monotonic()
+    )
+    assert unit.lessons_unread is (case in {"no_time_left", "read_timeout"})
+    assert read.await_count == (1 if case == "no_time_left" else 2)
+    assert [row["memory_key"] for row in unit.lessons] == (["caller"] if case == "verified" else [])
