@@ -9384,6 +9384,7 @@ type EvidenceChunk struct {
 	LineEnd         *int64    `json:"line_end,omitempty"`
 	CreatedAt       *string   `json:"created_at,omitempty"`
 	SourceURL       *string   `json:"source_url,omitempty"`
+	SourceClass     *string   `json:"source_class,omitempty"`
 }
 
 // EvidenceDigest is a model used by Loom operations.
@@ -9396,6 +9397,7 @@ type EvidenceDigest struct {
 	DerivedFrom *[]string `json:"derived_from,omitempty"`
 	ValidAt     *string   `json:"valid_at,omitempty"`
 	CreatedAt   *string   `json:"created_at,omitempty"`
+	SourceClass *string   `json:"source_class,omitempty"`
 }
 
 // EvidenceEdge is a model used by Loom operations.
@@ -9406,6 +9408,7 @@ type EvidenceEdge struct {
 	Confidence  *float64 `json:"confidence,omitempty"`
 	Explanation *string  `json:"explanation,omitempty"`
 	CreatedAt   *string  `json:"created_at,omitempty"`
+	SourceClass *string  `json:"source_class,omitempty"`
 }
 
 // ExampleResult is a model used by Loom operations.
@@ -10616,6 +10619,7 @@ type HookDocumentRow struct {
 
 // HookMarkRow is a model used by Loom operations.
 type HookMarkRow struct {
+	SourceClass    *string          `json:"source_class,omitempty"`
 	Location       string           `json:"location"`
 	Section        string           `json:"section"`
 	SectionPath    *[]string        `json:"section_path,omitempty"`
@@ -11157,6 +11161,15 @@ type InstanceTransferListInput = TransferListInput
 // InstanceTransferListOutput is the response from instance.transfer.list.
 type InstanceTransferListOutput = TransferListOutput
 
+// InstructionCopied is a model used by Loom operations.
+type InstructionCopied struct {
+	MemoryID    string  `json:"memory_id"`
+	Key         string  `json:"key"`
+	Namespace   string  `json:"namespace"`
+	SourceClass string  `json:"source_class"`
+	Reason      *string `json:"reason,omitempty"`
+}
+
 // InstructionEdit is a model used by Loom operations.
 type InstructionEdit struct {
 	Op     string    `json:"op"`
@@ -11251,6 +11264,7 @@ type InstructionsPlanOutput struct {
 	AlreadyStated    *[]InstructionLine    `json:"already_stated,omitempty"`
 	Close            *[]InstructionLine    `json:"close,omitempty"`
 	Refused          *[]InstructionRefusal `json:"refused,omitempty"`
+	Copied           *[]InstructionCopied  `json:"copied,omitempty"`
 	Reason           *string               `json:"reason,omitempty"`
 	RefusedNamespace *string               `json:"refused_namespace,omitempty"`
 	Scanned          *InstructionsScanned  `json:"scanned,omitempty"`
