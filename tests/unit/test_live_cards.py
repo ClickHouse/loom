@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.auth import machines
+from server.auth import reach as auth_reach
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.app import catalog_fetch
 from server.knowledge.domain import catalog_card
@@ -30,11 +31,13 @@ from server.live.domain.model import Limits, Operation, Param, SourceRow, Spec
 from server.live.domain.schema_text import ColumnSchema, ObjectSchema
 from server.live.store import remote_clickhouse, sources
 from server.live.store import specs as spec_store
+from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.clickhouse import clickhouse_registration, source_row
 from tests.fixtures.live.registrations import reach
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.principals import acting_as, principal
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW: dict[str, Any] = json.loads((ROOT / "tests/fixtures/live/spec_events.json").read_text())
@@ -413,16 +416,26 @@ async def test_a_failed_read_leaves_its_column_out_and_zero_reads_nothing(
 # ---- the catalogue cards
 
 
-def _keys_spec() -> tuple[Spec, dict[str, Any]]:
+def _keys_spec(audiences: Mapping[str, list[str]] | None = None) -> tuple[Spec, dict[str, Any]]:
     raw = copy.deepcopy(RAW)
     raw["cards"] = {}
     # One operation only an admin may call: its audience is read once per namespace.
     raw["operations"][1]["audience"] = ["role:admin"]
+    for op in raw["operations"]:
+        if op["id"] in (audiences or {}):
+            op["audience"] = audiences[op["id"]]
     return _parsed(raw), raw
 
 
-def _world(monkeypatch: pytest.MonkeyPatch, count: int) -> RecordingCH:
-    parsed, _ = _keys_spec()
+def _world(
+    monkeypatch: pytest.MonkeyPatch,
+    count: int,
+    *,
+    audiences: Mapping[str, list[str]] | None = None,
+) -> RecordingCH:
+    """`count` registrations over three namespaces, each with the approved spec of
+    `_keys_spec`, where `audiences` sets an operation's audience by its id."""
+    parsed, _ = _keys_spec(audiences)
     namespaces = ["alpha", "beta", "gamma"]
     rows, ops, headers = [], [], []
     for i in range(count):
@@ -479,6 +492,47 @@ async def test_live_cards_statement_count(monkeypatch: pytest.MonkeyPatch) -> No
     assert hidden.live is not None and "event" not in [o.id for o in hidden.live.operations]
     again = await provider.cards("acme", ["alpha", "beta", "gamma"])
     assert len(ch.calls) <= 3 and len(again) == 200
+
+
+async def test_a_card_read_narrowed_to_an_audience_lists_the_operations_of_every_reader(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a card read narrowed to an audience lists an operation whose audience
+    names a role or a subject, or reads a role to decide it, or when a read for the caller
+    alone lists no operation its role or its subject admits."""
+    caller = principal("admin", namespaces=("alpha",))
+    _world(monkeypatch, 1, audiences={"recent": [f"subject:{caller.subject}"]})
+    asked: list[tuple[str, str, Role]] = []
+
+    async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        asked.append((org, namespace, role))
+        return True
+
+    # The audience reads the namespace, so a role read under it would reach the gate.
+    async def audience_reads(org: str, audience: Any) -> frozenset[str]:
+        return frozenset({"alpha"})
+
+    monkeypatch.setattr("server.auth.authz.row_reach", row_reach)
+    monkeypatch.setattr(auth_reach, "_namespaces", audience_reads)
+    group = auth_reach.Reach(
+        org="acme", audience=auth_reach.Audience("group", name="g", sent="group:g")
+    )
+    provider = live_cards.LiveCards()
+    with acting_as(caller):
+        with auth_reach.bound(group):
+            [cut] = await provider.cards("acme", ["alpha"])
+        assert cut.live is not None
+        assert [o.id for o in cut.live.operations] == ["errors_by_service", "search_events"]
+        assert asked == []
+        [alone] = await provider.cards("acme", ["alpha"])
+    assert alone.live is not None
+    assert [o.id for o in alone.live.operations] == [
+        "errors_by_service",
+        "event",
+        "recent",
+        "search_events",
+    ]
+    assert asked == [("acme", "alpha", Role.ADMIN)]
 
 
 async def test_named_cards_are_the_only_ones_built(monkeypatch: pytest.MonkeyPatch) -> None:

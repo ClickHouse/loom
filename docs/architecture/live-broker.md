@@ -1195,15 +1195,15 @@ client timeout is 180 s, and its latency budget 170 s.
 `LiveCards` is the catalogue's provider of live sources (`catalog.register_provider`): a
 card of type `registration` per live registration, read in three statements whatever
 their number (the registrations, then their specs' operations and headers together, kept
-5 s), with the operations each reader's role and subject admit, and an index line of each
-registration and operation once every replica runs migration 341. An operation's line
-names it, its title, the first sentence of its description, its parameters and its tags,
-and holds no probe state, so a probe never embeds a line again; its search hit takes the
-probe state from the card.
-`knowledge.catalog` narrows these cards by `sources` and `kinds` (`live_clickhouse`) as it
-does a source's, and `fields` without `mode` leaves out their mode. A registration's card
-is read at `catalog://<namespace>/registration/<source>`, so a document source and a live
-source of one name each keep an address of their own.
+5 s), with the operations each reader's role and subject admit, on a request narrowed to
+an audience those with no `audience` alone, and an index line of each registration and
+operation once every replica runs migration 341. An operation's line names it, its title,
+the first sentence of its description, its parameters and its tags, and holds no probe
+state, so a probe never embeds a line again; its search hit takes the probe state from the
+card. `knowledge.catalog` narrows these cards by `sources` and `kinds` (`live_clickhouse`)
+as it does a source's, and `fields` without `mode` leaves out their mode. A registration's
+card is read at `catalog://<namespace>/registration/<source>`, so a document source and a
+live source of one name each keep an address of their own.
 
 ## Metrics
 
