@@ -3883,9 +3883,13 @@ duplicate check) serves no hit and makes no lookup. Besides the document hits:
   `internal`: a client posts `internal` to any audience of the request's org, whose
   members need not be the other org's. An issue whose namespace is not known reads
   `unknown`;
-- a catalogue card by its namespace. A live source's operation reads `item_access`: its
-  card lists the operation only to the roles and subjects it admits, not to every reader
-  of the namespace;
+- a catalogue card by its namespace. A live source's operation reads `item_access` for a
+  read under no audience that narrows it: its card lists the operations the caller's role
+  and subject admit, which may be fewer readers than the namespace's, and the hit does
+  not say which. Under an audience that narrows the read, the card lists only an
+  operation whose spec keeps it to no role or subject, of a source that reads no
+  person's account, which every reader of the namespace may call, so the operation reads
+  its namespace's label as the card does, refined for the audience as below;
 - a row stored for one user (`user_id` other than `-`), a profile section among them,
   reads `personal`;
 - a live hit, of `search.query` or `knowledge.search`, reads `personal`: it is read

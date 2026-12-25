@@ -2116,6 +2116,8 @@ export interface CodeEditContextInput {
   flow_to?: string;
   clues?: string[];
   names?: string[];
+  /** Return bodies by default or locations for a required local read. */
+  source_mode?: "inline" | "local_read";
   include_related_source?: boolean;
   at_commit?: string;
   diff?: string;
@@ -13724,6 +13726,8 @@ export interface KnowledgeSourceSync {
   paused_until?: string;
   /** Only for a source assigned to a worker subject: what its reader counted in the last sync pass that reported it, by name, such as Markdown fallbacks and redirect */
   reader_stats?: Record<string, number>;
+  /** Only for a source assigned to a worker subject: the elements the HTML conversion of the documents its last sync pass fetched left out, by kind, such as `script` */
+  dropped_elements?: Record<string, number>;
   /** Only for a source assigned to a worker subject: the field profile its worker's reader reads through changed after copies were made, so some may hold what the ea */
   profile_changed?: boolean;
   /** Only for a source assigned to a worker subject whose reader has a field profile: what the profile left out, redacted and refused in the last sync pass. Null whe */
@@ -15568,6 +15572,8 @@ export interface KnowledgeSourceWorkerCommitInput {
   held?: boolean;
   /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol,  */
   failed_reasons?: Record<string, number>;
+  /** The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does  */
+  dropped_elements?: Record<string, number>;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -23664,6 +23670,8 @@ export interface SnapshotMemoryRow {
   expire_reason?: string;
   files?: string[];
   concepts?: string[];
+  input_namespaces?: string[];
+  reach_removed?: string[];
 }
 
 export interface SnapshotTypeRow {

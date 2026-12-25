@@ -195,12 +195,19 @@ code = [
   "tree-sitter-php>=0.25",
   "tree-sitter-scala>=0.26.15",
 ]
-# scripts/scip_harness only (SCIP decoding and C++ caller ownership). Never a
+# scripts/scip_harness only (SCIP decoding and caller ownership). Never a
 # server dep — the server ingests the normalized JSON delta.
 scip = [
   "protobuf>=7.35.1",
   "tree-sitter>=0.25",
   "tree-sitter-cpp>=0.23",
+  "tree-sitter-python>=0.23",
+  "tree-sitter-typescript>=0.23",
+  "tree-sitter-javascript>=0.23",
+  "tree-sitter-go>=0.23",
+  "tree-sitter-java>=0.23",
+  "tree-sitter-kotlin>=1.1",
+  "tree-sitter-scala>=0.26.15",
 ]
 # Local CPU embedder extras, for LOOM_EMBEDDING_MODEL=local*: the image installs
 # them and the released stack embeds with them. fastembed pulls in onnxruntime

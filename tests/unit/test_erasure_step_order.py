@@ -1006,6 +1006,8 @@ async def test_namespace_saga_trace(
     want = [
         # Each named namespace's new incarnation, first: one insert, no mutation.
         ("namespace_incarnations.bump", _SILENT),
+        # No plan in the request row: no read, no statement.
+        ("label_reached.erase", _SILENT),
         ("memory.refusals", _SILENT),
         _SOURCES_RETIRE,
         # A count of the open audio and video jobs: it changes nothing.

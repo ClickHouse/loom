@@ -473,12 +473,14 @@ async def test_a_column_table_retires_only_the_rows_it_marks(password: Path) -> 
 async def test_a_row_names_its_own_body_format(
     password: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an HTML row is sent as HTML, a row's format is not the media type it
-    is sent with, a row without one is not sent in the profile's, a row of a format the
-    contract does not name is sent or ends the turn, or such rows are logged more than
-    once a turn or with their format."""
+    """Fails when an HTML row is sent as HTML or its commit does not count what its
+    conversion left out, a row's format is not the media type it is sent with, a row
+    without one is not sent in the profile's, a row of a format the contract does not
+    name is sent or ends the turn, or such rows are logged more than once a turn or with
+    their format."""
+    plan = "<h1>Plan</h1><p>Ship <b>it</b>.</p><img src='/plan.png'>"
     rows = [
-        Row("html", START_MS + 1, body="<h1>Plan</h1><p>Ship <b>it</b>.</p>", body_format="html"),
+        Row("html", START_MS + 1, body=plan, body_format="html"),
         Row("md", START_MS + 2, body="# Plan", body_format="markdown"),
         Row("text", START_MS + 3, body="Plan.", body_format="text"),
         Row("default", START_MS + 4, body="# Plan"),
@@ -497,12 +499,15 @@ async def test_a_row_names_its_own_body_format(
         "text": ("Plan.", "text/plain"),
         "default": ("# Plan", "text/markdown"),
     }
+    assert loom.sent("commit")[-1]["dropped_elements"] == {"img": 1}
     logged = [r.getMessage() for r in caplog.records if "unknown body format" in r.getMessage()]
     # The newest of the two, which the walk lists first.
     assert logged == ["table source row names an unknown body format: source='team/wiki' length=3"]
 
     # HTML whose Markdown passes the text bound is too large, as any other row's text.
-    monkeypatch.setattr(table_reader, "to_markdown", lambda html: Converted("", "x" * 4_000_001))
+    monkeypatch.setattr(
+        table_reader, "to_markdown", lambda html: Converted("", "x" * 4_000_001, ())
+    )
     reader = table.reader(held)
     assert await _refused(reader.fetch("html", deadline=_soon())) == "too_large"
 

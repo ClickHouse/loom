@@ -320,11 +320,14 @@ async def test_an_html_page_is_read_as_markdown() -> None:
         "result": "text",
         "media_type": "text/html",
     }
-    html = "<html><head><title>Runbook</title></head><body><h1>Deploy</h1><p>Roll.</p></body>"
+    html = (
+        "<html><head><title>Runbook</title></head>"
+        "<body><h1>Deploy</h1><p>Roll.</p><img src='/diagram.png'></body>"
+    )
     site = Origin(lambda request: httpx.Response(200, text=html))
     document = await _reader(site, raw).fetch("one", deadline=_soon())
     assert document.mime_type == "text/markdown" and document.title == "Runbook"
-    assert "Deploy" in document.text and "<h1>" not in document.text
+    assert document.text == "# Deploy\n\nRoll." and document.dropped == (("img", 1),)
     assert site.requests[0].headers["accept"] == "text/*"
 
 

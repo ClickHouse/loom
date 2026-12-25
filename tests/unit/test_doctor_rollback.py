@@ -1,7 +1,7 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
-writers, labelled state or working-memory blocks stored in a shadow exist, and never passes
-on a store it could not read. The registered bots and the blocks come from the store that
-holds them, and a writer's age from ClickHouse's clock."""
+writers, labelled state, working-memory blocks stored in a shadow or derived rows that carry
+removals exist, and never passes on a store it could not read. The registered bots and the
+blocks come from the store that holds them, and a writer's age from ClickHouse's clock."""
 
 from __future__ import annotations
 
@@ -19,6 +19,8 @@ from server.cli import doctor, doctor_rollback
 from server.cli.doctor import FAIL, PASS, WARN
 from server.core import instances, pg
 from server.core.label_scope import (
+    CARRYING_DERIVED,
+    DERIVED_LABEL_MIGRATION,
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
@@ -46,12 +48,15 @@ class FakeCH:
         removed: int = 0,
         defaults: int = 0,
         blocks: list[dict[str, Any]] | None = None,
+        derived: int = 0,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
         self.blocks = blocks or []
         self.shadow, self.removed, self.defaults, self.broken = shadow, removed, defaults, broken
+        self.derived = derived
         self.tables: list[str] = []
+        self.derived_tables: list[str] = []
         self.sent: list[str] = []
 
     def __call__(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -69,6 +74,9 @@ class FakeCH:
         if "block_key" in sql:
             assert params["suffix"] == "~derived"
             return self.blocks
+        if "shadow_rows" not in sql:
+            self.derived_tables.append(sql.rsplit("FROM ", 1)[1].removesuffix("FINAL").strip())
+            return [{"reach_removed_rows": self.derived if not self.derived_tables[1:] else 0}]
         self.tables.append(sql.rsplit("FROM ", 1)[1].strip())
         assert params["suffix"] == "~derived"
         shadow = self.shadow if not self.tables[1:] else 0
@@ -92,16 +100,47 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_at_or_above_the_labelled_blocks_release_checks_nothing_more() -> None:
-    lines = _lines(LABELLED_BLOCKS_MIGRATION, FakeCH(bots=[_bot("x")]))
+def test_a_target_at_or_above_the_derived_release_checks_nothing_more() -> None:
+    lines = _lines(DERIVED_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], derived=1))
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
 
 
-def test_a_target_that_writes_labels_checks_the_working_memory_blocks_alone() -> None:
+def test_a_target_that_reads_labelled_blocks_checks_the_derived_rows_alone() -> None:
+    ch = FakeCH(bots=[_bot("x")], blocks=[{**_block(1), "total": 1}])
+    lines = _lines(LABELLED_BLOCKS_MIGRATION, ch)
+    assert list(lines) == ["rollback_target", "rollback_derived_state"]
+    assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
+    # The link ends are written from the links by their view: each link counted once.
+    assert sorted(ch.derived_tables) == sorted(CARRYING_DERIVED - {"loom.item_link_ends"})
+
+
+def test_a_target_that_writes_labels_checks_the_blocks_and_the_derived_rows() -> None:
     lines = _lines(WRITE_LABELS_MIGRATION, FakeCH(bots=[_bot("x")]))
-    assert list(lines) == ["rollback_target", "rollback_labelled_blocks"]
+    assert list(lines) == ["rollback_target", "rollback_labelled_blocks", "rollback_derived_state"]
     assert lines["rollback_labelled_blocks"][0] == PASS
+
+
+@pytest.mark.parametrize("target", [LABELLED_BLOCKS_MIGRATION, BETWEEN, BELOW])
+def test_below_the_derived_release_a_derived_row_with_removals_fails(target: int) -> None:
+    grade, detail = _lines(target, FakeCH(derived=2))["rollback_derived_state"]
+    assert grade == FAIL and detail.startswith("2 derived row(s) and 0 Postgres thread head(s)")
+    assert "conversation.update" in detail and "roll forward" in detail
+
+
+def test_a_postgres_thread_head_with_removals_fails() -> None:
+    lines = _lines(LABELLED_BLOCKS_MIGRATION, FakeCH(), pg_heads=lambda: 3)
+    grade, detail = lines["rollback_derived_state"]
+    assert grade == FAIL and detail.startswith("0 derived row(s) and 3 Postgres thread head(s)")
+
+
+def test_unread_derived_rows_fail() -> None:
+    def unread() -> int:
+        raise ConnectionError("connection refused")
+
+    lines = _lines(LABELLED_BLOCKS_MIGRATION, FakeCH(), pg_heads=unread)
+    grade, detail = lines["rollback_derived_state"]
+    assert grade == FAIL and detail.startswith("could not read the derived rows")
 
 
 def _block(n: int) -> dict[str, Any]:

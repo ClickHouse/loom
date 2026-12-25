@@ -314,7 +314,7 @@ def _left_out_text(
 def _claim(rel: RelationDef, stored: str, ns: str) -> tuple[str, str]:
     """(the spellings of `rel` stored as `stored`, what takes the form off `rel`): the
     retire of a relation whose name is stored so, else the removal of its aliases stored
-    so and another inverse when its inverse is. `ns` is quoted."""
+    so and another inverse when its inverse is. `ns` is shell-quoted (`shlex.quote`)."""
     if stored_form(rel.name) == stored:
         retire = f"loom ontology retire {shlex.quote(rel.name)} --kind relation_verb"
         return f"relation {rel.name}", f"`{retire} --namespace {ns} --apply`"
@@ -334,7 +334,8 @@ def _claim(rel: RelationDef, stored: str, ns: str) -> tuple[str, str]:
 
 
 def _remove_aliases(name: str, aliases: list[str], ns: str) -> str:
-    """The command that removes `aliases` from relation `name`; `ns` is quoted."""
+    """The command that removes `aliases` from relation `name`; `ns` is shell-quoted
+    (`shlex.quote`)."""
     remove = " ".join(f"--remove-alias {shlex.quote(a)}" for a in aliases)
     command = f"loom ontology set {shlex.quote(name)} --kind relation_verb {remove}"
     return f"`{command} --namespace {ns} --apply`"

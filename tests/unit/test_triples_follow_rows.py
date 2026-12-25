@@ -19,7 +19,7 @@ def test_entity_in_tolerates_backfill_stems() -> None:
     assert tfr.entity_in(text, "mahmoud abba")  # the graph's stem
     assert tfr.entity_in(text, "fatah")
     assert not tfr.entity_in(text, "moshe kahlon")
-    assert tfr.entity_in("The director of The Beatles is Joe Hockey.", "beatle")
+    assert tfr.entity_in("The director of The Beatles is Jane Roe.", "beatle")
     assert not tfr.entity_in("anything", "")
 
 

@@ -16,7 +16,7 @@ from typing import Any, Final
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
-from server.core.set_ids import pg_int64
+from server.core.set_ids import pg_int64, u64
 from server.memory.store.label_sets import RemovalKey
 
 _SET: Final = """
@@ -133,3 +133,41 @@ async def copy_removals(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
         [str(r["actor"]) for r in rows],
     )
     return int(status.split()[-1])
+
+
+# As `label_sets._SETS_NAMING` and `label_sets._ENTRIES_NAMING`. The incarnation's test and
+# its cast are one expression: the planner may order AND terms, and a person entry
+# (`user:<p>`) has no number to cast.
+_SETS_NAMING: Final = """
+SELECT namespace, label_set_id FROM loom.label_sets
+WHERE org = $1 AND NOT (namespace = ANY($3::text[]))
+  AND EXISTS (
+    SELECT 1 FROM unnest(input_namespaces) AS e
+    WHERE split_part(e, '#', 1) = ANY($2::text[])
+      AND CASE WHEN split_part(e, '#', 2) ~ '^[0-9]{1,20}$'
+               THEN split_part(e, '#', 2)::numeric < $4::bigint END)
+ORDER BY namespace, label_set_id
+"""
+_ENTRIES_NAMING: Final = """
+SELECT namespace, removed_namespace, incarnation, rule FROM loom.label_removals
+WHERE org = $1 AND removed_namespace = ANY($2::text[]) AND incarnation < $3
+  AND NOT (namespace = ANY($2::text[]))
+ORDER BY namespace, removed_namespace, incarnation, rule
+"""
+
+
+async def sets_naming(
+    org: str, names: Sequence[str], shadows: Sequence[str], before: int
+) -> list[tuple[str, int]]:
+    """`label_sets.sets_naming` under the Postgres authority, each id unsigned again."""
+    rows = await pg.fetch_rows(_SETS_NAMING, org, list(names), list(shadows), before)
+    return [(str(r["namespace"]), u64(int(r["label_set_id"]))) for r in rows]
+
+
+async def entries_naming(org: str, names: Sequence[str], before: int) -> list[tuple[str, str]]:
+    """`label_sets.entries_naming` under the Postgres authority."""
+    rows = await pg.fetch_rows(_ENTRIES_NAMING, org, list(names), before)
+    return [
+        (str(r["namespace"]), f"{r['removed_namespace']}#{int(r['incarnation'])}:{r['rule']}")
+        for r in rows
+    ]

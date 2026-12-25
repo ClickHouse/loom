@@ -1004,6 +1004,7 @@ Before editing, read source, tests and notes.
 | `flow_to` | `str` | `''` | Trace calls from name. |
 | `clues` | `list[str]` | *(computed)* | Literal text fragments or exact declarations. |
 | `names` | `list[str]` | *(computed)* | Batch of exact names or locations. |
+| `source_mode` | `Literal['inline', 'local_read']` | `'inline'` | Return bodies by default or locations for a required local read. |
 | `include_related_source` | `bool` | `True` | Set false to omit related bodies. |
 | `at_commit` | `str` | `''` | A commit (4 to 40 hex chars) the `path:line` and `path:symbol` names are read at, such as a merged PR's merge commit: each is answered at the indexed head, its file through renames and its line through the changes since (`at_commit` on the… |
 | `diff` | `str` | `''` | A unified diff (at most 200,000 chars) in place of `names`: the call takes the runs of changed lines in the first `code_edit_context_diff_reads` files, answers the first `code_edit_context_diff_reads` definitions they reach, and lists in… |
