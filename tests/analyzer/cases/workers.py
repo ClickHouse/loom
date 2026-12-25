@@ -481,6 +481,12 @@ async def _authority_record(ch: RecordingCH, c: dict[str, Any]) -> None:
     await pg_profile._ch_holds_memory(ch)
 
 
+async def _registry_layout(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.cli import backup
+
+    await backup._registry_layout(ch, "loom._restore_0123456789ab_code_repos")
+
+
 async def _export_shadow_probe(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The instance export's probe of a namespace's derived shadow: one live memory, one
     live document and one deletion refusal."""
@@ -1219,6 +1225,7 @@ def cases() -> list[Case]:
             {"bare": (False, True)},
         ),
         Case("boot.authority_record", "server.core.pg_profile", _authority_record, {}),
+        Case("cli.registry_layout", "server.cli.backup", _registry_layout, {}),
         Case("cli.export_shadow_probe", "server.cli.instance_export", _export_shadow_probe, {}),
         Case(
             "workers.conflict_resolver",

@@ -257,16 +257,19 @@ With `--apply` it:
 5. empties each group's tables of what the migration wrote into them and restores them
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
    tables under), then records every `running` backup row the governance group brought
-   back as failed. Two differences come from the running deployment, not the migrations,
-   so each table they may touch first takes what it carried in the backup, from a copy of
+   back as failed. A running deployment can change three parts of the migrated schema.
+   Each affected table first takes what it carried in the backup, from a copy of
    its definition alone there (`loom._restore_<id>_<table>`, dropped once read). A table
    the retention settings manage takes its copy's TTL, which no migration gives it. A
    table that held rows when a ClickHouse that sets the block-number columns only at
    creation refused its migration kept its layout without them, while the restore's
    migrate created it empty with them: it is exchanged for its copy, and the restored
-   deployment rewrites its parts on a retention restamp, as the source did. `RESTORE`
-   then refuses any other difference between a table's definition in the backup and the
-   one the migration gave it, such as a vector index of another width. The retention
+   deployment rewrites its parts on a retention restamp, as the source did. Under the
+   Postgres authority the repository registry mirrors the head without its fetch token.
+   If the backup copy of `loom.code_repos` lacks only `github_token_enc`, the restore
+   drops that column from the empty target. A backup taken before the mirror was built
+   keeps the column. `RESTORE` refuses any other difference between the backup and the
+   migrated definition, such as a vector index of another width. The retention
    ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
    `loom.retention_tables`) come back with the content group but describe the rows of
    every group, whose points may be older: each ledger entry written after the point of
@@ -318,7 +321,7 @@ destination, so none of these may be production's:
 The governance journal is read from a copy too, taken after the last of the backups so it
 holds every record from their points on, since each journal store is one of those stores:
 
-- a bucket journal sits in the document bucket, under `<prefix>/governance-journal/`
+- a bucket journal sits in the document bucket, under `<prefix>-governance-journal/`
   (`LOOM_DOCUMENT_S3_PREFIX`). Copy every object under that prefix of production's bucket
   to the same key in the drill's bucket, and nothing else of production's: the drill reads
   its journal from its own document bucket;
