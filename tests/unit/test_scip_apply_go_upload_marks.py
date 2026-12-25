@@ -1042,13 +1042,13 @@ async def test_a_go_link_read_that_fails_makes_the_batch_wait(
     from server.code.app.index import gitrepo
     from server.code.app.index.entry_lock import OrderUnread
 
-    async def mirror(org: str, ns: str, commit: str) -> str:
+    async def mirror(org: str, ns: str) -> str:
         return "mirror.git"
 
     async def fails(*args: object, **kw: object) -> list[str]:
         raise gitrepo.GitError("git cat-file rc=128")
 
-    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
+    monkeypatch.setattr(scip_delta, "_mirror_dir", mirror)
     monkeypatch.setattr(gitrepo, "missing_commits", fails)
     with pytest.raises(OrderUnread):
         await scip_delta.go_links_changed("o", "n", E, C)
@@ -1105,7 +1105,7 @@ async def test_a_go_batch_whose_window_diff_fails_waits_with_its_watermark_unmov
     window changed can reach a file of another module that the move would vouch for."""
     from server.code.app.index import gitrepo
 
-    async def mirror(org: str, ns: str, commit: str) -> str:
+    async def mirror(org: str, ns: str) -> str:
         return "mirror.git"
 
     async def missing(git_dir: str, shas: list[str], **kw: object) -> list[str]:
@@ -1120,7 +1120,7 @@ async def test_a_go_batch_whose_window_diff_fails_waits_with_its_watermark_unmov
     async def fails(*args: object, **kw: object) -> list[str]:
         raise gitrepo.GitError("git diff rc=128")
 
-    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
+    monkeypatch.setattr(scip_delta, "_mirror_dir", mirror)
     monkeypatch.setattr(gitrepo, "missing_commits", missing)
     monkeypatch.setattr(gitrepo, "is_ancestor", not_later)
     monkeypatch.setattr(gitrepo, "diff_raw", no_links)  # the links read, which works
@@ -1147,17 +1147,17 @@ async def test_a_go_batch_marks_every_file_it_does_not_list_where_the_window_is_
     moves."""
     from server.code.app.index import gitrepo
 
-    async def mirror(org: str, ns: str, commit: str) -> str:
-        return "" if mirror_here == "behind" else "mirror.git"
+    async def mirror(org: str, ns: str) -> str:
+        return "mirror.git"
 
-    async def lost(git_dir: str, shas: list[str], **kw: object) -> list[str]:
-        return [sha for sha in shas if sha == E]
+    async def lacks(git_dir: str, shas: list[str], **kw: object) -> list[str]:
+        return [sha for sha in shas if sha == (C if mirror_here == "behind" else E)]
 
     async def not_later(git_dir: str, commit: str, other: str) -> bool:
         return False
 
-    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
-    monkeypatch.setattr(gitrepo, "missing_commits", lost)
+    monkeypatch.setattr(scip_delta, "_mirror_dir", mirror)
+    monkeypatch.setattr(gitrepo, "missing_commits", lacks)
     monkeypatch.setattr(gitrepo, "is_ancestor", not_later)
     repo = _Behind([_module_b()], rows={"a/x.go", "b/y.go", "c/z.go", "web/app.ts"}, written=[])
     repo.modules = ["a/go.mod", "b/go.mod"]
@@ -1172,19 +1172,18 @@ async def test_a_go_batch_marks_every_file_it_does_not_list_where_the_window_is_
 async def test_a_go_window_no_mirror_here_holds_is_unknown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The deployment mirrors the entry, and the mirror here lacks the batch's commit, as
-    one fetch behind the upload: the window is unknown (None). Where no entry mirrors the
-    namespace, nothing is read."""
+    """The deployment mirrors the entry, and this host has no mirror of it: the window is
+    unknown (None). Where no entry mirrors the namespace, nothing is read."""
 
-    async def behind(org: str, ns: str, commit: str) -> str:
+    async def not_here(org: str, ns: str) -> str:
         return ""
 
-    async def unmirrored(org: str, ns: str, commit: str) -> None:
+    async def unmirrored(org: str, ns: str) -> None:
         return None
 
-    monkeypatch.setattr(scip_delta, "_mirror_here", behind)
+    monkeypatch.setattr(scip_delta, "_mirror_dir", not_here)
     assert await scip_delta.window_files_named("o", "n", E, C, ("go.mod",)) is None
-    monkeypatch.setattr(scip_delta, "_mirror_here", unmirrored)
+    monkeypatch.setattr(scip_delta, "_mirror_dir", unmirrored)
     assert await scip_delta.window_files_named("o", "n", E, C, ("go.mod",)) == []
 
 
@@ -1199,7 +1198,7 @@ async def test_a_go_window_read_that_fails_makes_the_batch_wait(
     from server.code.app.index import gitrepo
     from server.code.app.index.entry_lock import OrderUnread
 
-    async def mirror(org: str, ns: str, commit: str) -> str:
+    async def mirror(org: str, ns: str) -> str:
         return "mirror.git"
 
     async def missing(git_dir: str, shas: list[str], **kw: object) -> list[str]:
@@ -1208,7 +1207,7 @@ async def test_a_go_window_read_that_fails_makes_the_batch_wait(
     async def fails(*args: object, **kw: object) -> list[str]:
         raise gitrepo.GitError("git diff rc=128")
 
-    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
+    monkeypatch.setattr(scip_delta, "_mirror_dir", mirror)
     monkeypatch.setattr(gitrepo, "missing_commits", missing)
     monkeypatch.setattr(gitrepo, "diff_name_only", fails)
     with pytest.raises(OrderUnread):

@@ -1419,6 +1419,28 @@ async def missing_commits(
     return [x for i, x in enumerate(wanted) if i >= len(lines) or " missing" in lines[i]]
 
 
+async def spelled_out(git_dir: str, shas: Iterable[str]) -> dict[str, str]:
+    """Each of `shas` by its full id: one that is full as it stands, lower-cased, held by
+    the clone or not, and an abbreviated one, as an upload may name a commit, as the one
+    commit the clone holds under it. '' where it holds none or more than one, or where the
+    value is no object id. One `cat-file --batch-check` where any is abbreviated, else no
+    read."""
+    ids = {sha: sha.strip().lower() for sha in shas}
+    full = {x: x for x in ids.values() if _SHA40.fullmatch(x)}
+    short = [x for x in dict.fromkeys(ids.values()) if x not in full and _OBJECT_ID.fullmatch(x)]
+    if short:
+        names = "".join(f"{x}^{{commit}}\n" for x in short).encode()
+        out = await _git(git_dir, "cat-file", "--batch-check=%(objectname)", stdin=names)
+        lines = out.splitlines()
+        if (got := len(lines)) != len(short):
+            raise GitError(f"git cat-file --batch-check answered {got} of {len(short)} names")
+        for x, line in zip(short, lines, strict=True):
+            # a ref of that name answers before the commit it abbreviates
+            if _SHA40.fullmatch(line) and line.startswith(x):
+                full[x] = line
+    return {sha: full.get(x, "") for sha, x in ids.items()}
+
+
 async def not_contained(git_dir: str, shas: Iterable[str], tip: str) -> set[str]:
     """The commits of `shas` that `tip` does not contain (it contains itself and its
     ancestors): one `cat-file --batch-check` of their types, then the ancestry check of

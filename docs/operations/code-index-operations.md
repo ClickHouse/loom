@@ -3611,9 +3611,17 @@ a file's last row can move to another file (`scip_dropped:<tier>:<path>` in
 `loom.code_index_state`, holding its commit), a late one only where no later build recorded
 the file, and a late batch of an earlier commit leaves such a file, marked stale at its
 commit, as one a later build wrote. A
-JVM batch, one with no base or a full one marks none, and so does one whose base or
-watermark is no full commit id or where no mirror here holds the three commits (both
-logged at info); one whose read of that window fails waits as above. Where a late
+JVM batch, one with no base or a full one marks none, nor does one of a namespace no
+entry mirrors; one whose read of that window fails waits as above. The window is read
+where the mirror here holds both its ends, whether or not it has fetched the batch's own
+commit. An end the watermark or the batch names by an abbreviated id is the one commit
+the mirror holds under it. Where the deployment mirrors the entry but the mirror here
+lacks an end, or holds no commit or several under an abbreviated one, the window can have
+moved any file (`is unknown` in the log, at info): the batch marks every file of the tier
+with compiler rows that it does not list, with that window, which the batch of exactly it
+ends as above, or at the batch's commit where an end is abbreviated, after a late move
+back and for Go. A second batch of the commit the watermark already holds, as each further
+Go module's, marks none for it. Where a late
 batch's move kept a later commit, a file that commit's build wrote is read against that
 commit's bytes. A batch writes, retires and marks only the files of the tier it applies
 for, the one its producer names, or the C++ tier for a producer that names none. On a
