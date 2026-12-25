@@ -192,11 +192,8 @@ async def hidden_names(
     return [name for name, holding in holdings.items() if holding != "yes"]
 
 
-# What a True verdict of `admits` keeps for the stored answer of the call it let through:
-# each namespace the label names, or with "labels_or_namespace", for a caller whose check
-# of the namespace itself takes the same label step at a repeat, that namespace where one
-# the label names carries a default label of its own.
-LabelKeep = Literal["labels", "labels_or_namespace"]
+# Which checks a True verdict of `admits` keeps for the call's stored answer.
+LabelKeep = Literal["labels", "namespace", "labels_or_namespace"]
 
 
 async def admits(
@@ -208,12 +205,14 @@ async def admits(
     verified and none is refused for sure, else False. A True verdict for the request's
     principal on a namespace with a default label keeps checks at viewer
     (`authz.note_admitted`), so the stored answer of a call it let through is served to a
-    repeat of its key only while they admit the caller (`gates.idempotency_check`): one
-    on each namespace the label names. A check there also takes that namespace's own
-    default label, which this step leaves out, so with `keep="labels_or_namespace"` a label
-    that names such a namespace keeps the one check on `namespace` itself instead, for a
-    caller whose check there takes this label step again. Raises `LabelStateUnavailable`
-    when unread."""
+    repeat of its key only while those checks admit the caller
+    (`gates.idempotency_check`). With `keep="labels"` they are on each namespace the label
+    names; a check there also takes that namespace's own default label, which this step
+    leaves out. With `keep="namespace"` it is the one check on `namespace` itself, for a
+    caller whose check there takes this label step again; with
+    `keep="labels_or_namespace"`, that one where the label names a namespace with a
+    default label of its own, else those of `keep="labels"`. Raises
+    `LabelStateUnavailable` when unread."""
     from server.auth import authz
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
@@ -226,8 +225,10 @@ async def admits(
         return True
     holding = await _judged(auth, org, namespace, labels)
     if holding == "yes" and isinstance(auth, AuthInfo):
-        chained = keep == "labels_or_namespace" and not state.labelled.isdisjoint(labels)
-        for kept in (namespace,) if chained else labels:
+        own = keep == "namespace" or (
+            keep == "labels_or_namespace" and not state.labelled.isdisjoint(labels)
+        )
+        for kept in (namespace,) if own else labels:
             authz.note_admitted(auth, org, kept, Role.VIEWER)
     return None if holding == "unverified" else holding == "yes"
 

@@ -759,16 +759,18 @@ async def org_wide_read_shows(gate: CachedGate, ns: str) -> bool | None:
 
     org = gate.org
     try:
-        if await directory().is_restricted(org, ns):
+        restricted = await directory().is_restricted(org, ns)
+        if restricted:
             verdict = await restricted_verdict(gate.auth, Role.VIEWER, org, ns)
             if not verdict:
                 return verdict
     except ClassificationUnavailable:
         return None
-    # A collection is erased though not read: a viewer check of its own name refuses.
+    # A collection is erased though not read: a viewer check of its own name refuses. A
+    # restricted name is kept itself, so a repeat asks its grant and claim as this read did.
     keep: namespace_labels.LabelKeep = "labels"
     if not sharing.is_collection(ns):
-        keep = "labels_or_namespace"
+        keep = "namespace" if restricted else "labels_or_namespace"
     held = await namespace_labels.admits(gate.auth, org, ns, keep=keep)
     if not held:
         return held
