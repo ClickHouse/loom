@@ -20305,7 +20305,7 @@ in ClickHouse as before.
      `tests/unit/test_grant_expiry.py` and `tests/unit/test_grant_expiry_census.py` check
      N's side; the mixed-version gate does not check this rule.
 
-841. **The version of the head a privacy removal read** (`417_document_removal_version.sql`,
+841. **The version of the head a privacy removal read** (`418_document_removal_version.sql`,
      the column `removed_version` of `loom.document_removals` with a default of 0):
      nothing is gated. N writes, on a record its privacy removal leaves `removed` with a
      head, the version of that head, and 0 on every other record, and carries the column
