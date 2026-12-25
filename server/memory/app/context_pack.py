@@ -2788,8 +2788,8 @@ async def _gather_sections(
     }
     if not input.reviewed_only:
         sections[_SCOPED_ENDED] = _as_listing(_pack_scoped_ended(st))
-    # A pack that runs no other section waits for the advisory ones like any section. One
-    # whose scope already failed (`st.failed`) answers at once and does not count.
+    # A pack that runs no other section waits for the advisory ones like any section. A
+    # section whose scope already failed (`st.failed`) returns at once and does not count.
     runs_others = any(
         _runs(st.wanted, input, n) and n not in st.failed
         for n in _PACK_SECTIONS
