@@ -2067,8 +2067,8 @@ async def read_item_links(
     asks: an item missing, deleted or unreadable is absent from the graph (`seed_refs`),
     and an entity address seeds the walk with the record `records` holds for it, the
     record a read of it serves where the call may serve from its namespace
-    (`_entity_seeds`). Each `next` repeats `call`, the arguments every continuation of
-    the call sends again."""
+    (`_entity_seeds`), and that namespace is noted as served. Each `next` repeats `call`,
+    the arguments every continuation of the call sends again."""
     req = input.links
     assert req is not None and input.items is not None
     started = time.perf_counter()
@@ -2095,6 +2095,8 @@ async def read_item_links(
         seeds += await with_keys(input.org, entities)
         walk = _walk(scope, input, pairs, ix, target, cursor, repeated=call, item=None)
         page = await _neighbours(walk, seeds, cursor, proofs)
+        for seed in entities:
+            request_work.note_served(seed.namespace)
         live = {served.record.address: served.live for served in records.values()}
         for node in page.seeds:
             if node.address in live:
@@ -2108,15 +2110,13 @@ def _entity_seeds(
     """The seed of the record `records` holds for each entity address among `items`, by
     the address as sent: each record once, under the namespace of the first item that
     names it, walked after the items' own seeds as a read of the address alone walks it
-    (`entity_seed`), and noted as served from its namespace. An address `records` holds
-    no record for is absent, as a missing item is."""
+    (`entity_seed`). An address `records` holds no record for is absent, as a missing
+    item is."""
     seeds: dict[str, SeedRef] = {}
     for namespace, address in items:
         if (served := records.get(address)) is not None:
             r = served.record
             seeds.setdefault(r.address, entity_seed(r.address, r.namespace, namespace))
-    for seed in seeds.values():
-        request_work.note_served(seed.namespace)
     return list(seeds.values())
 
 

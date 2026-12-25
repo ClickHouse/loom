@@ -19,12 +19,10 @@ audit row.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from itertools import batched
-from typing import Final
 
 from server.core import request_work
-from server.core.errors import ValidationError
 from server.knowledge.api.models_knowledge import EntityOut, KnowledgeGetInput, KnowledgeGetOutput
 from server.knowledge.api.models_links import LinksRequest
 from server.knowledge.app import (
@@ -34,42 +32,12 @@ from server.knowledge.app import (
     item_labels,
     item_links_read,
 )
+from server.knowledge.domain.addresses import parse_entity
+from server.knowledge.domain.entity_options import refuse_document_fields
 from server.memory.app import entity_read
 from server.memory.app.entity_read import RecordView, Served
-from server.memory.domain.entity_kinds import parse_address
 from server.observability import metrics
 from server.observability.budget_shape import note_costlier_budget_shape
-
-# The fields of a read of a document's text, its past, its drafts, its turns or its
-# hidden text: an entity record has none of them.
-ENTITY_REFUSED: Final = (
-    "lines",
-    "chars",
-    "revision",
-    "known_as_of",
-    "include_superseded",
-    "include_turns",
-    "turns_cursor",
-    "draft",
-    "draft_id",
-    "include_hidden",
-    "explain",
-)
-# Those an item of a call of several names itself; the call's own are meant for its
-# documents.
-ITEM_REFUSED: Final = ("lines", "chars")
-
-
-def refuse_document_fields(input: KnowledgeGetInput, names: Sequence[str] = ENTITY_REFUSED) -> None:
-    """ValidationError 422 `entity_option` naming each field of `names` that `input`, a
-    read of an entity address, sends."""
-    if sent := [name for name in names if getattr(input, name) not in (None, False)]:
-        raise ValidationError(
-            f"an entity address has no text or revisions; send {', '.join(sent)} on a "
-            "document address",
-            reason="entity_option",
-            fields=sent,
-        )
 
 
 async def fetch_entity(
@@ -111,10 +79,13 @@ async def gated_records(
 ) -> dict[str, Served]:
     """Each entity address among `addresses`, as sent -> the record a read of it serves
     the reader (`entity_read.served_records`, MAX_ADDRESSES at a time), where `gate` lets
-    the call serve from the record's namespace. An address no readable record answers,
-    one whose record's namespace `gate` refuses and one no entity address can hold (a
-    contact, for which nothing is read) are absent, as a missing document is."""
-    named = dict.fromkeys(a for a in addresses if parse_address(a) is not None)
+    the call serve from the record's namespace. An address is an entity's as the read
+    routes it, by `parse_entity` as sent: one that becomes an entity address only in its
+    canonical form, such as with a leading space, is a document's, so no record of it is
+    read or judged. An address no readable record answers, one whose record's namespace
+    `gate` refuses and one no entity address can hold (a contact, for which nothing is
+    read) are absent, as a missing document is."""
+    named = dict.fromkeys(a for a in addresses if parse_entity(a) is not None)
     served: dict[str, Served] = {}
     for part in batched(named, entity_read.MAX_ADDRESSES):
         served |= await entity_read.served_records(org, part)

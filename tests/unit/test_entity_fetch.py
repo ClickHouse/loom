@@ -267,9 +267,8 @@ async def test_an_unreadable_record_answers_as_an_unknown_address(
     assert got == json.loads(KnowledgeGetOutput(found=False, source_uri=address).model_dump_json())
 
 
-async def test_a_key_no_entity_address_holds_reads_nothing(
-    records: Records, ch: RecordingCH
-) -> None:
+async def test_a_key_no_entity_address_holds_reads_nothing(ch: RecordingCH) -> None:
+    """Over the real record read, which leaves out an address no entity address can be."""
     got = await _get(source_uri="entity:person/ada@example.com")
 
     assert got == json.loads(
@@ -277,7 +276,7 @@ async def test_a_key_no_entity_address_holds_reads_nothing(
             found=False, source_uri="entity:person/ada@example.com"
         ).model_dump_json()
     )
-    assert records.asked == [] and ch.calls == []
+    assert ch.calls == []
 
 
 @pytest.mark.parametrize(
@@ -527,3 +526,38 @@ async def test_an_entity_items_record_namespace_is_judged_before_any_item_is_rea
         await document_reads.handle_knowledge_get(inp)
 
     assert read == [] and records.asked == [ADDRESS]
+
+
+async def test_an_item_with_a_space_before_its_entity_address_is_read_as_a_document(
+    world: LinkWorld,
+    records: Records,
+    gate: Gate,
+    ch: RecordingCH,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the call reads, judges or walks from the record of an item it reads as a
+    document: an address with a leading space routes as a document's, while the record
+    read canonicalizes it to the entity's."""
+    spaced = f" {ADDRESS}"
+    records.held[spaced] = records.held[ADDRESS]  # as the canonicalizing record read finds
+    read: list[str] = []
+
+    async def document(inp: KnowledgeGetInput, keep: Any) -> KnowledgeGetOutput:
+        read.append(inp.source_uri)
+        return document_reads.missing_answer(inp.source_uri)
+
+    monkeypatch.setattr(document_reads, "_current_answer", document)
+    inp = KnowledgeGetInput(
+        org=ORG,
+        namespace="pub",
+        items=[{"source_uri": spaced}],
+        links={"relations": ["mentions"], "direction": "in", "authority": "all"},
+    )
+
+    with request_work.collect_served() as served:
+        out = json.loads((await document_reads.handle_knowledge_get(inp)).model_dump_json())
+
+    [item] = out["items"]
+    assert (item["found"], item.get("entity")) == (False, None) and read == [spaced]
+    assert records.asked == [] and gate.asked == []
+    assert out["graph"]["nodes"] == [] and "cat" not in served.namespaces

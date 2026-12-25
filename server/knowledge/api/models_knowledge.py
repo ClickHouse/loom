@@ -169,6 +169,7 @@ from server.knowledge.domain.write_outcome import (
 )
 from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_entity import RecordState
 from server.memory.api.models_labels import LabelFields, LabelReply
 from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
@@ -1990,7 +1991,7 @@ class EntityOut(BaseModel):
     # Its identity attributes, by name, as its kind declares them.
     attributes: Annotated[dict[str, str], CONTENT]
     # live, or retired: its writer stopped recording it.
-    state: Literal["live", "retired"]
+    state: RecordState
     # When it was retired; null while live.
     retired_at: datetime | None = None
     # When a write first and last recorded it.

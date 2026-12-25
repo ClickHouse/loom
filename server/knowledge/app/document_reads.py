@@ -103,6 +103,7 @@ from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain import (
     doc_lines,
     document_review,
+    entity_options,
     fetch_page,
     hidden_text,
     list_filters,
@@ -1746,8 +1747,6 @@ def check_items(input: KnowledgeGetInput) -> None:
     `links`, `knowledge_links_traverse_max_seeds`), an item's range a read of one
     document refuses and a range on an entity address's item, before any read. A
     catalogue card's item is checked once its namespace is (`fetch_items.handle_items`)."""
-    from server.knowledge.app import entity_fetch
-
     if input.items is None:
         if not input.source_uri:
             raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
@@ -1774,7 +1773,7 @@ def check_items(input: KnowledgeGetInput) -> None:
     for item in input.items:
         one = fetch_items.item_input(input, item)
         if parse_entity(item.source_uri) is not None:
-            entity_fetch.refuse_document_fields(one, entity_fetch.ITEM_REFUSED)
+            entity_options.refuse_document_fields(one, entity_options.ITEM_REFUSED)
         _check_lines(one)
         _check_chars(one)
 

@@ -823,8 +823,8 @@ CORE_CODE_CONTEXT_CEILING = 11_090
 CODING_CONTEXT_CEILING = 12_983
 # The `coding+context` listing of a plugin that loads on demand, with no repository
 # header: the `coding` plugin listing, `loom_fetch`, `loom_query` and the `context` texts
-# in the compact shapes, measured at 9,176 tokens.
-CODING_CONTEXT_PLUGIN_CEILING = 9_186
+# in the compact shapes, measured at 9,182 tokens.
+CODING_CONTEXT_PLUGIN_CEILING = 9_192
 
 
 def test_the_working_ceilings_stay_within_the_end_state():

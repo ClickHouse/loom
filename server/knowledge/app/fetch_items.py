@@ -152,20 +152,18 @@ async def authorize_items(org: str, namespaces: Iterable[str]) -> frozenset[str]
 class NamespaceGate:
     """The namespaces a `knowledge.get` may serve from: the one the transport admitted,
     and each other one, whether an item names it or it holds an entity record the call
-    reads, authorized once for the call (`authorize_items`). One check runs at a time, so
-    reads side by side never ask for one namespace twice."""
+    reads, authorized once for the call (`authorize_items`): a verdict is kept, so a later
+    check asks only for the namespaces no earlier one asked for."""
 
     def __init__(self, org: str, admitted: str) -> None:
         self._org = org
         self._verdicts = {admitted: True}
-        self._lock = asyncio.Lock()
 
     async def among(self, namespaces: Collection[str]) -> frozenset[str]:
         """The namespaces of `namespaces` the call may serve from."""
-        async with self._lock:
-            if asked := set(namespaces) - self._verdicts.keys():
-                readable = await authorize_items(self._org, asked)
-                self._verdicts.update((name, name in readable) for name in asked)
+        if asked := set(namespaces) - self._verdicts.keys():
+            readable = await authorize_items(self._org, asked)
+            self._verdicts.update((name, name in readable) for name in asked)
         return frozenset(name for name in namespaces if self._verdicts[name])
 
 
