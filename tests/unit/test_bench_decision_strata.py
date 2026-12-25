@@ -1002,11 +1002,12 @@ def test_release_check_holds_the_committed_result_to_the_dataset_and_the_tuple(
     tmp_path: Path, data: b.Dataset, capsys: pytest.CaptureFixture[str]
 ) -> None:
     paths = _paths(tmp_path)
+    committed = json.loads(paths.result.read_text()) | {"gold_version": ""}
+    paths.result.write_text(b.dump_json(committed))
     check = ["release-check", "--dataset", str(FIXTURE)]
-    committed = json.loads(paths.result.read_text())["gold_version"] or "none"
     assert b.main(check, paths=paths) == 1  # nothing has run on this gold
     assert capsys.readouterr().out.splitlines() == [
-        f"gold version {committed} is not the dataset's {data.version}"
+        f"gold version none is not the dataset's {data.version}"
     ]
     results = _results(tmp_path, data, meeting="pass")
     assert b.main(["gate", "--results", str(results), "--write"], paths=paths) == 0

@@ -8,7 +8,7 @@ stratum, per origin, against gold decisions matched by quote position
 The origins that passed are the released default origins in
 `server/core/decision_origins.py`.
 
-- Gold version: `37fd7fcacf7be1c786b3e9064cb267577d5b6110a43c206308348f02ad6fb207`
+- Gold version: `414c24701f910e9e15173c975c57a5ba952e667dbd6d939adbfcdd6ffaac3c3d`
 - Miner model: none
 - Released default origins: none
 

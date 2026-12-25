@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections import defaultdict
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -21,7 +22,8 @@ from tests.unit.test_public_copy import PATTERNS, _names_violation
 DATASET = b.ROOT / "bench" / "datasets" / "decision_strata"
 DATA = b.load_dataset(DATASET)
 ITEMS = DATA.strata_items()
-MINIMUM = 100
+BY_ITEM = ds._by_item(ITEMS, DATA.gold)
+MINIMUM = b.VERIFIED_MINIMUM
 # Markup a Markdown reader would turn into something else, so a document's text would no
 # longer be the text the server reads from the uploaded file.
 MARKUP = re.compile(r"^[#>*+-]|^\d+\.|[`*_\[\]<>|]", re.MULTILINE)
@@ -37,15 +39,6 @@ def _roster() -> set[str]:
 
 def _rows(name: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in (DATASET / name).read_text().splitlines()]
-
-
-def _stating(pointer: ds.Pointer) -> list[ds.GoldDecision]:
-    """The gold decisions of the pointer's item whose support overlaps its span."""
-    return [
-        g
-        for g in DATA.gold
-        if g.item == pointer.item and any(pointer.span.overlaps(s) for s in g.support)
-    ]
 
 
 def _check(dataset: Path, capsys: pytest.CaptureFixture[str]) -> tuple[int, list[str]]:
@@ -110,19 +103,10 @@ def test_every_origin_holds_the_owners_and_pairs_its_recall_figures_need() -> No
 
 
 def test_at_least_ten_same_decision_groups_span_three_origins() -> None:
-    group = {g.ref: g.ref for g in DATA.gold}
-
-    def root(ref: str) -> str:
-        while group[ref] != ref:
-            ref = group[ref]
-        return ref
-
+    group = ds._groups(BY_ITEM)
+    origins: dict[str, set[str]] = defaultdict(set)
     for g in DATA.gold:
-        for p in g.same_as:
-            group[root(g.ref)] = root(_stating(p)[0].ref)
-    origins: dict[str, set[str]] = {}
-    for g in DATA.gold:
-        origins.setdefault(root(g.ref), set()).add(ITEMS[g.item].origin)
+        origins[group[g.ref]].add(ITEMS[g.item].origin)
     assert sum(len(o) >= 3 for o in origins.values()) >= 10
 
 
@@ -134,7 +118,7 @@ def test_every_due_parses_every_ref_is_unique_and_every_pointer_resolves() -> No
     for g in DATA.gold:
         for p in g.same_as:
             assert p.item != g.item and ITEMS[p.item].set_id == ITEMS[g.item].set_id != ""
-            assert len(_stating(p)) == 1, (g.ref, p.item)
+            assert len(ds._stating(BY_ITEM, p.item, p.span)) == 1, (g.ref, p.item)
 
 
 @pytest.mark.parametrize("origin", STRATUM_ORIGINS)
