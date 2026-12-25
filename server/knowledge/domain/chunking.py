@@ -596,6 +596,7 @@ __all__ = [
     "embedding_text",
     "fit_header",
     "outline",
+    "rerank_excerpt",
     "turn_spans",
     "window_plan",
 ]

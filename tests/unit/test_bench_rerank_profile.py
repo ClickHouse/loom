@@ -7,10 +7,11 @@ calls counted, a body built apart from the search's (unsorted, or a `top_n` othe
 the head), a failed call timed as a latency, a fetch a deployment default reranker, a
 section collapse or a literal pass changes, a fetch that asks the vector leg for more
 candidates than its index read takes, a run on too few queries, a head too few queries
-fill found only after the smaller heads were timed, an out-of-range option, an endpoint
-URL that carries a credential, a token or URL printed, a report that holds query or
-excerpt text or leaves out the budget its budget heads are read against, and a table line
-the page's docs test cannot read."""
+fill found only after the smaller heads were timed, an out-of-range option, a head or
+excerpt range other than the one its setting takes, an endpoint URL that carries a
+credential, a token or URL printed, a report that holds query or excerpt text or leaves
+out the budget its budget heads are read against, and a table line the page's docs test
+cannot read."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from bench import rerank_profile as rp
 from server.core.vectors.index import domain as vi
@@ -30,6 +32,7 @@ from server.knowledge.app.knowledge_search import page_rows
 from server.knowledge.app.search_legs import fused_rows
 from server.knowledge.domain.chunking import chunk_context, rerank_excerpt
 from server.memory.app.rerank import common_shape_body
+from server.settings import Settings
 from tests.unit._docs_tables import table
 from tests.unit.clock_fake import ManualClock
 
@@ -295,6 +298,18 @@ def test_an_endpoint_url_is_required_and_carries_no_credential(
     # only a URL that carries a credential is told where a token goes
     assert (rp.TOKEN_ENV in str(stop.value)) == ("credential" in says)
     assert wires.searches == [] and wires.ranked == []
+
+
+def test_the_head_and_excerpt_ranges_are_the_ones_their_settings_take() -> None:
+    for field, low, high in (
+        ("knowledge_search_rerank_top", rp.HEAD_MIN, rp.HEAD_MAX),
+        ("knowledge_search_rerank_excerpt_chars", rp.EXCERPT_MIN, rp.EXCERPT_MAX),
+    ):
+        for taken in (low, high):
+            assert getattr(Settings(_env_file=None, **{field: taken}), field) == taken
+        for refused in (low - 1, high + 1):
+            with pytest.raises(ValidationError, match=field):
+                Settings(_env_file=None, **{field: refused})
 
 
 def test_too_few_queries_or_hits_and_an_ignored_field_refuse_the_run(

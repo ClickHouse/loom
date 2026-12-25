@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import idna
+from annotated_types import Ge, Le
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -9147,20 +9148,21 @@ class StorageSettings(BaseModel):
         return v
 
 
+def _declared_bound(model: type[BaseModel], field: str, kind: type[Ge | Le]) -> int:
+    """The `kind` (`Ge` or `Le`) bound `field` of `model` declares."""
+    m = next(m for m in model.model_fields[field].metadata if isinstance(m, kind))
+    bound: Any = m.ge if isinstance(m, Ge) else m.le
+    return int(bound)
+
+
 def lower_bound(model: type[BaseModel], field: str) -> int:
     """The `ge` bound `field` of `model` declares."""
-    from annotated_types import Ge
-
-    bound: Any = next(m.ge for m in model.model_fields[field].metadata if isinstance(m, Ge))
-    return int(bound)
+    return _declared_bound(model, field, Ge)
 
 
 def upper_bound(model: type[BaseModel], field: str) -> int:
     """The `le` bound `field` of `model` declares."""
-    from annotated_types import Le
-
-    bound: Any = next(m.le for m in model.model_fields[field].metadata if isinstance(m, Le))
-    return int(bound)
+    return _declared_bound(model, field, Le)
 
 
 def retention_cache_cap_s() -> int:
