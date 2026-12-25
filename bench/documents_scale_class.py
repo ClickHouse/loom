@@ -11,7 +11,9 @@ times its largest expected scope (`SCOPED`).
 Admission. Only a listed corpus of real vectors at its own width is evidence
 (`admits`): random vectors rank no neighbour a graph can miss and need no over-fetch.
 With `--admission` a corpus that does not admit stops the run (exit 3), and so does
-`--apply-settings`; without them the run goes on and every row says "not evidence". The
+`--apply-settings`; without them the run goes on and every row says "not evidence". An
+admission run also takes the reference shape, the load mix's `full` corpus
+(`REFERENCE_SHAPE`): `--admission` with another `--shape` stops the run (exit 3). The
 report's header records the class, the reference shape, the corpus, its width and rows,
 the server's build and the spend: the provider cost of the bench org's calls since the
 start, the compute at `--compute-usd-per-hour` over the run's hours, and the cap. Once
@@ -19,10 +21,10 @@ the spend reaches `--spend-cap-usd` the leg in progress stops, and its row and e
 later one are withheld. With `--admission` the report also carries `admission`: each
 target a capacity class publishes (`server/core/capacity_class.py`) with the figure of
 the leg row that measured it (`SOURCES`) and whether it meets it, and the verdict of
-each leg that runs at the class (`ivf-vs-scan` runs at `100m` only). It is admissible
-only when every one of those legs passed and every target was measured and met; the run
-then prints the `capacity_class` value a platform admin sets, and otherwise the targets
-and legs that keep it from admitting its class. The bench never sets it.
+each leg that runs at the class (`class_legs`). It is admissible only when every one of
+those legs passed and every target was measured and met; the run then prints the
+`capacity_class` value a platform admin sets, and otherwise the targets and legs that
+keep it from admitting its class. The bench never sets it.
 
 The legs (`LEGS`), each a row per class or per measurement with a verdict:
 
@@ -41,7 +43,8 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
 - `graph`: the graph's loaded bytes per quantization against the block model, the
   documents graph's recall and cost over `vector_hnsw_ef_search` x
   `vector_hnsw_rescore_multiplier` (stored: the cheapest passing cell), the cold-load
-  time, the merge-rebuild CPU and the parts a scope's graph takes.
+  time, the merge-rebuild CPU and the parts a scope's graph takes. Every other class's
+  graph row is withheld: no op sets the method of a scope of those classes.
 - `ivf`: the probe-list method's settings, when the server serves the method.
 - `part-budget`: the planning and restart-load time of a scratch graph table at 500 to
   5,000 parts; stores the most parts planned within 25 ms and attached within 60 s as
@@ -56,7 +59,8 @@ The legs (`LEGS`), each a row per class or per measurement with a verdict:
   `vector_scan_concurrent_read_min_rows`; the default is kept only where it is faster.
 - `scoped`: each scoped class at ten times its largest scope, beside the mix, against
   its latency and CPU bars, and the memory write's statements against the conflict bar.
-- `ivf-vs-scan`: at class `100m` only, the probe-list method against the codes scan.
+- `ivf-vs-scan`: at class `100m` only, the probe-list method against the codes scan; a
+  `10m` run leaves it out, and refuses it when `--leg` names it.
 - `stored-bytes`: the documents harness's leg of that name, when this checkout has it.
 
 Settings. Each leg's measured values form a plan (`plan`): a live setting is written
@@ -234,6 +238,8 @@ MAX_IN_FLIGHT: Final = 128
 SPEND_CAP: Final = "spend cap reached"
 NOT_EVIDENCE: Final = "not evidence"
 ADMISSION: Final = "a class run for admission needs a listed corpus with real vectors"
+# The load mix's corpus an admission run measures beside: the reference shape.
+REFERENCE_SHAPE: Final = "full"
 IVF_PROBES_SETTING: Final = "vector_ivf_probes"
 
 
@@ -549,8 +555,9 @@ def limits_over(statements: Iterable[str], ceiling: int) -> list[int]:
     return out
 
 
-def ivf_vs_scan_withheld(cls: capacity_class.Admitted) -> str:
-    return "" if cls == "100m" else "runs at class 100m only"
+def class_legs(cls: capacity_class.Admitted) -> tuple[str, ...]:
+    """The legs that run at the class: the scan comparison runs at `100m` only."""
+    return LEGS if cls == "100m" else tuple(leg for leg in LEGS if leg != "ivf-vs-scan")
 
 
 # --- the settings plan --------------------------------------------------------------------
@@ -880,12 +887,15 @@ def ranked(
 
 def statement_stats(ch: Any, comments: Sequence[str], since: float) -> dict[str, dict[str, Any]]:
     """Each comment's finished statements since `since`: their durations and CPU per
-    statement in milliseconds, the p95 and the median CPU, and the most rows read."""
+    statement in milliseconds, the p95 and the median CPU, and the most rows read. The
+    log's sort key is bounded too, so the read skips the log's earlier parts."""
     flush_logs(ch, log="query_log")
     rows = ch.query(
         "SELECT log_comment, groupArray(query_duration_ms), "
         "groupArray(ProfileEvents['OSCPUVirtualTimeMicroseconds'] / 1000), max(read_rows) "
         "FROM system.query_log WHERE type = 'QueryFinish' AND log_comment IN {c:Array(String)} "
+        "AND event_date >= toDate(fromUnixTimestamp64Micro({a:Int64})) "
+        "AND event_time >= toDateTime(fromUnixTimestamp64Micro({a:Int64})) "
         "AND event_time_microseconds >= fromUnixTimestamp64Micro({a:Int64}) GROUP BY log_comment",
         parameters={"c": list(comments), "a": int(since * 1e6)},
     ).result_rows
@@ -1412,12 +1422,18 @@ def call_cpu_p95(ch: Any, op: str, since: float, until: float) -> float | None:
     """The p95 over the op's calls in the window of the ClickHouse CPU each call's
     statements used, in milliseconds: a call's statements share the request id that
     follows the op in their `log_comment`. None when the query log holds no statement of
-    the op in the window, as on a replica that did not run the calls: no measurement."""
+    the op in the window, as on a replica that did not run the calls: no measurement.
+    The window also bounds the log's sort key, the date and the second, so the read
+    skips the log's other parts and granules."""
     ((calls, p95),) = ch.query(
         "SELECT count(), quantileExact(0.95)(cpu_ms) FROM ("
         "SELECT splitByChar(' ', log_comment)[2] AS call, "
         "sum(ProfileEvents['OSCPUVirtualTimeMicroseconds']) / 1000 AS cpu_ms "
         "FROM system.query_log WHERE type != 'QueryStart' AND startsWith(log_comment, {op:String}) "
+        "AND event_date BETWEEN toDate(fromUnixTimestamp64Micro({a:Int64})) "
+        "AND toDate(fromUnixTimestamp64Micro({b:Int64})) "
+        "AND event_time BETWEEN toDateTime(fromUnixTimestamp64Micro({a:Int64})) "
+        "AND toDateTime(fromUnixTimestamp64Micro({b:Int64})) "
         "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
         "AND fromUnixTimestamp64Micro({b:Int64}) GROUP BY call)",
         parameters={"op": op + " ", "a": int(since * 1e6), "b": int(until * 1e6)},
@@ -1970,9 +1986,6 @@ async def saturate(run: ClassRun, bodies: Sequence[dict[str, Any]]) -> dict[str,
 
 
 def ivf_vs_scan(run: ClassRun, put: Put) -> None:
-    if why := ivf_vs_scan_withheld(run.cls):
-        put("comparison", row("withheld", why))
-        return
     run.setting(IVF_PROBES_SETTING)
     namespace = run.scope("documents", run.size.largest)
     exact = exact_hits(run, namespace, run.probes())
@@ -2150,14 +2163,12 @@ SOURCES: Final[Mapping[str, Callable[[Legs], float | None]]] = MappingProxyType(
 
 
 def leg_verdicts(result: Mapping[str, Any]) -> dict[str, Verdict]:
-    """The verdict of each leg that runs at the run's class, the worst of its rows;
-    `withheld` for a leg the run did not reach. The scan comparison runs at `100m` only,
-    so a `10m` run leaves it out rather than read it withheld."""
+    """The verdict of each leg that runs at the run's class (`class_legs`), the worst of
+    its rows; `withheld` for a leg the run did not reach."""
     legs = result.get("legs") or {}
     return {
         leg: worst(r["verdict"] for r in legs[leg].values()) if legs.get(leg) else "withheld"
-        for leg in LEGS
-        if leg != "ivf-vs-scan" or not ivf_vs_scan_withheld(result["class"])
+        for leg in class_legs(result["class"])
     }
 
 
@@ -2272,6 +2283,16 @@ def stage_corpus(ch: Any, corpus: cf.CorpusSpec, args: argparse.Namespace) -> No
 
 def run_class(args: argparse.Namespace) -> int:
     """The class run from its parsed arguments: the exit status."""
+    at_class = class_legs(args.capacity_class)
+    legs = list(dict.fromkeys(args.leg or at_class))
+    if off := [leg for leg in legs if leg not in at_class]:
+        raise SetupRefused(f"not run at class {args.capacity_class}: {', '.join(off)}")
+    if args.admission and args.shape != REFERENCE_SHAPE:
+        print(
+            f"a class run for admission runs on the reference shape, --shape {REFERENCE_SHAPE}",
+            file=sys.stderr,
+        )
+        return 3
     corpus = corpus_for(args)
     refusal = admits(corpus, args.dim) if corpus else f"{args.corpus} is not a listed corpus"
     if refusal and (args.admission or args.apply_settings):
@@ -2290,7 +2311,6 @@ def run_class(args: argparse.Namespace) -> int:
     ch = ch_client(env)
     ds.own_document_stores(ch)
     stage_corpus(ch, corpus, args)
-    legs = list(dict.fromkeys(args.leg or LEGS))
     out = args.out or f"bench/out/documents_scale/class-{args.capacity_class}.json"
     run = ClassRun(
         base_url,
@@ -2356,7 +2376,10 @@ def parser() -> argparse.ArgumentParser:
         help=f"the load test's tokens file: {', '.join(dsl.TOKEN_KEYS)}",
     )
     p.add_argument(
-        "--shape", choices=tuple(ds.SIZES), default="full", help="the load mix's corpus shape"
+        "--shape",
+        choices=tuple(ds.SIZES),
+        default=REFERENCE_SHAPE,
+        help=f"the load mix's corpus shape; an admission run takes {REFERENCE_SHAPE}",
     )
     p.add_argument(
         "--admission",
@@ -2371,7 +2394,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--compute-usd-per-hour", type=float, default=0.0, help="the deployment's compute cost"
     )
-    p.add_argument("--leg", action="append", choices=LEGS, help="a leg to run; default: all")
+    p.add_argument(
+        "--leg",
+        action="append",
+        choices=LEGS,
+        help="a leg to run; default: every leg that runs at the class",
+    )
     p.add_argument("--queries", type=int, default=QUERIES, help="held-out probe queries")
     p.add_argument(
         "--index-wait-s", type=float, default=4 * 3600, help="seconds to wait for a graph"

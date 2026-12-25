@@ -160,11 +160,11 @@ grant when the bucket refused it.
 `--capacity` adds the deployment's capacity observations: a `capacity_class` line, the
 deployment's size against its admitted class ([capacity class](#capacity-class)), and a
 `vector_method_threshold_settings` line, each vector class's stored scan and exact
-thresholds with where each came from (`default`, `env`, or `set <date>` for an override,
-which the class run's `--apply-settings` writes). Both read the runtime overrides in
-force, not the command's environment. With `--check` the `capacity_class` line fails
-past 80% of the class's bound, and the command exits 1; a size that could not be read
-stays a `WARN`.
+thresholds with where each came from: the source the settings listing names (`default`,
+`env`, `env_file`, `settings_file`, ...), or `set <date>` for an override, which the
+class run's `--apply-settings` writes. Both read the runtime overrides in force, not the
+command's environment. With `--check` the `capacity_class` line fails past 80% of the
+class's bound, and the command exits 1; a size that could not be read stays a `WARN`.
 
 `--client` also checks this machine as a coding-agent client: the server URL and token
 the hooks would use (`--server-url`, `--token` override them), whether the token is
@@ -229,8 +229,10 @@ curl -s "$LOOM_BASE_URL/v1/admin/settings.set" -H "Authorization: Bearer $TOKEN"
 
 An org admin cannot set it, and `1b` or larger is refused with 422. Loom never sets it
 itself: the class run prints the value to set, and the declaration is the operator's. A
-published target the class run has no leg for reads unmeasured, so no report reads
-admissible until legs measure them all
+published target the class run has no leg for reads unmeasured. The run's `graph` leg
+withholds the graph row of every vector class other than documents, and at `100m` its
+`ivf-vs-scan` leg withholds a row. So no report reads admissible until legs measure
+every target and both legs pass
 ([documents class run](../benchmarks/running.md#documents-class-run)).
 
 Loom compares the deployment's size with the class's bounds: the rows of each table that

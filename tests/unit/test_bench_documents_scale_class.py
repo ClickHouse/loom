@@ -131,6 +131,60 @@ def test_an_unlisted_corpus_without_admission_refuses_the_setup() -> None:
     assert dsc.main(_argv(corpus="not-a-listed-corpus")) == 2
 
 
+def test_an_admission_run_on_another_shape_exits_3_before_any_request(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    argv = _argv("--admission", "--shape", "fifth", "--dim", str(LISTED.dims), corpus=LISTED.name)
+    assert dsc.main(argv) == 3
+    assert "the reference shape, --shape full" in capsys.readouterr().err
+    assert dsc.REFERENCE_SHAPE == "full" and dsc.parser().parse_args(_argv()).shape == "full"
+
+
+def test_a_leg_that_does_not_run_at_the_class_refuses_the_setup(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert dsc.main(_argv("--leg", "graph", "--leg", "ivf-vs-scan")) == 2
+    assert "not run at class 10m: ivf-vs-scan" in capsys.readouterr().err
+
+
+def test_a_10m_run_whose_every_leg_passes_exits_0_and_prints_its_admission(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ran: list[str] = []
+
+    def passes(leg: str) -> Any:
+        def run(_r: dsc.ClassRun, put: dsc.Put) -> None:
+            ran.append(leg)
+            put("row", dsc.row("pass", "measured"))
+
+        return run
+
+    for leg in dsc.LEGS:
+        monkeypatch.setitem(dsc.RUNNERS, leg, passes(leg))
+    _every_target_met(monkeypatch)
+    monkeypatch.setattr(dsc, "_env", lambda _path: {})
+    monkeypatch.setattr(dsc, "ch_client", lambda _env: _Ch())
+    monkeypatch.setattr(dsc, "stage_corpus", lambda *_a: None)
+    monkeypatch.setattr(dsc, "attach_mix", lambda *_a: None)
+    monkeypatch.setattr(dsc.ClassRun, "read_settings", lambda _self: None)
+    monkeypatch.setattr(dsc.dsl, "read_tokens", lambda _path: {"admin": "a", "bot": "b"})
+    monkeypatch.setattr(dsc.ds, "free_server", lambda *_a: {"build": "abc"})
+    monkeypatch.setattr(dsc.ds, "auth_on", lambda _url: True)
+    monkeypatch.setattr(dsc.ds, "own_document_stores", lambda _ch: None)
+    out = tmp_path / "class-10m.json"
+    argv = _argv("--admission", "--dim", str(LISTED.dims), "--out", str(out), corpus=LISTED.name)
+    # The scan comparison runs at 100m only: a 10m run leaves it out of its verdict.
+    assert dsc.main(argv) == 0
+    assert ran == list(dsc.class_legs("10m"))
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[-2:] == [
+        "admit: set capacity_class to 10m through settings.set",
+        f"class run 10m: pass; wrote {out}",
+    ]
+    report = json.loads(out.read_text())
+    assert report["verdict"] == "pass" and report["admission"]["admissible"] is True
+
+
 # --- the header and the spend cap ---------------------------------------------------------
 
 
@@ -365,12 +419,9 @@ def test_the_date_filters_keep_their_share_of_the_dated_span() -> None:
         assert abs((ds.BASE_TS - at) - share * ds.DATED_SPAN_S) <= 1
 
 
-def test_the_comparison_with_the_scan_is_withheld_at_class_10m() -> None:
-    run = _run(cls="10m")
-    rows: dict[str, Any] = {}
-    dsc.ivf_vs_scan(run, rows.__setitem__)
-    assert rows == {"comparison": dsc.row("withheld", "runs at class 100m only")}
-    assert dsc.ivf_vs_scan_withheld("100m") == ""
+def test_the_comparison_with_the_scan_runs_at_class_100m_only() -> None:
+    assert dsc.class_legs("10m") == tuple(leg for leg in dsc.LEGS if leg != "ivf-vs-scan")
+    assert dsc.class_legs("100m") == dsc.LEGS
 
 
 # --- statements ---------------------------------------------------------------------------
@@ -617,12 +668,16 @@ def test_a_documents_scope_goes_in_through_the_documents_loader(
 
 
 def _passing_legs() -> dict[str, Any]:
-    """A run whose every leg passed, with the figures the admission block reads."""
-    legs: dict[str, Any] = {leg: {"row": {"verdict": "pass", "reason": ""}} for leg in dsc.LEGS}
-    legs["graph"]["documents"] = {
-        "verdict": "pass",
-        "reason": "",
-        "chosen": {"recall_mean": 0.97, "p95_ms": 120.0, "cpu_ms": 300.0, "cpu_ms_p95": 900.0},
+    """A run whose every leg passed, with the figures the admission block reads. The graph
+    leg holds rows `graph` writes, its other classes' rows passed as a build that sets
+    those scopes' methods would write them."""
+    legs: dict[str, Any] = {leg: {"row": dsc.row("pass", "")} for leg in dsc.LEGS}
+    chosen = {"recall_mean": 0.97, "p95_ms": 120.0, "cpu_ms": 300.0, "cpu_ms_p95": 900.0}
+    legs["graph"] = {
+        "loaded_bytes.i8.3000000.1": dsc.row("pass", ""),
+        "documents": dsc.row("pass", "", chosen=chosen),
+        **{cls: dsc.row("pass", "") for cls in VECTOR_CLASSES[1:]},
+        "quantization": dsc.row("pass", ""),
     }
     legs["metadata-filter"]["documents"] = {
         "verdict": "pass",
@@ -673,18 +728,22 @@ def test_the_admission_block_reads_each_target_from_its_leg_row() -> None:
     assert {k: block[k] for k in ("class", "shape")} == {"class": "10m", "shape": "reference"}
 
 
+def _every_target_met(monkeypatch: pytest.MonkeyPatch) -> None:
+    met = {s.key: (lambda _legs, t=s.target: t) for s in capacity_class.SLOS}
+    monkeypatch.setattr(dsc, "SOURCES", met)
+
+
 def test_admission_needs_every_leg_of_the_class_passed_and_every_target_met(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    met = {s.key: (lambda _legs, t=s.target: t) for s in capacity_class.SLOS}
-    monkeypatch.setattr(dsc, "SOURCES", met)
+    _every_target_met(monkeypatch)
     legs = _passing_legs()
     for cls in dsc.CAPACITY_CLASSES:
         assert dsc.admission({"class": cls, "shape": "s", "legs": legs})["admissible"] is True
-    # The row the scan comparison writes at 10m: withheld by class, so a 10m block leaves
-    # the leg out and admits, while at 100m the leg is the class's own and keeps it out.
-    withheld = {"verdict": "withheld", "reason": dsc.ivf_vs_scan_withheld("10m")}
-    legs["ivf-vs-scan"] = {"comparison": withheld}
+    # The row a 100m run's scan comparison withholds keeps that class out; a 10m block
+    # leaves the leg out, as a 10m run does not run it.
+    withheld = {"verdict": "withheld", "reason": "not replayed"}
+    legs["ivf-vs-scan"] = {"without_prefix": withheld}
     block = dsc.admission({"class": "10m", "shape": "s", "legs": legs})
     assert "ivf-vs-scan" not in block["legs"] and block["admissible"] is True
     block = dsc.admission({"class": "100m", "shape": "s", "legs": legs})
@@ -698,6 +757,27 @@ def test_admission_needs_every_leg_of_the_class_passed_and_every_target_met(
     del legs["concurrency"]
     block = dsc.admission({"class": "10m", "shape": "s", "legs": legs})
     assert block["legs"]["concurrency"] == "withheld" and block["admissible"] is False
+
+
+def test_the_graph_leg_this_build_writes_keeps_either_class_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    passing = _passing_legs()
+    monkeypatch.setattr(dsc.ClassRun, "scope", lambda _self, _cls, _rows: "ns")
+    monkeypatch.setattr(dsc, "loaded_bytes_row", lambda *_a: dsc.row("pass", ""))
+    monkeypatch.setattr(dsc, "graph_sweep", lambda _run, _ns: passing["graph"]["documents"])
+    monkeypatch.setattr(dsc, "declared_quantizations", lambda _run: dsc.row("pass", ""))
+    rows: dict[str, Any] = {}
+    dsc.graph(_run(), rows.__setitem__)
+    assert set(passing["graph"]) <= set(rows)
+    # No op sets another class's scope's method, so each of those rows is withheld.
+    assert {c: rows[c]["verdict"] for c in VECTOR_CLASSES[1:]} == dict.fromkeys(
+        VECTOR_CLASSES[1:], "withheld"
+    )
+    _every_target_met(monkeypatch)
+    for cls in dsc.CAPACITY_CLASSES:
+        block = dsc.admission({"class": cls, "shape": "full", "legs": {**passing, "graph": rows}})
+        assert block["legs"]["graph"] == "withheld" and block["admissible"] is False
 
 
 def test_a_run_says_what_keeps_it_from_admitting_its_class() -> None:

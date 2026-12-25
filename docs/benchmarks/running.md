@@ -1068,12 +1068,13 @@ PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class
 Point it at a ClickHouse the run may load, and at a server from source with auth on,
 background workers off and the corpus's embedding model. `--tokens` is the load mix's
 tokens file ([documents load mix](#documents-load-mix)); its `admin` token is a platform
-admin's, which the settings ops need. `--leg` runs one leg, and may be repeated; the
-legs `thresholds`, `metadata-filter`, `scoped` and `stored-bytes` run beside the load
-mix, so the corpus that `--shape` names (`full` by default) is loaded first. A scope's
-namespace stays for the next run, so a second run of the same class loads nothing. The
-report is written as each row is judged, to `bench/out/documents_scale/class-<class>.json`
-unless `--out` names another file.
+admin's, which the settings ops need. `--leg` runs one leg, and may be repeated; a leg
+that does not run at the class, `ivf-vs-scan` at `10m`, is refused. The legs
+`thresholds`, `metadata-filter`, `scoped` and `stored-bytes` run beside the load mix, so
+the corpus that `--shape` names (`full` by default) is loaded first. A scope's namespace
+stays for the next run, so a second run of the same class loads nothing. The report is
+written as each row is judged, to `bench/out/documents_scale/class-<class>.json` unless
+`--out` names another file.
 
 The run prints its plan, each setting with the value in force and the measured one, and
 changes nothing. To store the plan, run again with `--apply-settings`, and with
@@ -1088,20 +1089,23 @@ of that table; the plan reports it and nothing writes it.
 A run that admits a deployment to its class takes `--admission` and every leg on the
 reference shape: the class's scopes loaded from a listed corpus at the sizes the class
 sets ([results](./results.md#class-run)), beside the load mix's `full` corpus
-(`--shape full`, the default). The report's header and its `admission` block record the
+(`--shape full`, the default). `--admission` with another `--shape` stops the run before
+any leg, with exit status 3. The report's header and its `admission` block record the
 load mix's corpus as `shape`. The block lists each target the class publishes with its
 measured value, and the verdict of each leg that runs at the class
-([overview](./overview.md)): `ivf-vs-scan` runs at `100m` only, so a `10m` block leaves
-it out, and at `100m` it withholds its row without the tenant prefix, so that leg does
-not pass yet. A target no leg measured reads `measured: null` and is not met, and
-sixteen targets have no leg in this harness (`SOURCES` in
-`bench/documents_scale_class.py` reads them as unmeasured):
-`knowledge_p95_ms`, `knowledge_p99_ms`, `unfiltered_p95_ms`,
-`permission_filtered_p95_ms`, `link_depth1_ms`, `link_3hop_ms`, `sync_docs_per_hour`,
-`backfill_days`, `vector_cold_p95_ms`, `lexical_p95_ms`, `lexical_cpu_s`,
-`literal_p95_ms`, `memory_search_p95_ms`, `code_search_p95_ms`, `conversations_p95_ms`
-and `other_p95_ms`. So no class run reads admissible until legs measure them. Only when
-a report reads `admissible: true` does the run print
+([overview](./overview.md)). `ivf-vs-scan` runs at `100m` only, so a `10m` run leaves it
+out of its legs, its verdict and its block. Two legs do not pass yet. The `graph` leg
+writes the graph row of every vector class other than documents as withheld, because no
+op sets the method of a scope of those classes. At `100m`, `ivf-vs-scan` withholds its
+row without the tenant prefix. A target no leg measured reads `measured: null` and is
+not met, and sixteen targets have no leg in this harness (`SOURCES` in
+`bench/documents_scale_class.py` reads them as unmeasured): `knowledge_p95_ms`,
+`knowledge_p99_ms`, `unfiltered_p95_ms`, `permission_filtered_p95_ms`, `link_depth1_ms`,
+`link_3hop_ms`, `sync_docs_per_hour`, `backfill_days`, `vector_cold_p95_ms`,
+`lexical_p95_ms`, `lexical_cpu_s`, `literal_p95_ms`, `memory_search_p95_ms`,
+`code_search_p95_ms`, `conversations_p95_ms` and `other_p95_ms`. So no class run reads
+admissible until legs measure them and those two legs pass. Only when a report reads
+`admissible: true` does the run print
 `admit: set capacity_class to <class> through settings.set`; a platform admin of a
 deployment of that release then sets `capacity_class`
 ([capacity class](../operations/monitoring.md#capacity-class)). A report that is not

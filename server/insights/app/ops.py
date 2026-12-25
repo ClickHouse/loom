@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal
 
+from server.core import capacity_class
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
 from server.insights.api.models_ops import (
@@ -26,6 +27,7 @@ from server.insights.api.models_ops import (
     ProjectionFailureRetryRow,
     ProjectionFailureRow,
 )
+from server.insights.app import capacity_class as capacity_class_app
 from server.insights.app.incidents import org_whole_read
 from server.insights.store import ops as ops_store
 from server.knowledge.domain.session_refs import GAP_EXTRACTION_OFF, GAP_NO_EMBEDDER
@@ -410,9 +412,32 @@ async def _clickhouse_parts_check(ch: Any) -> OpsHealthCheck:
         return OpsHealthCheck(
             name="clickhouse_parts",
             status="fail",
-            detail=probe_error("clickhouse_parts", e),
+            detail=_probe_error("clickhouse_parts", e),
             repair="check system.parts permissions",
         )
+
+
+async def _capacity_class_check(ch: Any) -> OpsHealthCheck:
+    """The deployment's size against `capacity_class`: `warn` past 80% of the admitted
+    class's bound, naming the run the next class needs; `ok` within it and with no class
+    admitted. Every count in it is the deployment's: no org's name or row."""
+    try:
+        j = await capacity_class_app.judge_now(ch)
+    except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
+        return OpsHealthCheck(
+            name="capacity_class",
+            status="fail",
+            detail=_probe_error("capacity class", e),
+            repair="check SELECT on system.parts and loom.namespaces",
+        )
+    warn = capacity_class.warns(j)
+    return OpsHealthCheck(
+        name="capacity_class",
+        status="warn" if warn else "ok",
+        detail=capacity_class.detail(j),
+        data=capacity_class.summary(j),
+        repair=capacity_class.next_run(j) if warn else "",
+    )
 
 
 # Memory search's text indexes (migration 275). Parts written before it lack them until
@@ -438,7 +463,7 @@ async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
         return OpsHealthCheck(
             name="memory_text_indexes",
             status="fail",
-            detail=probe_error("memory_text_indexes", e),
+            detail=_probe_error("memory_text_indexes", e),
             repair="check SELECT on loom.memory_embeddings and migration 275",
         )
     gaps = {name: n for name, n in lacking.items() if n}
@@ -499,7 +524,7 @@ async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
             OpsHealthCheck(
                 name="session_search",
                 status="fail",
-                detail=probe_error("session_search", e),
+                detail=_probe_error("session_search", e),
                 repair="check SELECT on "
                 + ", ".join(f"loom.{table}" for table in SESSION_TEXT_INDEXES)
                 + " and migration 199",
@@ -527,9 +552,9 @@ async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     ]
 
 
-def probe_error(check: str, e: Exception) -> str:
-    """A failed probe's detail, for every `ops.health` check: `caller_text(e)`. The
-    driver's text can carry a statement or the server's address, so it is logged."""
+def _probe_error(check: str, e: Exception) -> str:
+    """A failed probe's detail: `caller_text(e)`. The driver's text can carry a
+    statement or the server's address, so it is logged."""
     log.warning("ops.health: the %s probe failed: %s: %s", check, type(e).__name__, e)
     return caller_text(e)
 
@@ -610,7 +635,6 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
     from server.auth.context import current_auth
     from server.core.ch import get_client
     from server.core.errors import AuthInsufficientError
-    from server.insights.app import capacity_class as capacity_class_app
     from server.operations.base import Role
     from server.workers.status import get_registry, shown_worker_row
 
@@ -644,13 +668,13 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
                 OpsHealthCheck(
                     name="embedding_stubs",
                     status="fail",
-                    detail=probe_error("embedding_stubs", e),
+                    detail=_probe_error("embedding_stubs", e),
                     repair="check loom.memory_embeddings schema and worker logs",
                 )
             )
 
     checks.append(await _clickhouse_parts_check(ch))
-    checks.append(await capacity_class_app.health_check(ch))
+    checks.append(await _capacity_class_check(ch))
     checks.append(await _memory_text_index_check(ch))
     checks.extend(await session_search_checks(ch))
 
@@ -683,7 +707,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
                 OpsHealthCheck(
                     name="op_mix",
                     status="fail",
-                    detail=probe_error("op_mix", e),
+                    detail=_probe_error("op_mix", e),
                     repair="check loom.agent_events (operation, success, agent columns)",
                 )
             )
@@ -721,7 +745,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
                 OpsHealthCheck(
                     name="procedure_plane",
                     status="fail",
-                    detail=probe_error("procedure_plane", e),
+                    detail=_probe_error("procedure_plane", e),
                     repair="check loom.procedure_runs and agent_events out_procedure_keys",
                 )
             )

@@ -68,11 +68,14 @@ stores the measured values as those settings with `--apply-settings`
 publishes with the figure the leg that measured it recorded and whether it meets the
 target, and the verdict of each leg that runs at the class (`ivf-vs-scan` runs at `100m`
 only). A target no leg measured reads `measured: null` and is not met. Some targets have
-no leg in this harness yet ([the list](./running.md#documents-class-run)), so no class
-run reads admissible until legs measure them. The block is `admissible` only when every
-leg that runs at the class passed and every target was measured and met; the run then
-prints the `capacity_class` value a platform admin sets
-([capacity class](../operations/monitoring.md#capacity-class)). The bench never sets it.
+no leg in this harness yet ([the list](./running.md#documents-class-run)). The `graph`
+leg withholds the graph row of every vector class other than documents, because no op
+sets the method of a scope of those classes, and `ivf-vs-scan` withholds a row at
+`100m`. So no class run reads admissible until legs measure those targets and both legs
+pass. The block is `admissible` only when every leg that runs at the class passed and
+every target was measured and met; the run then prints the `capacity_class` value a
+platform admin sets ([capacity class](../operations/monitoring.md#capacity-class)). The
+bench never sets it.
 
 Its `analyst-isolation` leg checks that analyst queries stay off the serving compute. It
 loads four orgs of `scale_load.py`'s memory versions (20 million keys, no vectors) when the
