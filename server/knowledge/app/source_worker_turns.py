@@ -1456,6 +1456,7 @@ async def _commit(
             qualified=qualified,
             probe=probe,
         )
+        after = _api_version_noted(after, input, turn.config.profile_digest, now)
         await store.write_state(
             src.org,
             src.namespace,
@@ -1671,6 +1672,27 @@ def _qualify_reason(
     if isinstance(reason, str) and reason:
         return reason
     return conformance.qualify_due(detail, digest, now=claimed_at) or ""
+
+
+def _api_version_noted(
+    detail: dict[str, Any], input: KnowledgeSourceWorkerCommitInput, digest: str, now: datetime
+) -> dict[str, Any]:
+    """The sync state `detail` once the turn's last commit `input` noted the upstream API
+    version the turn met: held against the version the stored report of the assigned
+    `digest` names when the turn ended `api_version_changed`
+    (`schedule.api_version_noted`), dropped otherwise. Any other commit leaves `detail`
+    as it is."""
+    if not input.done:
+        return detail
+    if input.error != "api_version_changed":
+        return schedule.api_version_dropped(detail)
+    return schedule.api_version_noted(
+        detail,
+        profile_digest=digest,
+        approved=conformance.approved_api_version(detail, digest),
+        reported=input.observed_api_version,
+        now=now,
+    )
 
 
 def _profile_read(

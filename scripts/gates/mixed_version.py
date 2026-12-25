@@ -1281,6 +1281,7 @@ class Scenario:
         self.revision_turn_across()
         self.key_outputs_across()
         self.put_batch_across()
+        self.api_version_hold_across()
         self.links_by_fact_maintained()
         self.cost_by_model_across()
         self.cost_turns_across()
@@ -7625,6 +7626,72 @@ class Scenario:
                     "N", "knowledge.source.remove", {**source, "confirm": "gate-batches"}, admin
                 )
 
+    def api_version_hold_across(self) -> None:
+        """A worker ends a turn whose upstream reports another API version
+        `api_version_changed` only for a build whose claim answer lists
+        `api_version_hold`. A base build that does not list it, and claimed the turn, is
+        sent `mapping_changed` with no `observed_api_version`: it answers that last commit
+        ok, and N then shows the source blocked as `mapping_changed` with no hold. A base
+        build whose claim answer lists the word is not checked, nor is one that serves no
+        worker turn."""
+        scope = {"org": self.org, "namespace": "mixed-api-version"}
+        admin = mint(self.org, scope["namespace"])
+        subject = "sa:mixed-version-versioned"
+        worker = mint(self.org, scope["namespace"], "writer", subject=subject)
+        digest = hashlib.sha256(b"mixed-version api version").hexdigest()
+        source = {**scope, "name": "gate-api-version"}
+        poll = {"org": self.org, "readers": ["pages"], "profile_digests": [digest]}
+        claim = "knowledge.source.worker.claim"
+        try:
+            features = self.base_worker_features(poll, worker)
+            if features is None:
+                print("  skip  api version hold: N-1 serves no worker turn")
+                return
+            if "api_version_hold" in features:
+                print("  skip  api version hold: N-1 lists api_version_hold")
+                return
+            assign = {
+                **source,
+                "worker_subject": subject,
+                "reader": "pages",
+                "ref": "gate-1",
+                "generation": 1,
+                "profile_digest": digest,
+                "selection": "selected",
+                "items": [{"id": "page-1"}],
+            }
+            self.call("N", "knowledge.source.worker_assign", assign, admin)
+            turn = self.call("N-1", claim, poll, worker)
+            last = {**source, "claim": turn["claim"], "seq": 1, "done": True}
+            ended = self.call(
+                "N-1",
+                "knowledge.source.worker.commit",
+                {**last, "error": "mapping_changed"},
+                worker,
+            )
+            self.check(
+                ended.get("status") == "ok",
+                "N-1 answers the last commit a worker sends it for another API version, "
+                "mapping_changed",
+            )
+            listed = self.call("N", "knowledge.source.list", scope, admin).get("sources") or []
+            sync = next(
+                (s.get("sync") or {} for s in listed if s.get("name") == source["name"]), {}
+            )
+            shown = (sync.get("status"), sync.get("reason"), sync.get("api_version_held"))
+            self.check(
+                shown == ("blocked", "mapping_changed", None),
+                f"N shows the source blocked as mapping_changed, with no hold ({shown})",
+            )
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "each build serves a turn that ends on another API version")
+        finally:
+            with contextlib.suppress(AssertionError):
+                self.call(
+                    "N", "knowledge.source.remove", {**source, "confirm": "gate-api-version"}, admin
+                )
+
     def links_by_fact_maintained(self) -> None:
         """N-1 writes a row naming two entities, then makes it `high` naming one of
         them, which deletes the pair's row link with a lightweight `DELETE`. The link
@@ -8636,7 +8703,7 @@ class Scenario:
             )
 
     def source_tier_across(self) -> None:
-        """A document source's environment tier on a mixed fleet (rule 849 of
+        """A document source's environment tier on a mixed fleet (rule 850 of
         `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
         a source row drops the tier, so N stores none while N-1 serves. N answers an
         update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second

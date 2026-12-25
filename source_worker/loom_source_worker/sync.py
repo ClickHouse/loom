@@ -105,6 +105,12 @@ retires the copies a complete listing leaves unnamed only under
 server that names neither proves nothing, and the turn retires nothing on such a
 reader's word.
 
+A reader whose upstream reports another API version than its mapping was reviewed
+against ends the turn `api_version_changed`, with the version reported as
+`observed_api_version`, only against a server that lists `api_version_hold`. Any other
+server knows no such error: the turn ends `mapping_changed`, which a person also clears
+by assigning the source the reviewed mapping's profile.
+
 A claim whose turn names `qualify`, from a server that lists `contract_v2` among its
 `server_features`, has the conformance harness qualify the source's spec before the
 listing (`conformance.harness.qualify`): its recorded fixtures, then live checks against
@@ -284,6 +290,9 @@ INVALID_TEXT = "invalid_text"
 # The fetch failures after which the reader's own removal check is asked about a copy:
 # an answer that holds no document, or says it is not there, is no removal by itself.
 _ASKS_REMOVED = frozenset({"protocol", "not_found"})
+# The word that says a commit takes the error `api_version_changed` and its
+# `observed_api_version`, and holds the source blocked with both versions shown.
+API_VERSION_HOLD = "api_version_hold"
 
 _COUNTS = (
     "listed",
@@ -333,6 +342,8 @@ _TURN_ERRORS = frozenset(
         "internal",
         # Sent only to a server that lists `UPSTREAM_DISABLED`.
         "upstream_disabled",
+        # Sent only to a server that lists `API_VERSION_HOLD`.
+        "api_version_changed",
     }
 )
 # A put the server refused for the one document it carries, and the code of a batch entry
@@ -468,9 +479,9 @@ class _Spent(Exception):
 class _Live:
     """The calls a turn's qualification makes of the upstream itself, each a step of the
     turn's share as a call of the turn's own reader is. What ends the turn at a step (the
-    upstream's rate limit, a stop, a lost claim, a renewal that failed) is held in
-    `ended`: every later call raises it again and sends nothing, and the turn raises it
-    once the report is made."""
+    upstream's rate limit or another API version, a stop, a lost claim, a renewal that
+    failed) is held in `ended`: every later call raises it again and sends nothing, and
+    the turn raises it once the report is made."""
 
     def __init__(self, step: Callable[[], Awaitable[None]]) -> None:
         self._step = step
@@ -511,7 +522,7 @@ class _Live:
         try:
             return await send()
         except ReaderError as e:
-            if e.code == "rate_limited":
+            if e.code in ("rate_limited", "api_version_changed"):
                 self.ended = e
             raise
 
@@ -969,6 +980,8 @@ class _Turn(_Paced):
         features = _features(claimed)
         # Whether the server takes the error `upstream_disabled` and its action.
         self._disabled = UPSTREAM_DISABLED in features
+        # Whether the server takes the error `api_version_changed` and the version seen.
+        self._version_hold = API_VERSION_HOLD in features
         # Whether the server stores a put's access list, and whether this source's copies
         # are read by their lists (an older server names no `access`).
         self._lists = ACCESS_LISTS in features
@@ -1086,7 +1099,7 @@ class _Turn(_Paced):
         )
 
     async def run(self) -> TurnReport:
-        listing, error, paced, action = "partial", "", 0, ""
+        listing, error, paced, action, observed = "partial", "", 0, "", None
         try:
             try:
                 listing = await self._bind_and_sync()
@@ -1099,6 +1112,11 @@ class _Turn(_Paced):
                         action = e.detail
                     else:
                         error = "upstream_unavailable"
+                elif error == "api_version_changed":
+                    if self._version_hold:
+                        observed = e.detail
+                    else:
+                        error = "mapping_changed"
                 if e.observation is not None:
                     # The upstream's rate limit: the last commit reports it before the
                     # share is released.
@@ -1124,7 +1142,13 @@ class _Turn(_Paced):
         except LoomError:
             error = error or "internal"
         try:
-            await self._commit(done=True, listing=listing, error=error, disabled_action=action)
+            await self._commit(
+                done=True,
+                listing=listing,
+                error=error,
+                disabled_action=action,
+                observed_api_version=observed,
+            )
         except ClaimLost:
             return self._report("lost")
         except LoomError:
@@ -1258,6 +1282,7 @@ class _Turn(_Paced):
         observations: list[tuple[str, str]] | None = None,
         checkpoint: str | None = None,
         disabled_action: str = "",
+        observed_api_version: str | None = None,
     ) -> None:
         """Send one commit. `checkpoint` is the cursor it moves to; None keeps the
         cursor. The turn takes the cursor only when the commit landed, so a later commit
@@ -1272,7 +1297,8 @@ class _Turn(_Paced):
         once a conversion left an element out carries the turn's `dropped_elements` so
         far. A server that does not read these names them ignored and records the rest.
         `disabled_action`, sent only when set, says what an upstream admin does to turn
-        the API on again after `upstream_disabled`."""
+        the API on again after `upstream_disabled`; `observed_api_version`, sent unless
+        None, the version the upstream reported with `api_version_changed`."""
         if checkpoint is None:
             checkpoint = self._checkpoint
         self._seq += 1
@@ -1316,6 +1342,8 @@ class _Turn(_Paced):
             arguments["failed_reasons"] = dict(self._failed_reasons)
         if disabled_action:
             arguments["disabled_action"] = disabled_action
+        if observed_api_version is not None:
+            arguments["observed_api_version"] = observed_api_version
         if self._fields_digest is not None and not self._revision_turn:
             arguments["fields_digest"] = self._fields_digest
         if self._dropped:
