@@ -19905,7 +19905,16 @@ in ClickHouse as before.
      `tests/unit/test_okf_cli_sync.py` and `tests/unit/test_provenance.py` check N's
      side; the mixed-version gate does not check this rule.
 
-<<<<<<< HEAD
+824. **A lesson on a symbol names `imported` for a memory that names no class** (no
+     migration; no wire field added or removed). On the lessons of a definition
+     (`definitions[].lessons[]` on `code.symbol`, `code.trace` and `code.edit_context`),
+     N names `imported` for a memory that stores no class or a class N does not know
+     (`provenance.fenced_class`), as both builds do on the lessons of a file
+     (`lessons[]`); N-1 names no class on such a lesson. So over MCP N fences its
+     `excerpt` and `suggestion`, and N-1 serves them unfenced. Nothing is stored in
+     another form, so a rollback needs no step.
+     `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
+
 825. **A GitHub entry's pull request history comes from the repository its remote names**
      (`412_pr_history_source_gate.sql`, no statement;
      `pr_history_source.PR_HISTORY_SOURCE_MIGRATION`). N-1 reads an entry's pull requests,
@@ -19946,17 +19955,6 @@ in ClickHouse as before.
      request's number and merge time. A decision neither names has no author.
      `tests/unit/test_pr_history_source.py` and
      `tests/integration/test_pr_history_source.py` check N's side; the mixed-version gate
-=======
-824. **A lesson on a symbol names `imported` for a memory that names no class** (no
-     migration; no wire field added or removed). On the lessons of a definition
-     (`definitions[].lessons[]` on `code.symbol`, `code.trace` and `code.edit_context`),
-     N names `imported` for a memory that stores no class or a class N does not know
-     (`provenance.fenced_class`), as both builds do on the lessons of a file
-     (`lessons[]`); N-1 names no class on such a lesson. So over MCP N fences its
-     `excerpt` and `suggestion`, and N-1 serves them unfenced. Nothing is stored in
-     another form, so a rollback needs no step.
-     `tests/unit/test_memory_code_plane_reads.py` checks N's side; the mixed-version gate
->>>>>>> gh/main
      does not check this rule.
 
 ## What checks them
