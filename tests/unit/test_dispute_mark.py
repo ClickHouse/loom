@@ -26,6 +26,7 @@ from server.memory.app import context_pack, for_file, read_receipts, search_page
 from server.memory.app import definition_disputes as disputes
 from server.memory.app.context_pack import _PackState, _render_checked_pack
 from server.memory.app.search import dispute_mark, guidance
+from server.memory.domain import prompt_fence
 from server.memory.domain.read_receipts import MEMORY, Item, Notes, receipts
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.use_guidance import (
@@ -241,6 +242,36 @@ async def test_a_served_definition_with_a_differing_claim_reads_unresolved_and_c
     }
     assert namespace["order"] == ["located", "names", "heads", "exceptions"]
     assert hit.model_dump()["use_guidance"]["definition_dispute"]["others"][0]["memory_key"] == B
+
+
+@pytest.mark.parametrize(
+    ("stored", "served"),
+    [
+        ("", "imported"),
+        ("a-class-of-a-later-build", "imported"),
+        ("external", "external"),
+        ("asserted", "asserted"),
+    ],
+)
+async def test_a_claim_is_served_under_the_class_a_reader_fences_it_by(
+    namespace: dict[str, Any], stored: str, served: str
+) -> None:
+    """A reader fences a claim by the class it is served under, in the structured half of
+    an answer too. Fails when a claim whose head stores no class, or one this build does
+    not know, is served under a class a reader does not fence."""
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), source_class=stored)
+    [hit] = await _attach(_hit(A))
+    assert hit.use_guidance is not None and hit.use_guidance.definition_dispute is not None
+    [other] = hit.use_guidance.definition_dispute.others
+    assert other.source_class == served
+    answer, fenced = prompt_fence.fence_untrusted(hit.model_dump(mode="json"), "nonce")
+    body = answer["use_guidance"]["definition_dispute"]["others"][0]["body"]
+    if served == "asserted":
+        assert (body, fenced) == (NINETY["body"], 0)
+    else:
+        assert fenced >= 1
+        assert body.startswith("<<data body nonce>>") and NINETY["body"] in body
 
 
 async def test_declared_scopes_read_none_and_carry_both_scopes(namespace: dict[str, Any]) -> None:

@@ -64,6 +64,7 @@ from server.memory.domain.definition_disputes import (
     recorded_decision,
 )
 from server.memory.domain.definitions import definition_names, fold_name
+from server.memory.domain.provenance import fenced_class
 from server.memory.store import pg_memory
 from server.memory.store.definition_claims import definition_claims, definition_heads
 from server.memory.store.definition_exceptions import definition_exceptions
@@ -603,7 +604,9 @@ def head_claim(head: MemoryRow, now: Any) -> Claim | None:
         expires_at=to_naive_utc(head.expires_at),
         valid_to=to_naive_utc(head.valid_to),
         actor=head.actor,
-        source_class=head.source_class,
+        # Named for the fence: a claim is served with this class, and a reader fences
+        # its text by it.
+        source_class=fenced_class(head.source_class),
         source_resource_id=head.source_resource_id,
         now=now,
     )

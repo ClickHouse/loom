@@ -94,8 +94,10 @@ class Claim:
     # Each of `SCOPE_KEYS` it declares, with the value folded as a name is: what two
     # scopes are compared on by value.
     scope: tuple[tuple[str, str], ...]
-    # The head's writer (`human:<subject>` or `process:<subject>`), how its content
-    # entered memory, and the resource it was lifted from ('' when none), as stored.
+    # The head's writer (`human:<subject>` or `process:<subject>`) and the resource it
+    # was lifted from ('' when none), as stored, and how its content entered memory, as
+    # a read names it for the fence (`provenance.fenced_class`): `imported` for a head
+    # that stores no class or one Loom does not know.
     actor: str
     source_class: str
     source_resource_id: str

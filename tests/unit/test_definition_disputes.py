@@ -225,6 +225,25 @@ async def test_two_definitions_of_one_name_with_different_text_are_one_dispute(
     assert (out.compared, out.skipped, out.capped, out.unread_names) == (2, 0, False, [])
 
 
+@pytest.mark.parametrize(
+    ("stored", "named_class"),
+    [
+        ("", "imported"),
+        ("a-class-of-a-later-build", "imported"),
+        ("imported", "imported"),
+        ("external", "external"),
+        ("asserted", "asserted"),
+        ("derived", "derived"),
+    ],
+)
+def test_a_claim_names_its_heads_class_for_the_fence(stored: str, named_class: str) -> None:
+    """Every read that serves a claim serves this class, and a reader fences the claim's
+    text by it. Fails when a head that stores no class, or one this build does not
+    know, makes a claim a reader takes for text written in Loom."""
+    claim = _claim("definition/a", THIRTY, source_class=stored)
+    assert claim is not None and claim.source_class == named_class
+
+
 def test_two_definitions_sharing_a_term_and_an_alias_are_served_once() -> None:
     a = {**THIRTY, "aliases": ["AU"]}
     b = {**NINETY, "aliases": ["au "]}
