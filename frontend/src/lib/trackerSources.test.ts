@@ -605,5 +605,16 @@ describe("a tracker on Loom's store", () => {
         [],
       ),
     ).toEqual(["docs"]);
+    // a scoped token's roles list_mine could not read are unknown, not none: the server decides
+    const unread = Object.assign(
+      [
+        row("team", { token_role: null }),
+        row("ops", { role: "viewer", token_role: null }),
+        row("t", { kind: "tracker" }),
+      ],
+      { token_roles_read: false },
+    );
+    expect(readNamespaceChoices(scoped, unread, [])).toEqual(["ops", "team"]);
+    expect(readNamespaceChoices(scoped, Object.assign([...unread], { token_roles_read: true }), [])).toEqual([]);
   });
 });

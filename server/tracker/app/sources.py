@@ -1717,8 +1717,9 @@ async def _switch_store(
     dry_run = bool(input.dry_run)
     follow: int | None = None
     spec: store_loom.StoreSpec | None = None
+    sent = "mapping" in input.model_fields_set
     if target == "loom":
-        if input.mapping is not None:
+        if sent:  # `null` too, which asks to clear the mapping this switch keeps
             raise ValidationError("store loom takes no mapping", code="BAD_INPUT")
         spec = input.store_spec or store_loom.parse_spec(src.store_spec_json)
         if spec is None:
@@ -1750,7 +1751,6 @@ async def _switch_store(
                 f"{name!r} keeps no external database to switch to", code="NO_EXTERNAL"
             )
         _require_database_spelling(src, None)
-        sent = "mapping" in input.model_fields_set
         mp = _parsed_mapping(input.mapping if sent else src.mapping_json)
         _probe, report = await _probe_or_refuse(
             host=src.host,

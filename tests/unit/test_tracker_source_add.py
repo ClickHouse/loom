@@ -3490,7 +3490,7 @@ KEPT_CASE_SPEC = {**tl.TICKETS_SPEC, "read_namespaces": [READ_NS]}
 
 
 @pytest.mark.asyncio
-async def test_a_switched_row_an_older_build_rewrote_switches_back_only_once_added_again(
+async def test_a_switched_row_an_older_build_rewrote_refuses_the_switch_back_and_takes_a_lower_casing_spec(
     _cfg, monkeypatch
 ) -> None:
     """A registry write by a build that drops `DATABASE_SPELLING` leaves Loom's lower-cased
@@ -3821,6 +3821,11 @@ async def test_a_binding_on_loom_rotates_the_credential_it_keeps_for_switching_b
         ({"store": "loom"}, "BAD_STORE_SPEC", "store_spec.read_namespaces"),
         (
             {"store": "loom", "store_spec": {"read_namespaces": [READ_NS]}, "mapping": {}},
+            "BAD_INPUT",
+            "store loom takes no mapping",
+        ),
+        (
+            {"store": "loom", "store_spec": {"read_namespaces": [READ_NS]}, "mapping": None},
             "BAD_INPUT",
             "store loom takes no mapping",
         ),
