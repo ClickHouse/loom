@@ -2156,10 +2156,13 @@ def test_export_writes_the_file_to_standard_output_and_what_it_left_out_to_stand
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
     server = wired()
-    server.exported = (200, _exported(code_refs_hidden=3))
+    server.exported = (200, _exported(code_refs_hidden=3, unreadable=["relation_verb/owns"]))
     code, out, err = _run(capsys, "export")
     assert (code, out) == (0, DOCUMENT)
-    assert err == "Exported 40 terms. 3 code refs in repositories you cannot read were left out.\n"
+    assert err.splitlines() == [
+        "Exported 40 terms. 3 code refs in repositories you cannot read were left out.",
+        "1 term this server cannot read was left out (relation_verb/owns).",
+    ]
     assert _sent(server.bodies(EXPORT)[-1]) == {"format": "yaml", "with_meta": False}
 
 
@@ -2175,7 +2178,7 @@ def test_export_to_a_file_names_one_hidden_ref_and_the_terms_left_out(
     assert (code, out, path.read_text(encoding="utf-8")) == (0, "", document)
     assert err.splitlines() == [
         "Exported 1 term. 1 code ref in a repository you cannot read was left out.",
-        "Left out 2 terms this server cannot read: relation_verb/owns, attribute/region.",
+        "2 terms this server cannot read were left out (relation_verb/owns, attribute/region).",
     ]
     assert _sent(server.bodies(EXPORT)[-1]) == {"format": "json", "with_meta": True}
 

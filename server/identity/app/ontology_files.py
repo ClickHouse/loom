@@ -1,6 +1,5 @@
 """namespace.export_ontology: a namespace's vocabulary as a `loom-ontology/1` document
-(`server/identity/domain/ontology_doc.py`), for a repository, a review or another
-namespace.
+(`server/identity/domain/ontology_doc.py`), for a repository or a review.
 
 The export reads every row of the namespace in the list's one statement and takes no
 lease, since it writes nothing. Code refs are written in display form for the repositories

@@ -1885,10 +1885,13 @@ def export_summary(answer: Mapping[str, Any]) -> list[str]:
         said += f" {hidden} code refs in repositories you cannot read were left out."
     lines = [said]
     if unreadable := partial.get("unreadable"):
-        lines.append(
-            f"Left out {len(unreadable)} {'term' if len(unreadable) == 1 else 'terms'} this "
-            f"server cannot read: {', '.join(map(str, unreadable))}."
-        )
+        names = ", ".join(map(str, unreadable))
+        if len(unreadable) == 1:
+            lines.append(f"1 term this server cannot read was left out ({names}).")
+        else:
+            lines.append(
+                f"{len(unreadable)} terms this server cannot read were left out ({names})."
+            )
     return lines
 
 

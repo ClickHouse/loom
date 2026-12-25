@@ -58,7 +58,7 @@ A document is one tree: `format`, the `scope` it was exported from, and `terms`,
 
 - Each term has a `kind` (`entity_type`, `relation_verb` or `attribute`) and a `name`. A field left out is at its default.
 - `status` is `accepted` (the default, left out), `pending` or `retired`. A rejected term, retired before it was ever accepted, is written `retired`.
-- The fields are the ones a term stores, in this order: `parent_type`, `aliases`, `description`, `usage_notes`, `cardinality`, `transitive`, `inverse`, `direction`, `authority_class`, `from_types`, `to_types`, `attributes`, `derived` and `entity`, then `code_refs`. Lists whose order means nothing (`aliases`, `from_types`, `to_types`, `code_refs`) are sorted.
+- The fields are the ones a term stores, in this order: `parent_type`, `aliases`, `description`, `usage_notes`, `cardinality`, `transitive`, `inverse`, `direction`, `authority_class`, `from_types`, `to_types`, `attributes`, `derived` and `entity`, then `code_refs`. `aliases`, `from_types`, `to_types` and `code_refs` are sorted, so the file does not carry their stored order: the order `namespace.list_ontology` serves aliases and endpoint types in, and the delivered line prints aliases in.
 - Code refs are in display form, `<owner>/<name>:<path>#<Symbol>`, so a file reads the same on every deployment that indexes the repository.
 
 Every namespace inherits Loom's [seed relations](team-vocabulary.md#seed-relations). A document lists only the ones the namespace sets something of, each with one of three keys. The relation fields are `aliases`, `inverse`, `direction`, `authority_class`, `from_types`, `to_types` and `attributes`: a row that sets any of them is a copy.
