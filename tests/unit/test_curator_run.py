@@ -17,6 +17,45 @@ from loom import curator_run as review
 NOW = datetime(2025, 1, 2, tzinfo=UTC)
 
 
+@pytest.mark.parametrize("state", ["demoted", "edited", "other", "canceled", "hidden", "later"])
+async def test_curator_only_skips_the_result_of_its_own_expiry(state: str) -> None:
+    item = {
+        "memory_key": "alerts/first",
+        "memory_id": "m",
+        "agent": "operator",
+        "content_sha256": "value",
+        "version": 11,
+        "written_at": NOW.isoformat(),
+        "expires_at": None,
+    }
+    older = {
+        **item,
+        "version": 10,
+        "expires_at": (NOW - timedelta(minutes=1)).isoformat(),
+    }
+    if state == "edited":
+        older["content_sha256"] = "changed"
+    if state == "canceled":
+        older["expires_at"] = (NOW + timedelta(days=1)).isoformat()
+    if state == "hidden":
+        older["withheld"] = "refused"
+    if state == "later":
+        older["expires_at"] = None
+    head = {
+        **item,
+        "found": True,
+        "namespace": "ops",
+        "user_id": "-",
+        "session_id": "-",
+        "expire_reason": "demoted on expiry: "
+        + ("test" if state == "other" else "Team review - episodic"),
+    }
+    call = AsyncMock(side_effect=[{"rows": [item, older]}, head])
+    agent = SimpleNamespace(call=call, namespace="ops")
+    assert await review._expiry_reviewed(agent, item) == (state == "demoted")
+    assert call.await_count == (2 if state in ("demoted", "other") else 1)
+
+
 @pytest.mark.parametrize("namespace", ["personal-bot", "col-me-x", "u-user-12345678", "*", ""])
 async def test_personal_names_stop_before_reading(namespace: str) -> None:
     agent = SimpleNamespace(namespace=namespace, call=AsyncMock())
@@ -148,6 +187,25 @@ async def test_webhook_posts_only_counts(
     assert "private" not in str(calls) and "secret text" not in str(calls)
 
 
+def test_summary_counts_expiries_and_confirmed_guide_edits_without_quoting_them() -> None:
+    report = _report()
+    report.update(mode="apply", trials_at_preview=2)
+    report["items"] = [
+        {"action": "expire", "reason": "episodic"},
+        {"action": "expire", "reason": "preference"},
+        {"action": "expire", "reason": "bypassed proposal"},
+        {"action": "expire", "reason": "preference", "result": "check"},
+        {"action": "pin", "replace": {"memory_key": "private original"}},
+        {"action": "convert", "destination": {"gotcha": "private note"}, "guide_line_added": True},
+        {"action": "convert", "destination": {"gotcha": "private existing line"}},
+    ]
+    summary = review.summary(report)
+    assert "expire 3" in summary and "check 1" in summary
+    assert "episodic 1, preference 1, direct writes 1" in summary
+    assert "On trial at preview 2, pins replaced 1, guide lines added 1" in summary
+    assert "private" not in summary
+
+
 async def test_choose_needs_a_deliberate_yes(monkeypatch: pytest.MonkeyPatch) -> None:
     agent = SimpleNamespace(call=AsyncMock(return_value={"content": "Our guide"}))
     for answer, selected in [("y", True), ("", False), ("no", False)]:
@@ -186,6 +244,146 @@ def test_reject_malformed_and_overlapping_plans_before_writing() -> None:
     }
     with pytest.raises(ValueError, match="twice"):
         review._validate_choices([row, merge])
+
+
+@pytest.mark.parametrize(
+    ("action", "version", "expiry", "problem"),
+    [
+        ("reject", 12, None, "version changed"),
+        ("expire", 12, "scheduled", "version changed"),
+        ("expire", 11, None, "Expiry changed"),
+        ("expire", 11, "scheduled", "Expiry changed"),
+        ("reject", 11, None, ""),
+    ],
+)
+async def test_a_recovery_preview_verifies_the_exact_saved_change(
+    monkeypatch: pytest.MonkeyPatch, action: str, version: int, expiry: str | None, problem: str
+) -> None:
+    report = {
+        "org": "example",
+        "namespace": "operations",
+        "created_at": NOW.isoformat(),
+        "guide_revision": 1,
+        "notes": [],
+        "items": [],
+    }
+    item = {"agent": "bot", "memory_id": "a", "memory_key": "chart", "content_sha256": "a" * 64}
+    receipt = {
+        **item,
+        "action": action,
+        "version": "10",
+        "saved_version": "11",
+        "reason": "Stale snapshot",
+        "result": "applied",
+    }
+    monkeypatch.setattr(review, "_preview", AsyncMock(return_value=report))
+    call = AsyncMock(
+        side_effect=[
+            {"found": True, "namespace": "operations", "kind": "memory", "active": True},
+            {
+                **item,
+                "found": True,
+                "namespace": "operations",
+                "user_id": "-",
+                "session_id": "-",
+                "version": version,
+                "expires_at": expiry,
+                "expire_reason": "another change",
+            },
+        ]
+    )
+    result = await review.run(
+        SimpleNamespace(namespace="operations", call=call),
+        now=NOW,
+        plan={**report, "items": [receipt]},
+        recover=True,
+    )
+    (choice,) = result["items"]
+    assert choice["result"] == ("check" if problem else "preview")
+    assert problem in choice.get("detail", "")
+    assert [c.args[0] for c in call.await_args_list] == ["namespace.get", "memory.get_by_id"]
+
+
+@pytest.mark.parametrize("apply", [False, True])
+async def test_a_saved_merge_identifies_the_source_edited_in_place(
+    monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    first = {"memory_key": "chart", "memory_id": "a", "content_sha256": "a" * 64}
+    second = {"memory_key": "clock", "memory_id": "b", "content_sha256": "b" * 64}
+    cluster = {
+        "members": [first, second],
+        "cluster_hash": "0" * 64,
+        "canonical_key": "summary",
+        "canonical_value": "The delay is ten minutes.",
+    }
+    report = {
+        "org": "example",
+        "namespace": "operations",
+        "created_at": NOW.isoformat(),
+        "guide_revision": 1,
+        "notes": [],
+        "items": [],
+    }
+    selected = {
+        "action": "merge",
+        "agent": "bot",
+        "selected": True,
+        "memory_key": "summary",
+        "reason": "Duplicate",
+        "cluster": cluster,
+        "retired_keys": ["clock"],
+        "result": "applied",
+    }
+    monkeypatch.setattr(review, "_preview", AsyncMock(return_value=report))
+    call = AsyncMock(
+        side_effect=[
+            {"found": True, "namespace": "operations", "kind": "memory", "active": True},
+            {**first, "found": True, "expires_at": None},
+            {**second, "found": True, "expires_at": None, "content_sha256": "c" * 64},
+            {"primer": {}},
+        ]
+    )
+    result = await review.run(
+        SimpleNamespace(namespace="operations", call=call),
+        now=NOW,
+        plan={**report, "items": [selected]},
+        apply=apply,
+    )
+    (item,) = result["items"]
+    assert item["result"] == "check" and "retired_keys" not in item
+    assert '"clock" changed' in item["detail"] and "--weekly" in item["detail"]
+    assert all(c.args[0] != "memory.consolidate_apply" for c in call.await_args_list)
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "detail"),
+    [
+        ("skipped", "changed", "Merge skipped"),
+        ("skipped", "checks_required", "regression checks"),
+        ("skipped", "unsafe_merge", "safety checks"),
+        ("applied", "members_left_live", "Summary saved"),
+        ("failed", "unknown", "Merge incomplete"),
+    ],
+)
+async def test_a_merge_receipt_distinguishes_skipped_from_partly_applied(
+    status: str, reason: str, detail: str
+) -> None:
+    members = [
+        {"memory_key": key, "memory_id": key, "content_sha256": key * 64} for key in ("a", "b")
+    ]
+    saved = {"status": status, "reason": reason, "canonical_key": "summary", "retired_keys": ["a"]}
+    call = AsyncMock(
+        side_effect=[
+            *[{**source, "found": True, "expires_at": None} for source in members],
+            {"clusters": [saved]},
+            {"primer": {}},
+        ]
+    )
+    item: dict[str, Any] = {"action": "merge", "cluster": {"members": members}, "agent": "bot"}
+    await review._apply(SimpleNamespace(call=call), {"guide_revision": 1}, [item])
+    assert item["result"] == "check" and detail in item["detail"]
+    if reason == "members_left_live":
+        assert item["memory_key"] == "summary" and item["retired_keys"] == ["a"]
 
 
 async def test_bad_answer_does_not_lose_earlier_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
