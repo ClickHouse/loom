@@ -34,14 +34,16 @@ def _row(
     model: str = "text-embedding-3-small",
     tags: str = "[]",
     memory_type: str = "semantic",
+    source_class: str = "",
 ) -> list[str]:
-    """A row's vector at `version` and its stored value."""
+    """A row's vector at `version`, of `source_class`, and its stored value."""
     return [
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
         "memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding, "
-        "embedding_model, embedding_dim, version, status, valid_to, tags) VALUES ('clickhouse', "
-        f"'ns', 'bot', '{user}', '{session}', 'lesson_a', '{memory_type}', 'private', 't', {VECTOR}, "
-        f"{VECTOR}, '{model}', 3072, {version}, '{status}', {valid_to}, {tags})",
+        "embedding_model, embedding_dim, version, status, valid_to, tags, source_class) VALUES "
+        f"('clickhouse', 'ns', 'bot', '{user}', '{session}', 'lesson_a', '{memory_type}', "
+        f"'private', 't', {VECTOR}, {VECTOR}, '{model}', 3072, {version}, '{status}', "
+        f"{valid_to}, {tags}, '{source_class}')",
         "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
         "memory_type, value, version, status) VALUES ('clickhouse', 'ns', 'bot', "
         f"'{user}', '{session}', 'lesson_a', '{memory_type}', '{value}', {version}, '{status}')",
@@ -70,7 +72,7 @@ def _chunk(user: str, value: Any, index: int = 0) -> SearchHit:
 
 def _named(chunk: SearchHit, session: str, version: int) -> dict[Any, SetChunkRow]:
     key = ("bot", "u", "lesson_a", 0, chunk.chunk_sha256)
-    return {key: SetChunkRow(("bot", "u", session), version, ())}
+    return {key: SetChunkRow(("bot", "u", session), version, (), "")}
 
 
 @pytest.mark.asyncio
@@ -134,7 +136,19 @@ async def test_a_row_inside_the_hard_tags_names_its_chunk_with_its_tags() -> Non
     ch = _local_ch(_row("u", "s1", 1, LONG_V1, tags="['kind:lesson', 'x']"))
     chunk = _chunk("u", LONG_V1)
     (named,) = (await _set_chunk_rows(ch, _q(tags=["kind:lesson"]), [chunk])).values()
-    assert named == SetChunkRow(("bot", "u", "s1"), 1, ("kind:lesson", "x"))
+    assert named == SetChunkRow(("bot", "u", "s1"), 1, ("kind:lesson", "x"), "")
+
+
+@pytest.mark.asyncio
+async def test_a_chunk_names_its_rows_class_at_the_version_it_was_cut_from() -> None:
+    # the hit made from the chunk names it, so the fence reads its text by its row's class
+    ch = _local_ch(
+        _row("u", "s1", 1, LONG_V1, source_class="asserted"),
+        _row("u", "s1", 2, LONG_V1, source_class="imported"),
+    )
+    chunk = _chunk("u", LONG_V1)
+    (named,) = (await _set_chunk_rows(ch, _q(), [chunk])).values()
+    assert named == SetChunkRow(("bot", "u", "s1"), 2, (), "imported")
 
 
 @pytest.mark.asyncio

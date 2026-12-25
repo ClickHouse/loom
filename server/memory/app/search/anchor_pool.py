@@ -168,6 +168,7 @@ async def _run_anchor_pool(ctx: SearchContext) -> None:
                         session_id=str(row.get("session_id") or ""),
                         source_resource_id=str(row.get("source_resource_id") or ""),
                         source_class=fenced_class(str(row.get("source_class") or "")),
+                        verified=bool(int(row.get("verified") or 0)),
                         namespace=ns,
                     ),
                     row.get("tags"),

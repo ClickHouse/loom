@@ -163,12 +163,12 @@ class SetChunkRow(NamedTuple):
     identity: RowIdentity
     version: int
     tags: tuple[str, ...]
-    source_class: str = ""
+    source_class: str
 
 
 # the key's promoted row: tags unknown, so alone it fails a hard tag filter, and class
 # unknown, so a chunk made its hit is fenced as copied text (`provenance.fenced_class`)
-_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, ())
+_SHARED_SET_CHUNK_ROW = SetChunkRow((SHARED_AGENT, "-", "-"), 0, (), "")
 
 
 class ChunkId(NamedTuple):

@@ -276,6 +276,7 @@ def _wire_hit(
     (`provenance.fenced_class`); a chunk or a record keeps no class and names none."""
     tags = getattr(h, "tags", None)
     stored = str(getattr(h, "source_class", "") or "")
+    plane = _plane_fields(h)
     return _stamp_row_fields(
         h,
         _MemorySearchHit(
@@ -286,12 +287,12 @@ def _wire_hit(
             similarity=1.0 - h.distance,
             rank_score=rank_score,
             via_path=_graph_via_path(ctx, ns, h),
-            source_class=fenced_class(stored) if _plane_fields(h)["source"] == "fact" else stored,
+            source_class=fenced_class(stored) if plane["source"] == "fact" else stored,
             temporal_anchor=getattr(h, "temporal_anchor", "") or "",
             temporal_confidence=float(getattr(h, "temporal_confidence", 0.0) or 0.0),
             valid_at=getattr(h, "valid_at", "") or "",
             created_at=str(getattr(h, "created_at", "") or ""),
-            **_plane_fields(h),
+            **plane,
             status=str(getattr(h, "status", "") or ""),
             version=int(getattr(h, "version", 0) or 0),
             source_resource_id=getattr(h, "source_resource_id", "") or "",

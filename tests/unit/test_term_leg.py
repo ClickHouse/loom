@@ -63,10 +63,15 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         strong: bool,
         max_value_chars: int,
         reviewed: dict[str, bool] | None,
+        classes: dict[str, str],
+        attested: set[str],
     ) -> dict[str, Any]:
         assert reviewed is None  # a search without `reviewed_only` asks for no review fact
         assert strong is False  # the search path reads without sequential consistency
         state["checked"].append(sorted(d.memory_key for d in defs))
+        keys = {d.memory_key for d in defs}
+        classes.update({k: c for k, c in state.get("classes", {}).items() if k in keys})
+        attested.update(keys & state.get("attested", set()))
         return {d.memory_key: state["lapsed"].get(d.memory_key) for d in defs}
 
     monkeypatch.setattr(term_leg.shared_repo, "shared_definitions", shared_definitions)
@@ -100,6 +105,31 @@ async def test_a_governed_hit_carries_and_notes_the_shared_copy_it_serves(
     assert (hit.version, hit._row_version) == (0, 41)
     stored = Noted(41, live_sha256(None, row["value"]))
     assert notes == {(MEMORY, "n", "definition/arr"): {41: stored}}
+
+
+@pytest.mark.parametrize(
+    ("named", "attested", "served"),
+    [
+        ("external", True, ("external", True)),
+        ("external", False, ("external", False)),
+        ("", False, ("", False)),
+        (None, False, ("imported", False)),
+    ],
+    ids=["attested_external", "external", "loom_s_own", "unnamed"],
+)
+async def test_a_governed_hit_names_its_source_s_class_and_attestation(
+    store: dict[str, Any], named: str | None, attested: bool, served: tuple[str, bool]
+) -> None:
+    """A governed hit names the copied class `source_reasons` read on the source that
+    holds its text, as `memory.definitions.list` does, `imported` when it names none, and
+    whether an attestation binds that text, so the fence reads the copy as its source and
+    memory.ask's probation lets an attested external source's copy speak."""
+    store["rows"] = [_row("definition/arr", "ARR")]
+    store["classes"] = {} if named is None else {"definition/arr": named}
+    store["attested"] = {"definition/arr"} if attested else set()
+    leg = await term_leg._read("o", "n", "what is ARR", set(), None, "m")
+    [hit] = leg.hits
+    assert (hit.source_class, hit.verified) == served
 
 
 async def test_a_later_page_notes_the_copy_its_check_read(store: dict[str, Any]) -> None:
@@ -277,7 +307,7 @@ def _governed(key: str) -> _MemorySearchHit:
         promoted_at=row["promoted_at"],
         promotion_event=row["promotion_event"],
     )
-    return term_leg._hit(d, "n")
+    return term_leg._hit(d, "n", source_class="", verified=False)
 
 
 def test_governed_hits_lead_after_a_computed_row_and_push_the_rest_to_the_tail() -> None:

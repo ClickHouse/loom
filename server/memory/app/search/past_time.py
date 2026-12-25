@@ -509,6 +509,8 @@ def _shared_hit(input: MemorySearchInput, served: SharedServed, c: _Fused) -> _M
         matched_on="vector" if by_vector else "words",
         recorded_at=version_time(copy.version),
         actor=str(row["promoted_by"]),
+        # the history of shared copies keeps no class: the copy's text is fenced as copied
+        source_class="imported",
         since=copy.since,
         withheld="refused" if served.refused else None,
     )

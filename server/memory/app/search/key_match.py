@@ -465,6 +465,7 @@ async def _run_key_match_pool(
                     session_id=str(row.get("session_id") or ""),
                     source_resource_id=str(row.get("source_resource_id") or ""),
                     source_class=fenced_class(str(row.get("source_class") or "")),
+                    verified=bool(int(row.get("verified") or 0)),
                     namespace=ns,
                     score_components={"key_match": strength},
                 )

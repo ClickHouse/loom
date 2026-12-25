@@ -3187,6 +3187,13 @@ def _fences(answer: Mapping[str, Any], named: str, field: str, text: str) -> Non
         assert fenced[field] == _fenced(field, text)
 
 
+def _text_excerpt(row: Any) -> str:
+    """The excerpt a search at another time serves of `row`'s text."""
+    from server.memory.app.search.past_time import _text
+
+    return _text(row)
+
+
 def _wired(leg_hit: Any) -> dict[str, Any]:
     """`leg_hit`, a vector leg's hit, as the `memory.search` wire hit it becomes."""
     from types import SimpleNamespace
@@ -3262,14 +3269,14 @@ def test_a_memory_read_names_imported_for_a_row_that_names_no_class(
     stored: str, named: str
 ) -> None:
     """`memory.get` (and each `memory.bulk_get` entry, which it builds), its answer and its
-    marker for another time, `memory.get_by_id` and an entry of `memory.list` at another
-    time name the class a row stores, and `imported` for one that stores none or a class
+    marker for another time, `memory.get_by_id` and its marker for another time, and an
+    entry of `memory.list` at another time name the class a row stores, and `imported` for one that stores none or a class
     Loom does not know (`provenance.fenced_class`), so the fence reads the row's value and
     redaction reason as copied. A row written in Loom keeps its class and is served as it
     is. Fails when an unclassed row names `""` or its stored value: its text then reaches a
     model unfenced."""
     from server.memory.app.get_output import past_output, row_output
-    from server.memory.app.handlers import _by_id_output
+    from server.memory.app.handlers import _by_id_marker, _by_id_output
     from server.memory.app.past_time import KeyAnswer
     from server.memory.app.past_time_list import _entry
     from server.memory.domain.past_time import Decision
@@ -3289,10 +3296,11 @@ def test_a_memory_read_names_imported_for_a_row_that_names_no_class(
         _fences(sent, named, "value", _SAID)
     reason = f"import:{_SAID}"
     redacted = _stored_row(stored, redacted_at=datetime(2026, 2, 1), redaction_reason=reason)
-    marker = past_output(KeyAnswer(Decision("redacted", redacted)), None)
-    sent = marker.model_dump(mode="json")
-    assert sent["source_class"] == named and sent.get("value") is None
-    _fences(sent, named, "redaction_reason", reason)
+    gone = KeyAnswer(Decision("redacted", redacted))
+    for marker in (past_output(gone, None), _by_id_marker(redacted, gone, None)):
+        sent = marker.model_dump(mode="json")
+        assert sent["source_class"] == named and sent.get("value") is None
+        _fences(sent, named, "redaction_reason", reason)
 
 
 @_UNCLASSED
@@ -3309,6 +3317,37 @@ def test_a_search_hit_names_imported_for_a_row_that_names_no_class(stored: str, 
     _fences(sent, named, "content_excerpt", _SAID)
     chunk = SearchHit("chunk:s:1", "episodic", _SAID, 0.2, source="chunk")
     assert _wired(chunk)["source_class"] == ""
+
+
+@_UNCLASSED
+def test_a_search_hit_at_another_time_names_imported_for_a_row_that_names_no_class(
+    stored: str, named: str
+) -> None:
+    """A `memory.search` hit at another time names the class of the version it serves,
+    `imported` for one that stores none or a class Loom does not know, so its excerpt is
+    fenced as copied; a shared copy's hit names `imported`, since the history of shared
+    copies keeps no class. Fails when either names `""`: the text then reaches a model
+    unfenced."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.past_time import KeyAnswer, SharedCopy, SharedServed
+    from server.memory.app.search import past_time as search_at
+    from server.memory.domain.past_time import Decision
+
+    asked = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
+    row = _stored_row(stored)
+    key = (row.agent, row.user_id, row.session_id, row.memory_key)
+    seat = search_at.Seat(key, "n", row.memory_key, "", "", "", 0.5)
+    fused = search_at._Fused(key, "", 0.5, 0.2)
+    hit = search_at._hit(asked, KeyAnswer(Decision("value", row)), row, fused, seat)
+    sent = hit.model_dump(mode="json")
+    assert sent["source_class"] == named
+    _fences(sent, named, "content_excerpt", _text_excerpt(row))
+    copy = SharedCopy(row.memory_key, 3, "current", None)
+    shared_row = {"memory_type": "semantic", "value": _SAID, "promoted_by": "human:a"}
+    shared = search_at._shared_hit(asked, SharedServed(copy, shared_row), fused)
+    shared_sent = shared.model_dump(mode="json")
+    assert shared_sent["source_class"] == "imported"
+    _fences(shared_sent, "imported", "content_excerpt", shared_sent["content_excerpt"])
 
 
 @_UNCLASSED
@@ -3417,6 +3456,49 @@ async def test_an_anchor_or_key_matched_row_names_the_class_its_statement_select
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("leg", "codes"),
+    [("anchor", False), ("anchor", True), ("key_match", False), ("descent", False)],
+    ids=["anchor_exact", "anchor_codes_first", "key_match", "descent"],
+)
+@pytest.mark.parametrize("attested", [True, False], ids=["attested", "unattested"])
+async def test_an_external_row_a_leg_finds_speaks_in_memory_ask_only_when_attested(
+    monkeypatch: pytest.MonkeyPatch, leg: str, codes: bool, attested: bool
+) -> None:
+    """The anchor pool, the key-match arm and the digest descent name an external row's
+    class and select its attestation (`verified`), so memory.ask's probation
+    (`exclude_unverified_external`) keeps an attested one in its synthesis pool and holds
+    an unattested one out, as it does for a vector leg's hit. Fails when a statement
+    leaves `verified` out: an attested external row these legs alone found is then held."""
+    from types import SimpleNamespace
+
+    import server.core.ch as ch_mod
+    from server.memory.app.search.anchor_pool import _run_anchor_pool
+    from server.memory.app.search.digest_descent import _run_digest_descent
+    from server.memory.app.search.key_match import _run_key_match_pool
+    from server.memory.domain.probation import exclude_unverified_external
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", codes)
+    stored_row = {**_LEG_ROW, "source_class": "external", "verified": int(attested)}
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _SelectedColumnsCH(stored_row))
+    digest = SimpleNamespace(
+        namespace="n",
+        memory_key="summary:s1",
+        source="summary",
+        rank_score=0.9,
+        score_components={"summary_cosine": 0.9},
+    )
+    ctx = _leg_ctx(all_hits=[digest] if leg == "descent" else [])
+    run = {"anchor": _run_anchor_pool, "key_match": _run_key_match_pool}
+    await run.get(leg, _run_digest_descent)(ctx)
+    (hit,) = ctx.all_hits[1:] if leg == "descent" else ctx.all_hits
+    assert (hit.source_class, hit.verified) == ("external", attested)
+    kept, held = exclude_unverified_external([hit])
+    assert (len(kept), held) == ((1, 0) if attested else (0, 1))
+
+
+@pytest.mark.asyncio
 @_UNCLASSED
 async def test_a_tier_row_names_the_class_its_row_stores(
     monkeypatch: pytest.MonkeyPatch, stored: str, named: str
@@ -3448,6 +3530,44 @@ async def test_a_tier_row_names_the_class_its_row_stores(
     sent = hit.model_dump(mode="json")
     assert sent["source_class"] == named
     _fences(sent, named, "content_excerpt", _SAID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attested", [True, False], ids=["attested", "unattested"])
+async def test_an_external_tier_row_speaks_in_memory_ask_only_when_attested(
+    monkeypatch: pytest.MonkeyPatch, attested: bool
+) -> None:
+    """A tier row names its row's class and whether an attestation binds its text
+    (`trust.attests`), so memory.ask's probation keeps an attested external row placed
+    first and holds an unattested one out. Fails when the tier names no attestation: an
+    attested external row it alone placed is then held."""
+    from types import SimpleNamespace
+
+    from server.memory.app.search import pg_validation, tiers
+    from server.memory.domain.probation import exclude_unverified_external
+
+    sha = "a" * 64
+    attestation = {"verified_by": "human:r", "verified_sha256": sha} if attested else {}
+    row = _stored_row("external", content_sha256=sha, **attestation)
+
+    async def _rows(*_: object, **__: object) -> list[object]:
+        return [row]
+
+    async def _served(org: str, namespace: str, hits: list[Any]) -> list[bool]:
+        return [False] * len(hits)
+
+    async def _annotate(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr("server.memory.store.list_by_namespace", _rows)
+    monkeypatch.setattr(tiers, "request_scope", lambda: None)
+    monkeypatch.setattr(pg_validation, "stale_flags", _served)
+    monkeypatch.setattr("server.memory.app.code_link_reads.annotate_hits", _annotate)
+    inp = SimpleNamespace(org="o", namespace="n", top_k=5, run_id="", recent_first=1)
+    (hit,), _ = await tiers._prepend_tier([], inp, "recent_first", {}, work={})
+    assert (hit.source_class, hit.verified) == ("external", attested)
+    kept, held = exclude_unverified_external([hit])
+    assert (len(kept), held) == ((1, 0) if attested else (0, 1))
 
 
 def test_loom_search_fences_a_copied_memory_in_its_text_and_structure() -> None:
