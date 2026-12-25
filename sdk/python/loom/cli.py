@@ -1403,9 +1403,9 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Refuse, before the command runs, what the parser alone cannot."""
     if args.cmd == "login" and args.org == "":
         parser.error("--org needs an org")
-    if args.cmd == "login" and args.wait is not None:
-        if not args.org:
-            parser.error("--wait applies only with --org")
+    if args.cmd == "login" and args.wait is not None and not args.org:
+        parser.error("--wait applies only with --org")
+    if args.cmd in ("login", "scip-upload") and args.wait is not None:
         if not math.isfinite(args.wait) or args.wait < 0:
             parser.error("--wait is a number of seconds, 0 or more")
     if args.cmd == "token" and getattr(args, "no_live_accounts", False) and not args.personal:

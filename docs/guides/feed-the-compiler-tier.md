@@ -50,7 +50,10 @@ python -m loom scip-upload --index index.scip --namespace code-api \
 
 Stop when the indexer fails (`set -e`). An index that holds no file, which a failed indexer can
 leave, is refused; one that holds only some files is not, so read the `delta: <n> files` line of
-the first runs.
+the first runs. An index of which no definition was converted is refused too: scip-typescript's
+symbols are read through the checkout's `package.json` files, so an index built elsewhere needs
+`--source-root <checkout>`, the checkout of the same commit. A checkout that lacks only some of the
+packages is not noticed, and the files of those packages lose their rows.
 
 It landed when the command exits 0 and its last line is `batch <id>: applied`. The tier then
 names your commit:
@@ -69,16 +72,30 @@ commit the command above printed before this run, and the clone must hold it; on
 run it printed none, and there is nothing to delete:
 
 ```bash
-python - "$base" "$commit" >deleted.json <<'PY'
+python - "$base" "$commit" '*.py' '*.pyi' >deleted.json <<'PY'
 import json, subprocess, sys
-base, commit = sys.argv[1:]
-diff = ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", base, commit]
-names = subprocess.run(diff, check=True, capture_output=True).stdout.decode(errors="replace")
-deleted = [name for name in names.split("\0") if name]
+base, commit, *globs = sys.argv[1:]
+diff = ["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=D", base, commit, "--"]
+names = subprocess.run([*diff, *globs], check=True, capture_output=True).stdout.split(b"\0")
+deleted = []
+for name in filter(None, names):
+    try:
+        deleted.append(name.decode())
+    except UnicodeDecodeError:  # no index can name this file
+        print(f"skipped {name!r}", file=sys.stderr)
 print(json.dumps({"commit": commit, "base": base, "files": [], "deleted_files": deleted}))
 PY
 python -m loom scip-upload --delta deleted.json --namespace code-api --producer scip-python
 ```
+
+Name only the files of the producer's own language, in this delta and in any other: a deletion
+removes the compiler rows of its path whichever producer sends it. A Python delta that names a
+deleted `service.go` and lands after a Go upload that has the file again removes the new Go rows.
+For the other producers, put these in place of `'*.py' '*.pyi'`:
+
+- `scip-go`: `'*.go'`
+- `scip-typescript`: `'*.ts' '*.tsx' '*.mts' '*.cts' '*.js' '*.jsx' '*.mjs' '*.cjs'`
+- `scip-clang`: the extensions of your C and C++ sources and headers, such as `'*.cpp' '*.h'`
 
 ## Recipe 2: a delta
 
@@ -112,6 +129,12 @@ files a window of commits changed and write the delta file.
    Go writes one file per module of the window, and the root module's is named `.json`, which
    `*.json` does not match in a shell.
 
+   The Go script visits only the modules the head has with a Go file in them. A module whose last
+   tracked Go file or whose `go.mod` the window removed gets no file of its own, though the rows of
+   its deleted files are still to be removed. When the window deletes Go files, also make recipe 1's
+   `deleted.json` with `'*.go'`, and send it with `--producer scip-go`. It may repeat paths the
+   module files name.
+
    `run_delta.sh` is written for ClickHouse's tree: its CMake options, and the directories
    `src`, `base` and `programs`, the only ones a full run converts and a changed header's
    includers are looked for in. For another layout, change your copy.
@@ -128,7 +151,7 @@ What a run can end with:
 
 | Result                         | Do                                                                                                                                                       |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Exit 0 and no file             | Nothing to send: the window holds nothing for this tier. The next window starts at the same base.                                                        |
+| Exit 0 and no file             | Nothing to send: the window holds nothing for this tier. The next window starts at the same base. Go: first send the deletions, as in step 3.            |
 | No base, or exit 3             | The tier is empty, or the clone lacks the base (rewritten history, a shallow clone). Run the script with `--full` in place of the base, or use recipe 1. |
 | Go logs `skip <dir>: … failed` | It still exits 0. Fix that module and run again before you send anything: its files would keep their old rows while the tier names the new commit.       |
 | An upload that does not exit 0 | Send the same file again. Go: every file moves the tier to the head, so send all of them before you read the base again.                                 |

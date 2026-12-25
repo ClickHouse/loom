@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import subprocess
 import sys
 import uuid
@@ -39,6 +40,14 @@ _CONVERTERS = (
 )
 
 
+def _converter() -> str:
+    """The path of the converter this build of the SDK carries."""
+    converter = next((path for path in _CONVERTERS if path.is_file()), None)
+    if converter is None:
+        raise FileNotFoundError("this build of the SDK carries no SCIP converter")
+    return str(converter)
+
+
 def convert(
     index: str | Path,
     out: str | Path,
@@ -51,19 +60,22 @@ def convert(
     repository at `commit`. `source_root`: the checkout it was built in (default: the
     directory the index names). Needs protobuf (`pip install 'clickhouse-loom[scip]'`).
     The converter prints its counts and warnings; subprocess.CalledProcessError when it
-    fails, ValueError when the index holds no file."""
-    converter = next((path for path in _CONVERTERS if path.is_file()), None)
-    if converter is None:
-        raise FileNotFoundError("this build of the SDK carries no SCIP converter")
-    argv = [sys.executable, str(converter), "--full", "--index", str(index)]
+    fails, ValueError when the index holds no file, or no file of it kept a symbol."""
+    argv = [sys.executable, _converter(), "--full", "--index", str(index)]
     argv += ["--commit", commit, "--producer", producer, "--dry-run", str(out)]
     if source_root is not None:
         argv += ["--source-root", str(source_root)]
     if producer == "scip-go":  # the Go harness's default
         argv.append("--exclude-generated")
     subprocess.run(argv, check=True)
-    if not json.loads(Path(out).read_bytes())["files"]:  # its upload would move the tier
+    files = json.loads(Path(out).read_bytes())["files"]
+    if not files:  # its upload would move the tier
         raise ValueError(f"no file of {index} was converted")
+    if not any(file["symbols"] for file in files):  # its upload would remove every file's rows
+        raise ValueError(
+            f"no definition of {index} was converted: the source root must be the checkout "
+            f"of {commit} the index was built in, with its package files"
+        )
 
 
 def _read(delta: str | Path, producer: str, commit: str) -> tuple[bytes, str, str]:
@@ -78,7 +90,9 @@ def _read(delta: str | Path, producer: str, commit: str) -> tuple[bytes, str, st
         symbols = (
             s.get("scip_symbol") for f in fields.get("files", ()) for s in f.get("symbols", ())
         )
-        schemes = {symbol.split(" ")[0] for symbol in symbols if symbol}
+        # (scheme, package manager), the first two words of a symbol
+        heads = {tuple(symbol.split(" ", 2)[:2]) for symbol in symbols if symbol}
+        schemes = {head[0] for head in heads}
         schemes = {"scip-clang" if scheme == "cxx" else scheme for scheme in schemes}
     except (AttributeError, KeyError, TypeError, ValueError) as e:
         raise ValueError(f"{delta} is not a SCIP delta: {type(e).__name__}: {e}") from e
@@ -88,6 +102,9 @@ def _read(delta: str | Path, producer: str, commit: str) -> tuple[bytes, str, st
         schemes & set(PRODUCERS) - {producer}
     ):  # it would move the wrong watermark
         raise ValueError(f"{delta} holds {scheme} symbols, not {producer}'s")
+    known = runpy.run_path(_converter())
+    if any((scheme, known["JVM_MANAGER"]) in heads for scheme in known["JVM_SCHEMES"]):
+        raise ValueError(f"{delta} holds JVM symbols, not {producer}'s")
     return data, named, base
 
 
@@ -118,7 +135,9 @@ async def send(
     """Upload the delta file to `namespace` through `code.scip_ingest`, in parts of at most
     `part_bytes` under one batch; the batch's id. The commit and base are the file's own;
     ValueError when it names another commit than `commit` or holds another indexer's
-    symbols. A refused part raises the server's error."""
+    symbols, or when `namespace` is blank. A refused part raises the server's error."""
+    if not namespace.strip():  # the server would take its default code namespace
+        raise ValueError("the namespace is empty")
     data, commit, base = _read(delta, producer, commit)
     parts = _parts(data, part_bytes)
     batch_id = uuid.uuid4().hex

@@ -239,3 +239,54 @@ def test_the_producer_is_checked_against_every_symbol_and_the_known_names(
     assert server.parts == []
     gone = _delta(tmp_path, files=[{"path": "old.py", "deleted": True}])  # no `symbols`
     assert _run("--delta", gone, producer="scip-python") == 0
+
+
+def test_an_index_whose_definitions_all_vanish_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A `--source-root` that is not the checkout holds no workspace package, so the
+    converter drops every TypeScript symbol; applied, the delta would remove the rows of
+    every file it names."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    index = _built("scip-typescript", tmp_path)
+    (tmp_path / "empty").mkdir()
+    sent = ("--index", index, "--commit", SHA, "--source-root")
+    assert _run(*sent, str(tmp_path / "empty"), producer="scip-typescript") == 2
+    assert server.parts == []
+    assert f"the checkout of {SHA}" in capsys.readouterr().err
+    assert _run(*sent, str(tmp_path), producer="scip-typescript") == 0
+    assert len(server.parts) == 1
+
+
+@pytest.mark.parametrize("scheme", ["scip-java", "semanticdb", "scip"])
+def test_jvm_symbols_are_not_sent_under_another_producer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scheme: str
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    symbol = "maven maven/com.acme/lib 1.0 com/acme/Greeter#greet()."
+    index = _one_function(tmp_path, scheme, "Greeter.java", "void greet() {\n}\n", symbol)
+    assert _run("--index", index, "--commit", SHA, producer="scip-python") == 2
+    py = {"path": "a.py", "symbols": [{"scip_symbol": "scip-python python p 1 a/"}]}
+    jvm = {"path": "Greeter.java", "symbols": [{"scip_symbol": f"{scheme} {symbol}"}]}
+    assert _run("--delta", _delta(tmp_path, files=[py, jvm]), producer="scip-python") == 2
+    assert server.parts == []
+
+
+@pytest.mark.parametrize("namespace", ["", " \t"])
+def test_a_blank_namespace_is_refused_before_the_first_part(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, namespace: str
+) -> None:
+    """The server would read it as its default code namespace."""
+    server = _wired(monkeypatch, tmp_path, _Server())
+    assert _run("--delta", _delta(tmp_path), "--namespace", namespace) == 2
+    assert server.parts == []
+
+
+@pytest.mark.parametrize("wait", ["-1", "inf", "nan"])
+def test_a_wait_that_is_no_duration_is_refused_before_the_first_part(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, wait: str
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    with pytest.raises(SystemExit) as stopped:
+        _run("--delta", _delta(tmp_path), "--wait", wait)
+    assert (stopped.value.code, server.parts) == (2, [])
