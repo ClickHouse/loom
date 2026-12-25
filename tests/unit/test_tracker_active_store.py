@@ -10,11 +10,13 @@ import asyncio
 import dataclasses
 import json
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import tests.unit._tracker_loom as tl
+from server.core import ttl_cache
 from server.settings import settings
 from server.tracker.app import loom_gate, registry_sources
 from server.tracker.app import source as app_source
@@ -173,6 +175,33 @@ async def test_a_forget_during_the_read_keeps_nothing(registry, monkeypatch) -> 
     await registry_sources.active_store(tl.ORG, tl.NAME)
     await registry_sources.active_store(tl.ORG, tl.NAME)
     assert len(registry.point_reads) == 2
+
+
+async def test_the_second_a_row_is_kept_counts_from_when_its_read_began(
+    registry, monkeypatch
+) -> None:
+    """A read that answers 0.6 s after it began is kept 0.4 s more, and one slower than a
+    second not at all: no store is served more than a second after it was read."""
+    clock = [100.0]
+    monkeypatch.setattr(registry_sources, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(ttl_cache, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    answer = registry.query_one
+    took = [0.6]
+
+    async def slow(sql: str, params: dict[str, Any] | None = None) -> Any:
+        clock[0] += took[0]
+        return await answer(sql, params)
+
+    monkeypatch.setattr(registry, "query_one", slow)
+    await registry_sources.active_store(tl.ORG, tl.NAME)
+    clock[0] += 0.3
+    await registry_sources.active_store(tl.ORG, tl.NAME)
+    assert len(registry.point_reads) == 1
+    clock[0] += 0.2  # 1.1 s after the read began
+    took[0] = 1.2
+    await registry_sources.active_store(tl.ORG, tl.NAME)
+    await registry_sources.active_store(tl.ORG, tl.NAME)
+    assert len(registry.point_reads) == 3
 
 
 async def test_requests_that_miss_together_share_one_read(registry, monkeypatch) -> None:

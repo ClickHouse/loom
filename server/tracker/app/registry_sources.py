@@ -359,10 +359,11 @@ async def _read_past_kept(org: str, name: str) -> ActiveStore | None:
 
 
 async def _read_active(org: str, name: str, generation: int) -> ActiveStore | None:
-    """The binding's row read by its key, kept unless `forget_active` ran since
-    `generation` was taken."""
+    """The binding's row read by its key, kept for a second from when the read began, unless
+    `forget_active` ran since `generation` was taken."""
     from server.core.ch import decision_reads, get_client, sequential_reads, shared_work
 
+    started = time.monotonic()
     # A fill every request of the binding reads: outside any one request's best-effort
     # lane, so a refusal there is never kept as everyone's answer. Its answer decides
     # whether a retired binding still serves and which store answers.
@@ -380,7 +381,7 @@ async def _read_active(org: str, name: str, generation: int) -> ActiveStore | No
         else None
     )
     # A `forget_active` while the read ran voids it: the read may predate the write.
-    _ACTIVE.put((org, name), got, generation=generation)
+    _ACTIVE.put((org, name), got, started=started, generation=generation)
     return got
 
 

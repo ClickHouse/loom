@@ -1706,9 +1706,11 @@ async def _switch_store(
     spells them, which is what every build reads (`_on_loom`, `_on_database`), and a
     switch that would read a spelling the binding lost is refused
     (`_require_database_spelling`).
-    One `tracker.source.store_switch` audit row per namespace is written before the row,
-    so no switch lands unrecorded, and this process serves the switch from its next
-    request; every other one from the next request it reads the row on."""
+    One `tracker.source.store_switch` audit row per namespace is written, all in one
+    insert, before the row, so no switch lands unrecorded. A registry write that then
+    fails leaves rows that record an attempt: the registry row, not the audit rows, proves
+    a switch. This process serves the switch from its next request; every other one from
+    the next request it reads the row on."""
     from server.tracker.app import loom_reads, registry_sources
 
     target: Literal["external", "loom"] = input.store or (
@@ -1789,15 +1791,14 @@ async def _switch_store(
             "ids_follow_addresses": follow,
             "allow_address_ids": bool(input.allow_address_ids),
         }
-        for ns in sorted(stored.namespaces):
-            await audit.emit_strict(
-                STORE_SWITCH_EVENT,
-                org=input.org,
-                namespace=ns,
-                actor=subject,
-                subject=subject_of,
-                request_id=request_id_var.get() or "",
-            )
+        await audit.emit_strict_each(
+            STORE_SWITCH_EVENT,
+            org=input.org,
+            namespaces=sorted(stored.namespaces),
+            actor=subject,
+            subject=subject_of,
+            request_id=request_id_var.get() or "",
+        )
         switched = dataclasses.replace(
             stored,
             store=target,

@@ -4,8 +4,11 @@
 - Every contract op answers alike over both stores but for `EXPECTED_CHANGES`, each of
   which occurs. Left out: `tracker.similar` and `tracker.duplicate_check`, which rank
   with Loom's search over Loom's store and with the tracker's own legs over the external
-  database, by design, and `tracker.test_signal`, which reads a CI history neither store
-  holds here.
+  database, by design; `tracker.test_signal`, which reads a CI history neither store
+  holds here; and `tracker.contract`, which reads no item: its catalogue is the
+  deployment's, and its readiness on a binding comes from the contract report of the
+  store the binding reads, the external database's checked schema or Loom's spec, so it
+  differs by design.
 - A switch back to the external database is served from the very next request with the
   answers it gave before, and each switch leaves one `tracker.source.store_switch` audit
   row in each tracker namespace, in order.

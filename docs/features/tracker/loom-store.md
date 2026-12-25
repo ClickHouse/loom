@@ -291,9 +291,11 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   `upstream_id` is the item's host document id, as the [tracker feed](github-feed.md)
   writes it: both stores then derive the same [item id](#item-ids).
 - **Audit.** Each switch writes one `tracker.source.store_switch` audit row in each
-  namespace of the binding before its registry row: the binding's name, `from`, `to`, the
-  spec's digest (`store_spec_sha256`), `ids_follow_addresses` and `allow_address_ids`. When
-  an audit row cannot be written, the binding is not switched.
+  namespace of the binding, all in one insert, before its registry row: the binding's
+  name, `from`, `to`, the spec's digest (`store_spec_sha256`), `ids_follow_addresses` and
+  `allow_address_ids`. When the audit rows cannot be written, the binding is not switched.
+  A registry write that fails after them leaves rows that record an attempt: the store
+  `tracker.source.list` shows, read from the registry row, is the one the binding reads.
 
 ## Checking a binding
 

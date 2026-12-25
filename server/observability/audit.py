@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import re
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from enum import Enum
 from types import UnionType
@@ -166,6 +167,28 @@ async def emit_strict(
     await (ch or get_client()).insert("loom.audit_log", [row], settings=batched_insert_settings())
     pg_pipeline.record_insert("audit_log", 1)
     return str(row["row_hash"])
+
+
+async def emit_strict_each(
+    event_type: str,
+    *,
+    org: str,
+    namespaces: Iterable[str],
+    actor: str,
+    subject: dict[str, Any] | list[Any] | str | None = None,
+    request_id: str = "",
+) -> None:
+    """`emit_strict` of one event in each of `namespaces`, at one time and in one insert, so
+    its rows land together or none does: for a change that holds in all of them at once."""
+    ts = datetime.now(UTC)
+    rows = [
+        audit_row(event_type, org, ns, actor, subject, request_id=request_id, ts=ts)
+        for ns in namespaces
+    ]
+    if not rows:
+        return
+    await get_client().insert("loom.audit_log", rows, settings=batched_insert_settings())
+    pg_pipeline.record_insert("audit_log", len(rows))
 
 
 # The op audit rows chDB is writing in tasks of this process (`emit_unawaited`).

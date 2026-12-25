@@ -1075,7 +1075,7 @@ writes. This holds on every page, with these exceptions, offered only where the 
 can tell the token may use them: the Documents page's Sources section; on Repositories a
 repository's Docs and Sources facets and a tracker's record sources; a repository card's
 maintainer controls (its Settings, a branch's Re-index and Remove branch, Add branch, and
-Remove repository…); and a tracker's Edit mapping, Rotate and Retire. The repository's
+Remove repository…); and a tracker's Edit mapping, Rotate, Store… and Retire. The repository's
 Access tab shows a reader its access controls with their reasons. A restricted namespace's
 own gate (a token of its org that names it, and a direct grant) is checked by its
 settings, its budget cap, a repository's Access tab and Refresh now; its other controls

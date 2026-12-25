@@ -13,6 +13,7 @@
 import { lazy, Suspense, useState } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { TextField } from "@clickhouse/click-ui/TextField";
 import { checkTrackerSource, trackerItem, type TrackerItem } from "../api";
 import { CredentialRows } from "../components/CredentialRows";
 import { fmtInt, relativeTime } from "../lib/format";
@@ -40,7 +41,6 @@ import { useStore } from "../lib/state";
 import { toast } from "../components/Toast";
 import { Loading, SectionHeading, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
-import { TextField } from "@clickhouse/click-ui/TextField";
 
 const ContractReportView = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.ContractReportView })),

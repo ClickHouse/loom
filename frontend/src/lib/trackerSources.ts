@@ -463,8 +463,8 @@ export function storeSpecBody(
   return { read_namespaces: [...readNamespaces], ...edited };
 }
 
-/** Whether the caller may see the source's admin verbs, Edit mapping, Rotate and Retire
- *  (a request the token cannot make is never offered): a registry source the caller
+/** Whether the caller may see the source's admin verbs, Edit mapping, Rotate, Store… and
+ *  Retire (a request the token cannot make is never offered): a registry source the caller
  *  maintains, once the deployment's tracker listing reports self-service on. Which of them
  *  it may use is `trackerVerbs`. */
 export function canAdminister(source: Pick<TrackerSource, "namespaces" | "origin">, opsPresent: boolean): boolean {
@@ -475,8 +475,8 @@ export function canAdminister(source: Pick<TrackerSource, "namespaces" | "origin
 export type TrackerToken = Pick<WhoAmI, "org" | "roles" | "wielded_roles"> | null;
 
 export interface TrackerVerbs {
-  /** `tracker.source.set_mapping`, `rotate` and `remove`: each changes what every
-   *  namespace of the source reads, so each needs admin on all of them. */
+  /** `tracker.source.set_mapping` (Edit mapping and Store…), `rotate` and `remove`: each
+   *  changes what every namespace of the source reads, so each needs admin on all of them. */
   manage: boolean;
   /** Why they are not offered, in words; "" when they are. */
   reason: string;

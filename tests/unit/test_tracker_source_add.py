@@ -3350,10 +3350,12 @@ async def test_a_switch_to_loom_keeps_the_external_database_and_is_audited_first
     assert row["store"] == "loom" and store_loom.parse_spec(row["store_spec"]) == spec
     kept = ("host", "port", "database", "user", "password_enc", "mapping_json", "created_at")
     assert {k: row[k] for k in kept} == {k: added[k] for k in kept}
-    assert order == ["loom.audit_log", "loom.audit_log", "loom.qa_sources"]
+    # every namespace's row in one insert, at one time, before the registry row
+    assert order == ["loom.audit_log", "loom.qa_sources"]
     switches = _switches(ch)
     assert [r["namespace"] for r in switches] == ["tracker-clickstack", "tracker-clickstack-docs"]
     assert {r["actor"] for r in switches} == {"alice"}
+    assert len({r["ts"] for r in switches}) == 1
     assert switches[0]["subject"] == {
         "name": "clickstack",
         "from": "external",
@@ -3895,22 +3897,24 @@ async def test_a_switch_to_loom_waits_for_every_replica(_cfg, monkeypatch) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_switch_whose_audit_row_fails_switches_nothing(_cfg, monkeypatch) -> None:
-    from server.observability import audit
+async def test_a_switch_whose_audit_rows_fail_switches_nothing(_cfg, monkeypatch) -> None:
     from server.tracker.domain.namespaces import tracker_namespace
 
     ch = _cfg
     await _external_binding(monkeypatch)
+    insert = ch.insert
 
-    async def unwritten(*a: Any, **kw: Any) -> str:
-        raise ConnectionError("the audit log is unreachable")
+    async def unwritten(table: str, rows: list[dict[str, Any]], *a: Any, **kw: Any) -> None:
+        if table == "loom.audit_log":
+            raise ConnectionError("the audit log is unreachable")
+        await insert(table, rows, *a, **kw)
 
-    monkeypatch.setattr(audit, "emit_strict", unwritten)
+    monkeypatch.setattr(ch, "insert", unwritten)
     with pytest.raises(ConnectionError):
         await handle_tracker_source_set_mapping(
             _switch(store="loom", store_spec={"read_namespaces": [READ_NS]})
         )
-    assert len(ch.inserted["loom.qa_sources"]) == 1
+    assert len(ch.inserted["loom.qa_sources"]) == 1 and _switches(ch) == []
     cfg = tracker_namespace(ORG, "tracker-clickstack")
     assert cfg is not None and cfg.store == "external"
 
