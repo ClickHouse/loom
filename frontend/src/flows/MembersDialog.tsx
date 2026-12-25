@@ -1003,6 +1003,7 @@ export function MembersDialog({
           org={org}
           namespace={namespace}
           allowed={publicGrantAllowed(whoami, canManage)}
+          cut={cut}
           onGranted={() => {
             load();
             onChanged?.();

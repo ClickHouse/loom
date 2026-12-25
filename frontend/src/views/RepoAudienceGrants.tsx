@@ -220,12 +220,14 @@ export function RepoAudienceGrants({
       if (sameGrants(now, base)) {
         // The server answers every dry run of an audience grants change with its preview.
         const p = answer.audience_preview!;
-        return setPreview({ from: base, counts: p, hash: p.preview_sha256 });
+        setPreview({ from: base, counts: p, hash: p.preview_sha256 });
+        return;
       }
       show(now);
       if (now.includes(PUBLIC_SUBJECT)) {
         setPreview(null);
-        return setMoved(PUBLIC_ALREADY_LINE);
+        setMoved(PUBLIC_ALREADY_LINE);
+        return;
       }
       base = now;
     }

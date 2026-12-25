@@ -8,6 +8,7 @@ import { toast } from "../components/Toast";
 import { Alert, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { humanizeError } from "../lib/errorWords";
+import { GRANTS_READ } from "../lib/grantPages";
 import { andList, fmtCount, fmtInt } from "../lib/format";
 import { NotAppliedError, unknownToServer } from "../lib/notApplied";
 import {
@@ -69,20 +70,28 @@ export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => 
 // not applied.
 const PUBLIC_NOT_APPLIED = { governance: true, labels: { subject: "a grant readable outside the org" } };
 
+/** Why the control is disabled while the dialog read only part of the collection's grants: a
+ *  grant to the public past them would be granted again, with a second audit row. */
+const PUBLIC_UNSEEN_REASON = `Only the first ${fmtInt(GRANTS_READ)} grants were read, so it may be readable outside the org already.`;
+
 /** Grant readable outside the org…: a grant of the collection to `public`, as viewer, after a
  *  dry run of what it opens, confirmed with the dry run's hash. `allowed`: the caller is a
  *  collection admin who is also an org admin, or a platform admin; anyone else sees the
- *  control disabled with who may use it. A restricted collection is refused by the server,
- *  in its words, and a server a release behind as not applied. */
+ *  control disabled with who may use it. `cut`: the members list holds only the first grants
+ *  read, so a grant to the public may be among the rest; the control is disabled, saying so.
+ *  A restricted collection is refused by the server, in its words, and a server a release
+ *  behind as not applied. */
 export function PublicGrant({
   org,
   namespace,
   allowed,
+  cut,
   onGranted,
 }: {
   org: string;
   namespace: string;
   allowed: boolean;
+  cut: boolean;
   onGranted: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -134,7 +143,7 @@ export function PublicGrant({
 
   return (
     <div className="mt-4 space-y-2 border-t border-border pt-4">
-      <Unavailable reason={allowed ? null : PUBLIC_COLLECTION_REASON}>
+      <Unavailable reason={allowed ? (cut ? PUBLIC_UNSEEN_REASON : null) : PUBLIC_COLLECTION_REASON}>
         <BusyButton
           type="secondary"
           htmlType="button"

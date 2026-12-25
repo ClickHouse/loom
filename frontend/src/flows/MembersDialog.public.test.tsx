@@ -108,6 +108,23 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     expect(api.createGrant).not.toHaveBeenCalled();
   });
 
+  it("is unavailable while only the first grants were read, as a grant to the public may be past them", async () => {
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    let page = 0;
+    vi.mocked(api.listGrants).mockImplementation(
+      async () => ({ rows: [grant(`member-${page++}`)], next_cursor: "more" }) as never,
+    );
+    render(dialog());
+    const control = await screen.findByRole("button", { name: ACTION });
+    expect(control).toHaveAttribute("aria-disabled", "true");
+    expect(control).toHaveAccessibleDescription(
+      "Only the first 10,000 grants were read, so it may be readable outside the org already.",
+    );
+    await user.click(control);
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
   it("counts what the grant opens before Confirm, then grants with the dry run's hash", async () => {
     signIn("admin_org_admin");
     const user = userEvent.setup();
