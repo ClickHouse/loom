@@ -493,6 +493,8 @@ _CHANGED_VALUES = [
         "Notifications are on for email and off for SMS",
         "Notifications are off for email and off for SMS",
     ),
+    # a short value beside one negation in other words
+    ("The user has no PC", "The user does not have a laptop"),
     # two words, and names whose parts a mark joins
     ("theme: dark", "theme: light"),
     ("theme: dark", "theme: solarized light"),

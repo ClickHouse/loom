@@ -41,7 +41,8 @@ branch's rows, and a write that applies everywhere with the rows that apply ever
 so an override for one session is never merged into, a duplicate of or retired behind
 the standing rule it sets aside, nor the other way round. Each write is judged:
 
-- A canonical-form match is a **merge**: nothing is written.
+- A canonical-form match (the same words, with case and punctuation ignored, so "C++" and
+  "C#" match) is a **merge**: nothing is written.
 - Cosine at or above the duplicate threshold, with the same content words (most
   regular plurals and tenses count as the word), no differing values and the same
   negations on both sides ("doesn't", "does not" and "never" count as the same
@@ -60,10 +61,9 @@ the standing rule it sets aside, nor the other way round. Each write is judged:
       Berlin", "is on call" / "was on call");
     - texts that differ in more than one place, when they are short or the changed value has
       one or two letters ("Priority P1 applies to the login bug" / "Priority P2 applied to
-      the login bug");
+      the login bug", "The API has no UI" / "The API does not have a CLI");
     - texts in a script written without spaces, when one has a space or a mark the other
       lacks ("用户住在柏林" / "用户住在慕尼黑，德国");
-    - values told apart by a mark alone ("C++" / "C#");
     - two texts of one word each that share few letters ("dark" / "light") or where one only
       adds letters ("active" / "inactive").
 - Cosine at or above the conflict threshold with a different value is a **conflict**:

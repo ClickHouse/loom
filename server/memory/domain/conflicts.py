@@ -313,7 +313,9 @@ def _value_replaced(a: str, b: str) -> bool:
         return False
     # between two texts of one word each, the span can be a piece of the word ("s" / "d")
     one_word = " " not in canonical(a) + canonical(b)
-    wa, wb = _content_word_sets(*((a, b) if one_word else spans), negation_as_not=True)
+    # "no" is too short to count as a word; as "not" it meets "doesn't" ("has no" / "doesn't have")
+    said = [" ".join("not" if w == "no" else w for w in s.split()) for s in spans]
+    wa, wb = _content_word_sets(*((a, b) if one_word else said), negation_as_not=True)
     if wa and wb:
         return not (wa <= wb or wb <= wa)
     wa, wb = (set(canonical(s).split()) for s in spans)
@@ -425,16 +427,15 @@ def _content_word_sets(
     content word: "26" vs "27"). A word ending in "e" meets the stem a cut tail left in
     either value ("create" / "created" read "creat", "cache" / "caches" read "cach");
     otherwise a word and the same word plus "e" stay apart ("Simon" / "Simone", "plan" /
-    "plane"). With `negation_as_not` every negation word, "no" too, reads as "not", for
-    the duplicate test once the `negations` agree ("never skips" / "does not skip"); a
+    "plane"). With `negation_as_not` every negation word reads as "not", for the
+    duplicate test once the `negations` agree ("never skips" / "does not skip"); a
     templated substitution keeps each word, so "Without … is None" / "Without … is 30"
     holds two fills."""
     stems = [
         [
             ("not", False) if negation_as_not and "not" in negations(w) else _word_stem(w)
             for w in canonical(t or "").split()
-            if (len(w) >= 3 or w.isdigit() or (negation_as_not and w == "no"))
-            and w not in _CONTENT_STOP
+            if (len(w) >= 3 or w.isdigit()) and w not in _CONTENT_STOP
         ]
         for t in (a, b)
     ]
