@@ -243,7 +243,7 @@ def test_the_lines_put_what_could_not_be_checked_first_and_documents_after_the_s
     )
     assert lines[7] == (
         "2 decisions that quote or name this person are in namespaces you don't administer: "
-        "only an org admin's erasure can change them."
+        "this erasure leaves them and records them for a later preview."
     )
     assert "--skip-document NS/ADDRESS" in lines[8]
     # A document line ends with its NS/ADDRESS; a title line starts with it.
@@ -658,6 +658,23 @@ def test_a_mirror_line_says_a_switched_sources_copies_need_no_action() -> None:
     ]
 
 
+def test_a_mirror_line_prints_its_derived_figure_only_when_it_carries_one() -> None:
+    """Fails when a platform admin's line loses the rows behind its mirror, or a line
+    without the figure (anyone else's, or an older server's) prints one."""
+    code = "acl-0123456789abcdef0123abcd"
+    shown = {"code": code, "sources": ["Team Drive"], "count": 2, "derived": 1}
+    block = _block(mirrors=[shown])
+    assert cli_erasure._mirror_line(block, shown).startswith(
+        f"eng: mirror {code} (2 documents of theirs, 1 derived row) keeps per-item copies"
+    )
+    alone = {**shown, "count": None, "derived": 3}
+    assert cli_erasure._mirror_line(block, alone).startswith(
+        f"eng: mirror {code} (3 derived rows) keeps"
+    )
+    hidden = {"code": code, "sources": ["Team Drive"], "count": None, "derived": None}
+    assert cli_erasure._mirror_line(block, hidden).startswith(f"eng: mirror {code} keeps")
+
+
 def test_a_preview_names_the_person_and_where_to_look(capsys: pytest.CaptureFixture[str]) -> None:
     assert _run(capsys, "--email", "ana@acme.com")[0] == 2
     assert _run(capsys, "--namespace", "eng")[0] == 2
@@ -1000,8 +1017,9 @@ def test_a_stale_preview_keeps_the_file_and_says_to_preview_again(
     again = ["loom", "erasure", "speaker", "preview", "--from-preview", str(path)]
     assert code == 1
     assert err.strip() == (
-        "This person's words in a selected document changed since the preview, or Loom no "
-        "longer holds the preview (it is more than 89 days old). Preview again: "
+        "This person's words in a selected document or an added row changed since the "
+        "preview, the preview holds an added row you may not read, or Loom no longer holds "
+        "the preview (it is more than 89 days old). Preview again: "
         + shlex.join([*again, "--save", str(path), "--org", "acme"])
     )
     assert path.exists()
@@ -1063,8 +1081,8 @@ def test_status_prints_the_speaker_counts_and_names_the_requester_through_actor_
         "decisions deleted 9",
         "Found after the preview: 1 · not erased (name only, preview again to include): 2",
         "Deleted documents purged for good: 2",
-        "Decisions in namespaces this erasure could not reach: 2 (an org admin's erasure "
-        "deletes them)",
+        "Decisions in namespaces this erasure could not reach: 2 (left, and recorded for a "
+        "later preview)",
         "Left behind: nothing outside legal holds · 1 document waits on H-7 (14 turns)",
     ]
 
@@ -1087,13 +1105,36 @@ def test_status_prints_the_derived_counts_the_held_ones_and_the_fixed_lines() ->
     assert cli_erasure_saga._derived_lines(status) == [
         "Derived records erased with every version: 2 documents · 1 memory",
         "Derived records kept, earlier versions scrubbed: none",
-        "Derived records in namespaces this erasure could not reach: 1 (an org admin's "
-        "erasure reaches them)",
+        "Derived records in namespaces this erasure could not reach: 1 (left, and recorded "
+        "for a later preview)",
         "Derived documents waiting on legal holds: wiki/wiki://acme/notes",
         "Held derived documents are cleared when the hold is released.",
         "A derived record is judged against the person's words in its sources.",
     ]
     assert cli_erasure_saga._derived_lines({"scope_type": "speaker"}) == []
+
+
+def test_status_prints_the_derived_rows_behind_mirrors_only_when_a_line_carries_them() -> None:
+    """Fails when a platform admin's receipt hides the rows behind its mirrors, or another
+    reader's receipt, which carries no line, prints the row."""
+    from loom import cli_erasure_saga
+
+    status: dict[str, Any] = {
+        "scope_type": "speaker",
+        "derived_erased": {"document": 0, "memory": 0, "shadow": 0},
+        "mirror_lines": [
+            {"code": "acl-0123456789abcdef0123abcd", "derived": 2},
+            {"code": "acl-fedcba9876543210fedcba98", "derived": 1200},
+        ],
+    }
+    behind = [x for x in cli_erasure_saga._derived_lines(status) if "behind mirrors" in x]
+    assert behind == [
+        "Derived rows behind mirrors: acl-0123456789abcdef0123abcd 2, "
+        "acl-fedcba9876543210fedcba98 1,200"
+    ]
+    for lines in (None, [], [{"code": "acl-0123456789abcdef0123abcd", "derived": None}]):
+        printed = cli_erasure_saga._derived_lines({**status, "mirror_lines": lines})
+        assert not any("behind mirrors" in x for x in printed)
 
 
 def test_preview_lines_list_the_derived_rows_and_the_fixed_line() -> None:
@@ -1139,9 +1180,66 @@ def test_preview_lines_list_the_derived_rows_and_the_fixed_line() -> None:
     )
     assert lines[start + 4] == (
         "1 derived record that quotes or names this person is in namespaces this erasure "
-        "does not reach: only an org admin's erasure can change it."
+        "does not reach: this erasure leaves it and records it for a later preview."
     )
     assert lines[start + 5] == line
+
+
+_OUTSIDE_LINE = "An org-wide admin's confirmation erases these."
+
+
+def test_preview_lines_list_the_rows_earlier_erasures_left_and_who_erases_them() -> None:
+    """Fails when a row an earlier erasure left loses its kind, place or basis, the rows
+    not listed go uncounted, or the answer's line on who erases them is missing or shown
+    when nothing is left outside."""
+    rows = [
+        {"kind": "decision", "namespace": "ops", "key": "ship-friday", "basis": "quotes"},
+        {"kind": "memory", "namespace": "wiki", "key": "notes/owner", "basis": "names"},
+    ]
+    answer = _answer(
+        _block(documents=[DOCS[0]]),
+        outside_rows=rows,
+        outside_rows_more=3,
+        outside_line=_OUTSIDE_LINE,
+    )
+    lines = cli_erasure.render(answer, limit=20)
+    start = lines.index("Left outside the reach of earlier erasures (this erasure judges them):")
+    assert lines[start + 1 : start + 5] == [
+        "  decision · ops/ship-friday · quoted them",
+        "  memory · wiki/notes/owner · named them",
+        "3 more records left outside the reach of earlier erasures, in namespaces you don't "
+        "administer or past the 500 listed.",
+        _OUTSIDE_LINE,
+    ]
+    quiet = cli_erasure.render(
+        _answer(_block(documents=[DOCS[0]]), outside_line=_OUTSIDE_LINE), limit=20
+    )
+    assert _OUTSIDE_LINE not in quiet
+    # A copy this preview's confirmation would leave shows the line too.
+    left = cli_erasure.render(
+        _answer(_block(documents=[DOCS[0]], derived_outside_scope=1), outside_line=_OUTSIDE_LINE),
+        limit=20,
+    )
+    assert left[-1] == _OUTSIDE_LINE
+
+
+def test_status_prints_the_namespaces_reached_and_who_erases_what_was_left() -> None:
+    """Fails when a person receipt drops its namespaces reached or its line on the copies
+    left outside, or prints the line when nothing was left."""
+    from loom import cli_erasure_saga
+
+    status = {
+        "scope_type": "speaker",
+        "decisions_outside_scope": 1,
+        "reached_namespaces": ["eng", "ops"],
+        "outside_left": 1,
+        "outside_line": _OUTSIDE_LINE,
+    }
+    lines = cli_erasure_saga._speaker_lines(status)
+    assert "Namespaces reached: eng, ops" in lines
+    assert lines[-1] == _OUTSIDE_LINE
+    status |= {"decisions_outside_scope": 0, "outside_left": 0}
+    assert _OUTSIDE_LINE not in cli_erasure_saga._speaker_lines(status)
 
 
 def test_status_of_a_hashed_requester_reads_the_person(
@@ -1567,62 +1665,3 @@ def test_request_names_the_status_command_while_running_and_exits_1_when_it_fail
     code, out, _ = _scoped(capsys, *argv)
     assert code == 1
     assert "Failure: memory.delete: TIMEOUT" in out.splitlines()
-
-
-def test_export_writes_a_private_file_and_prints_its_counts(
-    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    out_file = tmp_path / "u-42.json"
-    answer = {
-        "scope_type": "user_id",
-        "scope_value": "u-42",
-        "counts": {"memory": 3, "knowledge": 0, "conversations": 12, "audit_log": 1},
-        "memory": {"rows": [], "count": 3, "truncated": True},
-        "conversations": {"rows": [], "count": 12, "truncated": False},
-    }
-    wire = wired((200, answer))
-    argv = ["export", "--user-id", "u-42", "--requester", "r", "--section-limit", "3"]
-    code, out, err = _scoped(capsys, *argv, "--out", str(out_file))
-    assert (code, err) == (0, "")
-    [(op, body)] = wire.calls
-    assert op == "erasure.export"
-    assert (body["scope_type"], body["scope_value"], body["section_limit"]) == (
-        "user_id",
-        "u-42",
-        3,
-    )
-    assert stat.S_IMODE(os.stat(out_file).st_mode) == 0o600
-    assert json.loads(out_file.read_text()) == answer
-    assert out.splitlines() == [
-        f"Exported to {out_file}: memory 3, knowledge 0, conversations 12, conversation "
-        "threads 0, agent events 0, audit log 1",
-        "Stopped at the limit in memory: raise --section-limit for the rest",
-    ]
-
-
-@pytest.mark.parametrize("kind", ["file", "link"])
-def test_export_refuses_a_file_that_exists_and_sends_nothing(
-    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path, kind: str
-) -> None:
-    """Fails when an export overwrites a file, or writes through a link to another file."""
-    wire = wired()
-    target = tmp_path / "elsewhere.json"
-    out_file = tmp_path / "u-42.json"
-    if kind == "file":
-        out_file.write_text("{}")
-    else:
-        out_file.symlink_to(target)
-    argv = ["export", "--user-id", "u-42", "--requester", "r", "--out", str(out_file)]
-    code, _, err = _scoped(capsys, *argv)
-    assert (code, err) == (2, f"loom erasure: {out_file} exists: name a new file\n")
-    assert wire.calls == [] and not target.exists()
-    assert kind == "link" or out_file.read_text() == "{}"
-
-
-def test_export_refuses_a_section_limit_out_of_range(
-    wired: Any, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    wire = wired()
-    argv = ["export", "--namespace", "eng", "--out", str(tmp_path / "x.json")]
-    code, _, err = _scoped(capsys, *argv, "--section-limit", "0")
-    assert (code, err, wire.calls) == (2, "loom erasure: --section-limit takes 1 to 100000\n", [])

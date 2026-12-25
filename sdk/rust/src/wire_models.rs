@@ -38142,6 +38142,8 @@ pub enum ErasureExportOutputScopeType {
     Namespace,
     #[serde(rename = "namespace_list")]
     NamespaceList,
+    #[serde(rename = "speaker")]
+    Speaker,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38151,6 +38153,24 @@ pub struct ErasureExportSection {
     pub count: Integer,
     #[serde(default = "default_erasure_export_section_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_erasure_export_section_next")]
+    pub next: Option<NextCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExportMatchedId {
+    pub kind: String,
+    pub id_sha256: String,
+    pub step: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExportPersonScope {
+    pub namespaces: Vec<String>,
+    #[serde(default = "default_export_person_scope_user_ids")]
+    pub user_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38159,17 +38179,44 @@ pub struct ErasureExportOutput {
     #[serde(default = "default_erasure_export_output_audience")]
     pub audience: Option<String>,
     pub exported_at: String,
+    pub as_of: String,
     pub org: String,
     pub scope_type: ErasureExportOutputScopeType,
     pub scope_value: String,
     pub requester: String,
     pub counts: std::collections::HashMap<String, Integer>,
-    pub memory: ErasureExportSection,
-    pub knowledge: ErasureExportSection,
-    pub conversations: ErasureExportSection,
-    pub conversation_threads: ErasureExportSection,
-    pub agent_events: ErasureExportSection,
-    pub audit_log: ErasureExportSection,
+    #[serde(default = "default_erasure_export_output_memory")]
+    pub memory: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_knowledge")]
+    pub knowledge: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_conversations")]
+    pub conversations: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_conversation_threads")]
+    pub conversation_threads: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_agent_events")]
+    pub agent_events: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_audit_log")]
+    pub audit_log: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_read_receipts")]
+    pub read_receipts: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_items")]
+    pub items: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_derived_rows")]
+    pub derived_rows: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_decisions")]
+    pub decisions: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_added_rows")]
+    pub added_rows: Option<ErasureExportSection>,
+    #[serde(default = "default_erasure_export_output_matched_ids")]
+    pub matched_ids: Option<Vec<ExportMatchedId>>,
+    #[serde(default = "default_erasure_export_output_unchecked")]
+    pub unchecked: Option<Vec<String>>,
+    #[serde(default = "default_erasure_export_output_scope")]
+    pub scope: Option<ExportPersonScope>,
+    #[serde(default = "default_erasure_export_output_scope_sentence")]
+    pub scope_sentence: Option<String>,
+    #[serde(default = "default_erasure_export_output_user_erasure_sentence")]
+    pub user_erasure_sentence: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38181,6 +38228,8 @@ pub enum ErasureExportInputScopeType {
     Namespace,
     #[serde(rename = "namespace_list")]
     NamespaceList,
+    #[serde(rename = "speaker")]
+    Speaker,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38213,6 +38262,18 @@ pub struct ErasureExportInput {
         deserialize_with = "present_value"
     )]
     pub section_limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub last_cursor: Option<String>,
 }
 impl ErasureExportInput {
     pub fn new(
@@ -38228,6 +38289,8 @@ impl ErasureExportInput {
             requester: requester.into(),
             include_tombstoned: None,
             section_limit: None,
+            cursor: None,
+            last_cursor: None,
         }
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
@@ -38248,6 +38311,14 @@ impl ErasureExportInput {
     }
     pub fn section_limit(mut self, section_limit: impl Into<Integer>) -> Self {
         self.section_limit = Some(section_limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub fn last_cursor(mut self, last_cursor: impl Into<String>) -> Self {
+        self.last_cursor = Some(last_cursor.into());
         self
     }
     pub async fn send(
@@ -38279,6 +38350,14 @@ pub struct WaitingOnHold {
     pub documents: Integer,
     #[serde(default = "default_waiting_on_hold_turns")]
     pub turns: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerReceiptMirror {
+    pub code: String,
+    #[serde(default = "default_speaker_receipt_mirror_derived")]
+    pub derived: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38322,6 +38401,8 @@ pub struct ErasureListRow {
     pub derived_scrubbed: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_list_row_derived_outside_scope")]
     pub derived_outside_scope: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_mirror_lines")]
+    pub mirror_lines: Option<Vec<SpeakerReceiptMirror>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -38847,6 +38928,8 @@ pub struct SpeakerMirrorLine {
     pub retiring: Vec<String>,
     #[serde(default = "default_speaker_mirror_line_count")]
     pub count: Option<Integer>,
+    #[serde(default = "default_speaker_mirror_line_derived")]
+    pub derived: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38916,6 +38999,125 @@ pub struct SpeakerPreviewNamespace {
     pub derived_outside_scope: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerOutsideRowKind {
+    #[serde(rename = "decision")]
+    Decision,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "shadow")]
+    Shadow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerOutsideRowBasis {
+    #[serde(rename = "quotes")]
+    Quotes,
+    #[serde(rename = "names")]
+    Names,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerOutsideRow {
+    pub kind: SpeakerOutsideRowKind,
+    pub namespace: String,
+    pub key: String,
+    pub basis: SpeakerOutsideRowBasis,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerAddedRowKind {
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "memory")]
+    Memory,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerAddedRowLabel {
+    #[serde(rename = "covered_by_selection")]
+    CoveredBySelection,
+    #[serde(rename = "matched_item")]
+    MatchedItem,
+    #[serde(rename = "matched_name_only")]
+    MatchedNameOnly,
+    #[serde(rename = "not_erased_outside")]
+    NotErasedOutside,
+    #[serde(rename = "head_kept")]
+    HeadKept,
+    #[serde(rename = "erased_whole")]
+    ErasedWhole,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerAddedLineKind {
+    #[serde(rename = "identifier")]
+    Identifier,
+    #[serde(rename = "display_name")]
+    DisplayName,
+    #[serde(rename = "name")]
+    Name,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerAddedLine {
+    pub line: Integer,
+    pub text: String,
+    pub kind: SpeakerAddedLineKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerAddedRow {
+    pub namespace: String,
+    pub key: String,
+    pub kind: SpeakerAddedRowKind,
+    pub label: SpeakerAddedRowLabel,
+    pub words: String,
+    #[serde(default = "default_speaker_added_row_synced")]
+    pub synced: bool,
+    #[serde(default = "default_speaker_added_row_held")]
+    pub held: bool,
+    #[serde(default = "default_speaker_added_row_repo_file")]
+    pub repo_file: bool,
+    #[serde(default = "default_speaker_added_row_not_searched")]
+    pub not_searched: bool,
+    #[serde(default = "default_speaker_added_row_lines")]
+    pub lines: Vec<SpeakerAddedLine>,
+    #[serde(default = "default_speaker_added_row_lines_gone")]
+    pub lines_gone: Integer,
+    #[serde(default = "default_speaker_added_row_value_withheld")]
+    pub value_withheld: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SpeakerAddedUnrecordedReason {
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "no_match")]
+    NoMatch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SpeakerAddedUnrecorded {
+    #[serde(default = "default_speaker_added_unrecorded_namespace")]
+    pub namespace: String,
+    pub key: String,
+    pub reason: SpeakerAddedUnrecordedReason,
+    pub words: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ErasureSpeakerPreviewOutput {
@@ -38934,6 +39136,28 @@ pub struct ErasureSpeakerPreviewOutput {
     pub search_forms: Vec<String>,
     #[serde(default = "default_erasure_speaker_preview_output_derived_line")]
     pub derived_line: String,
+    #[serde(default = "default_erasure_speaker_preview_output_outside_rows")]
+    pub outside_rows: Vec<SpeakerOutsideRow>,
+    #[serde(default = "default_erasure_speaker_preview_output_outside_rows_more")]
+    pub outside_rows_more: Integer,
+    #[serde(default = "default_erasure_speaker_preview_output_outside_line")]
+    pub outside_line: String,
+    #[serde(default = "default_erasure_speaker_preview_output_continued")]
+    pub continued: bool,
+    #[serde(default = "default_erasure_speaker_preview_output_added_rows")]
+    pub added_rows: Vec<SpeakerAddedRow>,
+    #[serde(default = "default_erasure_speaker_preview_output_added_rows_total")]
+    pub added_rows_total: Integer,
+    #[serde(default = "default_erasure_speaker_preview_output_added_next")]
+    pub added_next: Option<NextCall>,
+    #[serde(default = "default_erasure_speaker_preview_output_added_unrecorded")]
+    pub added_unrecorded: Vec<SpeakerAddedUnrecorded>,
+    #[serde(default = "default_erasure_speaker_preview_output_added_left_out")]
+    pub added_left_out: Vec<String>,
+    #[serde(default = "default_erasure_speaker_preview_output_not_searched_line")]
+    pub not_searched_line: String,
+    #[serde(default = "default_erasure_speaker_preview_output_follow_up_line")]
+    pub follow_up_line: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39026,6 +39250,59 @@ impl SpeakerIdentifiersInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AddedRowsPage {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub documents: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub memories: Option<Vec<String>>,
+}
+impl Default for AddedRowsPage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AddedRowsPage {
+    pub fn new() -> Self {
+        Self {
+            namespace: None,
+            documents: None,
+            memories: None,
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+    pub fn documents(mut self, documents: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.documents = Some(documents.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn memories(mut self, memories: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.memories = Some(memories.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ErasureSpeakerPreviewInput {
     #[serde(
         default,
@@ -39068,6 +39345,30 @@ pub struct ErasureSpeakerPreviewInput {
     )]
     pub earlier_revisions:
         Option<std::collections::HashMap<String, std::collections::HashMap<String, Integer>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub preview_id: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub added_rows: Option<Vec<AddedRowsPage>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub added_cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub from_erasure: Option<Option<String>>,
 }
 impl ErasureSpeakerPreviewInput {
     pub fn new(
@@ -39083,6 +39384,10 @@ impl ErasureSpeakerPreviewInput {
             selection: None,
             earlier: None,
             earlier_revisions: None,
+            preview_id: None,
+            added_rows: None,
+            added_cursor: None,
+            from_erasure: None,
         }
     }
     pub fn audience(mut self, audience: impl Into<String>) -> Self {
@@ -39132,6 +39437,34 @@ impl ErasureSpeakerPreviewInput {
         self.earlier_revisions = Some(earlier_revisions);
         self
     }
+    pub fn preview_id(mut self, preview_id: impl Into<String>) -> Self {
+        self.preview_id = Some(Some(preview_id.into()));
+        self
+    }
+    pub fn preview_id_null(mut self) -> Self {
+        self.preview_id = Some(None);
+        self
+    }
+    pub fn added_rows(mut self, added_rows: Vec<AddedRowsPage>) -> Self {
+        self.added_rows = Some(added_rows);
+        self
+    }
+    pub fn added_cursor(mut self, added_cursor: impl Into<String>) -> Self {
+        self.added_cursor = Some(Some(added_cursor.into()));
+        self
+    }
+    pub fn added_cursor_null(mut self) -> Self {
+        self.added_cursor = Some(None);
+        self
+    }
+    pub fn from_erasure(mut self, from_erasure: impl Into<String>) -> Self {
+        self.from_erasure = Some(Some(from_erasure.into()));
+        self
+    }
+    pub fn from_erasure_null(mut self) -> Self {
+        self.from_erasure = Some(None);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -39165,6 +39498,23 @@ pub struct SourceWithoutReader {
 pub struct HeldDerived {
     pub namespace: String,
     pub source_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AddedOutcome {
+    pub namespace: String,
+    pub key: String,
+    pub kind: String,
+    pub label: String,
+    pub outcome: String,
+    pub words: String,
+    #[serde(default = "default_added_outcome_repo_file")]
+    pub repo_file: bool,
+    #[serde(default = "default_added_outcome_follow_up")]
+    pub follow_up: String,
+    #[serde(default = "default_added_outcome_source")]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39244,10 +39594,28 @@ pub struct ErasureStatusOutput {
     pub derived_outside_scope: Option<Integer>,
     #[serde(default = "default_erasure_status_output_held_derived")]
     pub held_derived: Option<Vec<HeldDerived>>,
+    #[serde(default = "default_erasure_status_output_mirror_lines")]
+    pub mirror_lines: Option<Vec<SpeakerReceiptMirror>>,
+    #[serde(default = "default_erasure_status_output_added_rows")]
+    pub added_rows: Option<Vec<AddedOutcome>>,
+    #[serde(default = "default_erasure_status_output_added_rows_total")]
+    pub added_rows_total: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_added_erased")]
+    pub added_erased: Option<std::collections::HashMap<String, Integer>>,
+    #[serde(default = "default_erasure_status_output_added_namespaces")]
+    pub added_namespaces: Option<Vec<String>>,
+    #[serde(default = "default_erasure_status_output_added_namespaces_label")]
+    pub added_namespaces_label: Option<String>,
     #[serde(default = "default_erasure_status_output_held_sentence")]
     pub held_sentence: Option<String>,
     #[serde(default = "default_erasure_status_output_derived_line")]
     pub derived_line: Option<String>,
+    #[serde(default = "default_erasure_status_output_reached_namespaces")]
+    pub reached_namespaces: Option<Vec<String>>,
+    #[serde(default = "default_erasure_status_output_outside_left")]
+    pub outside_left: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_outside_line")]
+    pub outside_line: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -126704,6 +127072,60 @@ fn default_erasure_export_output_audience() -> Option<String> {
 fn default_erasure_export_section_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_erasure_export_section_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_memory() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_knowledge() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_conversations() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_conversation_threads() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_agent_events() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_audit_log() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_read_receipts() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_items() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_derived_rows() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_decisions() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_added_rows() -> Option<ErasureExportSection> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_matched_ids() -> Option<Vec<ExportMatchedId>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_unchecked() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_export_person_scope_user_ids() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_export_output_scope() -> Option<ExportPersonScope> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_scope_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_export_output_user_erasure_sentence() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_row_completed_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -126754,6 +127176,12 @@ fn default_erasure_list_row_derived_scrubbed() -> Option<std::collections::HashM
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_list_row_derived_outside_scope() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_receipt_mirror_derived() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_list_row_mirror_lines() -> Option<Vec<SpeakerReceiptMirror>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_list_output_next_cursor() -> Option<String> {
@@ -126879,6 +127307,9 @@ fn default_speaker_mirror_line_retiring() -> Vec<String> {
 fn default_speaker_mirror_line_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_speaker_mirror_line_derived() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_speaker_preview_namespace_mirrors() -> Vec<SpeakerMirrorLine> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -126904,6 +127335,63 @@ fn default_erasure_speaker_preview_output_search_forms() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_erasure_speaker_preview_output_derived_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_outside_rows() -> Vec<SpeakerOutsideRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_outside_rows_more() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_outside_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_continued() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_added_row_synced() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_added_row_held() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_added_row_repo_file() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_added_row_not_searched() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_added_row_lines() -> Vec<SpeakerAddedLine> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_speaker_added_row_lines_gone() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_speaker_added_row_value_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_added_rows() -> Vec<SpeakerAddedRow> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_added_rows_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_added_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_speaker_added_unrecorded_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_added_unrecorded() -> Vec<SpeakerAddedUnrecorded> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_added_left_out() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_not_searched_line() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_speaker_preview_output_follow_up_line() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_erasure_status_output_org() -> Option<String> {
@@ -127016,10 +127504,47 @@ fn default_erasure_status_output_derived_outside_scope() -> Option<Integer> {
 fn default_erasure_status_output_held_derived() -> Option<Vec<HeldDerived>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_status_output_mirror_lines() -> Option<Vec<SpeakerReceiptMirror>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_added_outcome_repo_file() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_added_outcome_follow_up() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_added_outcome_source() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_erasure_status_output_added_rows() -> Option<Vec<AddedOutcome>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_added_rows_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_added_erased() -> Option<std::collections::HashMap<String, Integer>>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_added_namespaces() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_added_namespaces_label() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_status_output_held_sentence() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_derived_line() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_reached_namespaces() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_outside_left() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_outside_line() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_suppression_identifier_counts_upstream_ids() -> Integer {

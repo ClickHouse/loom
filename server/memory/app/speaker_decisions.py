@@ -46,6 +46,8 @@ class FoundDecision:
     frozen_by: str  # why the row stays when its document leaves, '' when it does not
     quoting: bool
     naming: bool
+    # The addresses of the judged documents its served edges cite: its own sources there.
+    sources: tuple[str, ...] = ()
 
 
 def _texts(record: dict[str, object], edges: Sequence[LineageEdge]) -> list[str]:
@@ -160,8 +162,31 @@ def _judged(
             frozen_by=frozen_by(row, edge, content_author=author),
             quoting=quoting,
             naming=naming,
+            sources=tuple(sorted({e.source_uri for e in edges})),
         )
     ]
+
+
+async def texts_of(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, list[str]]:
+    """key -> every text of each served decision of `keys` a run of words may sit in (its
+    record's fields and the quotes of its served edges), as `find_decisions` judges them;
+    a key no served row holds is in no answer. One row read, one edge read, then per
+    namespace one record read."""
+    rows = await _rows(org, keys)
+    if not rows:
+        return {}
+    edges = await store.edges_of_decisions(org, sorted(rows))
+    by_ns: dict[str, list[MemoryKey]] = defaultdict(list)
+    for k in rows:
+        by_ns[k[0]].append(k)
+    out: dict[MemoryKey, list[str]] = {}
+    for ns, found in sorted(by_ns.items()):
+        active = await records.active_decision_records(org, ns, sorted({k[4] for k in found}))
+        record_of = {(r.memory_key, *r.identity): parse_record_json(r.record_json) for r in active}
+        for k in found:
+            served_edges = [e for e in edges.get(k, ()) if e.state in _SERVED_EDGES]
+            out[k] = _texts(record_of.get((k[4], k[1], k[2], k[3]), {}), served_edges)
+    return out
 
 
 async def citing_counts(
@@ -198,7 +223,14 @@ def _value_text(row: MemoryRow) -> str:
     return value if isinstance(value, str) else ""
 
 
-__all__ = ["OUTCOME_CHARS", "FoundDecision", "cited_documents", "citing_counts", "find_decisions"]
+__all__ = [
+    "OUTCOME_CHARS",
+    "FoundDecision",
+    "cited_documents",
+    "citing_counts",
+    "find_decisions",
+    "texts_of",
+]
 
 
 # ---- What a speaker erasure does to the decisions it found ----

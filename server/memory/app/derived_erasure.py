@@ -92,12 +92,13 @@ def _identity(org: str, key: MemoryKey) -> Identity:
     return Identity(org=org, namespace=ns, agent=agent, user_id=user_id, session_id=session_id)
 
 
-async def tombstone(org: str, key: MemoryKey, *, at: int, trace: str) -> int | None:
-    """The head at `key` ended while it is version `at`: tombstoned exactly over the head
-    read, with what was derived from it retired and the `memory.tombstoned` event, or
-    left as it is when already deleted. Answers the version that ends it (the
-    tombstone's, or `at`), None when the head read is not version `at`: a later write or
-    tombstone, or no row."""
+async def tombstone(org: str, key: MemoryKey, *, at: int | None, trace: str) -> int | None:
+    """The head at `key` ended while it is version `at` (None: whichever version is the
+    head): tombstoned exactly over the head read, with what was derived from it retired
+    and the `memory.tombstoned` event, or left as it is when already deleted. Answers the
+    version that ends it (the tombstone's, or `at`), None when the head read is not
+    version `at`: a later write or tombstone, or no row; with `at` None, also when the
+    head was already deleted."""
     head = await memory_repo.get_by_key(
         _identity(org, key),
         key[4],
@@ -106,7 +107,7 @@ async def tombstone(org: str, key: MemoryKey, *, at: int, trace: str) -> int | N
         include_tombstoned=True,
         scope=WHOLE_NAMESPACE,
     )
-    if head is None or head.version != at:
+    if head is None or (at is not None and head.version != at):
         return None
     if head.tombstoned_at is not None:
         return at

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from server.core import naming
@@ -44,6 +45,63 @@ async def namespace_for_id(
         return None
     request_work.note_row_namespace(org, reachable[0])
     return reachable[0]
+
+
+async def namespaces_for_ids(
+    org: str, memory_ids: Sequence[str], role: Role = Role.VIEWER
+) -> dict[str, str]:
+    """`namespace_for_id`'s rule for many ids at once: memory id -> the one namespace
+    holding a live head of it that the caller reaches with `role`. An id it reaches in
+    none or several namespaces, or whose holder's grant could not be read, is absent, one
+    answer for each. One read of the heads (`LIVE_HEADS_IDS_MAX` ids at most, read
+    current), and each namespace's reach asked once."""
+    import server.memory.store as memory_repo
+    from server.auth.authz import row_reach
+    from server.auth.fail_closed import note_answered_unverified
+
+    holders: dict[str, set[str]] = {}
+    for head in await memory_repo.live_heads(org, list(memory_ids), strong=True):
+        if head.tombstoned_at is None:
+            holders.setdefault(head.memory_id, set()).add(head.namespace)
+    verdicts: dict[str, bool | None] = {}
+    for ns in sorted({ns for found in holders.values() for ns in found}):
+        verdicts[ns] = await row_reach(org, ns, role)
+    if any(v is None for v in verdicts.values()):
+        note_answered_unverified()
+    out: dict[str, str] = {}
+    for memory_id, found in holders.items():
+        if any(verdicts[ns] is None for ns in found):
+            continue
+        reachable = [ns for ns in found if verdicts[ns]]
+        if len(reachable) == 1:
+            out[memory_id] = reachable[0]
+    return out
+
+
+async def current_heads(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, MemoryRow]:
+    """Each live id's head in `namespace`, keyed by the id as given and read current from
+    the memory authority, whatever the request's label scope admits: a person export
+    serves a derived row's text from it, which ClickHouse may trail. An id no head carries
+    now is absent."""
+    from server.memory.store.reads import written_heads_by_ids
+
+    return await written_heads_by_ids(org, namespace, memory_ids, strong=True)
+
+
+async def heads_with_admission(
+    org: str, namespace: str, memory_ids: Sequence[str]
+) -> dict[str, tuple[MemoryRow, bool]]:
+    """`current_heads`, each with whether the request's label scope admits it
+    (`label_scope.admits`, as a read by id asks it): a person erasure's listing tells a
+    head the caller may not be served, which it leaves out, from one deleted since, which
+    it lists as gone."""
+    from server.core import label_scope
+
+    heads = await current_heads(org, namespace, memory_ids)
+    scope = await label_scope.scope(org, [namespace])
+    return {given: (h, label_scope.admits(h, scope)) for given, h in heads.items()}
 
 
 def refuse_wildcard_row(namespace: str) -> None:

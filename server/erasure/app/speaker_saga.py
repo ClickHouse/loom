@@ -25,7 +25,15 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -49,6 +57,7 @@ from server.erasure.api.erasure import ErasureRequestInput
 from server.erasure.app import hold_waits, speaker_entries
 from server.erasure.app.speaker_authz import across_namespaces
 from server.erasure.domain import speaker_match as sm
+from server.erasure.domain.added_rows import ADDED_PART
 from server.erasure.domain.person_hash import label_hashes, person_hash, text_names_person
 from server.erasure.domain.scopes import (
     DecisionReach,
@@ -121,15 +130,24 @@ SPEAKER_STEP_NAMES = (
     "speaker.suppress",
     "speaker.decisions",
     "speaker.derived",
+    "speaker.added",
     "speaker.rewrite",
     "speaker.receipts",
     "speaker.purge_versions",
 )
 # The steps with Postgres writes, each marked in the Postgres ledger once they commit.
 SPEAKER_PG_STEPS = frozenset(
-    {"speaker.decisions", "speaker.derived", "speaker.rewrite", "speaker.purge_versions"}
+    {
+        "speaker.decisions",
+        "speaker.derived",
+        "speaker.added",
+        "speaker.rewrite",
+        "speaker.purge_versions",
+    }
 )
 _SLACK_ITEMS = ("slack_thread", "slack_channel_day")
+# The run's detail key of the namespaces `speaker.suppress` wrote a limited entry in.
+_LIMITED = "limited_namespaces"
 _TRAILING_UTC = re.compile(r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) UTC$")
 _RECORD_GONE = (
     "This preview can no longer be confirmed: it is more than 89 days old, Loom no longer "
@@ -178,6 +196,21 @@ def _full_text(namespace: str, cap: int) -> str:
         f"later syncs ({KEEP_OUT_MAX_SETTING}); remove entries no longer needed, or have a "
         f"platform admin raise {KEEP_OUT_MAX_SETTING}, then erase again."
     )
+
+
+async def refuse_full_namespaces(org: str, namespaces: Iterable[str]) -> None:
+    """409 `suppressions_full` for the first of `namespaces` that keeps
+    `erasure_keep_out_max_entries` people out already: a confirmation that would write it
+    one more entry is refused before anything is erased."""
+    cap = settings.erasure_keep_out_max_entries
+    for ns in namespaces:
+        if await speaker_entries.active_count(org, ns) >= cap:
+            raise PreconditionFailedError(
+                _full_text(ns, cap),
+                reason="suppressions_full",
+                namespace=ns,
+                setting=KEEP_OUT_MAX_SETTING,
+            )
 
 
 class SuppressionsFull(Exception):
@@ -435,23 +468,18 @@ async def prepare(
     hash must be the record's with this narrowing applied, and each selected document must
     still hold the person's turns the preview showed. Each namespace's record is read
     once, and its selected documents loaded, before the last three checks answer in that
-    order. `report`: the (namespace, report id) of the removal request the erasure
-    answers, kept in the stored scope."""
+    order. The record's added rows are checked with them (`speaker_added.plan`): a kept
+    one waits for the rollout of their step, and one in a namespace the preview did not
+    search needs this caller's own reach there, before the stale check, which also
+    refuses, unnamed, a kept one this caller is not shown. `report`: the (namespace,
+    report id) of the removal request the erasure answers, kept in the stored scope."""
     scope = parse_speaker_scope(input.scope_value)
     if scope.hashed:
         raise ValidationError("send the scope erasure.speaker_preview took, not a stored one")
     if not scope.preview_id:
         raise _stale_without_record(_NO_PREVIEW_ID, scope)
     org = input.org
-    cap = settings.erasure_keep_out_max_entries
-    for ns in scope.namespaces:
-        if await speaker_entries.active_count(org, ns) >= cap:
-            raise PreconditionFailedError(
-                _full_text(ns, cap),
-                reason="suppressions_full",
-                namespace=ns,
-                setting=KEEP_OUT_MAX_SETTING,
-            )
+    await refuse_full_namespaces(org, scope.namespaces)
     person = HashedPerson.of_request(org, scope)
     parts: dict[str, str] = {}
     narrowed: dict[str, dict[str, tuple[str, ...]]] = {}
@@ -469,19 +497,28 @@ async def prepare(
         stale += [{"namespace": ns, "source_uri": u} for u in gone]
     if not parts:
         raise _stale_without_record(_RECORD_GONE, scope)
-    if len(parts) < len(scope.namespaces) or sm.preview_sha256(parts) != input.preview_sha256:
+    from server.erasure.app import speaker_added  # it imports this module
+
+    added = await speaker_added.plan(org, scope)
+    await speaker_added.require_rollout(added.kept, scope.added_left_out)
+    hashed = {**parts, ADDED_PART: added.part} if added.part else parts
+    if len(parts) < len(scope.namespaces) or sm.preview_sha256(hashed) != input.preview_sha256:
         raise ValidationError(
             "preview_sha256 is not the hash of this preview's record with this selection; "
             "build the request from the preview answer, or preview again",
             reason="preview_mismatch",
         )
-    if stale:
+    await speaker_added.check_reach(org, added.namespaces, decisions_reach)
+    if stale or added.stale or added.withheld:
         raise PreconditionFailedError(
-            "This person's words in a selected document changed since the preview. Preview "
-            "again; your choices are kept.",
+            "This person's words in a selected document or an added row changed since the "
+            "preview, or the preview holds an added row you may not read. Preview again; "
+            "your choices are kept.",
             reason="preview_stale",
             documents=stale,
+            added_rows=added.stale,
         )
+    await refuse_full_namespaces(org, sorted(added.entries))
     return input.model_copy(
         update={
             "scope_value": hash_speaker_scope(
@@ -491,6 +528,8 @@ async def prepare(
                 narrowed=narrowed,
                 decisions_reach=decisions_reach,
                 report=report,
+                added_namespaces=sorted(added.namespaces),
+                added_sha256=added.kept_sha256,
             ),
             "requester": _stored_requester(org, input.requester, scope),
             "preview_sha256": "",
@@ -619,7 +658,11 @@ async def _copy_preview(run: SpeakerRun) -> None:
     preview_id = run.scope.preview_id
     if not preview_id:
         return
+    from server.erasure.app import speaker_added  # it imports this module
+
     batch = speaker_items.ItemBatch(run.record)
+    # Before the first marker: a saga that holds one holds the added rows too.
+    await speaker_added.copy_rows(run, batch)
     for ns in run.scope.namespaces:
         marker = await speaker_items.preview_marker(
             run.org, preview_id, ns, younger_than=speaker_items.PREVIEW_COPYABLE
@@ -647,9 +690,14 @@ async def step_suppress(run: SpeakerRun) -> int:
     """The preview record copied, an entry per namespace (written again by a resume,
     never revived once removed), then a wait for the sync turns that read the entries
     before they existed."""
+    from server.erasure.app import speaker_added  # it imports this module
+
     await _copy_preview(run)
+    added, forms = await speaker_added.entry_parts(run)
     written = 0
-    for ns in run.scope.namespaces:
+    limited = _limited(run, added)
+    for ns in [*run.scope.namespaces, *limited]:
+        part = added.get(ns, speaker_added.EntryPart())
         entry_id = speaker_entries.entry_id_of(run.erasure_id, ns)
         if await entries_store.entry(run.org, ns, entry_id) is not None:
             continue
@@ -675,17 +723,32 @@ async def step_suppress(run: SpeakerRun) -> int:
             include_naming_decisions=run.scope.include_naming_decisions,
             retitle_later=run.scope.retitle_later,
             counts=_identifier_counts(run.scope),
+            added=part.added,
+            forms=forms if part.added else (),
+            units=part.units,
+            limited=ns not in run.scope.namespaces,
         )
         written += 1
     if "suppressed_at" not in run.detail:
-        run.detail["suppressed_at"] = _iso_now()
+        # The census waits for the turns of the namespaces with a limited entry too.
+        run.detail |= {"suppressed_at": _iso_now(), _LIMITED: limited}
         await run.save()
-    await _wait_for_turns(run)
+    await _wait_for_turns(run, limited)
     return written
 
 
-async def _wait_for_turns(run: SpeakerRun) -> None:
-    running = await speaker_documents.running_turns(run.org, run.scope.namespaces)
+def _limited(run: SpeakerRun, added: Collection[str]) -> list[str]:
+    """The namespaces the preview did not search that get an entry: those where a kept
+    added row needs one (`added`, from `speaker_added.entry_parts`). Each entry applies
+    only at the addresses it holds."""
+    return [ns for ns in run.scope.added_namespaces if ns in added]
+
+
+async def _wait_for_turns(run: SpeakerRun, limited: Iterable[str]) -> None:
+    """Wait for the sync turns running now in the scope's namespaces and in `limited`
+    (`_limited`), whose entries a running turn read before they existed."""
+    namespaces = [*run.scope.namespaces, *limited]
+    running = await speaker_documents.running_turns(run.org, namespaces)
     await speaker_documents.wait_turns_end(
         running, deadline=time.monotonic() + turn_wait_max_s(), poll_s=TURN_WAIT_POLL_S
     )
@@ -932,19 +995,20 @@ def _since(run: SpeakerRun) -> datetime:
     return _parse_iso(run.detail.get("decisions_started_at")) or run.requested_at
 
 
-async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
+async def _record_decisions(run: SpeakerRun, ns: str) -> list[speaker_decisions.FoundDecision]:
     """Each in-reach decision of `ns`'s documents that quotes the person (names them too,
     when asked) recorded, a page at a time, and those mined late from a recorded document;
-    answers the found keys outside the reach, which stay."""
+    answers the decisions found outside the reach, which stay."""
     sel = await run.selection(ns)
-    outside: set[MemoryKey] = set()
+    outside: list[speaker_decisions.FoundDecision] = []
     for deleted in (False, True):
         load = speaker_documents.load_deleted if deleted else speaker_documents.load_current
         async for page in candidate_pages(run, ns, deleted=deleted):
             found = await _found_for_page(run, ns, sel, await load(run.org, ns, page))
-            keys = {f.key for f in found if _wanted(f, run.scope.include_naming_decisions)}
-            outside |= {k for k in keys if not in_reach(run.scope, k)}
-            await run.record([decision_item(k) for k in sorted(keys - outside)])
+            wanted = [f for f in found if _wanted(f, run.scope.include_naming_decisions)]
+            outside += [f for f in wanted if not in_reach(run.scope, f.key)]
+            keys = {f.key for f in wanted if in_reach(run.scope, f.key)}
+            await run.record([decision_item(k) for k in sorted(keys)])
     async for rows in run.recorded("document", ns):
         late = await speaker_decisions.late_edges(
             run.org, ns, _revisions(_by_key(rows)), _since(run)
@@ -956,18 +1020,26 @@ async def _record_decisions(run: SpeakerRun, ns: str) -> set[MemoryKey]:
 async def step_decisions(run: SpeakerRun) -> int:
     """Every in-reach decision that quotes the person (names them too, when asked),
     recorded, then purged with every version and copy, DECISION_BATCH recorded keys at a
-    time; the cached answers that may quote them dropped. Under replay only the recorded
-    keys go: a recompute cannot see purged rows."""
+    time; the cached answers that may quote them dropped. Those found through the
+    person's current words, those of the preview record that quote the recorded words of
+    their erased sources, and those earlier erasures left that this reach holds; the ones
+    outside the reach recorded for a later confirmation (`speaker_outside`), the judged
+    ones of earlier erasures marked once purged. Under replay only the recorded keys go:
+    a recompute cannot see purged rows."""
+    from server.erasure.app import speaker_outside  # it imports this module
+
     if "decisions_started_at" not in run.detail:
         # On the clock that stamps an edge's `changed_at`, to its millisecond: an edge
         # written before the step never reads as a late extraction, whose key goes.
         started = await speaker_decisions.edge_clock()
         run.detail["decisions_started_at"] = started.isoformat(timespec="milliseconds")
         await run.save()
-    outside: set[MemoryKey] = set()
+    outside = 0
     if not run.replay:
+        found: list[tuple[str, speaker_decisions.FoundDecision]] = []
         for ns in run.scope.namespaces:
-            outside |= await _record_decisions(run, ns)
+            found += [(ns, f) for f in await _record_decisions(run, ns)]
+        outside = await speaker_outside.judge_decisions(run, found)
     purged = left = 0
     namespaces = set(run.scope.namespaces)
     async for rows in run.recorded("decision", None, limit=DECISION_BATCH):
@@ -981,9 +1053,11 @@ async def step_decisions(run: SpeakerRun) -> int:
         # flight, a mutation backlog): the step is not done while a recorded key holds
         # rows, and its next run purges the recorded keys again by key.
         raise SpeakerPurgeIncomplete(f"{left} decisions wait for a purge to finish")
+    await speaker_outside.mark(run, (speaker_outside.DECISION,))
     if not run.replay:
         run.counts["decisions_purged"] = purged
-        run.counts["decisions_outside_scope"] = len(outside)
+        run.counts["decisions_outside_scope"] = outside
+    speaker_outside.note_reached(run, namespaces)
     await run.save()
     await _mark_pg_step(run, "speaker.decisions")
     return purged
@@ -1002,6 +1076,16 @@ async def step_derived(run: SpeakerRun) -> int:
 
     erased = await speaker_derived.step(run)
     await _mark_pg_step(run, "speaker.derived")
+    return erased
+
+
+async def step_added(run: SpeakerRun) -> int:
+    """The rows the requester added from the identifier search, each erased by its label
+    (`speaker_added.step`); marked in the Postgres ledger once its writes committed."""
+    from server.erasure.app import speaker_added  # it imports this module
+
+    erased = await speaker_added.step(run)
+    await _mark_pg_step(run, "speaker.added")
     return erased
 
 
@@ -1537,6 +1621,10 @@ async def _speaker_residue(run: SpeakerRun) -> dict[str, int]:
 
     for key, n in (await speaker_derived.residue(run)).items():
         _bump(out, key, n)
+    from server.erasure.app import speaker_added  # it imports this module
+
+    for key, n in (await speaker_added.residue(run)).items():
+        _bump(out, key, n)
     namespaces, spellings = await receipt_scope(run)
     counted = await steps_ledgers.count_speaker_rows(run.org, namespaces, spellings)
     for table, n in counted.items():
@@ -1561,7 +1649,7 @@ async def step_verify(run: SpeakerRun, holder: dict[str, Any]) -> int:
         left = (suppressed + timedelta(seconds=SETTLE_S) - naive_utc_now()).total_seconds()
         if left > 0:
             await asyncio.sleep(left)
-    await _wait_for_turns(run)
+    await _wait_for_turns(run, run.detail.get(_LIMITED) or ())
     per_table = await speaker_residue(run)
     holder["per_table"] = per_table
     holder["count"] = sum(per_table.values())
@@ -1577,6 +1665,7 @@ SPEAKER_STEPS: tuple[SpeakerStep, ...] = (
     ("speaker.suppress", step_suppress),
     ("speaker.decisions", step_decisions),
     ("speaker.derived", step_derived),
+    ("speaker.added", step_added),
     ("speaker.rewrite", step_rewrite),
     ("speaker.receipts", step_receipts),
     ("speaker.purge_versions", step_purge_versions),

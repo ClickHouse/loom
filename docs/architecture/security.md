@@ -547,12 +547,13 @@ under `-`, which the reach admits, so `audit.list` across the org or of `-`, and
 rows of `erasure.export`, decide each `erasure.*` row there apart
 (`erasure_audit.erasure_rows_shown`). A saga's rows, tied by its erasure id, show only when
 its `erasure.started` row names no namespace left out, and a speaker `erasure.request`, an
-`erasure.speaker_preview` or a namespace-list `erasure.exported` row only when its own
-subject names none (an export's record keeps the names the export read, as a saga's
-`erasure.started` row does; a build N-1 replica's record keeps the list as sent, and a
-stored value that is no list is read as one name); a speaker saga's, request's or
-preview's row also needs every collection it names to be one the caller reads, as
-`erasure.list` decides a speaker saga.
+`erasure.speaker_preview`, or a person or namespace-list `erasure.exported` row only when
+its own subject names none (an export's record keeps the names the export read, as a
+saga's `erasure.started` row does, and a person export's the namespaces of its request; a
+build N-1 replica's record of a list keeps the list as sent, and a stored value that is no
+list is read as one name); a speaker saga's, request's, preview's or person export's row
+also needs every collection it names to be one the caller reads, as `erasure.list` decides
+a speaker saga.
 A saga that names only mirrors and code stores is one exception: `erasure.list` shows it
 to a platform admin alone, while its audit rows, which name none of them, show to an org
 admin too. A user's request, export and export record, and the record of an export of `-`,

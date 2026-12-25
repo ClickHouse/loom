@@ -10148,6 +10148,36 @@ fn erasure_status() {
         "erasure.status:held_derived"
     );
     assert_eq!(
+        encoded["mirror_lines"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:mirror_lines"
+    );
+    assert_eq!(
+        encoded["added_rows"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_rows"
+    );
+    assert_eq!(
+        encoded["added_rows_total"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_rows_total"
+    );
+    assert_eq!(
+        encoded["added_erased"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_erased"
+    );
+    assert_eq!(
+        encoded["added_namespaces"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_namespaces"
+    );
+    assert_eq!(
+        encoded["added_namespaces_label"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:added_namespaces_label"
+    );
+    assert_eq!(
         encoded["held_sentence"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:held_sentence"
@@ -10157,19 +10187,114 @@ fn erasure_status() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:derived_line"
     );
+    assert_eq!(
+        encoded["reached_namespaces"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:reached_namespaces"
+    );
+    assert_eq!(
+        encoded["outside_left"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:outside_left"
+    );
+    assert_eq!(
+        encoded["outside_line"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:outside_line"
+    );
 }
 #[test]
 fn erasure_export() {
     let value: clickhouse_loom::ErasureExportInput = serde_json::from_str("{\"org\":\"sample\",\"scope_type\":\"user_id\",\"scope_value\":\"sample\",\"requester\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::ErasureExportOutput = serde_json::from_str("{\"exported_at\":\"sample\",\"org\":\"sample\",\"scope_type\":\"user_id\",\"scope_value\":\"sample\",\"requester\":\"sample\",\"counts\":{},\"memory\":{\"rows\":[],\"count\":1},\"knowledge\":{\"rows\":[],\"count\":1},\"conversations\":{\"rows\":[],\"count\":1},\"conversation_threads\":{\"rows\":[],\"count\":1},\"agent_events\":{\"rows\":[],\"count\":1},\"audit_log\":{\"rows\":[],\"count\":1}}").unwrap();
+    let value: clickhouse_loom::ErasureExportOutput = serde_json::from_str("{\"exported_at\":\"sample\",\"as_of\":\"sample\",\"org\":\"sample\",\"scope_type\":\"user_id\",\"scope_value\":\"sample\",\"requester\":\"sample\",\"counts\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.export:audience"
+    );
+    assert_eq!(
+        encoded["memory"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:memory"
+    );
+    assert_eq!(
+        encoded["knowledge"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:knowledge"
+    );
+    assert_eq!(
+        encoded["conversations"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:conversations"
+    );
+    assert_eq!(
+        encoded["conversation_threads"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:conversation_threads"
+    );
+    assert_eq!(
+        encoded["agent_events"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:agent_events"
+    );
+    assert_eq!(
+        encoded["audit_log"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:audit_log"
+    );
+    assert_eq!(
+        encoded["read_receipts"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:read_receipts"
+    );
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:items"
+    );
+    assert_eq!(
+        encoded["derived_rows"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:derived_rows"
+    );
+    assert_eq!(
+        encoded["decisions"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:decisions"
+    );
+    assert_eq!(
+        encoded["added_rows"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:added_rows"
+    );
+    assert_eq!(
+        encoded["matched_ids"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:matched_ids"
+    );
+    assert_eq!(
+        encoded["unchecked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:unchecked"
+    );
+    assert_eq!(
+        encoded["scope"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:scope"
+    );
+    assert_eq!(
+        encoded["scope_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:scope_sentence"
+    );
+    assert_eq!(
+        encoded["user_erasure_sentence"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.export:user_erasure_sentence"
     );
 }
 #[test]
@@ -10225,6 +10350,61 @@ fn erasure_speaker_preview() {
         encoded["derived_line"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "erasure.speaker_preview:derived_line"
+    );
+    assert_eq!(
+        encoded["outside_rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:outside_rows"
+    );
+    assert_eq!(
+        encoded["outside_rows_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "erasure.speaker_preview:outside_rows_more"
+    );
+    assert_eq!(
+        encoded["outside_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.speaker_preview:outside_line"
+    );
+    assert_eq!(
+        encoded["continued"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "erasure.speaker_preview:continued"
+    );
+    assert_eq!(
+        encoded["added_rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:added_rows"
+    );
+    assert_eq!(
+        encoded["added_rows_total"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "erasure.speaker_preview:added_rows_total"
+    );
+    assert_eq!(
+        encoded["added_next"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.speaker_preview:added_next"
+    );
+    assert_eq!(
+        encoded["added_unrecorded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:added_unrecorded"
+    );
+    assert_eq!(
+        encoded["added_left_out"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "erasure.speaker_preview:added_left_out"
+    );
+    assert_eq!(
+        encoded["not_searched_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.speaker_preview:not_searched_line"
+    );
+    assert_eq!(
+        encoded["follow_up_line"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.speaker_preview:follow_up_line"
     );
 }
 #[test]

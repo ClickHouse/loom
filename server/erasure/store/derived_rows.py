@@ -384,6 +384,61 @@ _STORED_VERSIONS = """
 """
 
 
+# Each key's versions (VERSIONS_PAGE at most), oldest first, for many keys at once, a
+# version held redacted by any copy as redacted.
+_KEY_COLUMNS = "namespace, agent, user_id, session_id, memory_key"
+_MEMORY_VERSIONS_BY_KEYS = """
+    SELECT * FROM (
+        SELECT @KEYS, memory_id, version, value, redacted, tombstoned FROM (
+            SELECT @KEYS, toString(memory_id) AS memory_id, version, value,
+                   redacted_at IS NOT NULL AS redacted,
+                   tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+            FROM loom.memory_versions WHERE @AT
+            UNION ALL
+            SELECT @KEYS, toString(memory_id) AS memory_id, version, value,
+                   redacted_at IS NOT NULL AS redacted,
+                   tombstoned_at IS NOT NULL OR status = 'tombstoned' AS tombstoned
+            FROM loom.memory WHERE @AT
+        )
+        ORDER BY @KEYS, version, redacted DESC
+        LIMIT 1 BY @KEYS, memory_id, version
+    )
+    ORDER BY @KEYS, version
+    LIMIT {lim:UInt32} BY @KEYS
+""".replace("@KEYS", _KEY_COLUMNS).replace("@AT", _AT_KEYS)
+
+
+async def memory_versions_by_keys(
+    org: str,
+    keys: Sequence[MemoryKey],
+    *,
+    limit: int = VERSIONS_PAGE,
+    ch: _CHClient | None = None,
+) -> dict[MemoryKey, list[MemoryVersion]]:
+    """The versions of each of `keys`, read together: key -> its versions, oldest first;
+    a key with none is absent."""
+    if not keys:
+        return {}
+    params = {"org": org, "keys": sorted(set(keys)), "lim": limit}
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(), _MEMORY_VERSIONS_BY_KEYS, params, "keys"
+        )
+    out: dict[MemoryKey, list[MemoryVersion]] = {}
+    for r in rows:
+        key = (str(r["namespace"]), str(r["agent"]), str(r["user_id"]), str(r["session_id"]))
+        out.setdefault((*key, str(r["memory_key"])), []).append(
+            MemoryVersion(
+                memory_id=str(r["memory_id"]),
+                version=int(r["version"]),
+                value=str(r["value"] or ""),
+                redacted=bool(r["redacted"]),
+                tombstoned=bool(r["tombstoned"]),
+            )
+        )
+    return out
+
+
 async def stored_versions(
     org: str,
     keys: set[MemoryKey],
@@ -572,12 +627,67 @@ async def versions_left(
     return sum(int(r.get("n") or 0) for r in found)
 
 
+# Each key's versions still holding their text unredacted, with whether its newest version
+# is still no tombstone: the census of the memories an erasure erased, one statement for
+# every key.
+_MEMORY_LEFT_BY_KEYS = """
+    SELECT @KEYS, countIf(held) AS n, NOT argMax(tombstoned, version) AS live FROM (
+        SELECT @KEYS, memory_id, version,
+               max(redacted_at IS NULL AND value != '') AS held,
+               max(tombstoned_at IS NOT NULL OR status = 'tombstoned') AS tombstoned
+        FROM (
+            SELECT @KEYS, memory_id, version, redacted_at, value, tombstoned_at, status
+            FROM loom.memory_versions WHERE @AT
+            UNION ALL
+            SELECT @KEYS, memory_id, version, redacted_at, value, tombstoned_at, status
+            FROM loom.memory WHERE @AT
+        )
+        GROUP BY @KEYS, memory_id, version
+    )
+    GROUP BY @KEYS
+""".replace("@KEYS", _KEY_COLUMNS).replace("@AT", _AT_KEYS)
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryLeft:
+    versions: int  # versions still holding their text unredacted
+    live_head: bool  # the newest version is no tombstone
+
+
+async def memory_left_by_keys(
+    org: str, keys: Sequence[MemoryKey], *, ch: _CHClient | None = None
+) -> dict[MemoryKey, MemoryLeft]:
+    """What each erased memory at `keys` still holds, read together with sequential
+    consistency: key -> its versions holding text and whether its head is live; a key
+    with no version is absent."""
+    if not keys:
+        return {}
+    with sequential_reads():
+        rows = await query_all_sliced(
+            ch or _default_client(),
+            _MEMORY_LEFT_BY_KEYS,
+            {"org": org, "keys": sorted(set(keys))},
+            "keys",
+        )
+    return {
+        (
+            str(r["namespace"]),
+            str(r["agent"]),
+            str(r["user_id"]),
+            str(r["session_id"]),
+            str(r["memory_key"]),
+        ): MemoryLeft(versions=int(r["n"]), live_head=bool(r["live"]))
+        for r in rows
+    }
+
+
 __all__ = [
     "FOUND_PAGE",
     "VERSIONS_PAGE",
     "DocumentLink",
     "MemoryEdge",
     "MemoryHead",
+    "MemoryLeft",
     "MemoryVersion",
     "Version",
     "document_key",
@@ -587,7 +697,9 @@ __all__ = [
     "memory_heads",
     "memory_heads_at",
     "memory_key_text",
+    "memory_left_by_keys",
     "memory_versions",
+    "memory_versions_by_keys",
     "parse_key",
     "revisions_below",
     "stored_versions",

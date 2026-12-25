@@ -254,6 +254,7 @@ _DATA_TABLES = frozenset(
         "loom.skills",
         "loom.speaker_erasure_items",
         "loom.speaker_suppressions",
+        "loom.speaker_outside_rows",
         "loom.sql_access",
         "loom.sso_links",
         "loom.stewardship_events",

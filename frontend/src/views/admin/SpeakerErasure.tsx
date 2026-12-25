@@ -8,6 +8,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   CHAT_KIND,
+  MAX_ADDED_PAGES,
   SPEAKER_PREVIEW_MS,
   erasable,
   requestSpeakerErasure,
@@ -15,15 +16,22 @@ import {
   speakerRequestFromPreview,
   type MatchStep,
   type PerDocument,
+  type SpeakerAddedRow,
+  type SpeakerAddedUnrecorded,
   type SpeakerDerivedRow,
   type SpeakerMatchedId,
   type SpeakerMirrorLine,
+  type SpeakerOutsideRow,
   type SpeakerPreview,
   type SpeakerPreviewBody,
   type SpeakerPreviewDocument,
   type SpeakerPreviewNamespace,
+  type SpeakerIdentifiers,
   type SpeakerResolved,
 } from "../../api/speakerErasure";
+import { type AddedRowsPage, pagesOf } from "../../lib/addedRows";
+import { exportErasureScope, followErasureExport } from "../../api/admin";
+import { progressText, useExportFile } from "../../lib/useExportFile";
 import { useIdentity, useStore } from "../../lib/state";
 import { hasOrgAdminClaim } from "../../lib/role";
 import { ApiError } from "../../lib/errors";
@@ -31,6 +39,7 @@ import { humanizeError } from "../../lib/errorWords";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { Alert, ChoiceGroup, Chip, SectionHeading, TipTarget, type AlertProps } from "../../components/ui";
+import { AddedRows, addedToken } from "./SpeakerAddedRows";
 
 /** Rows a document group shows at first, and each "Show more" adds. */
 export const GROUP_PAGE = 50;
@@ -72,7 +81,12 @@ const BASIS: Record<SpeakerPreviewDocument["match_basis"], string> = {
 };
 const TIMED_OUT = "The preview took too long. Preview fewer namespaces, or try again.";
 const STALE =
-  "This person's words in a selected document changed since the preview, or Loom no longer holds the preview. Preview again; your choices are kept.";
+  "This person's words in a selected document or an added row changed since the preview, the preview holds an added row you may not read, or Loom no longer holds the preview. Preview again; your choices are kept.";
+/** An older server answers `from_erasure` in `ignored_args`. */
+export const UNCARRIED = "This server cannot carry this erasure's added rows and leave-outs yet; nothing is listed.";
+/** An older server previews again instead of adding to the record. */
+export const NOT_ADDED_YET =
+  "This server cannot add rows found by search yet. Try again once every server runs this release.";
 /** An org-wide preview the server refuses for the namespaces it would search: the tab
  *  names no `namespace.list`, so it says this and opens the Chosen namespaces picker. */
 export const ORG_TOO_LARGE_LINE =
@@ -209,7 +223,7 @@ interface Choices {
 }
 
 /** The confirm step's summary, from the answer on screen and the choices made against it. */
-export function confirmSummary(answer: SpeakerPreview, choices: Choices): string[] {
+export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLeftOut: string[] = []): string[] {
   const docs = answer.namespaces.flatMap((b) => b.documents);
   const selected = docs.filter((d) => d.selected_names.length > 0);
   const titles = answer.namespaces.flatMap((b) =>
@@ -264,7 +278,7 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
   const outside = answer.namespaces.reduce((n, b) => n + b.decisions_outside_scope, 0);
   if (outside > 0) {
     lines.push(
-      `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}; an org admin's erasure deletes ${outside === 1 ? "it" : "them"}.`,
+      `${plural(outside, "decision that quotes", "decisions that quote")} this person ${outside === 1 ? "is" : "are"} in namespaces you don't administer and ${outside === 1 ? "stays" : "stay"}, recorded for a later preview.`,
     );
   }
   // The rows not listed are judged the same way, so they count as rows that may go.
@@ -279,10 +293,25 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices): string
   const derivedOutside = answer.namespaces.reduce((n, b) => n + (b.derived_outside_scope ?? 0), 0);
   if (derivedOutside > 0) {
     lines.push(
-      `${plural(derivedOutside, "derived record that quotes or names", "derived records that quote or name")} this person ${derivedOutside === 1 ? "is" : "are"} in namespaces this erasure does not reach and ${derivedOutside === 1 ? "stays" : "stay"}; an org admin's erasure reaches ${derivedOutside === 1 ? "it" : "them"}.`,
+      `${plural(derivedOutside, "derived record that quotes or names", "derived records that quote or name")} this person ${derivedOutside === 1 ? "is" : "are"} in namespaces this erasure does not reach and ${derivedOutside === 1 ? "stays" : "stay"}, recorded for a later preview.`,
     );
   }
   if (answer.derived_line) lines.push(answer.derived_line);
+  const earlier = answer.outside_rows?.length ?? 0;
+  if (earlier > 0) {
+    lines.push(
+      `${plural(earlier, "record an earlier erasure left", "records earlier erasures left")} outside ${earlier === 1 ? "its" : "their"} reach ${earlier === 1 ? "is" : "are"} judged again, and erased while ${earlier === 1 ? "it quotes" : "they quote"} this person.`,
+    );
+  }
+  if ((outside > 0 || derivedOutside > 0 || earlier > 0) && answer.outside_line) lines.push(answer.outside_line);
+  const added = answer.added_rows_total ?? 0;
+  if (added > 0) {
+    const left = addedLeftOut.length;
+    lines.push(
+      `${plural(added, "row added from the identifier search is", "rows added from the identifier search are")} changed as ${added === 1 ? "its" : "each"} label says` +
+        (left > 0 ? `, less ${plural(left, "row", "rows")} left out.` : "."),
+    );
+  }
   return lines;
 }
 
@@ -325,6 +354,13 @@ export function mirrorLine(line: Pick<SpeakerMirrorLine, "sources" | "retiring">
     );
   }
   return said.join(" ");
+}
+
+/** What a platform admin reads of the derived rows behind a mirror that the preview does
+ *  not list; nothing when the line carries no figure. */
+export function mirrorDerived(derived?: number | null): string {
+  if (derived == null) return "";
+  return ` ${plural(derived, "derived row", "derived rows")} built from this person's items behind this mirror ${derived === 1 ? "is" : "are"} not listed.`;
 }
 
 /** One matched account, once for every block that answers it, with the namespaces it was
@@ -427,6 +463,27 @@ export interface SpeakerStart {
   email?: string;
   requester?: string;
   reportId?: string;
+  /** A completed erasure whose Preview again opened the page: the first preview carries its
+   *  added rows and their leave-outs. */
+  fromErasure?: string;
+}
+
+/** `prev` with the added rows of a call that continued its record: the new hash and
+ *  `next`'s page of the list, after the rows already listed when `more`. */
+function withAdded(
+  prev: SpeakerPreview,
+  next: SpeakerPreview,
+  more: boolean,
+  unrecorded: SpeakerAddedUnrecorded[] = next.added_unrecorded ?? [],
+): SpeakerPreview {
+  return {
+    ...prev,
+    preview_sha256: next.preview_sha256,
+    added_rows: more ? [...(prev.added_rows ?? []), ...(next.added_rows ?? [])] : (next.added_rows ?? []),
+    added_rows_total: next.added_rows_total,
+    added_next: next.added_next ?? null,
+    added_unrecorded: more ? prev.added_unrecorded : unrecorded,
+  };
 }
 
 /** The page that erases one person's words and items across sources: who, then where their
@@ -465,6 +522,9 @@ export function SpeakerErasure({
   const [answer, setAnswer] = useState<SpeakerPreview | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [erasing, setErasing] = useState(false);
+  const exportFile = useExportFile(SPEAKER_PREVIEW_MS);
+  // Why Export person data opened no file (the browser's save picker refused it).
+  const [exportFailure, setExportFailure] = useState<string | null>(null);
   const [choices, setChoices] = useState<Choices>({
     keepTitles: [],
     includeNamingDecisions: false,
@@ -480,6 +540,11 @@ export function SpeakerErasure({
   const [suggested, setSuggested] = useState<string[]>([]);
   // Slack member IDs the admin marked as not this person's: the next preview leaves them out.
   const [leftOut, setLeftOut] = useState<string[]>([]);
+  // The identifiers the answer was asked with, which a call adding to its record sends again.
+  const [askedIds, setAskedIds] = useState<SpeakerIdentifiers | null>(null);
+  // NS/KEY of the added rows the erasure leaves: they start from those the answer carries.
+  const [addedLeftOut, setAddedLeftOut] = useState<string[]>([]);
+  const [uncarried, setUncarried] = useState(false);
   const [changed, setChanged] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -520,19 +585,34 @@ export function SpeakerErasure({
     setBusy(`Searching ${searching} for this person's words. This can take up to a minute.`);
     setFailure(null);
     const body: SpeakerPreviewBody = { namespaces, identifiers };
-    if (again && answer) {
-      const added = identifiers.speaker_names.filter((n) => !askedNames.includes(n));
-      Object.assign(body, { selection: narrowedSelection(answer, selection, added) }, earlierOf(answer));
-    }
+    if (answer === null && start.fromErasure) body.from_erasure = start.fromErasure;
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SPEAKER_PREVIEW_MS)]);
-      const answered = await speakerPreview(identity.org, body, signal);
+      // Preview again carries every row added so far, each read again by the new preview.
+      let carried: AddedRowsPage[] = [];
+      if (again && answer) {
+        const added = identifiers.speaker_names.filter((n) => !askedNames.includes(n));
+        Object.assign(body, { selection: narrowedSelection(answer, selection, added) }, earlierOf(answer));
+        carried = pagesOf(await allAdded(answer, signal));
+        if (carried.length > 0) body.added_rows = carried.slice(0, MAX_ADDED_PAGES);
+      }
+      let answered = await speakerPreview(identity.org, body, signal);
+      const ignored = answered.ignored_args ?? [];
+      // An older server previews afresh without the rows it was sent.
+      if (body.added_rows && ignored.includes("added_rows")) throw new Error(NOT_ADDED_YET);
+      if (body.from_erasure && ignored.includes("from_erasure")) setUncarried(true);
+      const rested = carried.slice(MAX_ADDED_PAGES);
+      if (rested.length > 0) answered = await addPages(answered, rested, { namespaces, identifiers }, signal);
       const left = [...new Set([...answered.unchecked_namespaces, ...rest])];
       const next = rest.length > 0 ? { ...answered, unchecked_namespaces: left } : answered;
       setAnswer(next);
       setAsked(namespaces);
       setAskedRest(rest);
       setAskedNames(identifiers.speaker_names);
+      setAskedIds(identifiers);
+      // A leave-out stays while its row is added again; one the answer carries joins them.
+      const dropped = new Set((next.added_unrecorded ?? []).map(addedToken));
+      setAddedLeftOut((l) => [...new Set([...l.filter((t) => !dropped.has(t)), ...(next.added_left_out ?? [])])]);
       setSelection(selectionOf(next));
       setChanged(false);
       // A kept title the new answer no longer lists is dropped with it.
@@ -561,6 +641,68 @@ export function SpeakerErasure({
 
   const previewAgain = () => void run(asked, true, askedRest);
 
+  /** A call to an answer's record; throws for an older server, which previews afresh
+   *  instead of adding to the record or listing its rows. */
+  const toRecord = async (body: SpeakerPreviewBody, signal: AbortSignal): Promise<SpeakerPreview> => {
+    const page = await speakerPreview(identity.org, body, signal);
+    if (page.continued !== true) throw new Error(NOT_ADDED_YET);
+    return page;
+  };
+
+  /** Every row the answer's record holds as added: those listed and the pages past them. */
+  const allAdded = async (from: SpeakerPreview, signal: AbortSignal): Promise<SpeakerAddedRow[]> => {
+    const rows = [...(from.added_rows ?? [])];
+    for (let next = from.added_next; next; ) {
+      const page = await toRecord(next.arguments, signal);
+      rows.push(...(page.added_rows ?? []));
+      next = page.added_next;
+    }
+    return rows;
+  };
+
+  /** `to` with `pages` added to its record, MAX_ADDED_PAGES a call, with the request it was
+   *  asked with; throws for an older server, which previews again instead. */
+  const addPages = async (
+    to: SpeakerPreview,
+    pages: AddedRowsPage[],
+    asked: Pick<SpeakerPreviewBody, "namespaces" | "identifiers">,
+    signal: AbortSignal,
+  ): Promise<SpeakerPreview> => {
+    let last = to;
+    const unrecorded = [...(to.added_unrecorded ?? [])];
+    for (let i = 0; i < pages.length; i += MAX_ADDED_PAGES) {
+      last = await toRecord(
+        { ...asked, preview_id: to.preview_id, added_rows: pages.slice(i, i + MAX_ADDED_PAGES) },
+        signal,
+      );
+      unrecorded.push(...(last.added_unrecorded ?? []));
+    }
+    return withAdded(to, last, false, unrecorded);
+  };
+
+  /** One added-rows call against the answer on screen, its wait shown; Cancel ends it with
+   *  no message, and any other failure is thrown for the list to show. */
+  const continued = async (
+    what: string,
+    step: (from: SpeakerPreview, signal: AbortSignal) => Promise<SpeakerPreview>,
+  ) => {
+    if (!answer) return;
+    const controller = new AbortController();
+    call.current = controller;
+    setBusy(what);
+    try {
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(SPEAKER_PREVIEW_MS)]);
+      setAnswer(await step(answer, signal));
+    } catch (e) {
+      if (!controller.signal.aborted) throw e;
+    } finally {
+      if (call.current === controller) {
+        call.current = null;
+        setBusy(null);
+      }
+    }
+  };
+
   const leave = async () => {
     if (answer && !(await confirmAction({ title: "Leave this erasure?", message: "Your choices are lost." }))) return;
     onBack();
@@ -571,20 +713,48 @@ export function SpeakerErasure({
     setChanged(true);
   };
 
-  const erase = async () => {
-    if (!answer) return;
-    setErasing(true);
-    setFailure(null);
-    try {
-      const body = speakerRequestFromPreview(answer, {
+  const requester = start.requester || whoami?.subject || "dashboard";
+  // The request the answer builds; the leave-outs on screen, which start from those the
+  // answer carries.
+  const requestOf = (preview: SpeakerPreview) =>
+    speakerRequestFromPreview(
+      { ...preview, added_left_out: [] },
+      {
         identifiers: { ...identifiers, speaker_names: askedNames },
         keepTitles: choices.keepTitles,
         includeNamingDecisions: choices.includeNamingDecisions,
         retitleLater: choices.retitleLater,
         reference: reference.trim(),
-        requester: start.requester || whoami?.subject || "dashboard",
+        requester,
         reportId: start.reportId,
+        addedLeftOut,
+      },
+    );
+
+  const exportPerson = async () => {
+    if (!answer) return;
+    setExportFailure(null);
+    const scope = { scope_type: "speaker", scope_value: requestOf(answer).scope_value };
+    try {
+      await exportFile.start({
+        filename: "loom-person-export.json",
+        cliCommand:
+          "loom erasure speaker export --preview-file PREVIEW.json --out loom-person-export.json, with PREVIEW.json saved by loom erasure speaker preview --save",
+        first: (s) => exportErasureScope(identity.org, scope, requester, s),
+        follow: (call, s) => followErasureExport(identity.org, call, s),
       });
+    } catch (e) {
+      // The file could not be opened: nothing was asked or written.
+      setExportFailure(`Couldn't export this person: ${humanizeError(e, { bare: true })}`);
+    }
+  };
+
+  const erase = async () => {
+    if (!answer) return;
+    setErasing(true);
+    setFailure(null);
+    try {
+      const body = requestOf(answer);
       await requestSpeakerErasure(identity.org, body);
       const first = identifiers.emails[0];
       if (onAlsoUser && first) toast(STARTED, "ok", { action: { label: ALSO_USER, run: () => onAlsoUser(first) } });
@@ -705,17 +875,32 @@ export function SpeakerErasure({
             Preview
           </Button>
         </form>
+      ) : uncarried ? (
+        <Notice state="warning" text={UNCARRIED}>
+          <Button type="secondary" htmlType="button" onClick={() => void leave()}>
+            Back to erasures
+          </Button>
+        </Notice>
       ) : confirming ? (
-        <ConfirmStep
-          answer={answer}
-          choices={choices}
-          onChoices={setChoices}
-          busy={busy !== null || erasing}
-          erasing={erasing}
-          onErase={() => void erase()}
-          onAgain={previewAgain}
-          onBack={() => setConfirming(false)}
-        />
+        <>
+          <ConfirmStep
+            answer={answer}
+            choices={choices}
+            addedLeftOut={addedLeftOut}
+            onChoices={setChoices}
+            busy={busy !== null || erasing || exportFile.state.kind === "running"}
+            erasing={erasing}
+            onErase={() => void erase()}
+            onAgain={previewAgain}
+            onBack={() => setConfirming(false)}
+          />
+          <PersonExport
+            file={exportFile}
+            failure={exportFailure}
+            disabled={busy !== null || erasing}
+            onStart={() => void exportPerson()}
+          />
+        </>
       ) : (
         <PreviewStep
           answer={answer}
@@ -744,6 +929,27 @@ export function SpeakerErasure({
           erasable={erasable(answer, { ...identifiers, speaker_names: askedNames })}
           onContinue={() => setConfirming(true)}
           onBack={() => void leave()}
+          added={
+            <AddedRows
+              answer={answer}
+              leftOut={addedLeftOut}
+              onLeaveOut={(token) =>
+                setAddedLeftOut((l) => (l.includes(token) ? l.filter((x) => x !== token) : [...l, token]))
+              }
+              busy={busy !== null}
+              onAdd={(pages) =>
+                continued("Adding the rows found by search.", (from, signal) =>
+                  addPages(from, pages, { namespaces: asked, identifiers: askedIds ?? identifiers }, signal),
+                )
+              }
+              onMore={() =>
+                continued("Listing more added rows.", async (from, signal) => {
+                  if (!from.added_next) return from;
+                  return withAdded(from, await toRecord(from.added_next.arguments, signal), true);
+                })
+              }
+            />
+          }
         />
       )}
     </div>
@@ -818,6 +1024,7 @@ function PreviewStep({
   erasable,
   onContinue,
   onBack,
+  added,
 }: {
   answer: SpeakerPreview;
   selection: PerDocument<string[]>;
@@ -834,6 +1041,8 @@ function PreviewStep({
   erasable: boolean;
   onContinue: () => void;
   onBack: () => void;
+  /** The rows found by search: their commands, upload and list. */
+  added?: React.ReactNode;
 }) {
   const blocks = answer.namespaces;
   const helperId = useId();
@@ -930,13 +1139,15 @@ function PreviewStep({
           <Alert
             key={`${b.namespace}/${m.code}`}
             state="info"
-            text={`${where(b.namespace)}${mirrorLine(m, m.count)}`}
+            text={`${where(b.namespace)}${mirrorLine(m, m.count)}${mirrorDerived(m.derived)}`}
           />
         )),
       )}
       <Titles blocks={blocks} />
       <Decisions blocks={blocks} />
       <Derived blocks={blocks} line={answer.derived_line ?? ""} />
+      <LeftOutside answer={answer} />
+      {added}
       {blocks.flatMap((b) => b.changes).length > 0 && (
         <ul className="list-disc pl-5 text-sm">
           {blocks.flatMap((b) =>
@@ -977,6 +1188,7 @@ function PreviewStep({
 function ConfirmStep({
   answer,
   choices,
+  addedLeftOut,
   onChoices,
   busy,
   erasing,
@@ -986,6 +1198,7 @@ function ConfirmStep({
 }: {
   answer: SpeakerPreview;
   choices: Choices;
+  addedLeftOut: string[];
   onChoices: (next: Choices) => void;
   busy: boolean;
   erasing: boolean;
@@ -1007,7 +1220,7 @@ function ConfirmStep({
   const namingDerived = derivedOf(answer).filter((r) => r.basis === "names").length;
   return (
     <div className="space-y-4">
-      {confirmSummary(answer, choices).map((line) => (
+      {confirmSummary(answer, choices, addedLeftOut).map((line) => (
         <p key={line} className="text-sm">
           {line}
         </p>
@@ -1062,6 +1275,67 @@ function ConfirmStep({
         <Button type="secondary" htmlType="button" disabled={busy} onClick={onBack}>
           Back
         </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Export person data: what this preview found of the person, written page by page into
+ *  one file, with its progress, Resume after a refused page and Cancel. */
+function PersonExport({
+  file,
+  failure,
+  disabled,
+  onStart,
+}: {
+  file: ReturnType<typeof useExportFile>;
+  /** Why the last Export person data opened no file. */
+  failure: string | null;
+  disabled: boolean;
+  onStart: () => void;
+}) {
+  const s = file.state;
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-text-muted">
+        Export person data downloads what this preview found into one JSON file: each listed document with only the
+        person's passages, the derived rows and decisions that quote them, the rows you added, and the read receipts
+        naming them.
+      </p>
+      {s.kind === "running" && (
+        <p role="status" className="text-sm text-text-muted">
+          Writing the file: {progressText(s.progress)}.
+        </p>
+      )}
+      {s.kind === "done" && (
+        <p role="status" className="text-sm text-text-muted">
+          The file is saved: {progressText(s.progress)}.
+        </p>
+      )}
+      {s.kind === "refused" && (
+        <Alert
+          role="alert"
+          state="danger"
+          text={`Couldn't export this person after ${progressText(s.progress)}: ${s.text}`}
+        />
+      )}
+      {s.kind === "discarded" && <Alert role="alert" state="danger" text={s.text} />}
+      {failure && <Alert role="alert" state="danger" text={failure} />}
+      <div className="flex flex-wrap gap-2">
+        {s.kind === "refused" && (
+          <Button type="secondary" htmlType="button" onClick={() => void file.resume()}>
+            Resume
+          </Button>
+        )}
+        {s.kind === "running" || s.kind === "refused" ? (
+          <Button type="secondary" htmlType="button" onClick={() => void file.cancel()}>
+            Cancel export
+          </Button>
+        ) : (
+          <Button type="secondary" htmlType="button" disabled={disabled} onClick={onStart}>
+            {s.kind === "discarded" ? "Start again" : "Export person data"}
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -1287,6 +1561,49 @@ function CodeRows({ block }: { block: SpeakerPreviewNamespace }) {
   );
 }
 
+const OUTSIDE_NOUNS: Record<SpeakerOutsideRow["kind"], string> = {
+  decision: "decision",
+  document: "derived document",
+  memory: "derived memory",
+  shadow: "shadow row",
+};
+
+/** The rows earlier erasures of the person left outside their reach: listed where the
+ *  caller administers, counted elsewhere, with the line on who erases such a copy, which
+ *  also shows when this preview's confirmation would leave one. */
+function LeftOutside({ answer }: { answer: SpeakerPreview }) {
+  const rows = answer.outside_rows ?? [];
+  const more = answer.outside_rows_more ?? 0;
+  const leaves = answer.namespaces.some((b) => b.decisions_outside_scope > 0 || (b.derived_outside_scope ?? 0) > 0);
+  if (!rows.length && !more && !leaves) return null;
+  return (
+    <section className="space-y-1 text-sm">
+      {rows.length > 0 && (
+        <>
+          <p>
+            {plural(rows.length, "record an earlier erasure left", "records earlier erasures left")} outside{" "}
+            {rows.length === 1 ? "its" : "their"} reach; this erasure judges {rows.length === 1 ? "it" : "them"} again:
+          </p>
+          <ul className="list-disc pl-5">
+            {rows.map((r) => (
+              <li key={`${r.kind}/${r.namespace}/${r.key}`}>
+                {OUTSIDE_NOUNS[r.kind]} · {r.namespace}/{r.key} · {r.basis === "quotes" ? "quoted them" : "named them"}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {more > 0 && (
+        <p>
+          {plural(more, "more record", "more records")} left outside the reach of earlier erasures, in namespaces you
+          don't administer or past the 500 listed.
+        </p>
+      )}
+      {answer.outside_line && <p className="text-xs text-text-muted">{answer.outside_line}</p>}
+    </section>
+  );
+}
+
 const DERIVED_KINDS: { kind: SpeakerDerivedRow["kind"]; one: string; many: string }[] = [
   { kind: "document", one: "derived document", many: "derived documents" },
   { kind: "memory", one: "derived memory", many: "derived memories" },
@@ -1316,8 +1633,8 @@ function Derived({ blocks, line }: { blocks: SpeakerPreviewNamespace[]; line: st
       {outside > 0 && (
         <p>
           {plural(outside, "derived record that quotes or names", "derived records that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces this erasure does not reach: only an org admin's erasure can
-          change {outside === 1 ? "it" : "them"}.
+          {outside === 1 ? "is" : "are"} in namespaces this erasure does not reach: this erasure leaves{" "}
+          {outside === 1 ? "it" : "them"} and records {outside === 1 ? "it" : "them"} for a later preview.
         </p>
       )}
       {line && <p className="text-xs text-text-muted">{line}</p>}
@@ -1414,8 +1731,8 @@ function Decisions({ blocks }: { blocks: SpeakerPreviewNamespace[] }) {
       {outside > 0 && (
         <p>
           {plural(outside, "decision that quotes or names", "decisions that quote or name")} this person{" "}
-          {outside === 1 ? "is" : "are"} in namespaces you don't administer: only an org admin's erasure can change{" "}
-          {outside === 1 ? "it" : "them"}.
+          {outside === 1 ? "is" : "are"} in namespaces you don't administer: this erasure leaves{" "}
+          {outside === 1 ? "it" : "them"} and records {outside === 1 ? "it" : "them"} for a later preview.
         </p>
       )}
       {naming.length > 0 && (

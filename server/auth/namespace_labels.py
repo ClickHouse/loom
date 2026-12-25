@@ -979,48 +979,66 @@ def _memo() -> ItemMemo:
 
 
 async def _readable_item_sets(org: str, sets: Sequence[ShadowSet]) -> frozenset[int]:
-    """The item sets of `sets` the request reads: one that loads whole, as many items as
-    its label set counts, whose every item's list admits the request. In the order given,
-    a set the request has not loaded is taken when its `item_count` fits the item rows the
-    request has left of `LABEL_ITEM_ROWS_LOADED_MAX`, which a load charges once it
-    succeeds, and one it loaded costs nothing more; only the items of loaded sets are
-    checked. A set that does not fit is refused and its label sets counted, and no reply
-    says so. An item set that cannot be read refuses every set."""
-    counts = {s.item_set_id: s.item_count for s in sets if s.item_count > 0}
-    if not counts:
+    """The item sets of `sets` the request reads: one that loads whole within the
+    request's bound (`_load_item_sets`) and whose every item's list admits the request;
+    only the items of whole sets are checked."""
+    if not any(s.item_count > 0 for s in sets):
         return frozenset()
     memo = _memo()
     async with memo.lock:
-        taken: dict[int, int] = {}
-        refused: set[int] = set()
-        charge = 0
-        for set_id, count in counts.items():
-            if (org, set_id) in memo.sets:
-                taken[set_id] = count
-            elif memo.loaded + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
-                charge += count
-                taken[set_id] = count
-            else:
-                refused.add(set_id)
-        if refused:
-            metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
-        if not taken:
-            return frozenset()
-        try:
-            loaded = await item_sets(org, taken)
-        except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
-            log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
-            return frozenset()
-        memo.loaded += charge
-        # A set that loads short lost an item to an erasure of its mirror; one holding the
-        # retired marker lost one to a whole purge of its document, and is never read again.
-        whole = {
-            i: loaded[i]
-            for i, count in taken.items()
-            if len(loaded[i]) == count and label_scope.RETIRED_ITEM not in loaded[i]
-        }
+        loaded = await _load_item_sets(org, memo, sets)
+        whole = {i: items for i, items in loaded.items() if label_scope.RETIRED_ITEM not in items}
         admitted = await items_admitted(org, {i for items in whole.values() for i in items})
         return frozenset(i for i, items in whole.items() if admitted.issuperset(items))
+
+
+async def load_item_sets(org: str, sets: Sequence[ShadowSet]) -> dict[int, tuple[ItemRef, ...]]:
+    """The item sets of `sets` the request loads within its bound, each with its items,
+    as a read loads them (`_load_item_sets`), for a caller that runs the check itself."""
+    if not any(s.item_count > 0 for s in sets):
+        return {}
+    memo = _memo()
+    async with memo.lock:
+        return await _load_item_sets(org, memo, sets)
+
+
+async def _load_item_sets(
+    org: str, memo: ItemMemo, sets: Sequence[ShadowSet]
+) -> dict[int, tuple[ItemRef, ...]]:
+    """Each item set of `sets` the request loads, with its items, under `memo`'s lock. In
+    the order given, a set the request has not loaded is taken when its `item_count` fits
+    the item rows the request has left of `LABEL_ITEM_ROWS_LOADED_MAX`, which a load
+    charges once it succeeds, and one it loaded costs nothing more. A set that does not
+    fit is not loaded and its label sets are counted, and no reply says so. A set that
+    loads fewer items than its label set counts carries the retired marker too, so no list
+    admits it. An item set that cannot be read loads none."""
+    taken: dict[int, int] = {}
+    refused: set[int] = set()
+    charge = 0
+    for set_id, count in {s.item_set_id: s.item_count for s in sets if s.item_count > 0}.items():
+        if (org, set_id) in memo.sets:
+            taken[set_id] = count
+        elif memo.loaded + charge + count <= label_scope.LABEL_ITEM_ROWS_LOADED_MAX:
+            charge += count
+            taken[set_id] = count
+        else:
+            refused.add(set_id)
+    if refused:
+        metrics.count_label_per_item_check_capped(sum(s.item_set_id in refused for s in sets))
+    if not taken:
+        return {}
+    try:
+        loaded = await item_sets(org, taken)
+    except Exception as e:  # noqa: BLE001 — an unread item set serves no row that carries it
+        log.warning("item sets of org %s unread: %s", log_value(org), error_summary(e))
+        return {}
+    memo.loaded += charge
+    # A set that loads short lost an item to an erasure of its mirror; one holding the
+    # retired marker lost one to a whole purge of its document, and is never read again.
+    return {
+        i: loaded[i] if len(loaded[i]) == count else (*loaded[i], label_scope.RETIRED_ITEM)
+        for i, count in taken.items()
+    }
 
 
 async def item_sets(org: str, ids: Iterable[int]) -> Mapping[int, tuple[ItemRef, ...]]:
