@@ -455,7 +455,7 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`), the steps no run took
     # or its runs fail on and the transitions its runs fail on, each written with the ids
     # of its two nodes (`ProcedureEvolveOutput`); and a copied decision's maker and owner
-    # a read of its row serves (`DecisionPeopleOptional`). A record that names its class
+    # a read of its row serves (`DecisionTrustOptional`). A record that names its class
     # itself is fenced by this entry wherever it sits, as it is served alone, so an entry
     # of `memory.bulk_get`, held under its memory key, is fenced as `memory.get` serves the
     # row; no entry serves a decision's people today, the only fields of this entry the

@@ -37,6 +37,7 @@ from server.memory.api.models_trust import DecisionTrustOptional, without_unset_
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
+from server.memory.domain.decision_filters import DecisionFilter
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
@@ -585,6 +586,13 @@ class MemorySearchFields(BaseModel):
     # search.query's memory section and passed on to its repository-decisions pass; a
     # parked page never reads it.
     _serve_quotes: bool = False
+    # Internal: the people and origin a decision read searching through memory.search
+    # (decision.precedents) keeps, applied by every leg the search's filters reach; its
+    # said-time window rides as `since` and `until`. Never on the wire. None = no filter.
+    _decision_filter: DecisionFilter | None = None
+    # Internal: False leaves the people fields out of the decision hits' trust read
+    # (`guidance._hit_trust`): decision.precedents reads its decisions' records itself.
+    _hit_people: bool = True
     # Internal: the session the caller reads for when `session_id` is unset, so that the
     # read spans sessions (context.pack under a read scope wider than own_session). The
     # exposure ledger and the query node name it; no leg filters on it.

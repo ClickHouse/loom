@@ -70,8 +70,10 @@ def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
     in the order the answer read them; None when none names a known `origin`. Its quote's
     fields and link come from the decision whose quote is fullest (`_quote_rank`, the
     first of equals), its source title from the first quote that names one, which only a
-    `search.query` hit serves, and each person from the first row that names them, which
-    only a `memory.get` row serves. A field of the wrong shape reads as absent."""
+    `search.query` hit serves, and each person from the first read that names them with
+    the reader's address of them, which only a `memory.get` row serves, else from the
+    first that names them, a search hit among them. A field of the wrong shape reads as
+    absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     if not decisions:
         return None
@@ -172,12 +174,15 @@ def _recording_file(quote: Mapping[str, Any]) -> int:
 
 
 def _people(decisions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """The decision maker and owner, each as the first of `decisions` that names them
-    gives them, with its basis and whether it resolved to a person the reader can read
-    (the row names its `*_address`); '', None and False for one none names."""
+    """The decision maker and owner, each as the first of `decisions` that names them with
+    an address gives them, else the first that names them, with its basis and whether it
+    resolved to a person the reader can read (the read names its `*_address`); '', None
+    and False for one none names."""
     fields: dict[str, Any] = {}
     for role, _ in _PEOPLE:
-        name, row = next(((n, r) for r in decisions if (n := _one_line(r.get(role)))), ("", {}))
+        named = [(n, r) for r in decisions if (n := _one_line(r.get(role)))]
+        resolved = (p for p in named if as_text(p[1].get(f"{role}_address")))
+        name, row = next(resolved, named[0] if named else ("", {}))
         basis = row.get(f"{role}_basis")
         fields |= {
             role: name,

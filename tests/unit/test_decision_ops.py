@@ -2009,7 +2009,18 @@ def test_a_mined_decision_whose_writer_row_is_gone_reads_its_edges_origin(env, m
         return row.origin
 
     assert node_origin() == "document"
-    served_edges.append(SimpleNamespace(origin="meeting", state="refused", memory_id="id-old"))
+    served_edges.append(
+        SimpleNamespace(
+            origin="meeting",
+            state="refused",
+            memory_id="id-old",
+            stance="states",
+            quotes=(),
+            said_at=None,
+            item_time=None,
+            changed_at=None,
+        )
+    )
     assert node_origin() == "meeting"
 
 
