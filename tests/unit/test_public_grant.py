@@ -45,6 +45,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceSync
 from server.memory.app import labels
 from server.memory.app.search import pg_validation
 from server.observability import audit
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import mcp_call, mcp_op
 from tests.unit.ch_fake import RecordingCH
@@ -62,6 +63,11 @@ class World:
     def __init__(self) -> None:
         self.actor = ANA
         self.org_admin = True
+        # Whether the caller holds an admin grant on the collection, as the gate reads it
+        # without an org admin's access administration.
+        self.collection_admin = True
+        # Each such gate check: (role, namespace, the flags it was asked with).
+        self.gate_asks: list[tuple[Role, str, dict[str, Any]]] = []
         self.restricted = False
         # The collection's classification as its directory row stores it.
         self.classification = "standard"
@@ -97,6 +103,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     async def fleet_at(ch: Any, migration: int) -> bool:
         return w.fleet
+
+    async def check_authorized(
+        auth: Any, role: Role, org: str, namespace: str, **flags: Any
+    ) -> None:
+        w.gate_asks.append((role, namespace, flags))
+        if not w.collection_admin:
+            raise PermissionError(f"principal 'ana' cannot access the collection {namespace!r}")
 
     @asynccontextmanager
     async def account_change(org: str, namespace: str) -> AsyncIterator[None]:
@@ -186,6 +199,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(namespace_classification, "is_restricted", is_restricted)
     monkeypatch.setattr(public_grant, "current_auth", lambda: object())
     monkeypatch.setattr(authz, "org_wide_admin", lambda auth, org: w.org_admin)
+    monkeypatch.setattr(authz, "check_authorized", check_authorized)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(public_grant, "get_client", lambda: None)
     monkeypatch.setattr(public_grant, "writer_actor", lambda: w.actor)
@@ -431,6 +445,22 @@ async def test_a_grant_the_caller_may_not_make_is_refused_before_its_dry_run(
     if reason == "rollout_incomplete":
         assert e.value.to_detail()["retry_after_s"] == 30
     assert (world.audit, world.stored) == ([], [])
+
+
+async def test_an_org_admin_without_its_own_admin_grant_is_refused_before_any_read(
+    world: World,
+) -> None:
+    """Fails when an org admin, whom the gate admits on every shared collection as it
+    administers access, gets past the gate asked without that flag with no admin role on
+    the collection: its dry run would count what the collection holds. The refusal comes
+    before the classification is read, so a restricted collection answers the same."""
+    world.collection_admin, world.restricted = False, True
+    with pytest.raises(AuthInsufficientError) as e:
+        await grants.handle_grants_create(_ask(dry_run=True))
+    assert (e.value.status_code, _reason(e)) == (403, None)
+    assert f"cannot access the collection {COL!r}" in str(e.value)
+    assert world.gate_asks == [(Role.ADMIN, COL, {})]
+    assert (world.audit, world.stored, world.lapse_reads) == ([], [], 0)
 
 
 @pytest.mark.parametrize("namespace", ["team", "col-me-ana"])

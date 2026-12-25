@@ -811,8 +811,11 @@ too (`namespace_classification.may_administer`). For the grant ops the gate's la
 still runs last, so on a namespace with a default label they admit the org admin only where
 it reads every namespace the label names ([labels](labels.md#reading-a-labelled-namespace));
 adoption and a claim's release read no label. An invitation link to an address no account
-holds still stands on its maker's own admin grant (`invites._maker_admin`), so an org admin
-grants itself admin before it makes one. The namespace's classification is read first, so
+holds still stands on its maker's own admin grant (`invites._maker_admin`), and a grant of
+a collection to `public`, whose dry run counts what the collection holds, on its caller's
+(`public_grant.handle_public_grant`;
+[public grants](../features/namespaces-and-sharing.md#public-grants)): an org admin grants
+itself admin before either. The namespace's classification is read first, so
 each such act on a restricted namespace writes its `namespace.restricted_access` audit row
 beside the op's own audit row and the governance journal's grant rows, and a classification
 that cannot be read refuses. That is the audited self-grant: reading stays a grant's, and

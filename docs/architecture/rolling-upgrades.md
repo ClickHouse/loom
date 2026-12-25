@@ -21616,8 +21616,9 @@ in ClickHouse as before.
      `grants.resolve`, `grants.revoke`, `grants.approve`, `grants.invite`,
      `grants.list_invites`, `grants.cancel_invite`), `/v1/admin/namespace.adopt` and
      `/v1/admin/claim_release` admit an org admin's own token of the org on a restricted
-     namespace, a repository and a shared collection, and `grants.pending_for_me` lists it
-     the requests on a restricted namespace or a repository with no admin, which
+     namespace, a repository and a shared collection (a grant of one to `public` still
+     takes the caller's own admin grant there, rule 867), and `grants.pending_for_me`
+     lists it the requests on a restricted namespace or a repository with no admin, which
      `namespace.join` files where N-1 answers 409 `no_admin`. N-1 refuses all of these, so
      beside N an org admin's grant on such a namespace would pass or fail by the replica
      that served it. N is the first release after 1.4, whose upgrade is a full stop, so no

@@ -475,8 +475,9 @@ grant opens that collection alone, never a collection under it, and only to read
 
 An admin of the collection who is also an org admin grants it, on a shared collection that
 is not restricted, as `viewer`. An admin of the collection who is not an org admin is
-refused with 403 `reason: "public_grant_admin"`, and anyone who does not administer the
-collection is answered as for a collection that does not exist. A restricted collection is
+refused with 403 `reason: "public_grant_admin"`, and anyone who is not an admin of the
+collection is answered as for a collection that does not exist, an org admin with no admin
+grant there too: it grants itself admin there first. A restricted collection is
 refused with 422 `reason: "public_grant_restricted"`, any role but `viewer` with 422
 `reason: "public_grant_role"`, and a grant that lists `field_classes` with 422
 `reason: "public_grant_field_classes"`: the public reads no field class unmasked. Until
