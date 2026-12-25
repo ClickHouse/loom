@@ -528,7 +528,7 @@ async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkey
     """`loom restore-carry`'s call of a version the copy holds scrubs a shared copy an
     earlier entry took, which the copy holds scrubbed with no later promotion, under the
     store's next shared version, and the copy it takes that the copy lacks as one
-    scrubbed."""
+    scrubbed, each with the version of its key the copy serves."""
     import server.memory.store as memory_repo
     from server.memory.app import curation
     from server.memory.domain.redaction_lineage import REDACTED_VALUE
@@ -546,6 +546,9 @@ async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkey
     async def shared_copies(org: str, namespace: str, source: str) -> list[SharedCopy]:
         return [SharedCopy("s1", 3, 0, REDACTED_VALUE)]
 
+    async def newest(org: str, namespace: str, keys: Any) -> dict[str, int]:
+        return {"s1": 3}
+
     async def scrub(
         org: str, namespace: str, source: str, copies: Any, *, apply: bool
     ) -> dict[str, int]:
@@ -556,6 +559,7 @@ async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkey
         return []
 
     monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    monkeypatch.setattr(memory_repo, "newest_shared_versions", newest)
     monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub)
     monkeypatch.setattr(curation, "_copy_set_chunks", no_chunks)
     target = await memory_repo.find_history_target("o", _SECRET, 1)
@@ -574,7 +578,10 @@ async def test_a_carried_redaction_bounds_the_shared_copies_by_the_record(monkey
         shared_bounds=[("s1", 3, 5), ("s2", 2, 0)],
     )
     assert scrubbed == [
-        [SharedCopy("s1", 3, 5, REDACTED_VALUE), SharedCopy("s2", 2, 0, REDACTED_VALUE)]
+        [
+            SharedCopy("s1", 3, 5, REDACTED_VALUE, newest=3),
+            SharedCopy("s2", 2, 0, REDACTED_VALUE, newest=0),
+        ]
     ]
 
 

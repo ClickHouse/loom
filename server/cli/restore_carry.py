@@ -1231,7 +1231,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
 
 class _KeyReads(NamedTuple):
     """What the export reads once of `org` for the first redaction entry of each key: the
-    shared copies a redaction scrubbed and those the store holds unscrubbed, by namespace
+    shared copies that hold the scrubbed value and the others the store holds, by namespace
     and source (`_scrubbed_shared`, `_KEPT_SHARED`), and the change request rows the store
     holds, by namespace and key (`_held_requests`)."""
 
@@ -2968,7 +2968,7 @@ class _Apply:
     # sweep that did (`_swept_of_keys`).
     swept: dict[tuple[str, ...], dict[str, Removed]] = field(default_factory=dict)
     # Each key's versions in the store, of a version a typed record may copy, and the
-    # shared copies of each key a redaction scrubbed there (`_key_carries`).
+    # shared copies of each key that hold the scrubbed value there (`_key_carries`).
     histories: dict[tuple[str, ...], list[Version]] = field(default_factory=dict)
     shared: dict[tuple[str, ...], list[tuple[str, int, int]]] = field(default_factory=dict)
     # And the shared copies of each key the store holds unscrubbed, a later promotion's of
@@ -3704,7 +3704,7 @@ def _later(a: Removed | None, b: Removed | None) -> Removed:
 def _key_carries(path: Path) -> dict[str, Any]:
     """What a key's first redaction entries in the record carry for every entry of the key
     (`_redaction_entries`): its versions in the store (`histories`), the shared copies of
-    it a redaction scrubbed there (`shared`) and the change request rows the store holds
+    it that hold the scrubbed value there (`shared`) and the change request rows the store holds
     on it (`requests_kept`), and when its last redaction ended (`asked_through`), by the
     key, as `_Apply` holds them."""
     from server.memory.domain.redaction_lineage import Version
@@ -4563,7 +4563,7 @@ async def _scrub_beside(
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
     run.taken.update(("record", *key, r) for r in records)  # a later entry's are gone
-    # The shared copies the store's redaction scrubbed go whatever the head keeps.
+    # The shared copies the store holds scrubbed go whatever the head keeps.
     entry, sha = _entry_key(e), str(e["sha"])
     shared_left, bounds = _shared_left(run, e), run.shared.get(entry, [])
     used: set[tuple[str, int]] = set()
@@ -4697,7 +4697,7 @@ async def _keep_redaction(run: _Apply, e: dict[str, Any]) -> None:
 
 
 def _shared_left(run: _Apply, e: dict[str, Any]) -> list[tuple[str, int, int]]:
-    """The shared copies of the entry's key the store scrubbed, as the record names them,
+    """The shared copies of the entry's key the store holds scrubbed, as the record names them,
     (key, version, next shared version), less those an earlier entry of this run took, or
     would have: they are the key's, which each of its entries reaches."""
     return [c for c in run.shared.get(_entry_key(e), []) if _copy_taken(e, c[:2]) not in run.taken]

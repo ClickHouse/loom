@@ -66,10 +66,14 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             )
         return {"loom.shared": sum(c.value != REDACTED_VALUE for c in scrubbed)}
 
+    async def newest(org: str, namespace: str, keys: Any) -> dict[str, int]:
+        return {k: max(c.version for c in copies if c.memory_key == k) for k in keys}
+
     async def bump(org: str, namespace: str, plane: str) -> None:
         seen["bumps"].append((org, namespace, plane))
 
     monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
+    monkeypatch.setattr(memory_repo, "newest_shared_versions", newest)
     monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub)
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
     return seen
@@ -321,6 +325,47 @@ async def test_a_carried_copy_the_copy_lacks_keeps_the_row_of_the_version_it_ser
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("later", [SECRET, json.loads(REDACTED_VALUE)], ids=["text", "marker"])
+@pytest.mark.parametrize("in_history", [False, True], ids=["in neither table", "in the history"])
+async def test_a_copy_that_serves_an_earlier_version_loses_every_row_of_the_later_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, later: Any, in_history: bool
+) -> None:
+    """`loom restore-carry`: the backup took `loom.shared` before a promotion the store
+    scrubbed, or before one of the marker itself, and the search rows after it. What the
+    restored copy serves is what `loom.shared` holds, whether or not the backup took
+    `loom.shared_versions` late enough to hold the later version: the earlier version's
+    search row stays, and one of the later version, the marker's too, would hide it. Of a
+    key `loom.shared` holds no version of, nothing is served and every row goes."""
+    other = promotion_source("acme", "shop", "b", "-", "-", "k")
+    ch = KeptCH(
+        tmp_path,
+        *TABLES,
+        _shared("s1", 3, json.dumps({"note": "promoted before the backup"}), source=other),
+        _vector("s1", 3, value="promoted before the backup"),
+        _vector("s1", 9, value=later),
+        _vector("s2", 3),
+        _vector("s2", 9, value=later),
+        *([_shared("s1", 9, json.dumps(later)), _shared("s2", 9, json.dumps(later))] * in_history),
+        "DELETE FROM loom.shared WHERE version = 9",
+    )
+    monkeypatch.setattr(redaction, "_default_client", lambda: ch)
+
+    async def bump(org: str, namespace: str, plane: str) -> None:
+        pass
+
+    monkeypatch.setattr(namespace_write_marks, "bump", bump)
+    for held in (True, False):  # a repeat finds nothing more to purge
+        assert await curation._scrub_shared_copies(
+            ("acme", "shop", "a", "-", "-", "k"),
+            sha256_value(SECRET),
+            None,
+            restored=True,
+            carried=[("s1", 9, 0), ("s2", 9, 0)],
+        ) == (held, {"s1", "s2"})
+        assert await _vectors(ch) == [("s1", 3)]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_a_copy_an_earlier_entry_scrubbed_keeps_a_later_promotion_s_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -510,6 +555,46 @@ async def test_a_redaction_scrubs_the_head_holding_its_copy_and_republishes_ever
     versions = [Version(7, "sha-of-v7"), Version(8, "sha-of-v8")]
     await pg_memory._redact_shared("conn", key, versions, 7, live_sha)
     assert calls == [("conn", "acme", SOURCE, scrubbed, REDACTED_VALUE)]
+
+
+@pytest.mark.parametrize(
+    "text, embedded",
+    [(json.loads(REDACTED_VALUE), True), (SECRET, False)],
+    ids=["a promotion of the marker", "a scrubbed copy"],
+)
+def test_a_job_built_from_a_head_that_holds_the_marker_embeds_only_a_promotion_of_it(
+    text: Any, embedded: bool
+) -> None:
+    """A redaction gives each head of the key a new job, and drops the one that carried its
+    vector. A scrubbed head has nothing to embed and keeps the hash of the text it held; a
+    promotion of the marker as the key's own text has the marker's hash, and its job
+    carries the stub, so its search row is written."""
+    from server.memory.domain.sealed_memory import seal_row
+    from server.memory.store import pg_shared
+
+    content_key = bytes(32)
+    row = {
+        "memory_key": "k",
+        "memory_type": "semantic",
+        "value": REDACTED_VALUE,
+        "promoted_from": [SOURCE],
+        "version": 7,
+        "confidence": 1.0,
+        "tombstoned_at": None,
+    }
+    head = {
+        "namespace": "shop",
+        "memory_key": "k",
+        "memory_id": "33333333-3333-3333-3333-333333333333",
+        "row": seal_row(pg_shared.encode_row(row), content_key),
+        "content_key": content_key,
+        "content_sha256": sha256_value(text),
+        "source_class": "",
+        "sources": {},
+    }
+    payload = pg_shared.head_job("acme", head).payload
+    (parts,) = payload["memories"]["shop"].values()
+    assert ("vector" in parts[head["memory_id"]]) is embedded
 
 
 async def test_a_redacted_version_only_clickhouse_holds_scrubs_its_shared_copy(

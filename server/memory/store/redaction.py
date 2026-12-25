@@ -120,7 +120,6 @@ they copy from the head are re-emitted empty when the head's are cleared.
 from __future__ import annotations
 
 import itertools
-import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -130,7 +129,7 @@ from uuid import UUID
 from server.core import label_scope, pg
 from server.core.ch import sequential_reads
 from server.core.ch_params import has_one_of
-from server.core.hashing import hash_text, sha256_value
+from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.vectors.index import state as index_state
 from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
@@ -143,6 +142,7 @@ from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.excerpt import EXCERPT_LIMIT
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
+    REDACTED_SHA256,
     REDACTED_VALUE,
     RecordStamp,
     Version,
@@ -159,8 +159,6 @@ from server.memory.store.sql import _SEQUENTIAL
 # The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
 _WITHOUT_NOTE = f"arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
 _NOTE_DROPPED = f"tags = {_WITHOUT_NOTE}"
-# The content hash a search row of the scrubbed value carries, a promotion's of it.
-_SCRUBBED_SHA = sha256_value(json.loads(REDACTED_VALUE))
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
 _MEMORY_SCRUB = f"""ALTER TABLE loom.memory UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
@@ -1375,6 +1373,10 @@ async def key_derivative_scrubs(
     ]
 
 
+# Above every version: the bound of a search row that no version keeps.
+_NEVER = 2**64 - 1
+
+
 class SharedCopy(NamedTuple):
     """A loom.shared version promoted from the redacted key: its key and version, the
     key's next shared version from any source (0 when it is the newest), and its stored
@@ -1384,8 +1386,21 @@ class SharedCopy(NamedTuple):
     version: int
     next_shared_version: int
     value: str
-    # The version its search rows go from: 0 for every one below it too.
-    rows_from: int = 0
+    # The newest version loom.shared itself holds of the key, 0 for none: read in a restored
+    # copy, whose backup may have taken that table before the copy's promotion. None in the
+    # store, which holds the copy's version there or a later one.
+    newest: int | None = None
+
+    @property
+    def held(self) -> bool:
+        """Whether the key serves this version or a later one."""
+        return self.newest is None or self.newest >= self.version
+
+    @property
+    def rows_from(self) -> int:
+        """The version its search rows go from: 0 for every one below it too, which it
+        replaced, unless the key serves an earlier version still."""
+        return self.version if self.newest and not self.held else 0
 
 
 async def shared_copies(
@@ -1478,6 +1493,24 @@ async def shared_key_versions(
     }
 
 
+async def newest_shared_versions(
+    org: str, namespace: str, keys: Iterable[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The newest version loom.shared holds of each key of `keys`, which is the one the key
+    serves; a key it holds no row of is left out. Its history is not asked: a backup that
+    took loom.shared first may hold a later version there, which the restored copy does
+    not serve."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT memory_key, max(version) AS newest FROM loom.shared "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND memory_key IN {keys:Array(String)} GROUP BY memory_key " + _SEQUENTIAL,
+        {"org": org, "ns": namespace, "keys": sorted(set(keys))},
+        "keys",
+    )
+    return {str(r["memory_key"]): int(r["newest"]) for r in rows}
+
+
 async def scrub_shared_copies(
     org: str,
     namespace: str,
@@ -1492,13 +1525,14 @@ async def scrub_shared_copies(
     key's rows go below the next shared version after its last copy, or all of them when
     that copy is the newest: a promotion writes its vector at the copy's version, a demote
     and the embedding worker above it, and the rows below are older shared versions it
-    replaced, which `FINAL` would serve once the copy's rows are gone. A copy with a
-    `rows_from` takes those from it on alone. A row from the copy's version on that serves
-    the scrubbed value and nothing else stays: a scrub leaves none, so it is that of a
-    promotion of that value as a key's own text. The counts that decide whether a
-    statement runs read sequentially, so they see a vector another replica just wrote,
-    such as the embedding worker's for a copy's stub."""
-    # Each key's last copy decides its bound, one with its own `rows_from` apart.
+    replaced, which `FINAL` would serve once the copy's rows are gone. A row from the
+    copy's version on that serves the scrubbed value and nothing else stays: a scrub
+    leaves none, so it is that of a promotion of that value as a key's own text. In a
+    restored copy that serves an earlier version of the key (`newest`), the rows below the
+    copy stay, and every one from it on goes, which would hide them. The counts that
+    decide whether a statement runs read sequentially, so they see a vector another
+    replica just wrote, such as the embedding worker's for a copy's stub."""
+    # Each key's last copy decides its bound; one the key does not serve yet has its own.
     last = {(c.memory_key, c.rows_from): c for c in sorted(copies, key=lambda c: c.version)}
     ns_params = {"org": org, "ns": namespace}
     copies_where = (
@@ -1530,9 +1564,10 @@ async def scrub_shared_copies(
                 "a": SHARED_AGENT,
                 "keys": sorted({c.memory_key for c in copies}),
                 "bounds": sorted(
-                    (k, start, c.version, c.next_shared_version) for (k, start), c in last.items()
+                    (k, start, c.version if c.held else _NEVER, c.next_shared_version)
+                    for (k, start), c in last.items()
                 ),
-                "scrubbed_sha": _SCRUBBED_SHA,
+                "scrubbed_sha": REDACTED_SHA256,
                 "redacted": REDACTED_VALUE,
             },
         ),
@@ -1566,6 +1601,7 @@ __all__ = [
     "key_versions",
     "kind_record_scrubs",
     "kind_records",
+    "newest_shared_versions",
     "next_shared_after",
     "purge_kind_records",
     "set_chunk_count",

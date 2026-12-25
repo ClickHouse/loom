@@ -49,7 +49,7 @@ from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.memory_types import DEFINITION, is_searchable_type
 from server.memory.domain.promotion_source import copy_source_key, parse_promotion_source
-from server.memory.domain.redaction_lineage import REDACTED_VALUE
+from server.memory.domain.redaction_lineage import REDACTED_SHA256, REDACTED_VALUE
 from server.memory.domain.sealed_memory import key_sql, open_row, seal_row
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.store.pg_memory import bfloat16_floats
@@ -284,11 +284,14 @@ WHERE c.org = $1 AND (c.namespace, c.memory_key) IN (
 def head_job(org: str, head: Mapping[str, Any]) -> jobs.Spec:
     """A ready job of a head read by `_HEADS`, built from it as a writer builds one; with
     no vector of the writer's, a live row carries the stub the sender sends only where
-    ClickHouse holds no vector of the key at its version or above. A redacted row carries
-    none: the redaction purges the copy's vectors and leaves no search row."""
+    ClickHouse holds no vector of the key at its version or above. A redacted row, which
+    keeps the hash of the text it held, carries none: the redaction purges the copy's
+    vectors and leaves no search row. A promotion of the scrubbed value as a key's own
+    text carries it, as the purge leaves its search row."""
     row = decode_row(open_row(head["row"], head["content_key"]))
     stub = None
-    if row.get("tombstoned_at") is None and row.get("value") != REDACTED_VALUE:
+    redacted = row.get("value") == REDACTED_VALUE and head["content_sha256"] != REDACTED_SHA256
+    if row.get("tombstoned_at") is None and not redacted:
         stub = stub_vector(
             org, head["namespace"], row, str(head["content_sha256"]), str(head["source_class"])
         )

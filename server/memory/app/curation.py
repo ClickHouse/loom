@@ -1445,8 +1445,9 @@ async def _scrub_shared_copies(
     which it did not scrub. A copy on a key they name no copy of is judged by its stamp
     alone. Every copy that holds the scrubbed value is taken, a promotion of that value as
     a key's own text too: it holds nothing to scrub, and `scrub_shared_copies` leaves the
-    search row that serves that value alone. `used` gets the (key, version) of each copy of
-    `carried` it takes either way.
+    search row that serves that value alone. A restored copy may serve an earlier version
+    of a copy's key (`newest_shared_versions`), whose search rows stay. `used` gets the
+    (key, version) of each copy of `carried` it takes either way.
     With `named_only`, or when `head_now` holds the text, only the copies `carried` names:
     the head stays, and the store's redaction scrubbed those copies whatever a restored
     copy's head holds."""
@@ -1494,11 +1495,13 @@ async def _scrub_shared_copies(
     if absent := [(k, v, after) for k, v, after in carried if (k, v) not in in_copy]:
         known = await memory_repo.shared_key_versions(org, {(namespace, k) for k, _, _ in absent})
         for k, v, after in absent:
-            held_versions = known.get((namespace, k), [])
-            # A version below it that the copy holds is not replaced there: its rows stay.
-            replaced_none = any(h < v for h in held_versions)
-            after = earliest_next_shared(after, next_shared_after(held_versions, v))
-            shared.append(SharedCopy(k, v, after, REDACTED_VALUE, v if replaced_none else 0))
+            after = earliest_next_shared(after, next_shared_after(known.get((namespace, k), []), v))
+            shared.append(SharedCopy(k, v, after, REDACTED_VALUE))
+    if restored and shared:
+        serves = await memory_repo.newest_shared_versions(
+            org, namespace, {c.memory_key for c in shared}
+        )
+        shared = [c._replace(newest=serves.get(c.memory_key, 0)) for c in shared]
     if used is not None:
         used.update((c.memory_key, c.version) for c in shared if (c.memory_key, c.version) in named)
     if not shared:

@@ -175,7 +175,8 @@ def _put_back(ch_sync: Any, org: str, table: str, rows: list[Any], columns: Any)
     each is marked UTC, so the rows keep their times in any zone. A tombstone goes after
     the rows it replaced, as the store wrote it: one that keeps its row's version, as a
     chunk's keeps its `created_at`, wins only so, and the backup read them in no order. A
-    second restore of the same rows is no duplicate insert to drop."""
+    second restore of the same rows is no duplicate insert to drop, and the versions of a row
+    the backup held unmerged stay apart, as a restored part holds them."""
     ch_sync.command(f"DELETE FROM loom.{table} WHERE org = {{o:String}}", parameters={"o": org})
     if rows:
         held = [[_utc(v) for v in r] for r in rows]
@@ -184,8 +185,8 @@ def _put_back(ch_sync: Any, org: str, table: str, rows: list[Any], columns: Any)
             held.sort(key=lambda r: r[at] is not None)
         # A token of its own: a table with a deduplication window drops a block it holds
         # the hash of, whatever `insert_deduplicate` says.
-        token = {"insert_deduplication_token": uuid.uuid4().hex}
-        ch_sync.insert(f"loom.{table}", held, column_names=columns, settings=token)
+        how = {"insert_deduplication_token": uuid.uuid4().hex, "optimize_on_insert": 0}
+        ch_sync.insert(f"loom.{table}", held, column_names=columns, settings=how)
 
 
 def _utc(value: Any) -> Any:
@@ -3240,6 +3241,11 @@ async def test_a_kept_head_s_record_of_the_copy_keeps_the_marker_s_promotion(
     await applied(again, False)
 
 
+@pytest.mark.parametrize(
+    "late",
+    [(), ("memory_embeddings",), ("memory_embeddings", "shared_versions")],
+    ids=["taken together", "search rows late", "search rows and history late"],
+)
 async def test_a_redacted_promotion_after_the_backup_leaves_the_search_row_of_the_one_before(
     control_plane_url: str,
     mint_test_token: Any,
@@ -3248,11 +3254,14 @@ async def test_a_redacted_promotion_after_the_backup_leaves_the_search_row_of_th
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    late: tuple[str, ...],
 ) -> None:
     """The backup holds the key promoted, with its search row. After it the store promoted
     another text over it and redacted that one, which purged every search row of the key: the
-    later promotion had replaced the first. The restored copy holds no row of the later one
-    and serves the first, so the apply leaves its search row, and a second apply too."""
+    later promotion had replaced the first. The restored copy's `loom.shared` holds no row
+    of the later one and serves the first, so the apply leaves its search row, and a second
+    apply too. The rows of the later one in the tables the backup copied after it (`late`)
+    lose the text, and its search row goes, which would hide the first's."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -3279,6 +3288,9 @@ async def test_a_redacted_promotion_after_the_backup_leaves_the_search_row_of_th
     ended = datetime.now(UTC)
     leaked = await o.call("memory.set", {**k, "value": f"the leaked text: {_HEAD_SECRET}"})
     await o.call("memory.promote", k)
+    for t in late:  # with the rows from before it, which a merge may have replaced since
+        early = backup[t].result_rows
+        early += [r for r in _rows(ch_client, o.org, t).result_rows if r not in early]
     await o.set("u", key, "the head after it")
     scrub = {"memory_id": leaked["memory_id"], "version": str(leaked["version"]), "reason": "leak"}
     assert (await o.call("memory.redact", scrub))["redacted"]
@@ -3291,7 +3303,13 @@ async def test_a_redacted_promotion_after_the_backup_leaves_the_search_row_of_th
         "SELECT count() FROM loom.memory_embeddings WHERE org = {o:String} AND scope = 'shared' "
         "AND memory_key = {k:String} AND position(content_excerpt, {t:String}) > 0"
     )
+    history = (
+        "SELECT count() FROM loom.shared_versions WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND position(value, {t:String}) > 0"
+    )
     assert _count(ch_client, held, o.org, k=key, t=text) == 1
+    assert _count(ch_client, held, o.org, k=key, t=_HEAD_SECRET) == ("memory_embeddings" in late)
+    assert _count(ch_client, history, o.org, k=key, t=_HEAD_SECRET) == ("shared_versions" in late)
     for _ in range(2):
         with pipeline_actor(cli_actor("restore-carry")):
             rc = await restore_carry.apply_record(
@@ -3300,6 +3318,8 @@ async def test_a_redacted_promotion_after_the_backup_leaves_the_search_row_of_th
         out = capsys.readouterr().out
         assert rc == 0, out
         assert _count(ch_client, held, o.org, k=key, t=text) == 1, out
+        assert _count(ch_client, held, o.org, k=key, t=_HEAD_SECRET) == 0, out
+        assert _count(ch_client, history, o.org, k=key, t=_HEAD_SECRET) == 0, out
 
 
 async def test_a_second_redaction_under_a_head_of_its_text_bounds_the_copy_the_first_scrubbed(

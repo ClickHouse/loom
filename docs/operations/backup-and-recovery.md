@@ -2124,9 +2124,12 @@ retention (`LOOM_RETENTION_AUDIT_LOG_DAYS`): an export of the copy after then na
 the shared copies the copy's tables hold, so keep the first record for a restore of that
 backup again. A shared copy goes up to the earliest
 next version known of its key, the file's or a later one the copy's shared tables hold, a
-promotion of fresh text at the key since among them. Of a version the copy lacks while it
-holds an earlier one of the key, only the search rows from that version on go: the copy
-serves the earlier one. A scrubbed shared copy holds the redaction marker, `[REDACTED]`,
+promotion of fresh text at the key since among them. Of a version that the copy's
+`loom.shared` lacks while it holds an earlier one of the key, every search row from that
+version on goes and those below it stay: the copy serves the earlier one. Where a merge had
+already replaced the earlier version's search row in the backup, none is left to stay: the
+copy still serves that version by its key, and a search finds it again once `memory.promote`
+runs again on its source. A scrubbed shared copy holds the redaction marker, `[REDACTED]`,
 and so does a promotion of that text as its key's own. No version or time tells them apart
 within the clocks' skew, so the file names both and their search rows decide: one that holds
 the marker alone is the promotion's and stays, and every other goes. The corrections and drafts made from the

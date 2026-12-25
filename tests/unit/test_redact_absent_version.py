@@ -60,6 +60,9 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def key_versions(org: str, keys: Any) -> dict[tuple[str, str], list[int]]:
         return {}
 
+    async def newest_versions(org: str, namespace: str, keys: Any) -> dict[str, int]:
+        return {c.memory_key: c.version for c in seen["copies"] if c.memory_key in keys}
+
     async def scrub_copies(
         org: str, namespace: str, source: str, copies: Any, *, apply: bool
     ) -> dict[str, int]:
@@ -99,6 +102,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(memory_repo, "set_chunk_count", chunk_count)
     monkeypatch.setattr(memory_repo, "shared_copies", shared_copies)
     monkeypatch.setattr(memory_repo, "shared_key_versions", key_versions)
+    monkeypatch.setattr(memory_repo, "newest_shared_versions", newest_versions)
     monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub_copies)
     monkeypatch.setattr(memory_repo, "reemit_head_terms", reemit)
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
@@ -220,7 +224,8 @@ async def test_a_copy_the_store_scrubbed_is_purged_where_the_copy_holds_no_row_o
     """The backup copied the shared tables before the promotion and the search rows after
     it: the copy holds no shared copy, and the record names the one the store scrubbed. It
     is taken as scrubbed, by its key, version and next shared version, and a copy the copy
-    holds is read from the copy instead."""
+    holds is read from the copy instead. Each names the version of its key the copy
+    serves."""
     seen["copies"] = []
     carried = [("k-carried", 2, 6), ("k-shared", 4, 0)]
     assert await _scrub(False, shared_carried=carried) == (True, {"k-carried", "k-shared"})
@@ -237,8 +242,8 @@ async def test_a_copy_the_store_scrubbed_is_purged_where_the_copy_holds_no_row_o
     assert await _scrub(True, shared_carried=carried) == (True, {"k-carried", "k-shared"})
     assert taken == [
         [
-            SharedCopy("k-shared", 4, 0, json.dumps(SECRET)),
-            SharedCopy("k-carried", 2, 6, REDACTED_VALUE),
+            SharedCopy("k-shared", 4, 0, json.dumps(SECRET), newest=4),
+            SharedCopy("k-carried", 2, 6, REDACTED_VALUE, newest=0),
         ]
     ]
 
@@ -263,7 +268,7 @@ async def test_a_copy_the_copy_holds_is_read_from_it_with_the_store_s_bound(
     monkeypatch.setattr(memory_repo, "scrub_shared_copies", scrub_copies)
     carried = [("k-shared", 4, 9), ("k-other", 1, 0)]
     assert await _scrub(False, shared_carried=carried) == (True, {"k-shared"})
-    assert taken == [[SharedCopy("k-shared", 4, 9, json.dumps(SECRET))]]
+    assert taken == [[SharedCopy("k-shared", 4, 9, json.dumps(SECRET), newest=4)]]
 
 
 async def test_a_copy_an_earlier_entry_took_keeps_the_store_s_bound(
@@ -286,7 +291,7 @@ async def test_a_copy_an_earlier_entry_took_keeps_the_store_s_bound(
     used: set[tuple[str, int]] = set()
     bounds = [("k-shared", 4, 9)]
     await _scrub(True, shared_carried=[], shared_bounds=bounds, shared_used=used)
-    assert taken == [[SharedCopy("k-shared", 4, 9, REDACTED_VALUE)]]
+    assert taken == [[SharedCopy("k-shared", 4, 9, REDACTED_VALUE, newest=4)]]
     assert used == set()
 
 
