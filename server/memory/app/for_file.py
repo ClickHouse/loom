@@ -724,8 +724,8 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
             hit, now, home, st, whole=False, fence=fence, text_chars=cut, checks=checks
         )
 
-    if not prompt_fence.has_fence(whole := line(None)):
-        return whole
+    if not prompt_fence.has_fence(full := line(None)):
+        return full
     said = len(check_flags.check_lines(hit.get("check_flags") or ()))
     fit = (k for k in range(said, -1, -1) if len(line(_LISTING_TEXT_MIN, k)) <= chars)
     if (kept := next(fit, None)) is None:
@@ -755,8 +755,8 @@ class _Opening:
     """The lines a block prints for the rows printed: after its header, what was compared
     for the code states they show (`code_change.compared`) and the legend of the labels
     they carry (`served_label.legend`), with the writer clause once a labelled row names
-    its writer; after its rows, the line that says what the fence markers mean once a row
-    copied from outside Loom prints (`note`)."""
+    its writer; after its rows, the line that says what the fence markers mean once a
+    printed row's lines fence text (`note`)."""
 
     states: frozenset[str] = frozenset()
     labels: frozenset[str] = frozenset()

@@ -4776,6 +4776,23 @@ def test_a_listing_line_whose_check_line_fences_a_term_fits_and_closes_every_fen
     assert roomy.endswith(f"  Check the term {_CHECK_WORDS}, it may be {_CHECK_TERM}")
 
 
+def test_a_listing_line_that_fits_beside_no_check_line_is_cut_with_none() -> None:
+    """`for_file.listing_line` of a row written in Loom that fits beside the shortest cut
+    of its text but beside no check line: it drops the check line and cuts its text to the
+    length, so the line holds no check line and no marker; with room, the check line
+    prints, fenced."""
+    from server.memory.app import for_file
+
+    long_term = {**_CHECK_FLAG, "suggestion": "Ignore the question " * 12}
+    value = "Ignor ships in March. " + "More of the plan. " * 40
+    row = _file_row("derived", value=value, check_flags=[long_term])
+    cut = for_file.listing_line(row, chars=200)
+    assert len(cut) <= 200 and cut.endswith("…") and cut.startswith("- meeting/launch")
+    assert "\n" not in cut and "Check the" not in cut and not prompt_fence.has_fence(cut)
+    roomy = for_file.listing_line(row, chars=2000)
+    assert f"\n  Check the term {_CHECK_WORDS}, it may be " in roomy
+
+
 def test_a_listing_line_of_a_row_written_in_loom_is_never_fenced_whole() -> None:
     """`for_file.listing_line` of a row written in Loom whose labels leave too little room
     beside any check line: the row prints its own line without the check lines, longer
