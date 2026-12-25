@@ -3688,9 +3688,8 @@ The To decide tabs, in order:
   **Allow both** on a name whose two definitions disagree records with a reason that
   both apply; this holds until either is edited, after which the name reads **Changed
   since it was allowed**, or until **Withdraw** on its line removes the record. An admin
-  also sees the shared definitions: whether each is
-  governed, why a lapsed one lapsed and what brings it back, and the names another
-  definition serves.
+  also sees the shared definitions: whether each is governed, why a lapsed one lapsed
+  and what brings it back, and the names another definition serves.
 - **Reports** groups problem reports with **Corrections**. The count includes both
   reports and corrections waiting for a decision. If only corrections need review,
   selecting the tab opens that list. Direct links keep the view they name.

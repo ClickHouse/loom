@@ -1092,8 +1092,12 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
   const NOT_RECORDED =
     "Not recorded: this server does not record it for definitions, a definition is gone, or the two were once marked as a conflict. After a conflict, declare what each applies to, or edit or delete one.";
 
-  async function showDiffering(disputes: DefinitionDispute[], onDecided?: () => void) {
-    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes }));
+  async function showDiffering(
+    disputes: DefinitionDispute[],
+    onDecided?: () => void,
+    over: Partial<DefinitionDisputes> = {},
+  ) {
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes, ...over }));
     vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
     const view = render(<DefinitionsPanel listReason={null} onDecided={onDecided} />);
     await within(section()).findByText(/^Compared: definitions saved for the whole namespace/);
@@ -1287,7 +1291,6 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
     expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
       title: "Withdraw this decision?",
-      message: "The record that both definitions apply is removed, and the name needs review again.",
       confirmLabel: "Withdraw",
     });
     expect(removeAllowlist).not.toHaveBeenCalled();
@@ -1345,12 +1348,11 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
   });
 
   it("moves the focus when an older read lands between the withdrawal and its own read", async () => {
-    await showDiffering([ALLOWED]);
-    // A change elsewhere asked for the names again, and that read is still out.
+    await showDiffering([ALLOWED], undefined, { reports_unread: true });
+    // The names are asked for again, and that read is still out.
     let landOlder: (read: DefinitionDisputes) => void = () => {};
     vi.mocked(listDefinitionDisputes).mockImplementationOnce(() => new Promise((r) => (landOlder = r)));
-    vi.mocked(listDefinitions).mockResolvedValueOnce(answer([]));
-    act(() => useStore.getState().bumpMemoriesVersion());
+    await userEvent.click(within(section()).getByRole("button", { name: "Read them again" }));
     await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(2));
     let removed: (answer: { removed: boolean }) => void = () => {};
     vi.mocked(removeAllowlist).mockImplementationOnce(() => new Promise((r) => (removed = r)));
@@ -1358,15 +1360,23 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     await userEvent.click(withdraw);
     await waitFor(() => expect(removeAllowlist).toHaveBeenCalledTimes(1));
     expect(withdraw).toHaveFocus();
-    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN] }));
+    let landOwn: (read: DefinitionDisputes) => void = () => {};
+    vi.mocked(listDefinitionDisputes).mockImplementationOnce(() => new Promise((r) => (landOwn = r)));
     // The removal answers and the older read lands in one update, before the names are
     // asked for again: that answer still draws the line, and the button with the focus.
     await act(async () => {
       removed({ removed: true });
       landOlder(differing({ disputes: [ALLOWED] }));
     });
-    expect(await within(section()).findByText("Disputed")).toBeInTheDocument();
     expect(listDefinitionDisputes).toHaveBeenCalledTimes(3);
+    // The older answer is on screen, with its reports read: nothing moves.
+    expect(within(section()).queryByText("Problem reports could not be read.")).toBeNull();
+    expect(withdraw).toBeInTheDocument();
+    expect(withdraw).toHaveFocus();
+    // The withdrawal's own read removes the line: the name's first button takes the focus.
+    await act(async () => landOwn(differing({ disputes: [OPEN] })));
+    expect(within(section()).getByText("Disputed")).toBeInTheDocument();
+    expect(within(section()).queryByRole("button", { name: WITHDRAW })).toBeNull();
     expect(within(section()).getByRole("button", { name: "Open definition/churn" })).toHaveFocus();
   });
 
@@ -1384,6 +1394,26 @@ describe("DefinitionsPanel: two definitions an admin allows", () => {
     act(() => useStore.getState().bumpMemoriesVersion());
     await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(3));
     await act(async () => {});
+    expect(document.body).toHaveFocus();
+  });
+
+  it("moves the focus once: a later read that lands with the focus on the page moves nothing", async () => {
+    vi.mocked(removeAllowlist).mockResolvedValue({ removed: true });
+    await showDiffering([ALLOWED]);
+    // The withdrawal's own read removes the line, and could not read the reports.
+    vi.mocked(listDefinitionDisputes).mockResolvedValue(differing({ disputes: [OPEN], reports_unread: true }));
+    await userEvent.click(within(section()).getByRole("button", { name: WITHDRAW }));
+    const again = await within(section()).findByRole("button", { name: "Read them again" });
+    expect(within(section()).getByRole("button", { name: "Open definition/churn" })).toHaveFocus();
+    // The names are asked for again, and the focus is on the page when that read lands.
+    let land: (read: DefinitionDisputes) => void = () => {};
+    vi.mocked(listDefinitionDisputes).mockImplementationOnce(() => new Promise((r) => (land = r)));
+    await userEvent.click(again);
+    await waitFor(() => expect(listDefinitionDisputes).toHaveBeenCalledTimes(3));
+    act(() => again.blur());
+    expect(document.body).toHaveFocus();
+    await act(async () => land(differing({ disputes: [OPEN] })));
+    expect(within(section()).queryByText("Problem reports could not be read.")).toBeNull();
     expect(document.body).toHaveFocus();
   });
 
@@ -1622,6 +1652,19 @@ describe("DefinitionsPanel: a disagreement an admin confirms", () => {
     current,
   });
   const CONFIRMED: DefinitionDispute = { ...OPEN, state: "confirmed", confirmations: [confirmation(true)] };
+  // One pair confirmed of the three a name's definitions make: the others keep it in review.
+  const ONE_OF_THREE: DefinitionDispute = {
+    names: ["active user"],
+    claims: ACTIVE_USER.claims,
+    state: "suspected",
+    confirmations: [
+      {
+        ...confirmation(true),
+        memory_key_a: "definition/active-user",
+        memory_key_b: "definition/active-user-finance",
+      },
+    ],
+  };
   const WITHDRAW = "Withdraw the confirmation of definition/churn and definition/churn-sales";
 
   async function showDiffering(disputes: DefinitionDispute[], onDecided?: () => void) {
@@ -1729,7 +1772,6 @@ describe("DefinitionsPanel: a disagreement an admin confirms", () => {
     await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
     expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({
       title: "Withdraw this confirmation?",
-      message: "The record that the two definitions disagree is removed, and the name needs review again.",
       confirmLabel: "Withdraw",
     });
     expect(removeAllowlist).not.toHaveBeenCalled();
@@ -1770,30 +1812,36 @@ describe("DefinitionsPanel: a disagreement an admin confirms", () => {
 
   // What the confirm says of the name: it needs review again only where the confirmation
   // withdrawn still stands.
-  it.each<[string, DefinitionDispute, string]>([
+  it.each<[string, DefinitionDispute, string, string]>([
     [
       "says the name needs review again when the confirmation withdrawn holds a confirmed name",
       CONFIRMED,
+      WITHDRAW,
       "The record that the two definitions disagree is removed, and the name needs review again.",
     ],
     [
       "does not say the name needs review again when a later edit ended the confirmation",
       { ...OPEN, confirmations: [confirmation(false)] },
+      WITHDRAW,
       "The record that the two definitions disagree is removed.",
     ],
-  ])("%s", async (_says, dispute, message) => {
+    [
+      "does not say the name needs review again when another pair keeps the name in review",
+      ONE_OF_THREE,
+      "Withdraw the confirmation of definition/active-user and definition/active-user-finance",
+      "The record that the two definitions disagree is removed.",
+    ],
+  ])("%s", async (_says, dispute, withdraw, message) => {
     await showDiffering([dispute]);
     vi.mocked(confirmAction).mockResolvedValueOnce(false);
-    await userEvent.click(within(section()).getByRole("button", { name: WITHDRAW }));
+    await userEvent.click(within(section()).getByRole("button", { name: withdraw }));
     await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(1));
     expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatchObject({ title: "Withdraw this confirmation?", message });
     expect(removeAllowlist).not.toHaveBeenCalled();
   });
 
   it("names the pair of a confirmation on a name more than two definitions hold", async () => {
-    const [first, second, third] = ACTIVE_USER.claims;
-    const pair = { ...confirmation(true), memory_key_a: first.memory_key, memory_key_b: second.memory_key };
-    await showDiffering([{ names: ["active user"], claims: [first, second, third], confirmations: [pair] }]);
+    await showDiffering([ONE_OF_THREE]);
     const panel = within(section()).getByRole("region", { name: "active user" });
     expect(panel).toHaveTextContent(
       "Disagreement confirmed (definition/active-user, definition/active-user-finance). Confirmed by",

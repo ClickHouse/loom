@@ -655,7 +655,7 @@ type Recorded = { memory_key_a: string; memory_key_b: string; current: boolean }
  *  or confirmed that it disagrees, and why, or that a definition changed since. A pair is
  *  named where the dispute holds more than one. Each line carries Withdraw, which asks
  *  first and then removes its record (`withdrawReason` is why the caller cannot);
- *  `onWithdrawn` hears of a removed one. */
+ *  `onWithdrawn` hears of a removed one, with the button that was pressed. */
 function Decisions({
   dispute,
   withdrawReason,
@@ -663,14 +663,14 @@ function Decisions({
 }: {
   dispute: DefinitionDispute;
   withdrawReason: string | null;
-  onWithdrawn: () => void;
+  onWithdrawn: (line: HTMLElement) => void;
 }) {
   const identity = useIdentity();
   const exceptions = dispute.exceptions ?? [];
   const confirmations = dispute.confirmations ?? [];
   if (exceptions.length + confirmations.length === 0) return null;
   const named = dispute.claims.length > 2;
-  const withdraw = async (decision: Decision, { memory_key_a, memory_key_b, current }: Recorded) => {
+  const withdraw = async (decision: Decision, { memory_key_a, memory_key_b, current }: Recorded, line: HTMLElement) => {
     const { title, removed } = WITHDRAWALS[decision];
     // Removing a record sends its name to review only when the record still holds and a
     // recorded decision holds the name's state. What the definitions apply to holds
@@ -688,7 +688,7 @@ function Decisions({
       // The pair alone names the record, whichever decision it holds.
       await removeAllowlist({ org: identity.org, namespace: identity.namespace }, memory_key_a, memory_key_b);
       toast("Withdrawn", "ok");
-      onWithdrawn();
+      onWithdrawn(line);
     } catch (e) {
       toastError("Couldn't withdraw it", e);
     }
@@ -699,7 +699,7 @@ function Decisions({
         type="empty"
         htmlType="button"
         aria-label={WITHDRAWALS[decision].label(record.memory_key_a, record.memory_key_b)}
-        onClick={() => void withdraw(decision, record)}
+        onClick={(e) => void withdraw(decision, record, e.currentTarget)}
       >
         Withdraw
       </Button>
@@ -797,9 +797,6 @@ function DisputesSection({
   const [error, setError] = useState<unknown>(null);
   const [absent, setAbsent] = useState(false);
   const [reload, setReload] = useState(0);
-  // The reload count the section on screen was asked at, whatever the read answered: the
-  // names, a failure, or that the server has no such read.
-  const [answered, setAnswered] = useState(-1);
   // The claim whose Applies to dialog is open.
   const [scoping, setScoping] = useState<DefinitionClaim | null>(null);
   // The decision whose dialog is open, and the two claims it is about.
@@ -813,13 +810,7 @@ function DisputesSection({
     () => [...(read?.disputes ?? [])].sort((a, b) => ORDER[standingOf(a)] - ORDER[standingOf(b)]),
     [read],
   );
-  // Each read asked for again takes the next count. It is kept outside the state so that a
-  // withdrawal knows the count of its own read, whichever render made its callback.
-  const asks = useRef(0);
-  const readAgain = () => {
-    asks.current += 1;
-    setReload(asks.current);
-  };
+  const readAgain = () => setReload((n) => n + 1);
   // A decision recorded or withdrawn: the names are read again, and the host counts again.
   const decided = () => {
     readAgain();
@@ -827,23 +818,22 @@ function DisputesSection({
   };
   // The name the list on screen was read for.
   const readFor = useRef(term);
-  // The name a decision was withdrawn from (its panel's label), and the count its own read
-  // was asked at. That read removes the decision's line, and with it the Withdraw button
-  // the closed confirm gave the focus back to: focus that fell to the page goes to the
-  // first button left in that name's panel, or to the page's heading when the name is not
-  // drawn. An answer asked earlier still draws the line, so the name waits for a later one.
   const section = useRef<HTMLElement>(null);
-  const withdrawn = useRef<{ from: string; asked: number } | null>(null);
+  // The name a decision was withdrawn from (its panel's label) and the Withdraw button
+  // pressed, kept because an answer asked for earlier still draws it. The read that removes
+  // the button drops the focus it held to the page: that focus goes to the first button
+  // left in the name's panel, or to the page's heading when the name is not drawn.
+  const withdrawn = useRef<{ from: string; line: HTMLElement } | null>(null);
   useLayoutEffect(() => {
     const pending = withdrawn.current;
-    if (pending === null || answered < pending.asked) return;
+    if (pending === null || pending.line.isConnected) return;
     withdrawn.current = null;
     if (document.activeElement !== document.body) return;
     const panels = [...(section.current?.querySelectorAll<HTMLElement>("section[aria-label]") ?? [])];
     focusInMain(
       panels.find((p) => p.getAttribute("aria-label") === pending.from)?.querySelector<HTMLElement>("button") ?? null,
     );
-  }, [answered]);
+  });
 
   useAbortableEffect(
     (signal, live) => {
@@ -864,11 +854,7 @@ function DisputesSection({
       )
         .then((r) => live() && setRead(r))
         .catch((e) => live() && (isOpAbsent(e) ? setAbsent(true) : setError(e)))
-        .finally(() => {
-          if (!live()) return;
-          setAnswered(reload);
-          onAnswered(memoriesVersion);
-        });
+        .finally(() => live() && onAnswered(memoriesVersion));
     },
     [identity.org, identity.namespace, reload, memoriesVersion, reason, term],
   );
@@ -938,9 +924,9 @@ function DisputesSection({
                   <Decisions
                     dispute={d}
                     withdrawReason={withdrawReason}
-                    onWithdrawn={() => {
+                    onWithdrawn={(line) => {
                       decided();
-                      withdrawn.current = { from: d.names.join(", "), asked: asks.current };
+                      withdrawn.current = { from: d.names.join(", "), line };
                     }}
                   />
                   <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 md:grid-cols-2">
