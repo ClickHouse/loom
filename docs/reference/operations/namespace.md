@@ -702,6 +702,7 @@ Register an entity type or relation verb for a namespace.
 | `attributes` | `list[RelationAttributeIn] \| None` | `None` | Typed attributes a link of this relation carries, at most knowledge_relation_attributes_max. |
 | `aliases` | `list[str] \| None` | `None` | Other spellings of the name. |
 | `entity` | `EntitySpec \| None` | `None` | entity_type only: the entity kind's identity spec (key pattern, match keys, name fields, context, tie rule). |
+| `parent_type` | `str \| None` | `None` | entity_type only: the entity type this one is a kind of, '' for a top-level type; null keeps the stored one. |
 | `derived` | `DerivedIn \| None` | `None` | relation_verb only: make this entry a rule computed at read from a path of stored relations, with no relation fields. |
 | `if_match_sha256` | `str \| None` | `None` | The sha256 list_ontology served for the term, or 'absent' for a term the namespace sets nothing of: the save is refused (409) when the term changed since; null checks nothing. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
@@ -1060,7 +1061,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `warnings` | `int` | Rows flagged by warning-severity checks, summed across findings. |
 | `infos` | `int` | Rows flagged by info-severity checks, summed across findings. |
 | `findings` | `list[_NamespaceValidateFinding]` | One entry per check that ran, including checks whose count is 0. |
-| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), then rules that do not apply here (`event_stale` where no reference can mark), as "name: reason". |
+| `skipped` | `list[str]` | Rules that could not run (checks, the evidence read), then rules that do not apply here (`event_stale` where no reference can mark, `ontology_warnings` on a report scoped to `keys`), as "name: reason". |
 | `keys_scoped` | `int` | How many keys the report was scoped to (0 = whole namespace), so a caller can tell a per-task report from a full one. |
 | `coverage` | `ReportCoverage` | Which rules ran and which were skipped: the checks and the evidence read. |
 | `checked_at` | `datetime` | When the report started (UTC, to the second): a cited revision updated at or after it may have changed mid-report. |

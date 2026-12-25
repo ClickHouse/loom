@@ -2,8 +2,9 @@
 table: a relation's fields are stored and listed beside the seed vocabulary, each
 registration is audited before and after, `audit.list` reads one term's history, a
 seed relation is hidden rather than retired, the role and spelling checks refuse, two saves of one
-term both land, a save over a term changed since it was read is refused naming who, and
-a save checks the rows another replica stored."""
+term both land, a save over a term changed since it was read is refused naming who, a
+save checks the rows another replica stored, and an entity type's parent type is stored,
+listed, checked and named in the line agents read."""
 
 from __future__ import annotations
 
@@ -256,6 +257,56 @@ def test_a_writer_cannot_register_and_a_taken_spelling_is_refused(
     )
     assert "closes" not in space.relations(status=None)
     assert "triggers" not in space.relations(status=None)
+
+
+def test_an_entity_type_takes_a_parent_type_that_is_checked_and_named_in_its_line(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    space = _Namespace(control_plane_url, mint_test_token, "types")
+    space.ok("namespace.register_ontology", kind="entity_type", name="service")
+    out = space.ok(
+        "namespace.register_ontology",
+        kind="entity_type",
+        name="microservice",
+        parent_type="service",
+        usage_notes="One deployable.",
+    )
+    assert out["entry"]["parent_type"] == "service"
+    listed = space.ok("namespace.list_ontology", kind="entity_type")["entries"]
+    assert {e["name"]: e["parent_type"] for e in listed} == {
+        "microservice": "service",
+        "service": "",
+    }
+    r = space.ask(
+        "namespace.register_ontology",
+        kind="entity_type",
+        name="service",
+        parent_type="microservice",
+    )
+    assert r.status_code == 422, r.text[:300]
+    detail = r.json()["detail"]
+    assert (detail["reason"], detail["chain"]) == (
+        "parent_type_cycle",
+        ["service", "microservice", "service"],
+    )
+    r = space.ask(
+        "namespace.register_ontology", kind="entity_type", name="service", status="tombstoned"
+    )
+    assert r.status_code == 422, r.text[:300]
+    assert (r.json()["detail"]["reason"], r.json()["detail"]["children"]) == (
+        "type_has_children",
+        ["microservice"],
+    )
+    tried = space.ok(
+        "namespace.try_ontology", entry={"kind": "entity_type", "name": "microservice"}
+    )
+    assert tried["preview"]["line"] == "microservice (a kind of service). Notes: One deployable."
+    # The refusals stored nothing: service is still a live top-level type.
+    listed = space.ok("namespace.list_ontology", kind="entity_type")["entries"]
+    assert {(e["name"], e["status"], e["parent_type"]) for e in listed} == {
+        ("microservice", "accepted", "service"),
+        ("service", "accepted", ""),
+    }
 
 
 def test_two_saves_of_one_term_at_once_both_land(
