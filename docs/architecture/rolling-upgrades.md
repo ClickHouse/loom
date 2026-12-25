@@ -21636,6 +21636,37 @@ in ClickHouse as before.
      `tests/integration/test_org_admin_administers_access.py` check N's side; the
      mixed-version gate does not check this rule.
 
+889. **A request's ledger row names no labelled row it touched** (migrations
+     `446_idempotency_touched_labelled.sql` and, under the Postgres authority,
+     `174_idempotency_touched_labelled.sql`: one `touched_labelled` column on
+     `loom.idempotency` in each store, 0 or null for none; a stored form: the ledger
+     `args` key `args_withheld`). N's row in `loom.agent_events` of a request that wrote,
+     removed or was served a row stored in a derived shadow, or carrying a removal, keeps
+     no payload and holds `args_withheld = "true"`: an empty `memory_key`, its op, run,
+     outcome, spend, numeric work counters, how its idempotency key answered it and its
+     label's writer rule and kind. N stores, with the answer of a keyed call, whether the
+     call touched such a row, and the row of a replay of that answer keeps no payload
+     either, nor does any other resend of that call. In an org that holds or held a label
+     set, or holds a removal entry, the row of a keyed call refused before its key's store
+     answered, by a check of its arguments, a rate tier, the bot's cost, admission, a
+     history policy or the idempotency gate, keeps no argument and carries the mark, as
+     does the row of an `assistant.ask` refused as a repeat of its turn key in any org.
+     N's history policy leaf that compares arguments counts the rows with `args_withheld`
+     in its window that meet its `success` condition, that its predicates did not match
+     and that lack an argument it compares, and reports protected history where they could
+     change its verdict ([labels](labels.md#the-request-ledger-of-labelled-rows)).
+     No release before N stores a labelled write: 1.4 ends at migration 119 and computes
+     no label, and N is the first release after 1.4, whose upgrade is a full stop. So no
+     1.4 process writes a ledger row of such a request, stores the answer of one or
+     judges a policy over N's rows while N serves, and no answer 1.4 stored is of a call
+     that touched a labelled row, which is how N reads an answer without the column. A
+     rollback is the full stop's restore, and the column stays.
+     `tests/unit/test_ledger_labelled_requests.py`,
+     `tests/unit/test_assistant_turn_keys.py`,
+     `tests/unit/test_working_memory_labels.py`, `tests/unit/test_working_memory_pg.py`,
+     `tests/unit/test_mcp_post_rows.py` and `tests/integration/test_labelled_audit_rows.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

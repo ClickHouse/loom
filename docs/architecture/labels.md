@@ -1568,6 +1568,124 @@ cannot be loaded fails the call. A request with no caller reads the plain filter
 served no row whose entry names a shadow. A page of `audit.list` keeps its cursor when the
 caller is served none of its rows, and `erasure.export` counts the rows it serves.
 
+### The request ledger of labelled rows
+
+A request's row in `loom.agent_events` is filed under the namespace the request names, the
+target for a shadow row, and its readers are the target's, `erasure.export`'s `agent_events`
+section among them. Its `memory_key` and the identifiers, digests and answer fields of its
+`args` would name a labelled row the request touched. So the row of a request that wrote,
+removed or was served such a row keeps no payload (`request_work.args_withheld`,
+`ledger.emit_agent_event`), as the row of an op that retains no payload does: its op, run,
+timing, outcome and spend stay, its `memory_key` is empty, and of the request's work columns
+it keeps the numeric counters and waits, how its idempotency key answered it and the
+writer rule and kind of its label, closed words that name no row
+(`event_args.private_work_columns`), never a marked or covering section, which names a
+document's address, nor the cut of its reply. Its `args` hold `args_withheld = "true"`. The
+row of an op that retains no payload and touched no labelled row keeps every work column.
+
+A request touched a labelled row when it noted one (`audit_label.note`, the same rows an
+audit row takes labels from, `request_work.note_labelled_row`) or when its served record
+holds a shadow row, a row that carries a removal, or a row whose namespace could not be read
+(`request_work.Served`). A working-memory block is noted as a labelled row with no
+identifier: the labelled head a write, a refused replace or a delete is served marks the
+request, and so does the block a write stores labelled. A head hidden from the caller is not
+noted, since the caller is served none of it, and the versions a keyed write or delete
+leaves behind unannounced are not noted either, so the caller's row keeps its own key. A
+target row a read served without selecting its label columns (`fallback_targets`) does not
+count: the record cannot tell whether it carries a removal, and counting it would empty the
+row of nearly every plain read. A row of another kind the request emits, such as
+`memory.ask`'s deferred consistency verdict, carries no argument of the call and keeps its
+closed label.
+
+A keyed call answered without running its handler follows the call its key first answered. A
+call sent with an idempotency key on an op that replays may resend a call that touched a
+labelled row, and nothing tells until its key's store answers. So in an org that may hold a
+labelled row its row keeps no argument until then (`gates.key_sent`,
+`request_work.note_repeat_unknown`): a refusal before the key is read, by a check before
+authorization (a misspelled or invalid argument, session protection, a private address, the
+audience), the rate tiers, the bot's cost, the admission or the history policy, keeps none,
+nor does a call whose store did not answer or whose answer is rebuilt from a commit that was
+erased, nor one refused because its key's first request still runs or the key was sent with
+other arguments (`request_work.note_repeat_unknown`). An org may hold a labelled row when it
+holds a label set under a shadow, live or removed, or a removal entry, or when a set stored
+in it moved the org's watermark of label sets (`namespace_labels.may_hold_labelled_rows`):
+each set and entry is stored before the first row that carries it, so an org whose label
+settings were removed after labelled writes still holds them. An erasure of a namespace
+takes its label state with its rows. A user erasure takes the label sets that hold the
+user's person entry in every shadow of the org and leaves the rows that carry them, so the
+watermark counts too: no erasure takes it (`loom.acl_versions`, or `loom.cache_generations`
+under the Postgres authority), and an org whose last sets a user erasure took still may hold
+a labelled row. Each process keeps the answer until a set stored in the org moves its
+watermark, and its copy of the org's removal summary as reads keep it; an answer that cannot
+be read counts as a yes, warned of once and read again after a watermark poll interval. The
+transports note the key and read the org the token acts in once the token is verified and
+the early charge and the org's slot have passed (`gates.key_sent`), whose refusal rows, like
+HTTP's unparsed body, keep no argument and carry no mark. That answer holds for a row filed
+under the org read (`request_work.args_withheld`). A token that names no org (`*`), and a
+platform admin's token that acts in another org than its own, have the call's org read once
+it is known (`gates.note_key_org`, at the start of `gates.authorize`), and such a call keeps
+no argument if refused before then, since its row is filed under the org it acts in,
+whatever the token's org holds. In an org that may hold no labelled row, a keyed call's
+refusal row keeps its arguments as a call's with no key does. Two answers can lag: the org's
+first label set is stored inside the handler of its first labelled call
+(`labels.record_write`), so a resend of that call refused while it runs, as
+`IDEMPOTENT_IN_PROGRESS` or by a rate tier or the history policy, reads no set on every
+process and keeps that call's `memory_key` and argument digest, once per org; and a process
+that kept a "no" before the org's first set was stored keeps it until its watermark poll, or
+until the grant cache's TTL (`grant_cache_ttl_seconds`) when the watermark write that
+announces the set failed: `labels.set_stored` logs it and goes on, and a retry of
+`labels.record_write` finds the set stored and announces nothing. Such a set leaves no
+watermark, nor does a set the first boot under the Postgres authority copies from ClickHouse
+(`label_state_boot`), so once a user erasure takes it as the org's last set, the org answers
+no while rows that carry it remain. The stored answer records whether the call touched a
+labelled row (`touched_labelled` in `loom.idempotency`, under either authority), and when it
+did, every resend of the call keeps no payload once the answer is read: its replay, a resend
+the answer's admission or its run's record refuses, and one that runs as a call with no key.
+An answer rebuilt from what an earlier send committed under the Postgres authority is judged
+by the rows it committed: it touched a labelled row when one is stored in a shadow or
+carries a label set or a removal, when the memory journal holds no row object to read them
+from, and when it names no revision. A key the store answered with no stored answer runs its
+handler, which notes what it touches. An `assistant.ask` refused because an answer with its
+turn key runs or completed keeps no argument either, since its marker does not record what
+that answer read, in any org. Every row whose arguments are withheld carries
+`args_withheld`, a refused call's with `success = 0`.
+
+A history policy leaf that compares arguments (`args_equal`) cannot tell whether a row
+whose arguments are withheld is the call it asks about, unless the row keeps every argument
+the leaf compares: a withheld row keeps its closed labels, such as `hook_event`, and is
+judged by them. The leaf counts the rows with `args_withheld` in its window that meet its
+`success` condition, that its predicates did not match and that lack an argument it
+compares (`policy_rules.compile_leaf`), and its verdict is unknown when they could change it
+(`history_policy._settled`): a `formerly` leaf with no matching row, a `count_within`
+leaf whose comparison could give another answer for any count from its matching rows to
+that plus the withheld ones, and a `not_since` leaf, whose anchor or awaited event a
+withheld row may be. A `formerly` leaf with a matching row holds, and a `count_within`
+leaf keeps its verdict when every count from its matching rows to that plus the withheld
+ones gives the same answer. An unknown verdict fails closed: an enforcing rule refuses the
+call ([history policies](../features/tasks-and-decisions.md#history-policies)). A leaf
+that compares no arguments counts the row.
+
+A withheld row counts against every key of its op, since nothing in it names one. One
+refused keyed call in the window leaves a `formerly` leaf with `args_equal`, no `success`
+condition and no match unknown for every key until the row leaves the window, and a
+`count_within` leaf within one call of its bound likewise: `forbid count_within` with the
+same key `gte 2` over one plain call and a retry refused while that call ran is unknown,
+and refuses, since the retry may be the second call. In an org that may hold a labelled
+row, such rows come from every resend answered `IDEMPOTENT_IN_PROGRESS`, which `loom memory
+import` sends in a loop until its first send's answer is stored, from every keyed call
+while the idempotency store does not answer, and from every keyed call a rate tier, the
+bot's cost, the admission or the history policy refuses; the Python SDK sends a key with
+every call that is not read-only. A refusal the history policy gives over such a row is
+another one, so a leaf with no `success` condition can keep refusing until the rows leave
+its window. A leaf that judges writes and asks for `success: true` counts none of them.
+
+The row stays listed to the target's readers, with its key empty: it still tells every
+reader of the target that some request touched a labelled row, when, from which agent and
+token, with what outcome and at what cost. That leftover is accepted. The ledger is the
+namespace's record of the calls made in it: its spend, its budget caps, its rate checks
+and its history policies read the row, and a row filed elsewhere or dropped would hide the
+call from the administrators who pay for it and let a caller step around those limits.
+
 ### Recording the labelled rows a run read
 
 A served row adds its label to its run's record (`request_work.note_served_row`): a shadow
@@ -2235,7 +2353,10 @@ An audit row without `row_labels` is served to every reader of its namespace as 
 release stores a labelled write before the first release after 1.4, which also writes
 `row_labels`: 1.4 ends at migration 119 and computes no label, and the upgrade from it is a
 full stop, so no 1.4 process reads an audit row that holds `row_labels`
-([rolling upgrades](rolling-upgrades.md), rule 825).
+([rolling upgrades](rolling-upgrades.md), rule 825). For the same reason no 1.4 process
+writes the ledger row of a request that touched a labelled row, or stores the answer of
+one, and a stored answer without `touched_labelled` is of a call that touched none
+(rule 889).
 
 Do not roll back below this release once a row carries `reach_removed` or a setting names
 a default label: an older build drops the columns from the rows it rewrites and serves

@@ -3819,7 +3819,8 @@ CREATE TABLE IF NOT EXISTS loom.idempotency
     `served_namespaces` Array(String),
     `served_items` Array(Tuple(
         String,
-        String))
+        String)),
+    `touched_labelled` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY idempotency_key
