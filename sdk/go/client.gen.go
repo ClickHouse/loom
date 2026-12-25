@@ -7106,6 +7106,27 @@ type UIVitalsInput = wire.UIVitalsInput
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
 
+// UnfurlInput is a model used by Loom operations.
+type UnfurlInput = wire.UnfurlInput
+
+// UnfurlLimitsView is a model used by Loom operations.
+type UnfurlLimitsView = wire.UnfurlLimitsView
+
+// UnfurlStoredView is a model used by Loom operations.
+type UnfurlStoredView = wire.UnfurlStoredView
+
+// UnfurlView is a model used by Loom operations.
+type UnfurlView = wire.UnfurlView
+
+// Unfurled is a model used by Loom operations.
+type Unfurled = wire.Unfurled
+
+// UnfurledRange is a model used by Loom operations.
+type UnfurledRange = wire.UnfurledRange
+
+// UnfurledSection is a model used by Loom operations.
+type UnfurledSection = wire.UnfurledSection
+
 // UnresolvedGroup is a model used by Loom operations.
 type UnresolvedGroup = wire.UnresolvedGroup
 
@@ -16619,6 +16640,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.tune":                         {{"code_repos", ""}, {"max_code_proposals", ""}, {"sources", ""}, {"audience", "audience"}},
 	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"profile", ""}, {"tier", "tier_check"}, {"tier_override_reason", "tier_check"}, {"audience", "audience"}},
 	"knowledge.source.list":                  {{"unresolved", ""}, {"reply_offset", ""}, {"audience", "audience"}},
+	"knowledge.source.push_configure":        {{"scheme", ""}},
 	"knowledge.source.sync_now":              {{"qualify", ""}, {"profile_digest", ""}},
 	"knowledge.source.update":                {{"repo", ""}, {"config", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}, {"discover_org_wide", ""}, {"modes", "contract"}, {"lag_bounds", "contract"}, {"terms", "contract"}, {"deletion_lag_action", "contract"}, {"reads_as", "reads_as"}, {"profile", ""}, {"dry_run", ""}, {"tier", "tier_check"}, {"tier_override_reason", "tier_check"}, {"audience", "audience"}},
 	"knowledge.source.list_org":              {{"kinds", ""}, {"states", ""}},

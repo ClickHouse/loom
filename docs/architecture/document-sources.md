@@ -716,6 +716,90 @@ source counts the held ones in `loom.knowledge.source.tier_held`; a held turn is
 of the pass, and a held source is left out of the freshness gauges that
 `LoomSourceSyncBehind` reads, as a paused one is.
 
+### Quoted pages
+
+A source Loom syncs into its namespace, or one assigned to a worker subject, may quote
+the pages its items link to from hosts a namespace admin lists
+([unfurling links](../features/knowledge.md#unfurling-links-to-allowlisted-hosts)). The
+option is a column of the source's controls row
+(`knowledge_source_controls.unfurl_json`), read raw: a value this build cannot read
+unfurls nothing and blocks nothing else of the source. A sync turn's writes apply it
+from the turn's gate (`Gate.unfurl`), a worker's put and put batch from the controls the
+turn reads once for its secret policy; a put batch unfurls the entries it is about to
+write under one deadline for the call, and an entry whose fetches would end past it
+answers `not_attempted` with every entry after it. A put of text, of an original or of a
+transcript, and the media job that writes the transcript of a worker's audio or video
+original, quote through the one copy write (`source_worker_turns.write_copy`), which
+leaves alone the links in the passages an extracted file hid. A put that writes an
+original's copy again under a new title or tags sends the item's own text, the part
+before the pages, and quotes its links again as a text put's are. Every path checks the
+item's own text first: a sync turn runs the keep-out over it before any fetch, and under
+a `refuse` policy the screen too when it links to a listed host, as a worker's put
+screens and keeps out the upload first, so an item kept out or refused fetches nothing.
+A link on a listed host that the screen would edit is never fetched, nor named by a
+section.
+
+Each quoted page is appended after the item's text, so the item's hidden passages, turn
+map and description keep their offsets. The write records the sections in the row's
+`documents.unfurl_json`: `item_sha256`, the hash of the item's own title and text that
+the writer's unchanged check compares, as the screen left them for a worker's put and as
+converted for a sync turn, whose reconversion check reads the text before any screen;
+`content_sha256`, the hash of the stored text the ranges are over; `row_sha256`, the row's
+`content_sha256` column when it was written; each section's URL, read time and range; and
+the links skipped by outcome. The secret screen reads the whole text again, under the
+source's policy with `refuse` masking (`screening.masking_policy`): the item's own text
+has already passed the policy as it stands, and a value in a page the item's author did
+not write keeps no item out. The ranges are moved through the screen's edits. The item's
+original (a converted file's bytes) is dropped only when the screen of the item's own
+text changed it (`screening.quoted`): the original holds no page, so a value masked or
+held, or a link unsigned, in a page keeps it, and a stored copy's original is carried
+over. A person erasure's keep-out reads each page as fetched, before any screen, on every
+path (`Suppressor.held_pages`): a page that writes a form of a person an entry erased the
+document whole for is not quoted and counts `failed`, and the item, whose own text the
+keep-out read first, is written without it. The pages are read against the entries that
+check read, so they cost no read of their own. A page is text the item's author did not
+write, so it keeps no item out, as a value in it refuses none, and a stored item is never
+retired for a page its link pulled in. A reader ignores a value whose `content_sha256`
+is not that of the row's text, so a value an older build carried over new text is never
+applied; a worker's unchanged check compares the upload with `item_sha256` only while
+`row_sha256` is the row's, so an item whose own text did not change is not fetched or
+written again, whatever the option says now. A source's write states the sections it appended, none when it
+quoted no page, so a copy written with the option off, or after its item dropped a link,
+keeps no page its item no longer quotes. A rewrite of the same text (a reindex, a
+rechunk, a resend) keeps the sections, and a held value's release or purge moves them
+through its edits. A person's edit, which comes with no edit map, is read as one change
+between the longest prefix and suffix the two texts share, so edits in several places
+are one change from the first to the last: a section before it is kept, and one after it
+moves by the change in length. A section the change reaches into keeps its start when
+that is before the change, else starts where its header line now stands, and is dropped
+when its header is gone; the section before a dropped one, when it runs through the
+change, takes in what is left of it. With no such section, what is left of a dropped one
+after the change stays a section of that page: the text the two share at their ends
+cannot tell a page's rest from text the writer's new text happens to end with, so the
+doubt keeps it external and its links leads. A section is then kept only while the text
+still names its page, by its header line or by a link in the item's own text before the
+first section (`Sections.named`): a block an edit left under its header stays external
+whatever became of the link, and the rest of a page whose header and link are both gone
+is the writer's text. A speaker erasure, a retention cut and an attribution opt-out
+rewrite the turns with the sections moved the same way (`speaker_text.remove_turns`),
+and cut the block of each page whose link only the removed turns stated, its header line
+and URL with it (`unfurl.rewritten`): the link a person wrote and the page it pulled in
+go with their words. A page the item's own text no longer linked before the rewrite, a
+block an edit left under its header, is no removed turn's and stays. The sections kept
+record no `item_sha256`, since the item's own text is no longer the one they were quoted
+for. An instance import carries them with the row.
+
+The chunker cuts at every section edge (`hidden_text.row_ranges` holds them), so a chunk
+is wholly inside one section or outside all: a chunk inside one is stored with
+`source_class: external` and the page's URL and read time in its metadata. The parse
+record, the anchors and the headings see the sections blanked. The derive runs the
+source's contributors over the text a read serves of the item with the sections
+blanked, and block rules over the stored text with them blanked. The two contributors
+that read references in the text, the stated URLs and the reference extractors, also
+read the sections alone, with no tags or metadata: a link found there is a lead, never
+strong, and one the item's own text states keeps the item's; the sections' aliases are
+dropped.
+
 ### Source media jobs
 
 A recording source with `transcribe: true` and a Drive source whose `include` names
@@ -6751,6 +6835,10 @@ and pins this section's N-1 behaviour with a test that runs today's `check`, `ro
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS`           | 10          | days a Slack token may stay revoked before its source's copies are deleted for good; 1 to 14                                                                                                                     |
 | `LOOM_KNOWLEDGE_REVALIDATE_ITEMS_PER_PASS`           | 1000        | copies one [revalidation pass](#revalidation) hands its kind's revalidator; 0 turns the pass off                                                                                                                 |
 | `LOOM_KNOWLEDGE_REVALIDATE_AGE_DAYS`                 | 7           | days after its last check or write before the revalidation pass re-reads a copy                                                                                                                                  |
+| `LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX`           | 3           | links one item's text may have quoted; 0 turns unfurl off for every source                                                                                                                                       |
+| `LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S`                    | 10          | seconds the fetches of one item may take together                                                                                                                                                                |
+| `LOOM_KNOWLEDGE_UNFURL_MAX_CHARS`                    | 10000       | characters kept from one quoted page                                                                                                                                                                             |
+| `LOOM_KNOWLEDGE_UNFURL_PRIVATE_HOSTS`                | unset       | hosts unfurl may reach on a private address and over http                                                                                                                                                        |
 | `LOOM_CONNECT_GDRIVE_CLIENT_ID`, `_SECRET`           | unset       | the shared-folder store's OAuth client; unset, those connections are off                                                                                                                                         |
 | `LOOM_CONNECT_NOTION_CLIENT_ID`, `_SECRET`           | unset       | the page store's public integration                                                                                                                                                                              |
 | `LOOM_CONNECT_LINEAR_CLIENT_ID`, `_SECRET`           | unset       | the project tracker's OAuth application                                                                                                                                                                          |

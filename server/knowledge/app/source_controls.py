@@ -548,6 +548,7 @@ class GovernanceView:
     # An assigned source's first-run window; None reads every item, and on every other
     # source, whose entry keeps its own (a Slack source's, from its channels' read).
     backfill_days: int | None = None
+    unfurl_json: str = ""  # the unfurl option as stored, raw; '' when unreadable
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set; `backfill_days` only when a window is
@@ -744,6 +745,7 @@ def _view(
             else None
         ),
         backfill_days=controls.backfill_days,
+        unfurl_json=controls.unfurl_json,
     )
 
 

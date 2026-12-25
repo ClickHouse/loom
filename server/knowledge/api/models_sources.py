@@ -105,8 +105,9 @@ from server.knowledge.domain.sources import (
     PRIVATE_CHANNEL_ID_RE,
     READS_AS_MAX_PRINCIPALS,
 )
+from server.knowledge.domain.unfurl import KEY_PATTERN_CHARS, KEY_PATTERNS_MAX, UNFURL_HOSTS_MAX
 from server.operations.arguments import PerItemInput
-from server.operations.base import CREDENTIAL, LEDGER_HIDDEN
+from server.operations.base import CREDENTIAL, LEDGER_HIDDEN, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
 from server.settings.catalog import UNRESOLVED_SAMPLES_CEILING
 
@@ -1799,6 +1800,20 @@ class KnowledgeSourceSync(BaseModel):
         description="When the source's first complete listing ended, ISO UTC: set once and "
         "never changed; empty until then.",
     )
+    last_hint_at: str = Field(
+        default="",
+        description="When a change notification (set up with "
+        "`knowledge.source.push_configure`) last recorded a sync request for the source, "
+        "ISO UTC. Answered to a namespace admin alone; empty for anyone else, and when none "
+        "has.",
+    )
+    hint_share: float | None = Field(
+        default=None,
+        description="Since a notification first requested a sync pass: of the documents "
+        "that notifications' passes and scheduled passes wrote, the share that "
+        "notifications' passes wrote, 0 to 1. Answered to a namespace admin alone; null for "
+        "anyone else, and until one of them wrote a document.",
+    )
     absent_held: int = Field(
         default=0,
         description="Only for a source assigned to a worker subject: how many copies its "
@@ -2238,6 +2253,16 @@ class KnowledgeSourceSync(BaseModel):
         description="The last 20 machine blocks the last sync pass's derives ignored, "
         "oldest first. Empty when none was, and for a source whose copies are in a mirror.",
     )
+    unfurl: dict[str, int] | None = Field(
+        default=None,
+        description="The links in the items the last sync pass wrote, by outcome: fetched "
+        "(quoted after the item's text), capability_url (it may carry a key: never "
+        "requested), not_allowlisted (its host is not on the source's unfurl list or the "
+        "outbound allowlist refuses it, or it is not https), over_limit (past the per-item "
+        "limit) and failed (the host did not answer with a page to quote, its breaker is "
+        "open, the pass's time for unreachable hosts ran out, or a person erasure keeps "
+        "the page out). Null when the pass unfurled none.",
+    )
     # Files not written because a live document at their address is another writer's
     # or another source's.
     skipped: int = 0
@@ -2373,6 +2398,11 @@ class KnowledgeSourceSync(BaseModel):
         description="Only for a source assigned to a worker subject with identity_stream on: "
         "its identity turns, which read its users and groups; null for every other source.",
     )
+
+    @model_serializer(mode="wrap")
+    def _omit_unfurl(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # A source that unfurled nothing answers no key.
+        return omit_none(handler(self), ("unfurl",))
 
 
 class KnowledgeSourceAccessRule(BaseModel):
@@ -3505,6 +3535,48 @@ class KnowledgeSourceGroupEvidenceShown(BaseModel):
     identity_read_at: str = ""
 
 
+_UnfurlHost = Annotated[str, Field(min_length=1, max_length=253, pattern=r"^[A-Za-z0-9.\-\[\]:]+$")]
+_KeyPattern = Annotated[str, Field(min_length=1, max_length=KEY_PATTERN_CHARS)]
+
+
+class UnfurlInput(ClosedModel):
+    """A source's unfurl option, whole: an update replaces the stored one."""
+
+    hosts: list[_UnfurlHost] = Field(
+        max_length=UNFURL_HOSTS_MAX,
+        description="The hosts whose pages a link in this source's items is quoted from: "
+        "exact host names or IP literals, with no scheme, port, path or wildcard; under "
+        "outbound_hosts_mode=enforce, each on the deployment's outbound host allowlist. [] "
+        "turns unfurl off.",
+    )
+    per_item: int | None = Field(
+        default=None,
+        ge=0,
+        le=20,
+        description="Links quoted per item; null takes LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX, "
+        "and a value above it is refused.",
+    )
+    timeout_s: int | None = Field(
+        default=None,
+        ge=1,
+        le=30,
+        description="Seconds the fetches of one item may take together; null takes "
+        "LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S, and a value above it is refused.",
+    )
+    max_chars: int | None = Field(
+        default=None,
+        ge=1_000,
+        le=100_000,
+        description="Characters kept per quoted page; null takes LOOM_KNOWLEDGE_UNFURL_MAX_CHARS, "
+        "and a value above it is refused.",
+    )
+    key_patterns: list[_KeyPattern] = Field(
+        default_factory=list,
+        max_length=KEY_PATTERNS_MAX,
+        description="RE2 patterns: a link one matches may carry a key, and is never requested.",
+    )
+
+
 class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     """Add items to a registered document source or remove them, change a gdrive
     source's file kinds, turn a shared source's decision mining on or off
@@ -3836,6 +3908,15 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
     tier_override_reason: str | None = Field(
         None, min_length=1, max_length=REASON_CHARS, description=_TIER_OVERRIDE_REASON
     )
+    unfurl: UnfurlInput | None = Field(
+        None,
+        json_schema_extra=MCP_HIDDEN,
+        description="Namespace admins only, sent with no other change, on a source Loom syncs "
+        "into its namespace or one assigned to a worker: quote the pages that links in the "
+        "source's items point to, from the listed hosts only, after each item's text, as "
+        "external text. Replaces the stored option whole; hosts [] turns it off; null leaves "
+        "it as stored. Applies to each item the next time it changes.",
+    )
 
 
 # Why a user target the source already maps admits nothing: Loom knows it as a person
@@ -4131,6 +4212,56 @@ class SourceDecisions(BaseModel):
     frozen: int = 0
 
 
+class UnfurlStoredView(BaseModel):
+    """A source's unfurl option as stored, so an edit starts from it."""
+
+    hosts: list[str]
+    # Null: the limit takes its setting.
+    per_item: int | None = None
+    timeout_s: int | None = None
+    max_chars: int | None = None
+    key_patterns: list[str] = Field(default_factory=list)
+
+
+class UnfurlLimitsView(BaseModel):
+    """This deployment's unfurl settings: the most a source may set."""
+
+    per_item: int = Field(description="LOOM_KNOWLEDGE_UNFURL_LINKS_PER_ITEM_MAX.")
+    timeout_s: int = Field(description="LOOM_KNOWLEDGE_UNFURL_TIMEOUT_S.")
+    max_chars: int = Field(description="LOOM_KNOWLEDGE_UNFURL_MAX_CHARS.")
+
+
+class UnfurlView(BaseModel):
+    """A source's unfurl option as its writes apply it now."""
+
+    hosts: list[str] = Field(description="The hosts whose pages the source's items quote.")
+    per_item: int = Field(
+        description="Links quoted per item, as in force (the lower of the source's and the "
+        "setting); 0 when `active` is false."
+    )
+    timeout_s: int = Field(description="Seconds one item's fetches may take, as in force.")
+    max_chars: int = Field(description="Characters kept per quoted page, as in force.")
+    key_pattern_count: int = Field(
+        description="How many key patterns the source holds; their text is a namespace admin's."
+    )
+    limits: UnfurlLimitsView
+    readable: bool = Field(
+        default=True,
+        description="False when the stored option cannot be read: nothing is unfurled until "
+        "an admin saves it again.",
+    )
+    active: bool = Field(
+        default=True,
+        description="False when the per-item limit in force is 0 (the source's or the "
+        "setting's), so nothing is unfurled although hosts are set.",
+    )
+    stored: UnfurlStoredView | None = Field(
+        default=None,
+        description="The option as stored, nulls taking their setting; namespace admins only, "
+        "null for anyone else and for an unreadable option.",
+    )
+
+
 class KnowledgeSourceInspectOutput(AudienceEcho):
     # The source's name.
     name: str
@@ -4410,10 +4541,15 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
     tier: str | None = Field(default=None, description=_TIER)
     tier_check: TierCheckView | None = Field(default=None, description=_TIER_CHECK)
+    unfurl: UnfurlView | None = Field(
+        default=None,
+        description="The source's unfurl option, for a source that takes one: the hosts whose "
+        "pages its items quote and the limits in force; absent when none is stored.",
+    )
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return omit_none(handler(self), _OMITTED)
+        return omit_none(handler(self), (*_OMITTED, "unfurl"))
 
 
 class KnowledgeSourceCheckInput(PerItemInput, AudienceInput):

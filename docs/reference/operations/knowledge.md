@@ -791,6 +791,7 @@ Fetch a single document by source_uri, or a `catalog://` catalogue card, or seve
 | `hidden_note` | `str` | The sentence saying so; '' when nothing was left out. |
 | `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
 | `bidi_controls` | `int` | The bidirectional control characters `content` holds, kept as written: they can make text read in another order than it is stored. |
+| `unfurled` | `Unfurled \| None` | The pages its source's write quoted after the item's text from links to the hosts its admin listed, and the links it did not quote; absent when the write neither quoted nor skipped a link, and `sections` empty when it skipped every one. |
 | `machine_omitted` | `int` | With machine_authored `exclude`: the turns bots or agents wrote left out of `content`, or 1 when one of them wrote the whole document. |
 | `discussion` | `DiscussionDocument \| None` | The document's meeting or chat fields: kind, topic, participants, links, time precision and, with include_turns, a page of turns; null for any other document, on a read at a past time, and when its turn map could not be read on a read… |
 | `truncated` | `bool` | True when the reply holds part of the span asked for: `cut` says where it stopped. |
@@ -2111,6 +2112,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `derivation` | `KnowledgeSourceDerivation \| None` | The re-derivation of the source's stored items after a profile change: its state and profile version, and where the source's other sync counts are shown its done, total and unprocessed counts; null for a worker source, before every live… |
 | `tier` | `str \| None` | The source's environment tier as stored (production, staging or development); absent when it takes the deployment's. |
 | `tier_check` | `TierCheckView \| None` | The source's tier against this deployment's: unchecked (the deployment sets no tier), inherited, match, override (a namespace admin recorded an override for this pair of tiers, its reason shown to namespace admins only) or mismatch (the… |
+| `unfurl` | `UnfurlView \| None` | The source's unfurl option, for a source that takes one: the hosts whose pages its items quote and the limits in force; absent when none is stored. |
 
 ## `knowledge.source.list`
 
@@ -2234,6 +2236,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `namespace` | `str` | required | The source's namespace. |
 | `name` | `str` | required | The registered source name. |
 | `enabled` | `bool` | `True` | Enable a fresh setup; false disables push. |
+| `scheme` | `Literal['provider', 'standard_webhooks']` | `'provider'` | How deliveries are signed: `provider`, the provider's own scheme (gdrive, linear, notion), or `standard_webhooks` (github, linear, recording, slack); default provider. |
 | `agent` | `str` | `'-'` | The configuring agent, default '-'. |
 | `user_id` | `str` | `'-'` | The configuring user, default '-'. |
 | `session_id` | `str` | `'-'` | The configuring session, default '-'. |
@@ -2243,6 +2246,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `enabled` | `bool` |  |
 | `status` | `str` |  |
 | `provider` | `str` |  |
+| `scheme` | `str` | How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. |
 | `generation` | `str` |  |
 | `callback_url` | `str` |  |
 | `provider_id` | `str` |  |
@@ -2251,6 +2255,7 @@ Enable provider sync hints for an existing source, or disable its setup.
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
 | `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
+| `hint_share` | `float \| None` | Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes wrote, 0 to 1. |
 
 ## `knowledge.source.push_confirm`
 
@@ -2265,13 +2270,14 @@ Activate the exact pending setup.
 | `name` | `str` | required | The registered source name. |
 | `generation` | `str` | required | The pending setup generation. |
 | `challenge_fingerprint` | `str` | `''` | The inspected Notion challenge's SHA-256 fingerprint; empty for Linear. |
-| `signing_secret` | `str` | `''` | The Linear webhook signing secret; empty for Notion. |
+| `signing_secret` | `str` | `''` | The Linear webhook signing secret, or the `whsec_` secret of a Standard Webhooks setup; empty for Notion. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `enabled` | `bool` |  |
 | `status` | `str` |  |
 | `provider` | `str` |  |
+| `scheme` | `str` | How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. |
 | `generation` | `str` |  |
 | `callback_url` | `str` |  |
 | `provider_id` | `str` |  |
@@ -2280,6 +2286,7 @@ Activate the exact pending setup.
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
 | `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
+| `hint_share` | `float \| None` | Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes wrote, 0 to 1. |
 
 ## `knowledge.source.push_status`
 
@@ -2299,6 +2306,7 @@ Read push setup as a namespace admin.
 | `enabled` | `bool` |  |
 | `status` | `str` |  |
 | `provider` | `str` |  |
+| `scheme` | `str` | How the setup's deliveries are signed: `provider` (the provider's own scheme) or `standard_webhooks`; empty when the source holds no setup. |
 | `generation` | `str` |  |
 | `callback_url` | `str` |  |
 | `provider_id` | `str` |  |
@@ -2307,6 +2315,7 @@ Read push setup as a namespace admin.
 | `channels` | `int` |  |
 | `expires_at` | `float` |  |
 | `last_delivery_at` | `str` | When a verified change notification last recorded a sync request for this source, ISO UTC; a notification that joined a waiting request does not move it; empty when none has. |
+| `hint_share` | `float \| None` | Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes wrote, 0 to 1. |
 
 ## `knowledge.source.remove`
 
@@ -2510,6 +2519,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `derivation` | `Literal['cancel', 'resume'] \| None` | `None` | Cancel the re-derivation of the source's stored items that a profile apply started, or resume a cancelled one; a namespace admin's, sent with no other change. |
 | `tier` | `Literal['', 'production', 'staging', 'development'] \| None` | `None` | Namespace admins only, sent with no other change: the source's environment tier, '' to take the deployment's; null leaves it as stored. |
 | `tier_override_reason` | `str \| None` | `None` | Namespace admins only, a person: why a source of another tier than this deployment's belongs here, 1-500 characters, recorded with who gave it and when; used only when the tiers differ. |
+| `unfurl` | `UnfurlInput \| None` | `None` | Namespace admins only, sent with no other change, on a source Loom syncs into its namespace or one assigned to a worker: quote the pages that links in the source's items point to, from the listed hosts only, after each item's text, as… |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
