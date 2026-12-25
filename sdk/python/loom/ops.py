@@ -9061,6 +9061,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
     "knowledge.vector_search_status": {"vector_class": "", "reply_offset": ""},
+    "live.source.add": {
+        "tier": "tier_check",
+        "tier_override_reason": "tier_check",
+        "audience": "audience",
+    },
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
@@ -9329,7 +9334,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "learnings.list": {"reply_offset": "", "audience": "audience"},
     "learnings.quality": {"reply_offset": ""},
     "live.query": {"audience": "audience"},
-    "live.source.add": {"audience": "audience"},
     "live.source.approve": {"audience": "audience"},
     "live.source.check": {"audience": "audience"},
     "live.source.list": {"reply_offset": "", "audience": "audience"},
@@ -22604,6 +22608,7 @@ class CatalogCard(TypedDict, total=False):
     live: NotRequired[Optional["LiveCardView"]]
     composite: NotRequired[Optional["CompositeCardView"]]
     mode_advice: NotRequired[Optional["ModeAdvice"]]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     continued: NotRequired[bool]
 
 
@@ -22820,6 +22825,21 @@ class ModeMove(TypedDict, total=False):
     reasons: NotRequired[list[str]]
     signals: NotRequired[Optional[dict[str, float]]]
     applicable: NotRequired[bool]
+
+
+class KnowledgeSourceProgress(TypedDict, total=False):
+    "The source's current listing: a full one while it backfills. Its documents and"
+
+    engine: Required[str]
+    scope: NotRequired[Literal["all", "admitted"]]
+    pages_listed: NotRequired[Optional[int]]
+    documents_done: NotRequired[Optional[int]]
+    documents_total_estimate: NotRequired[Optional[int]]
+    rate_per_hour: NotRequired[Optional[int]]
+    items_done: NotRequired[Optional[int]]
+    items_total: NotRequired[Optional[int]]
+    listing_started_at: NotRequired[str]
+    listing_ended_at: NotRequired[str]
 
 
 class PushedSet(TypedDict, total=False):
@@ -28525,6 +28545,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
+    last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
@@ -28546,6 +28568,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     verified_at: NotRequired[str]
     copies_expired_at: NotRequired[str]
     last_full_at: NotRequired[str]
+    first_full_at: NotRequired[str]
     absent_held: NotRequired[int]
     copies: NotRequired[int]
     silent: NotRequired[bool]
@@ -28985,6 +29008,23 @@ class KnowledgeSourceTableContract(TypedDict, total=False):
     kit_detail: NotRequired[str]
 
 
+class KnowledgeSourcePass(TypedDict, total=False):
+    "One pass of the source that ended ok: its counts are documents."
+
+    engine: Required[str]
+    pass_id: Required[str]
+    trigger: Required[str]
+    full: Required[bool]
+    started_at: Required[str]
+    ended_at: Required[str]
+    listed: NotRequired[int]
+    written: NotRequired[int]
+    unchanged: NotRequired[int]
+    retired: NotRequired[int]
+    failed: NotRequired[int]
+    withheld: NotRequired[int]
+
+
 class KnowledgeSourceDerivation(TypedDict, total=False):
     "The source's re-derivation of its stored items: current, a backfill after a"
 
@@ -29109,6 +29149,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     contract: NotRequired[Optional["ContractView"]]
     table_contract: NotRequired[Optional["KnowledgeSourceTableContract"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    progress: NotRequired[Optional["KnowledgeSourceProgress"]]
+    last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
     access_missing: NotRequired[Optional[int]]
     access_stale: NotRequired[Optional[int]]
     withheld_n1: NotRequired[Optional[int]]
@@ -30162,6 +30204,7 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
+    total_estimate: NotRequired[Optional[int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -30201,6 +30244,8 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     links_refused: NotRequired[dict[str, int]]
     links_capped: NotRequired[int]
     facets_dropped: NotRequired[int]
+    pages: NotRequired[Optional[int]]
+    passed: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceWorkerObservation(TypedDict, total=False):
@@ -30338,6 +30383,7 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     held: NotRequired[bool]
     failed_reasons: NotRequired[dict[str, int]]
     dropped_elements: NotRequired[dict[str, int]]
+    total_estimate: NotRequired[Optional[int]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -32348,6 +32394,8 @@ class LiveSourceAddInput(TypedDict, total=False):
     profile_digest: NotRequired[Optional[str]]
     account_profile_digest: NotRequired[Optional[str]]
     placement_values: NotRequired[Optional[list[str]]]
+    tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32410,6 +32458,8 @@ class LiveSourceAddBody(TypedDict, total=False):
     profile_digest: NotRequired[Optional[str]]
     account_profile_digest: NotRequired[Optional[str]]
     placement_values: NotRequired[Optional[list[str]]]
+    tier: NotRequired[Optional[Literal["", "production", "staging", "development"]]]
+    tier_override_reason: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -32431,6 +32481,8 @@ class LiveSourceRow(TypedDict, total=False):
     pending_spec: NotRequired[str]
     operations: NotRequired[list["LiveOperationCard"]]
     ad_hoc_sql: NotRequired[bool]
+    tier: NotRequired[Optional[str]]
+    tier_check: NotRequired[Optional["TierCheckView"]]
     checks: NotRequired[Optional[list["LiveCheckItem"]]]
     host: NotRequired[Optional[str]]
     login: NotRequired[Optional[str]]
@@ -32457,6 +32509,7 @@ class LiveSourceRow(TypedDict, total=False):
     outcomes_24h: NotRequired[Optional[dict[str, int]]]
     org_cap: NotRequired[Optional[int]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    catalogues: NotRequired[list["LiveCatalogueState"]]
 
 
 class LiveOperationCard(TypedDict, total=False):
@@ -32543,6 +32596,7 @@ class LiveSpecDiff(TypedDict, total=False):
     removed: NotRequired[list[str]]
     changes: NotRequired[list["LiveOpChange"]]
     header: NotRequired[Optional["LiveHeaderChange"]]
+    catalogue_changes: NotRequired[list["LiveCatalogueChange"]]
 
 
 class LiveOpChange(TypedDict, total=False):
@@ -32562,6 +32616,52 @@ class LiveHeaderChange(TypedDict, total=False):
     fields: NotRequired[list[str]]
     before: NotRequired[dict[str, Any]]
     after: NotRequired[dict[str, Any]]
+
+
+class LiveCatalogueChange(TypedDict, total=False):
+    "One catalogue a spec declares differently from the active spec."
+
+    operation: Required[str]
+    change: Required[Literal["added", "changed", "removed"]]
+    fields: NotRequired[list[str]]
+    before: NotRequired[Optional[dict[str, Any]]]
+    after: NotRequired[Optional[dict[str, Any]]]
+
+
+class LiveCatalogueState(TypedDict, total=False):
+    "One entity catalogue of a live source. The fields after `failures` are a namespace"
+
+    operation: Required[str]
+    entity_kind: Required[str]
+    state: NotRequired[str]
+    rows: NotRequired[int]
+    last_accepted_at: NotRequired[str]
+    last_run_at: NotRequired[str]
+    failures: NotRequired[int]
+    partitions: NotRequired[list["LiveCataloguePartition"]]
+    last_error: NotRequired[str]
+    last_error_text: NotRequired[str]
+    dropped: NotRequired[dict[str, int]]
+    columns: NotRequired[Optional["CatalogueColumns"]]
+    partition_column: NotRequired[str]
+
+
+class LiveCataloguePartition(TypedDict, total=False):
+    "One partition's count the last accepted run left."
+
+    name: Required[str]
+    rows: Required[int]
+    accepted_at: Required[str]
+
+
+class CatalogueColumns(TypedDict, total=False):
+    "Which column of the operation's answer holds each part of a record."
+
+    key: Required[str]
+    names: NotRequired[list[str]]
+    aliases: NotRequired[list[str]]
+    match_keys: NotRequired[dict[str, Any]]
+    attributes: NotRequired[dict[str, Any]]
 
 
 class LiveSourceApproveInput(TypedDict, total=False):
@@ -32722,6 +32822,7 @@ class LiveSourceSetSpecOutput(TypedDict, total=False):
     removed: NotRequired[list[str]]
     changes: NotRequired[list["LiveOpChange"]]
     header: NotRequired[Optional["LiveHeaderChange"]]
+    catalogue_changes: NotRequired[list["LiveCatalogueChange"]]
     hosts_added: NotRequired[list[str]]
 
 
@@ -35889,6 +35990,8 @@ class MemoryGetByIdBody(TypedDict, total=False):
 
 
 class MemoryGetByIdOutput(TypedDict, total=False):
+    version: NotRequired[Optional[int]]
+    version_text: NotRequired[Optional[str]]
     audience: NotRequired[Optional[str]]
     kind_state: NotRequired[Optional["KindState"]]
     origin: NotRequired[Optional[Literal["meeting", "chat", "document", "recorded"]]]
@@ -35932,7 +36035,6 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     memory_type: NotRequired[Optional[str]]
     value: NotRequired[Union[dict[str, Any], list[Any], str, int, float, bool, None]]
     confidence: NotRequired[Optional[float]]
-    version: NotRequired[Optional[int]]
     created_at: NotRequired[Optional[str]]
     expires_at: NotRequired[Optional[str]]
     valid_at: NotRequired[Optional[str]]
@@ -37628,7 +37730,14 @@ class MemoryProposalDecideInput(TypedDict, total=False):
     memory_keys: Required[list[str]]
     decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
+    approved_rows: NotRequired[dict[str, "ReviewedProposal"]]
     reason: NotRequired[str]
+
+
+class ReviewedProposal(TypedDict, total=False):
+    memory_id: Required[str]
+    version: Required[Union[int, str]]
+    content_sha256: Required[str]
 
 
 class MemoryProposalDecideBody(TypedDict, total=False):
@@ -37637,6 +37746,7 @@ class MemoryProposalDecideBody(TypedDict, total=False):
     memory_keys: Required[list[str]]
     decision: Required[Literal["accept", "reject", "reopen"]]
     approved_sha256: NotRequired[dict[str, str]]
+    approved_rows: NotRequired[dict[str, "ReviewedProposal"]]
     reason: NotRequired[str]
 
 
@@ -37652,6 +37762,7 @@ class MemoryProposalDecision(TypedDict, total=False):
     reason: NotRequired[str]
     code: NotRequired[str]
     memory_id: NotRequired[str]
+    version_text: NotRequired[str]
     self_accepted: NotRequired[bool]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
 
@@ -37733,6 +37844,7 @@ class MemoryProposalsOutput(TypedDict, total=False):
 class MemoryProposal(TypedDict, total=False):
     memory_key: Required[str]
     memory_id: Required[str]
+    version_text: NotRequired[str]
     content_sha256: NotRequired[str]
     agent: NotRequired[str]
     actor: NotRequired[str]
@@ -39553,6 +39665,7 @@ class MemoryTouchInput(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     ttl_seconds: NotRequired[Optional[int]]
     clear_expiry: NotRequired[bool]
+    clear_expiry_at_version: NotRequired[Union[int, str, None]]
     on_expire: NotRequired[Literal["", "tombstone", "demote", "anonymize"]]
     expire_reason: NotRequired[str]
 
@@ -39570,13 +39683,15 @@ class MemoryTouchBody(TypedDict, total=False):
     memory_keys: NotRequired[list[str]]
     ttl_seconds: NotRequired[Optional[int]]
     clear_expiry: NotRequired[bool]
+    clear_expiry_at_version: NotRequired[Union[int, str, None]]
     on_expire: NotRequired[Literal["", "tombstone", "demote", "anonymize"]]
     expire_reason: NotRequired[str]
 
 
 class MemoryTouchOutput(TypedDict, total=False):
-    touched: Required[bool]
     version: NotRequired[Optional[int]]
+    version_text: NotRequired[Optional[str]]
+    touched: Required[bool]
     expires_at: NotRequired[Optional[str]]
     results: NotRequired[list["MemoryTouchResult"]]
     touched_count: NotRequired[int]
@@ -39584,9 +39699,10 @@ class MemoryTouchOutput(TypedDict, total=False):
 
 
 class MemoryTouchResult(TypedDict, total=False):
+    version: NotRequired[Optional[int]]
+    version_text: NotRequired[Optional[str]]
     memory_key: Required[str]
     touched: Required[bool]
-    version: NotRequired[Optional[int]]
     expires_at: NotRequired[Optional[str]]
 
 
@@ -41204,6 +41320,7 @@ class EntitySpec(TypedDict, total=False):
     tie_rule: NotRequired["TieRule"]
     suggest_min_score: NotRequired[float]
     person: NotRequired[bool]
+    live: NotRequired[Optional["LiveBinding"]]
 
 
 class MatchKeySpec(TypedDict, total=False):
@@ -41214,6 +41331,14 @@ class MatchKeySpec(TypedDict, total=False):
 class TieRule(TypedDict, total=False):
     context: NotRequired[Optional[str]]
     window_s: NotRequired[int]
+
+
+class LiveBinding(TypedDict, total=False):
+    "The approved live operation that reads a record's current state, called with the"
+
+    registration: Required[str]
+    operation: Required[str]
+    key_param: Required[str]
 
 
 class OntologyDerivedRule(TypedDict, total=False):

@@ -567,6 +567,15 @@ $ loom call memory.set org=dev namespace=local agent=coder memory_key=sprint-cac
 `memory.touch` changes the expiry of a row that is already stored, without a new value.
 `clear_expiry=true` on `memory.set` drops a live expiry.
 
+To undo only the timer you reviewed, call `memory.touch` with the same identity, one
+`memory_key` and `clear_expiry_at_version`. Use the version the write returned, as an
+integer or its decimal text. For a client that rounds large numbers, copy
+`version_text` from the `memory.touch` reply or the touched key in `results`.
+Leave out the other expiry fields. A changed or missing row at the read gives 409.
+A concurrent change during the write can give 503 `ADMISSION_CONTENDED`. Neither
+clears the timer. A server that does not recognize the field refuses the call
+because it has no expiry to set or clear.
+
 ## Undecided, or only for this session or branch
 
 A save is a decided fact that applies everywhere. Two fields of `memory.set`, `memory.pin`
@@ -1113,9 +1122,22 @@ only verified memories leaves it out. Any other proposal answers that writer
 `not_writer`, and in a namespace that is not its own a writer's call is refused whole
 with 403. Every keep of a session memory in a namespace that is the decider's own, an
 administrator's included, drops the `decision:proposed` tag and adds the user to the
-row's `source_role` tags, so the row reads as decided. Every decision supplies
-`approved_sha256`, a map from each key to the `content_sha256` of the text the reviewer
-read. A missing hash or changed content leaves that key undecided. The approved revision
+row's `source_role` tags, so the row reads as decided. Send `approved_sha256` to map
+each key to the `content_sha256` of the text the reviewer read. A missing hash or
+changed content leaves that key undecided.
+
+For a saved plan, send `approved_rows` instead. Map every key to the `memory_id`,
+`version` and `content_sha256` of the full read. Compare the decimal `version_text`
+from `memory.get_by_id` with the listing's `version_text`. Pass that same string in
+`version` to avoid rounding a nanosecond version. Structured data can have a
+different hash in the listing because the full read omits null fields. Send the
+hash you reviewed with the full value. The version can be decimal text. A change to
+the row or its version leaves the key undecided even if the text still matches.
+The usual permissions, hash checks and rules for ambiguous keys still apply.
+Use `results[].version_text` to identify the version that a decision wrote. An older
+server sees no approved hashes and leaves the proposals alone.
+
+The approved revision
 records the reviewer's identity and content hash. Pending review survives rejection,
 metadata changes, tombstones and snapshot restoration; ordinary writes cannot activate it.
 A rejected proposal's pending link and kind suggestions are dropped with it, and a kept

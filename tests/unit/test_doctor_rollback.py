@@ -1,7 +1,8 @@
 """`loom doctor --rollback-to`: a rollback below the label releases is refused while bot
-writers, labelled state, working-memory blocks stored in a shadow or derived rows that carry
-removals exist, and never passes on a store it could not read. The registered bots and the
-blocks come from the store that holds them, and a writer's age from ClickHouse's clock."""
+writers, labelled state, working-memory blocks stored in a shadow, derived rows that carry
+removals or rows whose label carries items exist, and never passes on a store it could not
+read. The registered bots and the blocks come from the store that holds them, and a writer's
+age from ClickHouse's clock."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from server.core.label_scope import (
     LABEL_READER_MIGRATION,
     LABELLED_BLOCKS_MIGRATION,
     LABELLED_TABLES,
+    PER_ITEM_LABEL_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
 from server.identity.app import account_admin
@@ -49,20 +51,32 @@ class FakeCH:
         defaults: int = 0,
         blocks: list[dict[str, Any]] | None = None,
         derived: int = 0,
+        per_item: int = 0,
+        item_sets: bool = False,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
         self.blocks = blocks or []
         self.shadow, self.removed, self.defaults, self.broken = shadow, removed, defaults, broken
         self.derived = derived
+        # Rows of label set 7, which carries items, in each table's shadows; label set 9
+        # carries none, and 8 carries items no row names any more.
+        self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
         self.tables: list[str] = []
         self.derived_tables: list[str] = []
         self.sent: list[str] = []
+        self.by_set: list[str] = []
 
     def __call__(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         self.sent.append(sql)
         if self.broken and self.broken in sql:
             raise ConnectionError("connection refused")
+        if "FROM loom.label_sets" in sql:
+            return [{"label_set_id": "7"}, {"label_set_id": "8"}] if self.item_sets else []
+        if "GROUP BY label_set_id" in sql:
+            self.by_set.append(sql.split("FROM ", 1)[1].split()[0])
+            assert params["suffix"] == "~derived"
+            return [{"label_set_id": "7", "n": self.per_item}, {"label_set_id": "9", "n": 5}]
         if "machine_identities" in sql:
             return self.bots
         if "agent_events" in sql:
@@ -100,24 +114,30 @@ def _bot(name: str, **cols: Any) -> dict[str, Any]:
     }
 
 
-def test_a_target_at_or_above_the_derived_release_checks_nothing_more() -> None:
-    lines = _lines(DERIVED_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], derived=1))
+def test_a_target_at_or_above_the_per_item_release_checks_nothing_more() -> None:
+    ch = FakeCH(bots=[_bot("x")], derived=1, per_item=1)
+    lines = _lines(PER_ITEM_LABEL_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
 
 
-def test_a_target_that_reads_labelled_blocks_checks_the_derived_rows_alone() -> None:
+def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_rows() -> None:
     ch = FakeCH(bots=[_bot("x")], blocks=[{**_block(1), "total": 1}])
     lines = _lines(LABELLED_BLOCKS_MIGRATION, ch)
-    assert list(lines) == ["rollback_target", "rollback_derived_state"]
+    assert list(lines) == ["rollback_target", "rollback_derived_state", "rollback_per_item_rows"]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
     # The link ends are written from the links by their view: each link counted once.
     assert sorted(ch.derived_tables) == sorted(CARRYING_DERIVED - {"loom.item_link_ends"})
 
 
-def test_a_target_that_writes_labels_checks_the_blocks_and_the_derived_rows() -> None:
+def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() -> None:
     lines = _lines(WRITE_LABELS_MIGRATION, FakeCH(bots=[_bot("x")]))
-    assert list(lines) == ["rollback_target", "rollback_labelled_blocks", "rollback_derived_state"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_labelled_blocks",
+        "rollback_derived_state",
+        "rollback_per_item_rows",
+    ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
 
@@ -212,6 +232,75 @@ def test_under_postgres_the_blocks_are_read_from_postgres(
     grade, detail = doctor_rollback._labelled_blocks_line(ch)[1:]
     assert grade == FAIL and "acme/notes/a/k001" in detail
     assert ch.sent == []  # the ClickHouse copy is never read
+
+
+def test_a_target_at_the_derived_release_checks_only_the_per_item_rows() -> None:
+    lines = _lines(DERIVED_LABEL_MIGRATION, FakeCH(bots=[_bot("x")], derived=1))
+    assert list(lines) == ["rollback_target", "rollback_per_item_rows"]
+    assert lines["rollback_per_item_rows"][0] == PASS
+
+
+@pytest.mark.parametrize("target", [BELOW, BETWEEN, PER_ITEM_LABEL_MIGRATION - 1])
+def test_below_the_per_item_release_a_row_whose_label_carries_items_fails(target: int) -> None:
+    ch = FakeCH(per_item=2)
+    grade, detail = _lines(target, ch)["rollback_per_item_rows"]
+    # Two rows in each table carry label set 7; the rows of set 9 carry no items.
+    assert grade == FAIL and detail.startswith(f"{2 * len(LABELLED_TABLES)} shadow row(s)")
+    assert f"below migration {PER_ITEM_LABEL_MIGRATION}" in detail
+    assert sorted(ch.by_set) == sorted(LABELLED_TABLES)
+
+
+def test_an_item_set_no_row_carries_passes() -> None:
+    """An item set outlives the rows that carried it: erasing those rows clears the line."""
+    assert _lines(BETWEEN, FakeCH(item_sets=True))["rollback_per_item_rows"][0] == PASS
+
+
+def test_without_a_label_set_that_carries_items_no_table_is_read() -> None:
+    ch = FakeCH()
+    assert _lines(BETWEEN, ch)["rollback_per_item_rows"][0] == PASS
+    assert ch.by_set == []
+
+
+@pytest.mark.parametrize("broken", ["FROM loom.label_sets", "GROUP BY label_set_id"])
+def test_an_unread_per_item_label_fails(broken: str) -> None:
+    ch = FakeCH(per_item=1, broken=broken)
+    grade, detail = _lines(BETWEEN, ch)["rollback_per_item_rows"]
+    assert grade == FAIL and detail.startswith("could not read")
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_under_postgres_any_label_set_that_carries_items_fails(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """ClickHouse may not yet hold a row the Postgres authority committed, so no shadow row
+    is counted there: a label set that carries items fails the line by itself."""
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    asked: list[str] = []
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked.append(sql)
+        return [{"?column?": 1}] if held else []
+
+    ch = FakeCH()
+    out = doctor_rollback.rollback_checks(DERIVED_LABEL_MIGRATION, query=ch, pg_query=twin)
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_rows"]
+    assert asked == [doctor_rollback._PG_ITEM_LABEL_SET] and ch.by_set == []
+    if held:
+        assert grade == FAIL and detail.startswith("label sets carry per-item entries")
+        assert f"below migration {PER_ITEM_LABEL_MIGRATION}" in detail
+    else:
+        assert grade == PASS
+
+
+def test_under_postgres_an_unread_twin_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+
+    def twin(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("connection refused")
+
+    out = doctor_rollback.rollback_checks(DERIVED_LABEL_MIGRATION, query=FakeCH(), pg_query=twin)
+    grade, detail = {n: (g, d) for n, g, d in out}["rollback_per_item_rows"]
+    assert grade == FAIL and detail.startswith("could not read")
 
 
 def test_an_idle_registered_bot_passes_and_is_named_with_its_commands() -> None:

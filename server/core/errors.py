@@ -91,16 +91,17 @@ class ValidationError(LoomServerError):
     `ref_repository_ambiguous`, `ref_not_indexed`, `ref_path_missing`, `ref_symbol_missing`
     or `ref_symbol_ambiguous`, with the ref's 1-based `index` and `text`; or, for an entity
     kind's spec (`entity`), `field_not_allowed` for one sent with another kind,
-    `kind_name_invalid` for a name no entity address holds, or the spec's first refusal
+    `kind_name_invalid` for a name no entity address holds, the spec's first refusal
     (`key_pattern_invalid`, `field_name_invalid`, `duplicate_name`, `contact_attribute`,
     `tie_context_undeclared`, `contact_needs_person_kind` or `person_needs_contact_key`)
-    with its `field` and every refusal in `refusals`; or, for a derived rule (`derived`),
-    `derived_relation_fields` for one sent with a relation field, `relation_kind_change`
-    for a rule that would replace a live stored or seed relation or the reverse,
-    `derived_path_too_long`, `first_step_optional`, `optional_before_required`,
-    `unknown_relation` or `derived_of_derived` with the path's `field`, and
-    `unknown_facet` for a `project` no source of the namespace declares, naming those
-    that are in `declared` and `declared_more`; and nothing was written.
+    with its `field` and every refusal in `refusals`, or `live_binding_invalid` with `field`
+    `entity.live` for a live binding whose operation the kind's records cannot call with
+    their key; or, for a derived rule (`derived`), `derived_relation_fields` for one sent
+    with a relation field, `relation_kind_change` for a rule that would replace a live
+    stored or seed relation or the reverse, `derived_path_too_long`, `first_step_optional`,
+    `optional_before_required`, `unknown_relation` or `derived_of_derived` with the path's
+    `field`, and `unknown_facet` for a `project` no source of the namespace declares, naming
+    those that are in `declared` and `declared_more`; and nothing was written.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
@@ -164,7 +165,10 @@ class ValidationError(LoomServerError):
     it with `reason` `tier_mismatch`, `tier` and `deployment_tier` for a source of another
     environment tier than the deployment's sent with no override reason: a namespace admin
     adds it with `tier_override_reason`, or the source takes the deployment's tier;
-    nothing was written. A tier change (`knowledge.source.update` with `tier` or
+    nothing was written. `live.source.add` answers the same for a live source, and
+    `live.source.rotate`, `.approve` and `.check` for one held for its tier, which a
+    re-add that sets its tier or records an override reason resolves first; nothing was
+    written. A tier change (`knowledge.source.update` with `tier` or
     `tier_override_reason`) sent beside another change answers `tier_alone`, with `fields`
     naming the others. `knowledge.source.update` answers it with `reason`
     `reads_as_person` and `targets` for a `reads_as` mapping that adds a person, a
@@ -270,22 +274,29 @@ class ValidationError(LoomServerError):
     sentence) for a spec that fails its checks, `attestation_missing` and `operation` for
     a mapped operation sending a POST that `attest_read_posts` does not attest only reads,
     `card_unknown` with `field` for card text that names a table the source may not read
-    or a column its table lacks, and `description_lint` with `findings` for the source's
+    or a column its table lacks, `description_lint` with `findings` for the source's
     description, a table's card text, an operation's title, description, tags or
     parameter description that instructs agents, names an operation or a `loom_` word,
-    links anywhere or holds a hidden or control character; `live.source.approve` with
-    `digest_mismatch` for a digest that is not the source's pending spec,
-    `spec_incomplete` for a pending spec whose stored rows no longer give its digest,
-    `spec_invalid` for one the source's limits no longer allow, and `check_failed` with
-    `checks` for an operation whose golden parameters do not return its declared columns;
-    both with `engine_unavailable` for an engine that serves no spec. Nothing was stored.
+    links anywhere or holds a hidden or control character, and, for a declared entity
+    catalogue, its first problem's code (`catalogue_operation_unknown`,
+    `catalogue_operation_parameters`, `catalogue_operation_audience`,
+    `catalogue_needs_service_identity`, `catalogue_kind_unknown`,
+    `catalogue_attribute_not_identity`, `catalogue_attribute_unmapped`,
+    `catalogue_match_key_unknown` or `catalogue_column_unknown`) with each problem's
+    `code` and `operation` in `problems`; `live.source.approve` with `digest_mismatch` for
+    a digest that is not the source's pending spec, `spec_incomplete` for a pending spec
+    whose stored rows no longer give its digest, `spec_invalid` for one the source's
+    limits no longer allow, and `check_failed` with `checks` for an operation whose golden
+    parameters do not return its declared columns; both with `bound_operation_audience`
+    for a spec that gives an operation an entity kind binds to an audience, and
+    `engine_unavailable` for an engine that serves no spec. Nothing was stored.
     `knowledge.composite.set` answers it with `reason` `too_many_parts` with `limit`,
-    `sent` and `setting` `knowledge_composite_max_parts`, `invalid_part` with `part` and
-    `field` (and `parts`, each refused part's errors, for a request its op's input
-    refuses), `undeclared_parameter` with `part`, `binding` and `param`, `unknown_part` or
-    `forward_reference` with `part`, `binding` and `names`, `nested_composite` with
-    `part`, and `too_many_composites` with `limit`; nothing was stored.
-    `knowledge.composite.approve` answers it with `reason` `description_lint` and
+    `sent` and `setting` `knowledge_composite_max_parts`,
+    `invalid_part` with `part` and `field` (and `parts`, each refused part's errors, for a
+    request its op's input refuses), `undeclared_parameter` with `part`, `binding` and
+    `param`, `unknown_part` or `forward_reference` with `part`, `binding` and `names`,
+    `nested_composite` with `part`, and `too_many_composites` with `limit`; nothing was
+    stored. `knowledge.composite.approve` answers it with `reason` `description_lint` and
     `findings` for a description the card lint refuses, and `too_many_composites` with
     `limit` for a superseded version that brings back a name with no pending or approved
     version while the namespace holds its limit of names; nothing changed.
@@ -2157,7 +2168,8 @@ class OverloadedError(LoomServerError):
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
     `webhook.register` with `source.erasure_notice`, a source's environment tier (a
     `knowledge.source.add` that stores a `tier`, and every `knowledge.source.update` with
-    `tier` or `tier_override_reason`), a
+    `tier` or `tier_override_reason`), a live source's environment tier or override (a
+    `live.source.add` that changes either), a
     `knowledge.ingest` of an audio or video upload, an explicit declaration of an item's
     links or aliases before every live replica runs the link writers, a `grants.create`
     that lists `field_classes`, a source profile whose facet rule gains a `field_class` or

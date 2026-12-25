@@ -26,10 +26,14 @@ import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
 import { progressText } from "../../lib/sourceColumns";
 import { derivationLine, unprocessedReasons } from "../../lib/sourceDerivation";
 import { BusyButton } from "../../components/ui/BusyButton";
-import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { SlackNotice } from "../SlackNotice";
 import { coverageControlsShown } from "./sections";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
+
+/** When the source's first and its last complete listing ended, from its sync block. */
+export const FIRST_COMPLETE = "First complete listing";
+export const LAST_COMPLETE = "Last complete listing";
 
 /** Under a Slack source's channels: what leaves Loom when Slack deletes it, and up to when
  *  Slack's deletions and edits are reflected. */
@@ -267,6 +271,16 @@ export function Coverage({
     <div className="space-y-4">
       <MetaList>
         <MetaRow label="Progress">{progressText(detail)}</MetaRow>
+        {detail.sync.first_full_at && (
+          <MetaRow label={FIRST_COMPLETE}>
+            <ListTime time={detail.sync.first_full_at} />
+          </MetaRow>
+        )}
+        {detail.sync.last_full_at && (
+          <MetaRow label={LAST_COMPLETE}>
+            <ListTime time={detail.sync.last_full_at} />
+          </MetaRow>
+        )}
       </MetaList>
       <Derivation detail={detail} />
       {admin && <LinksLastPass detail={detail} />}

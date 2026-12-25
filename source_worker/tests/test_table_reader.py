@@ -489,8 +489,11 @@ async def test_values_are_parameters_never_spliced(password: Path) -> None:
         by_kind.setdefault(kind, set()).add(statement)
         if kind != "readonly":
             assert values["item"] == item
+    # A column listing from the table's start reads the scope's count, its estimate, on
+    # its own before its first page.
+    assert table.kinds()[:2] == ["readonly", "count"]
     assert {kind: len(texts) for kind, texts in by_kind.items()} == dict.fromkeys(
-        ("readonly", "clock", "unique", "walk", "listing", "body", "marks", "held"), 1
+        ("readonly", "clock", "unique", "count", "walk", "listing", "body", "marks", "held"), 1
     )
     (walk,), (listing,), (still,) = by_kind["walk"], by_kind["listing"], by_kind["held"]
     # Every column is written with its table, so a column the profile maps is never

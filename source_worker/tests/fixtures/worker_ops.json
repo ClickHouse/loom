@@ -601,6 +601,30 @@
               "minimum": 0,
               "type": "integer"
             },
+            "pages": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
+            "passed": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "profile_refused": {
               "default": 0,
               "minimum": 0,
@@ -1271,6 +1295,19 @@
           "anyOf": [
             {
               "$ref": "#/$defs/KnowledgeSourceWorkerTableContract"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "total_estimate": {
+          "anyOf": [
+            {
+              "maximum": 1000000000000,
+              "minimum": 0,
+              "type": "integer"
             },
             {
               "type": "null"

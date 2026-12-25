@@ -300,7 +300,7 @@ class WorkerSupervisor:
                     from server.workers import governance_journal_drainer
 
                     governance_journal_drainer.forget()
-        metrics.clear_live_registrations_unsafe()
+        metrics.clear_live_registration_gauges()
         if not kept:
             metrics_gauges.clear_code_tier_sweeps()
             metrics_gauges.clear_code_paths_apply_backlog()

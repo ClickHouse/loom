@@ -204,7 +204,10 @@ async def test_a_postgres_snapshot_reads_the_namespace_and_the_shadow_it_may(
         read.append(namespace)
         return [] if after is not None else [dict(h) for h in heads[namespace]]
 
+    ceilings: list[bool] = []
+
     async def scope(org: str, targets: Any) -> LabelScope:
+        ceilings.append(label_scope.lets_in_per_item())
         return LabelScope(targets=("team",), shadows={"team~derived": shadow_sets})
 
     async def derivation_gated() -> bool:
@@ -213,12 +216,21 @@ async def test_a_postgres_snapshot_reads_the_namespace_and_the_shadow_it_may(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "live_heads_in", live_heads_in)
     monkeypatch.setattr(label_scope, "scope", scope)
-    monkeypatch.setattr(label_scope, "admits", lambda h, s: True)
+
+    def admits(h: Any, s: Any) -> bool:
+        ceilings.append(label_scope.lets_in_per_item())
+        return True
+
+    monkeypatch.setattr(label_scope, "admits", admits)
     monkeypatch.setattr(labels, "derivation_gated", derivation_gated)
     rows = await snapshot_rows.read_namespace(None, org="o", namespace="team")
     assert [r["memory_key"] for r in rows] == keys
     assert sorted(set(read)) == read_names
     assert all(r["reach_removed"] == [REMOVAL] for r in rows)
+    # A row whose label carries items is not exported, and no item is checked for one: the
+    # scope and every row are read under the `none` ceiling, as the payload carries no items.
+    assert ceilings and not any(ceilings)
+    assert label_scope.lets_in_per_item()
     gate["at"] = False
     with pytest.raises(PreconditionFailedError) as refused:
         await snapshot_rows.read_namespace(None, org="o", namespace="team")

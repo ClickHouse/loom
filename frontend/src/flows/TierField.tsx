@@ -29,6 +29,7 @@ export function TierField({
   namespace,
   deploymentTier,
   override,
+  hint = TIER_HINT,
   reasonHint = TIER_REASON_HINT,
 }: {
   /** The prefix of the controls' ids. */
@@ -46,6 +47,8 @@ export function TierField({
   deploymentTier?: string;
   /** The source's stored override: its pair of tiers needs no new reason. */
   override?: TierOverrideView | null;
+  /** The line under the select. */
+  hint?: string;
   /** The line under the reason field. */
   reasonHint?: string;
 }) {
@@ -61,7 +64,7 @@ export function TierField({
           aria-describedby={`${id}-help`}
         />
         <p id={`${id}-help`} className="mt-1 text-xs text-text-muted">
-          {TIER_HINT}
+          {hint}
         </p>
       </div>
       {needed && admin && (

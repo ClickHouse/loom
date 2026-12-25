@@ -131,6 +131,10 @@ class Registration:
     state: CheckState = "ready"
     # When every check last passed; None when none has.
     check_ok_at: datetime | None = None
+    # Its environment tier ('' takes the deployment's) and a namespace admin's override
+    # for another tier than the deployment's, as stored (`registration_tiers`).
+    tier: str = ""
+    tier_override: str = ""
 
 
 # The time a store row reads for a moment that never happened (`toDateTime64(0, 3)`).
@@ -199,6 +203,9 @@ class SourceRow:
     source_class: str
     created_at: datetime
     updated_at: datetime
+    # '' takes the deployment's tier; the override is `environment_tier.override_json`'s.
+    tier: str = ""
+    tier_override: str = ""
 
     @classmethod
     def of(cls, row: Mapping[str, Any]) -> SourceRow:
@@ -237,6 +244,8 @@ class SourceRow:
             active_spec=self.active_spec,
             state=cast(CheckState, self.check_state),
             check_ok_at=instant(self.check_ok_at),
+            tier=self.tier,
+            tier_override=self.tier_override,
         )
 
 
@@ -321,7 +330,8 @@ class Spec:
     namespace: str
     source_name: str
     operations: Mapping[str, Operation]
-    # The registration card's text and each allowed table's: {"description", "cards"}.
+    # The registration card's text and each allowed table's, {"description", "cards"}, and
+    # the entity catalogues it declares, "catalogues", only when it declares some.
     header: Mapping[str, Any] = field(default_factory=dict)
 
 

@@ -315,6 +315,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.address_aliases",  # beside loom.address_alias_owners rows, ordered by alias
         "loom.link_audit_labels",  # its own predicate: a sample, by either namespace
         "loom.run_reads",  # read back only by run key: no read serves it to the name's owner
+        "loom.label_item_sets",  # its own predicate: a label's items, by their mirror
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 

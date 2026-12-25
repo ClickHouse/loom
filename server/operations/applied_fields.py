@@ -427,6 +427,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # shape; it names `vector_class` and `scope` in `ignored_args`.
     "knowledge.vector_search_set": {"scope": "", "vector_class": ""},
     "knowledge.vector_search_status": {"vector_class": ""},
+    # A server that checks a live source's tier answers `tier_check` on every add; one a
+    # release behind stores the source with no tier and names both fields in
+    # `ignored_args`.
+    "live.source.add": {"tier": "tier_check", "tier_override_reason": "tier_check"},
     # A server a release behind lists every author's links, as though each were the
     # caller's own, and names `own` in `ignored_args`; one that applied it answers `own`.
     "memory.export_evidence": {"own": "own"},

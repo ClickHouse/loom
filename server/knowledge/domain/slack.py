@@ -87,12 +87,14 @@ TITLE_SEPARATOR = " · "
 # and the last completed one started, whether a stopped channel's documents are all
 # handed to removal (`removal` "done"), the ts of the oldest message Slack returned to the
 # last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), the
-# highest top the pending walk listed from (`walk_top`), and how many stored copies below
-# `oldest_seen` that walk kept (`beyond_api_window`, decimal). A channel a follow item
-# reads also holds its state there (`follow`, one of FOLLOW_STATES; '' for a channel item),
-# when the follow item first matched it (`followed_since`), when it began to wait for its
-# notice (`pending_since`), the confirmation it is read under (`confirmed_at` and the
-# notice's `notice_sha256`), and how many complete resolutions in a row missed it
+# highest top the pending walk listed from (`walk_top`), how many stored copies below
+# `oldest_seen` that walk kept (`beyond_api_window`, decimal), and how many documents the
+# pending walk, else the last completed one, counted as walked (`walk_documents`, decimal;
+# `source_passes.walked_documents`). A channel a follow item reads also holds its state
+# there (`follow`, one of FOLLOW_STATES; '' for a channel item), when the follow item
+# first matched it (`followed_since`), when it began to wait for its notice
+# (`pending_since`), the confirmation it is read under (`confirmed_at` and the notice's
+# `notice_sha256`), and how many complete resolutions in a row missed it
 # (`absent_resolutions`, decimal). A channel a propose item offered holds `origin`
 # "propose" ('' for any other), when it was offered (`proposed_since`) and, while nothing
 # of it is read, whether the app was in it at the last turn that listed the app's
@@ -115,6 +117,7 @@ ENTRY_DEFAULTS = {
     "walk_oldest": "",
     "walk_top": "",
     "beyond_api_window": "",
+    "walk_documents": "0",
     "follow": "",
     "followed_since": "",
     "pending_since": "",
@@ -516,6 +519,14 @@ def mining_hold_of(detail: Mapping[str, Any], *, source_mines: bool) -> Callable
     }
     entries = {**entries, **taken}
     return lambda channel: mining_hold(entries, channel, source_mines=source_mines)
+
+
+def walks_read(entry: Mapping[str, Any]) -> bool:
+    """Whether the source's walks read the channel of `entry`, as stored or filled
+    (`channel_entry`): a channel item or its follow item reads it, and its last check read
+    it `ok`. Their finished walks date the source's full listing (`full_listed_at`), and
+    its listing's progress counts them as its items (`source_passes`)."""
+    return entry.get("status", "ok") == "ok" and entry.get("follow", "") in ("", "reading")
 
 
 def parse_link(url: str) -> SlackLink | str:
@@ -1833,5 +1844,6 @@ __all__ = [
     "utc_day",
     "valid_optout",
     "waits_for_mining_notice",
+    "walks_read",
     "with_authors",
 ]
